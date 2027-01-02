@@ -4,6 +4,7 @@ pub mod format;
 pub mod intern;
 pub mod io;
 pub mod model;
+mod rc_model;
 pub mod route;
 pub mod rules;
 pub mod table;
@@ -21,15 +22,16 @@ pub use model::{
     Aig, ArcKind, ClearPresetValue, ClockGate, ClockPass, DelayKind, DesignRules, Direction,
     DriverWaves, Family, Fit, FittedDelay, FnVar, Footprint, Foreign, Function, GateEdge, GateTest,
     InputDigest, InputRole, InternalPowerArc, Layer, LayerKind, LayerMaskShift, LeakageState,
-    Library, Line, MAX_TABLE_VARS, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterFrame,
-    MasterLowPower, MasterPin, MinPeriod, MinPulseWidth, Nldm, OperatingCondition, PgType,
-    PinDirection, PinLowPower, PinPulse, PinRole, PinSupply, PinThresholds, PinUse, RefSlew,
-    RefSlewSource, RelatedPins, Repeater, RepeaterPins, RetentionCondition, ScanRoles, ScanSource,
-    SdfCond, SdfEdges, Sense, SeqKind, Sequential, Shape, ShiftClass, Site, SiteClass, SlewFit,
-    SourceUnits, SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
-    WaveSource, WireLoad, WireLoadRange, WireLoadSelection, WireLoads, cofactor_bits,
+    Library, LibraryExtra, Line, MAX_TABLE_VARS, MAX_TREE_STAGES, Master, MasterBus, MasterClass,
+    MasterFrame, MasterLowPower, MasterPin, MinPeriod, MinPulseWidth, Nldm, OperatingCondition,
+    PgType, PinDirection, PinLowPower, PinPulse, PinRole, PinSupply, PinThresholds, PinUse,
+    RefSlew, RefSlewSource, RelatedPins, Repeater, RepeaterPins, RetentionCondition, ScanRoles,
+    ScanSource, SdfCond, SdfEdges, Sense, SeqKind, Sequential, Shape, ShiftClass, Site, SiteClass,
+    SlewFit, SourceUnits, SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc,
+    WaveAbsent, WaveSource, WireLoad, WireLoadRange, WireLoadSelection, WireLoads, cofactor_bits,
     ideal_tree_stages,
 };
+pub use rc_model::{RcChoices, RcModel, RcStack};
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
     MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,

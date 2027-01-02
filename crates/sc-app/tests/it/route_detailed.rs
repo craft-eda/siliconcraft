@@ -929,6 +929,31 @@ fn wires_on_masked_tracks_take_their_masks_and_keep_the_mask_rules() {
     assert_eq!(one, def_of(&mut many, &dir.path().join("many.def")));
 }
 
+/// Breaks when the rules that the router reads with masks do not say on which layers a wire against the direction is wider:
+/// it would then make such wires with the width of the layer.
+#[test]
+fn on_masked_tracks_no_wire_runs_against_the_direction_where_it_would_be_wider() {
+    let dir = tempfile::tempdir().unwrap();
+    let wider = "  PROPERTY LEF58_MINWIDTH \"MINWIDTH 0.24 WRONGDIRECTION ;\" ;\n";
+    let lib = two_mask_sclib_with(dir.path(), wider);
+    let (mut ctx, _) = routed_on_masked_tracks(&lib, 1);
+    let (said, _) = ctx.env.events.take_sorted();
+    let off: Vec<&str> = said
+        .iter()
+        .filter(|d| d.2.code().as_str() == "RTE0038")
+        .map(|d| d.2.message.as_str())
+        .collect();
+    assert_eq!(off.len(), 2, "{off:?}");
+    for (said, layer) in off.iter().zip(["met1", "met2"]) {
+        assert!(said.contains(&format!("on layer {layer}:")), "{said}");
+    }
+    let snap = ctx.db.snapshot();
+    let count = wires_by_mask(&snap.design);
+    assert!(count[0] > 0 && count[1] > 0, "{count:?}");
+    // DEF 5.8 refuses a wire that is narrower than its layer and direction ask for.
+    def_of(&mut ctx, &dir.path().join("out.def"));
+}
+
 /// `route.eco` gives kept wiring without masks the masks of its lines, says so, and leaves
 /// wiring that has them as it is.
 #[test]

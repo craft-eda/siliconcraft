@@ -32,7 +32,7 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::codes::SPEF_WRITE_UNUSABLE;
+use crate::codes::{SPEF_WRITE_NO_COUPLING, SPEF_WRITE_UNUSABLE};
 use sc_timing::ctx::KNOBS_NO_MODEL;
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -307,7 +307,7 @@ io.write_spef -path out/help/flat.spef -label spef
             ),
         ]})
         .with_see_also(&["timing.report", "place.legalize"])
-        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "TIM0805", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "APP1437", "IO0002"])
+        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "TIM0805", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "APP1437", "APP1495", "IO0002"])
         .with_outputs(&["path"])
         .with_summary(&["io.spef.nets", "io.spef.capacitors"])
         .with_facts(
@@ -374,25 +374,7 @@ io.write_spef -path out/help/flat.spef -label spef
         used.sort_by_key(|(n, _)| *n);
         let mut ports_without_node = 0_u64;
         if !used.is_empty() {
-            // Ports and pins of each net from the design, one task per net.
-            let pins = d.net_pins();
-            let mut port_nets: BTreeMap<u32, Vec<sc_core::id::PortId>> = BTreeMap::new();
-            if let Some(top) = d.top {
-                for q in d.module_ports(top) {
-                    let id = sc_core::id::PortId::new(q);
-                    if let Some(n) = d.ports.net_of(id) {
-                        port_nets.entry(n.raw()).or_default().push(id);
-                    }
-                }
-            }
-            let made = try_map_costed(
-                &used,
-                |(_, rc)| (rc.nodes.len() + rc.res.len()) as u64,
-                |_, &(net, rc)| {
-                    let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
-                    Ok(crate::spef_net(d, net, rc, on_net, pins.row(net.index())))
-                },
-            )?;
+            let made = crate::spef_nets(d, &used)?;
             for (&(net, _), w) in used.iter().zip(made) {
                 ports.extend(w.ports);
                 ports_without_node += w.ports_without_node;
@@ -409,6 +391,14 @@ io.write_spef -path out/help/flat.spef -label spef
                 format!(
                     "{unusable} nets have a stored network that the timer cannot use (TIM0423); \
                      the file has their stored network and the timer times them with the estimate"
+                ),
+            ));
+        }
+        if stored_nets > 0 {
+            ctx.env.emit(Diagnostic::new(
+                SPEF_WRITE_NO_COUPLING,
+                format!(
+                    "the file has no coupling capacitors: the {stored_nets} stored networks have their coupling in the capacitance to ground; `route.extract` with `model` and `spef` writes them"
                 ),
             ));
         }

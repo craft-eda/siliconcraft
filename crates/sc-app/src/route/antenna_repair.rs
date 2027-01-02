@@ -358,12 +358,7 @@ pub(super) fn run_with(
     for n in notes {
         ctx.env.emit(n);
     }
-    let (mut tech, notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (mut tech, notes) = Tech::for_router(libs);
     for n in notes {
         ctx.env.emit(n);
     }

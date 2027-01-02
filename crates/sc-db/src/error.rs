@@ -1041,7 +1041,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0211,
         summary: "corner has another database unit, layers or sites",
-        explanation: "The libraries of a later corner have another database unit per micron, other layers or other sites than the first corner. Layer and site IDs must mean the same in every corner. Build the libraries of all corners from the same technology LEF. The message names the corner. Severity: error.",
+        explanation: "The libraries of a later corner have another database unit per micron, other layers or other sites than the first corner. Layer and site IDs must mean the same in every corner. Only the resistance and the capacitance of the layers can differ, and only when the libraries of both corners have a model of the wires (`rc_model`). Build the libraries of all corners from the same technology LEF. The message names the corner. Severity: error.",
     },
     CodeInfo {
         code: DB0212,

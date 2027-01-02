@@ -197,11 +197,7 @@ pub(super) fn router_tech(
     libs: &LibSet,
     masked: &BTreeMap<u16, MaskedTracks>,
 ) -> (sc_drc::Tech, Vec<Diagnostic>) {
-    sc_drc::Tech::reading_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-        &|i| u16::try_from(i).is_ok_and(|i| masked.contains_key(&i)),
-    )
+    sc_drc::Tech::for_masked_router(libs, &|i| {
+        u16::try_from(i).is_ok_and(|i| masked.contains_key(&i))
+    })
 }

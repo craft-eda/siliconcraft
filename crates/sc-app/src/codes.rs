@@ -356,7 +356,7 @@ pub const EXTRACT_NO_RULES: Code = Code::error("APP1481");
 pub const WIRE_TABLE_NO_RULES: Code = Code::error("APP1482");
 /// `timing.wire = table` on a design with no stored global route and no grid inputs.
 pub const WIRE_TABLE_NO_GRID: Code = Code::error("APP1483");
-/// A layer of the wire table has no metal number or no geometry in the extraction tables.
+/// A layer of the wire table has no metal number or no wire data.
 pub const WIRE_TABLE_NO_METAL: Code = Code::error("APP1484");
 /// A layer of the wire table has no resistance per um.
 pub const WIRE_TABLE_NO_WIRE_R: Code = Code::error("APP1485");
@@ -366,6 +366,18 @@ pub const WIRE_TABLE_NO_CUT_R: Code = Code::error("APP1486");
 pub const WIRE_TABLE_NO_DBU: Code = Code::error("APP1487");
 /// The wire table of `timing.wire = table` cannot be built.
 pub const WIRE_TABLE_BUILD: Code = Code::error("APP1488");
+/// `route.extract` has a parameter of the source that it does not use.
+pub const EXTRACT_OTHER_SOURCE: Code = Code::error("APP1489");
+/// `route.extract` has a model file and no temperature.
+pub const EXTRACT_NO_TEMPERATURE: Code = Code::error("APP1490");
+/// An entry of `layer_map` of `route.extract` cannot be used.
+pub const EXTRACT_LAYER_MAP: Code = Code::error("APP1491");
+/// `route.extract` has a model file and no corner.
+pub const EXTRACT_NO_CORNER: Code = Code::error("APP1492");
+/// A parameter gives wire data and the library has a model of its wires.
+pub const EXTRACT_MODEL_IN_LIBRARY: Code = Code::error("APP1493");
+/// The corners of one RC corner have libraries with different models of the wires.
+pub const EXTRACT_TWO_MODELS: Code = Code::error("APP1494");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
@@ -1240,7 +1252,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_TABLE_NO_RULES,
         summary: "timing.wire = table and the library has no extraction tables",
-        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology), or time with `timing.wire = steiner`. Severity: error.",
+        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology) or with `rc_model` (an interconnect model file), or time with `timing.wire = steiner`. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_GRID,
@@ -1249,8 +1261,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WIRE_TABLE_NO_METAL,
-        summary: "a layer of the wire table has no metal number or no geometry in the tables",
-        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, or the tables have no row for its metal. The message names the layer. Use the rules file of the technology of the library. Severity: error.",
+        summary: "a layer of the wire table has no metal number or no wire data",
+        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, the tables have no row for its metal, or the model of the library leaves the layer out. The message names the layer. Use the rules file or the model of the technology of the library. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_WIRE_R,
@@ -1271,6 +1283,36 @@ pub const CODES: &[CodeInfo] = &[
         code: WIRE_TABLE_BUILD,
         summary: "the wire table of timing.wire = table cannot be built",
         explanation: "The table could not be made from the placement, the library and the global route; the message gives the first problem (no library, a library whose routing layers are not the metals of the tables, a route read from guides that has no capacity inputs, a layer of the route that the library lacks, an error of the router). Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_OTHER_SOURCE,
+        summary: "parameter of the other source of the extraction",
+        explanation: "`route.extract` takes the resistance and capacitance from the pattern tables or, with `model`, from an interconnect model file. `rules` and `terms` belong to the tables; `model_corner`, `temp_c`, `layer_map`, `nets`, `coupling` and `spef` belong to a model. The call has a parameter of the source that it does not use. The message names these parameters. Leave them out, or choose the other source. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_NO_TEMPERATURE,
+        summary: "model file without a temperature",
+        explanation: "The resistance in an interconnect model file depends on the temperature, and there is no default. The call has `model` and no `temp_c`, or one that is not a finite number. Give the temperature of the RC corner in degrees Celsius. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_LAYER_MAP,
+        summary: "entry of the layer map not usable",
+        explanation: "An entry of `layer_map` of `route.extract` is `layer=name`: a routing layer of the library and its name in the model file, or `layer=` for a layer to leave out. The entry has no `=`, its layer is no routing layer of the library, or another entry has the same layer. The message gives the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_NO_CORNER,
+        summary: "model file without the name of a corner",
+        explanation: "An interconnect model file has one model for each corner of the technology, and there is no default, also for a file with one. The call has `model` and no `model_corner`. Give the name of the corner in the file; a name that the file does not have (`RCM0301`) lists those it has. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_MODEL_IN_LIBRARY,
+        summary: "source of wire data beside the model of the library",
+        explanation: "The library was built with `rc_model`, so the resistance and capacitance of its wires come from that model only. The call of `route.extract` or `route.repair_setup` has a parameter that chooses another source or changes the choices of the build: `rules`, `terms`, `model`, `model_corner`, `temp_c` or `layer_map`. The message names these parameters. Leave them out, or load a library without a model. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_TWO_MODELS,
+        summary: "corners of one RC corner with different wire models",
+        explanation: "Two corners of the design read the parasitics of the same RC corner, and their libraries have different models of the wires, or one has none: another corner of the file, another temperature or another file. One set of networks cannot have both. The message names the two corners. Give each corner an RC corner of its own, or build the libraries with the same `rc_model`. Severity: error.",
     },
     CodeInfo {
         code: UNKNOWN_POWER_SCENARIO,
@@ -1796,6 +1838,11 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-wave",
             about: "The VCD and FST reader (`WAV`).",
             codes: &[sc_wave::codes::CODES],
+        },
+        CrateCodes {
+            krate: "sc-rckit",
+            about: "The reader of interconnect model files (`RCM`).",
+            codes: &[sc_rckit::CODES],
         },
         CrateCodes {
             krate: "sc-rcx-rules",

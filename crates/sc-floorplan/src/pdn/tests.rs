@@ -209,6 +209,8 @@ fn libset_grid(
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: sc_db::library::LibraryExtra::default(),
         route: RouteRules {
             vias: Vec::new(),
             via_rules,

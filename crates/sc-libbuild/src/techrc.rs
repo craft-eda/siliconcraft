@@ -50,6 +50,9 @@ pub struct TechRc {
     pub vias: Vec<ViaRc>,
     /// The extraction tables of the technology, stored with the library.
     pub rcx: Option<RcxInput>,
+    /// The model of the wires and vias, which takes the place of all of the above and of the
+    /// values of the technology LEF.
+    pub model: Option<crate::rc_model::RcModelInput>,
 }
 
 #[cfg(test)]
@@ -64,7 +67,7 @@ impl TechRc {
     /// Whether the parameter names no layer.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.vias.is_empty() && self.rcx.is_none()
+        self.layers.is_empty() && self.vias.is_empty() && self.rcx.is_none() && self.model.is_none()
     }
 
     /// Whether the parameter gives routing layer `name` its RC.
@@ -100,6 +103,9 @@ impl TechRc {
             out.extend_from_slice(b"rcx");
             out.extend_from_slice(&len_bytes(r.bytes.len()));
             out.extend_from_slice(&r.bytes);
+        }
+        if let Some(m) = &self.model {
+            m.hash_into(&mut out);
         }
         out
     }
@@ -152,6 +158,9 @@ impl TechRc {
                 );
                 ok = false;
             }
+        }
+        if let Some(m) = &self.model {
+            ok &= m.check(self, ctx);
         }
         ok
     }

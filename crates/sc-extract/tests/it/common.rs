@@ -20,6 +20,8 @@ pub const M1: LayerId = LayerId::new(0);
 pub const V1: LayerId = LayerId::new(1);
 pub const M2: LayerId = LayerId::new(2);
 pub const M3: LayerId = LayerId::new(4);
+/// Only in a world of [`World::with_m4`].
+pub const M4: LayerId = LayerId::new(6);
 
 /// The fringe and coupling of the table `Metal 1 OVER 0` of the sky130hd file, in fF/um:
 /// the row at the spacing 0.34 um and the last row, which stands for no neighbour.
@@ -38,6 +40,11 @@ pub fn pt(x: i32, y: i32) -> Point {
 pub fn rules() -> Rules {
     let data = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
     sc_rcx_rules::read(data, "sky130hd").unwrap().0
+}
+
+/// [`metal_of`] with the fourth metal.
+pub fn metal_of_4(l: LayerId) -> Option<u8> {
+    if l == M4 { Some(4) } else { metal_of(l) }
 }
 
 pub fn metal_of(l: LayerId) -> Option<u8> {
@@ -66,7 +73,7 @@ pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>
 }
 
 /// A cell of 10 x 10 units with one pin `a` (or the given name) with one shape.
-fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
+pub fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
     let pin = MasterPin {
         must_join_ports: Vec::new(),
         via_in_pin_only: false,
@@ -133,7 +140,7 @@ pub const LONG: LibCellId = LibCellId::new(1);
 pub const TIE: LibCellId = LibCellId::new(2);
 
 #[allow(clippy::too_many_lines, reason = "one fixture library")]
-fn library(m1_pitch: Point) -> LibSet {
+fn library(m1_pitch: Point, dbu: u32) -> LibSet {
     let square = Rect {
         lo: pt(-100, -100),
         hi: pt(100, 100),
@@ -194,9 +201,11 @@ fn library(m1_pitch: Point) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: sc_db::library::LibraryExtra::default(),
         route,
         name: "ext".into(),
-        dbu_per_micron: 1000,
+        dbu_per_micron: dbu,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
@@ -266,13 +275,43 @@ impl World {
 
     /// A world whose layer m1 has the given pitch (0 for none).
     pub fn with_m1_pitch(pitch: Point) -> Self {
+        Self::with(pitch, 1000)
+    }
+
+    /// A world with a pitch of m1 and a number of database units per micron.
+    pub fn with(pitch: Point, dbu: u32) -> Self {
         let mut db = Db::new();
         let mut t = db.begin();
-        t.set_libs(library(pitch)).unwrap();
+        t.set_libs(library(pitch, dbu)).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("start");
         World { db, top }
+    }
+
+    /// A world whose library `edit` has changed.
+    pub fn with_library(edit: impl FnOnce(&mut Library)) -> Self {
+        let mut set = library(pt(340, 340), 1000);
+        let mut lib = (*set.libs[0].library).clone();
+        edit(&mut lib);
+        set.libs[0].library = Arc::new(lib);
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(set).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("start");
+        World { db, top }
+    }
+
+    /// A world with a fourth metal, along y.
+    pub fn with_m4() -> Self {
+        Self::with_library(|lib| {
+            let up = Some(Direction::Vertical);
+            lib.layers.push(layer("via3", LayerKind::Cut, None, None));
+            lib.layers
+                .push(layer("m4", LayerKind::Routing, up, Some(0.03)));
+        })
     }
 
     /// Adds nets with the given names and the routing `f` makes for them in one commit.

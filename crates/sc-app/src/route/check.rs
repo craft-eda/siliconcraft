@@ -181,12 +181,7 @@ pub(crate) fn check_of(
         Masks::Router => Some(super::masks::masked_tracks(d, libs)?),
     };
     let (tech, tech_notes) = match &masked {
-        None => Tech::new(
-            libs.layers(),
-            libs.layer_rules(),
-            libs.dbu_per_micron(),
-            libs.manufacturing_grid(),
-        ),
+        None => Tech::for_checker(libs),
         Some(m) => super::masks::router_tech(libs, m),
     };
     notes.extend(tech_notes);

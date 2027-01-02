@@ -324,12 +324,15 @@ pub fn signal_unit(
 /// `wire.signal_r_kohm_per_um` (a rate per um with no via), else the resistance per segment of
 /// the layers of the library ([`segment_r`]: the lowest horizontal and vertical layer of
 /// `wire.signal_layer_range`, or above the pin layer, and the via stacks between them). The
-/// capacitance is `wire.signal_c_ff_per_um`, else the mean of the layers of
+/// capacitance is `wire.signal_c_ff_per_um`, else, for a library with a model of its wires, that of
+/// the same two layers, else the mean of the layers of
 /// `wire.signal_layer_range`, else the table of the kit by net length, else the mean of every
 /// routing layer.
 ///
+/// A library with a model takes no value of a knob (`TIM0461`) and no table of a kit.
+///
 /// # Errors
-/// `TIM0414` to `TIM0418` for the wire knobs; `TIM0413` for half a clock pair; `TIM0403` or
+/// `TIM0461`; `TIM0414` to `TIM0418` for the wire knobs; `TIM0413` for half a clock pair; `TIM0403` or
 /// `TIM0408` for a capacitance, and `TIM0457` or `TIM0458` for a resistance, that the layers do
 /// not give; an invariant error for a library set with no library.
 pub fn wire_ctx(
@@ -337,7 +340,7 @@ pub fn wire_ctx(
     knobs: &crate::knobs::TimingKnobs,
     wire: &crate::knobs::WireKnobs,
 ) -> Result<WireCtx, Diagnostic> {
-    use crate::wire::unit_rc::{layer_range, routing_layers};
+    use crate::wire::unit_rc::{layer_range, routing_layers, segment_c};
     /// The knob of the routing layers of signal nets.
     const SIGNAL_RANGE: &str = "wire.signal_layer_range";
     /// The knob of the routing layers of clock nets.
@@ -350,6 +353,10 @@ pub fn wire_ctx(
         .clone();
     let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
     let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
+    let of_model = first.rc_model.is_some();
+    if of_model {
+        only_the_model(wire)?;
+    }
     let r_given = UnitRc::explicit_value("signal", "r_kohm_per_um", wire.signal_r_kohm_per_um)?;
     let c_given = UnitRc::explicit_value("signal", "c_ff_per_um", wire.signal_c_ff_per_um)?;
     if r_given.is_some() && c_given.is_some() && signal_range.is_some() {
@@ -365,7 +372,7 @@ pub fn wire_ctx(
     // explicit capacitance is given, no layer range chooses the layers of the mean and
     // `wire.signal_c_table` is not `none`: an explicit capacitance or a layer range takes its
     // place for every length (the precedence the knob reference states).
-    let kit_table = if c_given.is_none() && wire.signal_c_table != "none" {
+    let kit_table = if !of_model && c_given.is_none() && wire.signal_c_table != "none" {
         CTable::for_library(&first.name)?
     } else {
         None
@@ -387,6 +394,7 @@ pub fn wire_ctx(
     // The capacitance per um of each direction.
     let (ch, cv) = match c_given {
         Some(c) => (c, c),
+        None if of_model => segment_c(&first.layers, signal_range, SIGNAL_RANGE)?,
         // A wire without a length (a planning rate, the clock estimate without knobs of its
         // own) takes the layer mean. A kit whose layers give none (a routing layer without RC)
         // takes the last row of the table instead and says so.
@@ -400,8 +408,10 @@ pub fn wire_ctx(
     let (rh, rv, via) = if let Some(r) = r_given {
         (r, r, NO_VIA)
     } else {
-        let (s, warnings) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
+        let (mut s, warnings) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
         notes.extend(warnings);
+        let knob = (signal_range, SIGNAL_RANGE);
+        notes.extend(crate::wire::unit_rc::stack_c(&first, knob, &mut s.via)?);
         (s.h, s.v, s.via)
     };
     let mut unit = UnitRc {
@@ -422,10 +432,12 @@ pub fn wire_ctx(
     unit.sink_c = wire.signal_c_sink_ff;
     // A kit with no table says it takes the layer mean, unless the capacitance is the user's
     // choice (explicit, or `wire.signal_c_table = none`).
-    if c_given.is_none() && wire.signal_c_table != "none" && kit_table.is_none() {
+    if !of_model && c_given.is_none() && wire.signal_c_table != "none" && kit_table.is_none() {
         notes.push(no_table(&first.name, &unit));
     }
-    slope_note(wire, &first.name, &mut notes)?;
+    if !of_model {
+        slope_note(wire, &first.name, &mut notes)?;
+    }
     notes.extend(crate::wire::pd_unread(knobs));
     Ok(WireCtx {
         unit,
@@ -438,6 +450,35 @@ pub fn wire_ctx(
         density: None,
         table: None,
     })
+}
+
+/// Checks that no knob gives a resistance or capacitance of wires, which the model of the library
+/// does.
+///
+/// # Errors
+/// `TIM0461` with the knobs.
+fn only_the_model(wire: &crate::knobs::WireKnobs) -> Result<(), Diagnostic> {
+    let set = |v: f64| v.to_bits() != (-1.0_f64).to_bits();
+    let given = [
+        ("wire.signal_r_kohm_per_um", set(wire.signal_r_kohm_per_um)),
+        ("wire.signal_c_ff_per_um", set(wire.signal_c_ff_per_um)),
+        ("wire.clock_r_kohm_per_um", set(wire.clock_r_kohm_per_um)),
+        ("wire.clock_c_ff_per_um", set(wire.clock_c_ff_per_um)),
+        (SLOPE, set(wire.signal_c_slope_ff)),
+        ("wire.signal_c_sink_ff", wire.signal_c_sink_ff != 0.0),
+    ];
+    let given: Vec<&str> = given.iter().filter(|g| g.1).map(|g| g.0).collect();
+    if given.is_empty() {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        crate::codes::WIRE_RC_AND_MODEL,
+        format!(
+            "the library has a model of its wires, the one source of their resistance and \
+             capacitance, and these knobs give other values: {}",
+            given.join(", ")
+        ),
+    ))
 }
 
 /// The detour factors of signal nets: the rows of the user, else those of the kit of `library`,
@@ -926,7 +967,10 @@ pub fn bounded_wire(
     // down to the sink pin, each stack the larger of the two directions.
     #[allow(clippy::cast_precision_loss, reason = "a count of sinks")]
     let sinks = spec.pins.len().saturating_sub(1) as f64;
-    let c_wire = c * strips.length() + unit.sink_c * sinks;
+    // A stack at each pin and two bends for each sink, as many as the strip tree can have.
+    let c_via =
+        unit.via.pin_c[0].max(unit.via.pin_c[1]) * (sinks + 1.0) + 2.0 * unit.via.bend_c * sinks;
+    let c_wire = c * strips.length() + unit.sink_c * sinks + c_via;
     let r_via = 2.0 * unit.via.pin[0].max(unit.via.pin[1]) + 2.0 * unit.via.bend;
     let r_path = r * (strips.path_along + strips.path_across) + r_via;
     let mut pi = [Pi::lumped(0.0); 2];

@@ -1,14 +1,17 @@
 //! `route.extract`: the RC networks of the routed nets, stored for an RC corner.
 //!
-//! The command reads an `OpenRCX` rules file, extracts the networks of the routed nets with
+//! The command reads an `OpenRCX` rules file or an interconnect model file, extracts the networks of the routed nets with
 //! `sc-extract` and stores them in the database (`Txn::set_parasitics`), where the timer reads
 //! them before its estimate. The work is `sc_extract::extract`, parallel per net; this command
 //! only reads the file, maps the layers and stores the result.
+
+use std::collections::BTreeMap;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::id::LayerId;
+use sc_db::library::RcModel;
 use sc_db::library::model::LayerKind;
 use sc_format::IO0002;
 use sc_kernel::Ctx;
@@ -23,7 +26,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
 }
 
 /// The parameters of `route.extract`.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractParams {
     /// An `OpenRCX` rules file (`rcx_patterns.rules`) that is used instead of the tables of the
@@ -37,8 +40,30 @@ pub struct ExtractParams {
     /// text: the net name, then fringe and coupling in fF for the groups `over0`, `overn`,
     /// `under`, `ou` (the table groups `OVER 0`, `OVER n`, `UNDER n`, `OVER n UNDER m`), the
     /// fringe of `diag` (`DIAGUNDER`). For the comparison with the reference
-    /// extraction. Default: not written.
+    /// extraction. Only with the tables. Default: not written.
     pub terms: Option<String>,
+    /// A interconnect model file to take the resistance and capacitance from in
+    /// place of the tables. Needs `model_corner` and `temp_c`. Default: the tables.
+    pub model: Option<String>,
+    /// The corner of `model`, by its name in the file. Always needed with `model`.
+    pub model_corner: Option<String>,
+    /// The temperature of the resistance in degrees Celsius. Only with `model`.
+    pub temp_c: Option<f64>,
+    /// The routing layers whose name in the model file is another one, each as `layer=name`;
+    /// `layer=` with no name leaves the layer out, so its wires have no capacitance and count as
+    /// not covered. Only with `model`. Default: every routing layer has its own name in the file.
+    pub layer_map: Option<Vec<String>>,
+    /// A file to write one line per extracted net to, as tab-separated text: the net, its
+    /// capacitance to ground, its coupling to other nets and the sum of both in fF, and the sum
+    /// of its resistors in kOhm. Only with `model`. Default: not written.
+    pub nets: Option<String>,
+    /// A file to write the coupling of each pair of nets to, as tab-separated text: the two nets
+    /// and the capacitance in fF. Only with `model`. Default: not written.
+    pub coupling: Option<String>,
+    /// A SPEF file to write the networks to with their coupling capacitors, which the database
+    /// does not store. Coupling to supply nets is capacitance to ground in it. Only with
+    /// `model`. Default: not written.
+    pub spef: Option<String>,
 }
 
 /// The output of `route.extract`.
@@ -52,8 +77,420 @@ pub struct Extracted {
     pub nodes: u64,
     /// The number of resistors of all networks.
     pub resistors: u64,
-    /// The sum of the capacitances to ground of all networks in fF.
+    /// The sum of the capacitances to ground of all networks in fF, coupling added to ground.
     pub ground_ff: f64,
+    /// What only an interconnect model gives; absent with the tables.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelSums>,
+}
+
+/// The sums over the extracted nets that an interconnect model gives.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ModelSums {
+    /// The part of `ground_ff` that is coupling to other nets, as each net sees it, in fF.
+    pub coupling_ff: f64,
+    /// The length of the wires in um.
+    pub length_um: f64,
+    /// The length without a capacitance in um.
+    pub no_cap_um: f64,
+    /// The length whose resistance is that of the library in um.
+    pub no_res_um: f64,
+    /// The number of nets whose total capacitance is too small, because a piece of wire, an end or a cut of them has no
+    /// value in the model and counts as 0. Do not use their totals.
+    pub too_small_nets: u64,
+    /// The number of ends of wires that add no capacitance.
+    pub no_cap_ends: u64,
+    /// The number of ends of wires that are taken as if nothing were ahead of them.
+    pub no_ahead_ends: u64,
+    /// The number of ends of neighbours that act only as far as they are drawn.
+    pub no_past_ends: u64,
+    /// The number of ends of metal that are taken as drawn, because the model has no number for how much longer they are. The
+    /// rest of their capacitance is there.
+    pub no_length_ends: u64,
+    /// The number of vias whose cuts add no capacitance.
+    pub no_cap_cuts: u64,
+    /// The number of vias whose cuts have the capacitance for a pin of another length.
+    pub other_pin_cuts: u64,
+    /// The layers with wires whose next layer has metal of a size that the model does not have, so that the nearest one
+    /// counts.
+    pub nearest_size: Vec<NearestSize>,
+}
+
+/// The length of the wires of a layer with metal of a size on the next layer that the model does not have.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NearestSize {
+    /// The layer of the wires.
+    pub layer: String,
+    /// The length with such metal below in um.
+    pub below_um: f64,
+    /// The length with such metal above in um.
+    pub above_um: f64,
+}
+
+/// The networks to store, the diagnostics and the sums of a model.
+type Made = (
+    Vec<(sc_core::id::NetId, sc_db::RcNet)>,
+    Vec<Diagnostic>,
+    Option<ModelSums>,
+);
+
+fn write_file(path: &str, text: &str) -> Result<(), Diagnostic> {
+    std::fs::write(path, text)
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
+}
+
+/// The model of the wires for an RC corner: that of the library of the corners that read its
+/// parasitics, or of the library of the design when no corner names it.
+///
+/// # Errors
+/// `APP1494` when the libraries of these corners have not the same one.
+pub(super) fn library_model<'a>(
+    design: &'a sc_db::Design,
+    rc_corner: &str,
+) -> Result<Option<&'a RcModel>, Diagnostic> {
+    let of: Vec<_> = design
+        .corners
+        .iter()
+        .filter(|c| c.rc == rc_corner)
+        .collect();
+    let Some(first) = of.first() else {
+        return Ok(design.libs.as_deref().and_then(sc_db::LibSet::rc_model));
+    };
+    let model = first.libs.rc_model();
+    if let Some(other) = of.iter().find(|c| c.libs.rc_model() != model) {
+        return Err(Diagnostic::new(
+            crate::codes::EXTRACT_TWO_MODELS,
+            format!(
+                "the corners `{}` and `{}` read the parasitics of the RC corner `{rc_corner}`, and the models of the wires in their libraries differ",
+                first.name, other.name
+            ),
+        ));
+    }
+    Ok(model)
+}
+
+/// The library set of the corners that read the parasitics of an RC corner, or of the design when no corner names
+/// it.
+fn library_of<'a>(design: &'a sc_db::Design, rc_corner: &str) -> Option<&'a sc_db::LibSet> {
+    let of = design.corners.iter().find(|c| c.rc == rc_corner);
+    of.map(|c| &*c.libs).or(design.libs.as_deref())
+}
+
+/// Checks that no parameter of `given` is set beside the model of the library.
+///
+/// # Errors
+/// `APP1493` with the names of the parameters.
+pub(super) fn only_the_library(given: &[(&str, bool)]) -> Result<(), Diagnostic> {
+    let given: Vec<&str> = given.iter().filter(|g| g.1).map(|g| g.0).collect();
+    if given.is_empty() {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        crate::codes::EXTRACT_MODEL_IN_LIBRARY,
+        format!(
+            "the library has a model of its wires, the one source of their resistance and capacitance, so these parameters are refused: {}",
+            given.join(", ")
+        ),
+    ))
+}
+
+/// Checks that the parameters fit the source: the model of the library when it has one, the tables
+/// or a model file.
+///
+/// # Errors
+/// `APP1493` for a source beside the model of the library, `APP1489` for a parameter of the other
+/// source, `APP1490` for a model file without a temperature, `APP1492` for one without a corner.
+fn check_source(p: &ExtractParams, in_library: bool) -> Result<(), Diagnostic> {
+    if in_library {
+        return only_the_library(&[
+            ("rules", p.rules.is_some()),
+            ("terms", p.terms.is_some()),
+            ("model", p.model.is_some()),
+            ("model_corner", p.model_corner.is_some()),
+            ("temp_c", p.temp_c.is_some()),
+            ("layer_map", p.layer_map.is_some()),
+        ]);
+    }
+    let of_tables = [("rules", p.rules.is_some()), ("terms", p.terms.is_some())];
+    let of_model = [
+        ("model_corner", p.model_corner.is_some()),
+        ("temp_c", p.temp_c.is_some()),
+        ("layer_map", p.layer_map.is_some()),
+        ("nets", p.nets.is_some()),
+        ("coupling", p.coupling.is_some()),
+        ("spef", p.spef.is_some()),
+    ];
+    let (other, what) = if p.model.is_some() {
+        (&of_tables[..], "`model` takes the place of the tables")
+    } else {
+        (&of_model[..], "there is no `model`")
+    };
+    let wrong: Vec<&str> = other.iter().filter(|o| o.1).map(|o| o.0).collect();
+    if !wrong.is_empty() {
+        return Err(Diagnostic::new(
+            crate::codes::EXTRACT_OTHER_SOURCE,
+            format!(
+                "{what}, so these parameters have no meaning: {}",
+                wrong.join(", ")
+            ),
+        ));
+    }
+    if p.model.is_some() && p.model_corner.is_none() {
+        return Err(Diagnostic::new(
+            crate::codes::EXTRACT_NO_CORNER,
+            "a model file has the corners of a technology by name: give `model_corner`",
+        ));
+    }
+    if p.model.is_some() && !p.temp_c.is_some_and(f64::is_finite) {
+        return Err(Diagnostic::new(
+            crate::codes::EXTRACT_NO_TEMPERATURE,
+            "a model file gives the resistance at a temperature: give `temp_c`",
+        ));
+    }
+    Ok(())
+}
+
+/// The metal number of each library layer and the names of the metals in the model file, from metal
+/// 1. A layer that `map` leaves out has no number.
+///
+/// # Errors
+/// `APP1491` for an entry that is not `layer=name`, names no routing layer or names one twice.
+fn model_layers(
+    layers: &[(&str, bool)],
+    map: &[String],
+) -> Result<(Vec<Option<u8>>, Vec<String>), Diagnostic> {
+    let bad = |entry: &str, why: &str| {
+        Err(Diagnostic::new(
+            crate::codes::EXTRACT_LAYER_MAP,
+            format!("the entry `{entry}` of `layer_map` {why}"),
+        ))
+    };
+    let mut names: BTreeMap<&str, &str> = BTreeMap::new();
+    for entry in map {
+        let Some((layer, name)) = entry.split_once('=') else {
+            return bad(entry, "is not `layer=name`");
+        };
+        if !layers.iter().any(|l| l.1 && l.0 == layer) {
+            return bad(entry, "names no routing layer of the library");
+        }
+        if names.insert(layer, name).is_some() {
+            return bad(entry, "names a layer that another entry has");
+        }
+    }
+    let mut metals = Vec::new();
+    let numbers = layers
+        .iter()
+        .map(|&(layer, routing)| {
+            let name = names.get(layer).copied().unwrap_or(layer);
+            if !routing || name.is_empty() {
+                return None;
+            }
+            metals.push(name.to_owned());
+            u8::try_from(metals.len()).ok()
+        })
+        .collect();
+    Ok((numbers, metals))
+}
+
+/// A model, the name in it of each metal from metal 1, the metal of each library layer and the
+/// temperature.
+struct ModelSource {
+    corner: std::sync::Arc<sc_rckit::Corner>,
+    names: Vec<String>,
+    numbers: Vec<Option<u8>>,
+    temp_c: f64,
+    /// What messages call the file.
+    file: String,
+}
+
+impl ModelSource {
+    /// The model file `path` with the parameters of the call.
+    fn of_file(libs: &sc_db::LibSet, path: &str, p: &ExtractParams) -> Result<Self, Diagnostic> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
+        let corner = p.model_corner.as_deref().unwrap_or_default();
+        let corner = sc_rckit::Corner::read(path, &bytes, corner, &[])?;
+        drop(bytes);
+        let layers: Vec<(&str, bool)> = libs
+            .layers()
+            .iter()
+            .map(|l| (l.name.as_str(), l.kind == LayerKind::Routing))
+            .collect();
+        let (numbers, names) = model_layers(&layers, p.layer_map.as_deref().unwrap_or_default())?;
+        Ok(Self {
+            corner: corner.into(),
+            names,
+            numbers,
+            temp_c: p.temp_c.unwrap_or(f64::NAN),
+            file: path.to_owned(),
+        })
+    }
+
+    /// The model of the library with the choices of its build.
+    fn of_library(libs: &sc_db::LibSet, rc: &RcModel) -> Self {
+        let choices = rc.choices();
+        let mut in_file = choices.layers.iter();
+        let mut names = Vec::new();
+        let numbers = libs
+            .layers()
+            .iter()
+            .map(|l| {
+                let routing = l.kind == LayerKind::Routing;
+                let name = routing.then(|| in_file.next()).flatten()?.as_ref()?;
+                names.push(name.clone());
+                u8::try_from(names.len()).ok()
+            })
+            .collect();
+        Self {
+            corner: std::sync::Arc::clone(rc.corner()),
+            names,
+            numbers,
+            temp_c: choices.temp_c,
+            file: "the model of the library".to_owned(),
+        }
+    }
+}
+
+/// The networks from a model, with the files that only a model has written.
+fn from_model(
+    ctx: &Ctx,
+    snap: &sc_db::Snapshot,
+    (source, libs): (ModelSource, Option<&sc_db::LibSet>),
+    p: &ExtractParams,
+) -> Result<Made, Diagnostic> {
+    let names: Vec<&str> = source.names.iter().map(String::as_str).collect();
+    // A file with a fault is used, and what the fault takes from it is told at each use.
+    let mut diags = source.corner.notes(&source.file);
+    let (model, more) = sc_extract::FileModel::new(source.corner, &names)?;
+    diags.extend(more);
+    let metal_of = |l: LayerId| source.numbers.get(l.index()).copied().flatten();
+    // Only a SPEF file has the node of each coupling.
+    let keep = if p.spef.is_some() {
+        sc_extract::Keep::Nodes
+    } else {
+        sc_extract::Keep::Nets
+    };
+    let job = &ctx.env.job;
+    let d = &snap.design;
+    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+    let supply = |pin: &str| {
+        let of = supplies.iter().find(|s| s.pins.iter().any(|p| p == pin));
+        of.map(|s| s.net)
+    };
+    let of = sc_extract::ModelOf {
+        model: &model,
+        temp_c: source.temp_c,
+        libs,
+    };
+    let made = sc_extract::extract_model(snap, &of, &metal_of, &supply, keep, job)?;
+    if let Some(path) = &p.nets {
+        write_file(path, &nets_text(d, &made))?;
+    }
+    if let Some(path) = &p.coupling {
+        write_file(path, &made.pairs_text(d)?)?;
+    }
+    if let Some(path) = &p.spef {
+        write_file(path, &spef_text(ctx, d, &made)?)?;
+    }
+    let sum = |f: fn(&sc_extract::Coverage) -> f64| made.coverage.iter().map(f).sum::<f64>();
+    let sums = ModelSums {
+        coupling_ff: made
+            .nets
+            .iter()
+            .flat_map(|n| n.couplings.by_net())
+            .map(|c| c.1)
+            .sum(),
+        length_um: sum(|c| c.length_um),
+        no_cap_um: sum(|c| c.no_cap_um),
+        no_res_um: sum(|c| c.no_res_um),
+        too_small_nets: made.too_small,
+        no_cap_ends: made.lacks.ends,
+        no_ahead_ends: made.lacks.ahead,
+        no_past_ends: made.lacks.neighbours,
+        no_length_ends: made.lacks.lengths,
+        no_cap_cuts: made.lacks.cuts,
+        other_pin_cuts: made.lacks.other_pins,
+        nearest_size: nearest_sizes(d, &made.coverage),
+    };
+    diags.extend(made.diags.iter().cloned());
+    diags.extend(model.plates_note());
+    Ok((made.folded(), diags, Some(sums)))
+}
+
+/// The layers with metal of a size that the model does not have.
+fn nearest_sizes(d: &sc_db::Design, coverage: &[sc_extract::Coverage]) -> Vec<NearestSize> {
+    let layers = d.libs.as_deref().map_or(&[][..], sc_db::LibSet::layers);
+    let name = |id: sc_core::id::LayerId| layers.get(id.index()).map_or("", |l| l.name.as_str());
+    let some = coverage
+        .iter()
+        .filter(|c| c.nearest_um.iter().any(|um| *um > 0.0));
+    some.map(|c| NearestSize {
+        layer: name(c.layer).to_owned(),
+        below_um: c.nearest_um[0],
+        above_um: c.nearest_um[1],
+    })
+    .collect()
+}
+
+/// One line per net: ground, coupling, both and resistance.
+fn nets_text(d: &sc_db::Design, made: &sc_extract::Extraction) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::from("net\tground_ff\tcoupling_ff\ttotal_ff\tres_kohm\n");
+    for n in &made.nets {
+        let ground: f64 = n.rc.gnd.iter().sum();
+        let coupling: f64 = n.couplings.by_net().iter().map(|c| c.1).sum();
+        let res: f64 = n.rc.res.iter().map(|r| r.2).sum();
+        let _ = writeln!(
+            text,
+            "{}\t{ground}\t{coupling}\t{}\t{res}",
+            sc_extract::net_label(d, n.net),
+            ground + coupling
+        );
+    }
+    text
+}
+
+/// The networks with their coupling capacitors as SPEF.
+fn spef_text(
+    ctx: &Ctx,
+    d: &sc_db::Design,
+    made: &sc_extract::Extraction,
+) -> Result<String, Diagnostic> {
+    let nets = made.coupled()?;
+    let refs: Vec<_> = nets.iter().map(|(n, rc)| (*n, rc)).collect();
+    let mut ports = BTreeMap::new();
+    let mut written = Vec::with_capacity(refs.len());
+    for w in sc_cmd_io::spef_nets(d, &refs)? {
+        ports.extend(w.ports);
+        written.push(w.net);
+    }
+    let design = d.top.map_or_else(String::new, |m| {
+        ctx.db.name(*d.modules.name.get(m.raw())).to_owned()
+    });
+    let header = sc_spef::SpefHeader {
+        design,
+        name_map: false,
+        ports: ports.into_iter().collect(),
+    };
+    sc_spef::write_spef_string(&header, &written)
+}
+
+/// The networks from the pattern tables, with the terms written when `p` asks for them.
+fn from_tables(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    libs: &sc_db::LibSet,
+    p: &ExtractParams,
+) -> Result<Made, Diagnostic> {
+    let mut from_file = None;
+    let rules = rules_of(ctx, p.rules.as_deref(), Some(libs), &mut from_file)?;
+    let metals = metals_of(libs, rules)?;
+    let metal_of = |l: LayerId| metals.get(l.index()).copied().flatten();
+    let ((nets, diags), terms) = sc_extract::extract_terms(snap, rules, &metal_of, &ctx.env.job)?;
+    if let Some(path) = &p.terms {
+        write_file(path, &terms_text(&snap.design, &terms))?;
+    }
+    Ok((nets, diags, None))
 }
 
 /// The metal number of each library layer: the routing layers numbered from the bottom, so
@@ -109,7 +546,7 @@ pub(super) fn rules_of<'a>(
         Diagnostic::new(
             crate::codes::EXTRACT_NO_RULES,
             "no extraction rules: the call gives no `rules` file and the loaded library has no \
-             tables (build it with the `rcx_rules` parameter of `lib.build`)",
+             tables (build it with the `rcx_rules` or the `rc_model` parameter of `lib.build`)",
         )
     })
 }
@@ -158,13 +595,9 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
     }
     text.push('\n');
     for (net, t) in terms {
-        let name = design.net_name(net);
-        // A bus bit is its bus name and its bit, as the SPEF names it: the bits of a bus share
-        // the name, and a comparison by name would keep one of them.
-        let _ = write!(text, "{name}");
-        if let Some(bit) = design.nets.bit_of(*net) {
-            let _ = write!(text, "[{bit}]");
-        }
+        // With the bit of a bus, as the SPEF names it: the bits of a bus share the name, and a
+        // comparison by name would keep one of them.
+        let _ = write!(text, "{}", sc_extract::net_label(design, *net));
         for (i, g) in sc_extract::Group::ALL.iter().enumerate() {
             let _ = write!(text, "\t{}", t.fringe[i]);
             if *g != sc_extract::Group::Diag {
@@ -190,7 +623,7 @@ impl Command<Ctx> for ExtractCmd {
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
-            &["rules"],
+            &["rules", "model"],
         )
         .with_keeps_power_intent()
         .with_description(
@@ -199,7 +632,9 @@ impl Command<Ctx> for ExtractCmd {
             The resistance of a wire piece comes from the table `RESOVER 0` of the tables for its metal, per um, times the length of the wire including its extensions, and for a wire wider than the default width of its layer it is scaled by the default width over the width; a via has its library resistance. The capacitance of a wire piece comes from the pattern tables for its metal, width, spacing and the metals around it, and from the diagonal tables; a via adds none, as in OpenRCX. Coupling capacitance is added to the capacitance to ground, so a network has no coupling capacitors. The routing layers are numbered from the bottom, and the library must have as many routing layers as the rules have metals (`APP1434`).\n\n\
             Power and ground nets are not extracted (`EXT0112`). A pin that touches no wire of its net (`EXT0109`) or a net whose shapes are in more than one piece (`EXT0110`) is reported. The networks are in net order and the same at any thread count. A later move of a pin of a net, or a change of its wires, drops its network.\n\n\
             The command replaces the network of each net it extracts and leaves the other nets of the RC corner as they are, so a net that is not routed keeps the network of an earlier `route.extract` or `io.read_spef`, and the timer uses it.\n\n\
-            `rc_corner` defaults to the RC corner of the first corner of the design. With `terms` the command also writes the capacitance of each net by table group (see the parameter), in net order, for the comparison with the reference extraction.",
+            `rc_corner` defaults to the RC corner of the first corner of the design. With `terms` the command also writes the capacitance of each net by table group (see the parameter), in net order, for the comparison with the reference extraction.\n\n\
+            A library built with `rc_model` has a model of its wires, which is then the one source: the parameters that choose another one are refused (`APP1493`), and `nets`, `coupling` and `spef` are allowed. It is the model in the library of the corner that reads the RC corner.\n\n\
+            With `model` the resistance and capacitance come from an interconnect model file instead, from its corner `model_corner` (`RCM0301` lists the corners when it has none of this name) at the temperature `temp_c`. A layer whose source gives no temperature coefficients has a resistance at its nominal temperature only. Such a model is asked for each piece of wire with both neighbours and the wires that cross below and above, and gives the coupling to each net. The database stores no coupling capacitors, so the stored networks have the coupling of each net added to its ground; `nets` writes ground and coupling per net, `coupling` the coupling per pair of nets, and `spef` the networks with their coupling capacitors. The routing layers are matched to the layers of the file by name (`layer_map`, `EXT0004`). A piece without an answer has no capacitance (`EXT0118`) or takes the resistance of the library (`EXT0119`, `EXT0120`), and `EXT0121` and the output give the length that is not covered.",
         )
         .with_examples(const { &[
             Example::script(
@@ -216,10 +651,13 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
-            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "APP1434", "APP1481", "DB0221", "DB0222", "IO0002",
+            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "EXT0117", "EXT0003", "EXT0004", "EXT0118", "EXT0119",
+            "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "EXT0134", "EXT0135", "EXT0136", "EXT0137", "EXT0138", "APP1434", "APP1481", "APP1489", "APP1490",
+            "APP1491", "APP1492", "APP1493", "APP1494", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107",
+            "RCM0108", "RCM0109", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0303", "RCM0304", "DB0221", "DB0222", "IO0002",
         ])
-        .with_plain_strings(&["rc_corner"])
-        .with_outputs(&["terms"])
+        .with_plain_strings(&["rc_corner", "model_corner", "layer_map"])
+        .with_outputs(&["terms", "nets", "coupling", "spef"])
         .with_undoable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist],
@@ -231,14 +669,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
     fn run(&self, ctx: &mut Ctx, p: ExtractParams) -> Result<Extracted, Diagnostic> {
         let snap = ctx.db.snapshot();
         let design = &snap.design;
-        let mut from_file = None;
-        let rules = rules_of(
-            ctx,
-            p.rules.as_deref(),
-            design.libs.as_deref(),
-            &mut from_file,
-        )?;
-        let rc_corner = match p.rc_corner {
+        let rc_corner = match p.rc_corner.clone() {
             Some(c) => c,
             None => design
                 .corners
@@ -251,19 +682,27 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
                     )
                 })?,
         };
-        let libs = design.libs.as_ref().ok_or_else(|| {
+        let libs = design.libs.as_deref().ok_or_else(|| {
             Diagnostic::new(sc_extract::codes::EXT0001, "no library set is loaded")
         })?;
-        let metals = metals_of(libs, rules)?;
-        let metal_of = |l: LayerId| metals.get(l.index()).copied().flatten();
-        let ((nets, diags), terms) =
-            sc_extract::extract_terms(&snap, rules, &metal_of, &ctx.env.job)?;
-        if let Some(path) = &p.terms {
-            let text = terms_text(design, &terms);
-            std::fs::write(path, text)
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
-        }
-        for d in diags {
+        let of_library = library_model(design, &rc_corner)?;
+        check_source(&p, of_library.is_some())?;
+        let source = match (of_library, &p.model) {
+            (Some(rc), _) => Some(ModelSource::of_library(libs, rc)),
+            (None, Some(path)) => Some(ModelSource::of_file(libs, path, &p)?),
+            (None, None) => None,
+        };
+        let (nets, diags, model) = match source {
+            Some(source) => {
+                let source = (source, library_of(design, &rc_corner));
+                from_model(ctx, &snap, source, &p)?
+            }
+            None => from_tables(ctx, &snap, libs, &p)?,
+        };
+        for d in diags
+            .into_iter()
+            .chain(of_library.and_then(RcModel::nominal_note))
+        {
             ctx.env.emit(d);
         }
         let out = Extracted {
@@ -272,6 +711,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
             nodes: nets.iter().map(|(_, n)| n.nodes.len() as u64).sum(),
             resistors: nets.iter().map(|(_, n)| n.res.len() as u64).sum(),
             ground_ff: nets.iter().flat_map(|(_, n)| n.gnd.iter()).sum(),
+            model,
         };
         let mut t = ctx.db.begin();
         match t.set_parasitics(&rc_corner, nets) {
@@ -298,6 +738,15 @@ mod tests {
             sc_rcx_rules::SectionCounts::default(),
             Vec::new(),
         )
+    }
+
+    /// Breaks when the extraction gets a code that the reference of the command does not name.
+    #[test]
+    fn the_command_names_every_code_of_the_extraction() {
+        let named = ExtractCmd.meta().diagnostics;
+        let codes = sc_extract::CODES.iter().map(|c| c.code.as_str());
+        let missing: Vec<&str> = codes.filter(|c| !named.contains(c)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
@@ -340,5 +789,86 @@ mod tests {
             let (n, _) = number_layers(&flags, &rules(count)).unwrap_err();
             assert_eq!(n, 3);
         }
+    }
+
+    /// Breaks when a layer is matched by its place, a left out layer keeps a number, or a wrong
+    /// entry is taken.
+    #[test]
+    fn model_layers_go_by_name() {
+        let layers = [("m1", true), ("v1", false), ("m2", true), ("m3", true)];
+        let map = |m: &[&str]| {
+            let m: Vec<String> = m.iter().map(|&s| s.to_owned()).collect();
+            model_layers(&layers, &m)
+        };
+        let (numbers, names) = map(&[]).unwrap();
+        assert_eq!(numbers, [Some(1), None, Some(2), Some(3)]);
+        assert_eq!(names, ["m1", "m2", "m3"]);
+        let (numbers, names) = map(&["m3=top", "m1="]).unwrap();
+        assert_eq!(numbers, [None, None, Some(1), Some(2)]);
+        assert_eq!(names, ["m2", "top"]);
+        for (entry, why) in [
+            (&["m1"][..], "is not `layer=name`"),
+            (&["v1=x"], "names no routing layer"),
+            (&["m1=a", "m1=b"], "that another entry has"),
+        ] {
+            let e = map(entry).unwrap_err();
+            assert_eq!(e.code().as_str(), "APP1491");
+            assert!(e.message.contains(why), "{}", e.message);
+        }
+    }
+
+    /// Breaks when a parameter without meaning is dropped without a word.
+    #[test]
+    fn parameters_fit_the_source() {
+        let some = || Some("x".to_owned());
+        let model = || ExtractParams {
+            model: some(),
+            model_corner: Some("tt".to_owned()),
+            temp_c: Some(25.0),
+            ..ExtractParams::default()
+        };
+        assert!(check_source(&model(), false).is_ok());
+        assert!(check_source(&ExtractParams::default(), false).is_ok());
+        let e = check_source(
+            &ExtractParams {
+                terms: some(),
+                rules: some(),
+                ..model()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1489");
+        assert!(e.message.ends_with("rules, terms"), "{}", e.message);
+        let e = check_source(
+            &ExtractParams {
+                spef: some(),
+                model_corner: Some("tt".to_owned()),
+                temp_c: Some(25.0),
+                ..ExtractParams::default()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            e.message.ends_with("model_corner, temp_c, spef"),
+            "{}",
+            e.message
+        );
+        let e = check_source(
+            &ExtractParams {
+                temp_c: None,
+                ..model()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1490");
+        let no_corner = ExtractParams {
+            model_corner: None,
+            ..model()
+        };
+        let e = check_source(&no_corner, false).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1492");
     }
 }

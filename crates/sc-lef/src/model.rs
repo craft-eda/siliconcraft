@@ -276,8 +276,8 @@ pub struct Shape {
     /// The mask of `RECT MASK maskNum`, as written; `None` when the shape names none
     /// (LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks).
     pub mask: Option<u32>,
-    /// True for a shape of an obstruction `LAYER` with a `SPACING` clause.
-    pub spacing_override: bool,
+    /// The value of the `SPACING` clause of the obstruction `LAYER` of the shape.
+    pub spacing: Option<f64>,
     /// The `RECT` statement.
     pub span: Span,
 }
@@ -291,8 +291,8 @@ pub struct PolygonShape {
     pub points: Vec<(f64, f64)>,
     /// The mask of `POLYGON MASK maskNum`, as written; `None` when the shape names none.
     pub mask: Option<u32>,
-    /// True for a shape of an obstruction `LAYER` with a `SPACING` clause.
-    pub spacing_override: bool,
+    /// The value of the `SPACING` clause of the obstruction `LAYER` of the shape.
+    pub spacing: Option<f64>,
     /// The `POLYGON` statement.
     pub span: Span,
 }

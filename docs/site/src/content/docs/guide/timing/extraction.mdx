@@ -241,6 +241,16 @@ The rules must be the ones of the technology of the loaded library: the library 
 
 The output counts the nets, the nodes, the resistors and the capacitance to ground. Coupling capacitance is added to the capacitance to ground, and a note (`EXT0108`) says so. Once a net has a stored network the timer uses it in place of its estimate, whatever `timing.wire` says; a net without one keeps the estimate. An edit that changes the connections or the routed shapes of a net drops its stored network. To see which nets the timer times from a stored network, read the note `TIM0424` in the log of the next timing command.
 
+If you have an interconnect model file of the technology, give it instead of the tables, with the temperature of the RC corner. It keeps the coupling to each net, which the tables fold into ground:
+
+```tcl
+route.extract -model kit.fmodel -model_corner typical -temp_c 25 -nets out/nets.tsv -coupling out/coupling.tsv -spef out/coupled.spef -label extract
+```
+
+A library built with `-rc_model` has the file, the corner and the temperature already: call `route.extract` without `model`, `model_corner`, `temp_c` and `layer_map`, which are refused there (`APP1493`).
+
+The layers are matched by name. When the technology LEF and the file name a layer differently, say so with `-layer_map {M1=metal1 M2=metal2}`. The timer still reads one capacitance per node, with the coupling added to ground; `nets` has ground and coupling per net, `coupling` the capacitance between each two nets, and `spef` the networks with coupling capacitors for another tool. Before you use the numbers, read in the output what the file has no value for, and let a script stop when one is above 0: the length of wire without a capacitance (`no_cap_um`), and the numbers of ends (`no_cap_ends`, `no_ahead_ends`, `no_length_ends`), of ends of neighbours (`no_past_ends`) and of vias whose cuts (`no_cap_cuts`) are not counted in full. Each makes the capacitance too low, and a warning says why. What has no value counts as 0. `too_small_nets` is the number of nets with such a piece of wire, such an end or cut, or an end whose length is not known: do not use their totals, nor delays from them (`EXT0137`). Two more tell where a value stands in for another one: vias on a pin of a length that the file does not have (`other_pin_cuts`, also a warning), and the length of wire, by layer, next to metal of a width or spacing that the file was not made with (`nearest_size`). The nearest size counts there. The numbers can be used, but the file has not been checked at these sizes. The [design page](/design/timing/extraction/#extraction-from-a-neighbourhood-model) has the limits.
+
 For the choices and the accuracy against a reference extractor see [Extraction](/design/timing/extraction/). The command is in the [command reference](/reference/commands/route-extract/).
 </GuideSection>
 
@@ -265,7 +275,7 @@ SPEF carries the parasitics of nets between tools. `io.write_spef` writes the pa
 ### Writing SPEF
 
 <GuideSection id="writing-spef" written>
-`io.write_spef` writes one file for the design, which must be placed. A net with a stored network is written from it; every other net has its Steiner tree and the unit RC of the estimate. This script writes the SPEF file of the placed counter, so the whole file is an estimate:
+`io.write_spef` writes one file for the design, which must be placed. A net with a stored network is written from it, with its coupling in the capacitance to ground. For coupling capacitors use `spef` of `route.extract`. Every other net has its Steiner tree and the unit RC of the estimate. This script writes the SPEF file of the placed counter, so the whole file is an estimate:
 
 ```tcl write title="out/flows/spef-write.tcl"
 checkpoint.load out/placed-run/checkpoints/placed.sckpt

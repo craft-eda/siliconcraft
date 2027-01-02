@@ -150,7 +150,7 @@ fn sky130_ef_io_builds_with_only_the_listed_diagnostics() {
             ("LB0144", Note, 8),
             ("LEF0003", Note, 55),
             ("LEF0011", Note, 5),
-            ("LIB0005", Note, 250),
+            ("LIB0005", Note, 240),
         ])
     );
 }
@@ -320,7 +320,7 @@ fn ihp_builds_for_every_corner_with_only_the_listed_diagnostics() {
             ("LB0126", Note, 22),
             ("LEF0003", Note, 26),
             ("LEF0011", Note, 26),
-            ("LIB0005", Note, 73),
+            ("LIB0005", Note, 72),
         ]);
         rows.sort_by(|a, b| (a.0, a.1 as u8).cmp(&(b.0, b.1 as u8)));
         expect(&rows)

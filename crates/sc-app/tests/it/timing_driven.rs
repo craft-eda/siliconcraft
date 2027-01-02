@@ -104,6 +104,24 @@ pub(crate) fn sclib(reg: &Registry) -> &'static str {
     })
 }
 
+/// [`sclib`] in `dir`, with `layers` asking for 0.1 um more where a wire runs against their direction.
+pub(crate) fn wider_sclib(reg: &Registry, dir: &std::path::Path, layers: &[&str]) -> String {
+    let bytes = std::fs::read(sclib(reg)).unwrap();
+    let (mut lib, hash, meta) = sc_db::library::decode(&bytes).unwrap();
+    let all = lib.layers.iter().enumerate();
+    lib.extra.wrong_way_widths = all
+        .filter(|(_, l)| layers.contains(&l.name.as_str()))
+        .map(|(i, l)| {
+            let id = sc_core::id::LayerId::new(u32::try_from(i).unwrap());
+            (id, l.width + 100)
+        })
+        .collect();
+    assert_eq!(lib.extra.wrong_way_widths.len(), layers.len());
+    let path = dir.join("wider.sclib");
+    std::fs::write(&path, sc_db::library::encode(&lib, hash, &meta).unwrap()).unwrap();
+    path.display().to_string()
+}
+
 /// The inputs of a measurement that the environment sets. Only the ignored measurement tests
 /// read the environment ([`Measure::from_env`]); the gate tests use [`Measure::default`].
 #[derive(Default)]

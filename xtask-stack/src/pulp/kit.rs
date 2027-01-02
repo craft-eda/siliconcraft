@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::timing::{LoadRule, Reference, SdcUnits};
 use crate::pulp::kit_table::{CONFIG, Config};
@@ -109,10 +109,56 @@ pub(crate) struct KitFacts {
     /// the kit has no extraction tables.
     #[serde(default)]
     pub platform_rcx_rules: Option<String>,
+    /// The model of the wires and vias of the kit, the one source of wire data of its library. The
+    /// rows `layer_rc`, `via_rc` and the extraction rules are then not read, and our flows set no
+    /// wire knob; the rows `wire_signal` and `wire_clock` stay for the reference tools.
+    #[serde(default)]
+    pub rc_model: Option<KitRcModel>,
+}
+
+/// The model of a kit: the parameter `rc_model` of `lib.build`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitRcModel {
+    /// The interconnect model file, relative to the workspace root or absolute.
+    pub file: String,
+    /// The corner of the file.
+    pub corner: String,
+    /// The temperature in degrees Celsius.
+    pub temp_c: f64,
+    /// The share of occupied tracks of the estimate before placement.
+    pub track_fill: f64,
+    /// `LEF=name` for the layers with another name in the file, `LEF=` to leave one out.
+    #[serde(default)]
+    pub layer_map: Vec<String>,
+    /// The layers and vias of the file that are taken at their nominal resistance.
+    #[serde(default)]
+    pub nominal_resistance: Vec<String>,
+}
+
+impl KitRcModel {
+    /// The arguments of `lib build`, with the file below `root`.
+    ///
+    /// # Errors
+    /// The file is not there.
+    fn args(&self, root: &Path) -> Result<Vec<String>> {
+        let file = root.join(&self.file);
+        if !file.is_file() {
+            bail!("the wire model {} is not a file", file.display());
+        }
+        let with_path = KitRcModel {
+            file: file.display().to_string(),
+            ..self.clone()
+        };
+        Ok(vec![
+            "--rc-model".into(),
+            serde_json::to_string(&with_path)?,
+        ])
+    }
 }
 
 /// The keys of an entry that are [`KitFacts`] and not [`KitEntry`].
-const FACT_KEYS: [&str; 18] = [
+const FACT_KEYS: [&str; 19] = [
     "id",
     "technology",
     "library",
@@ -131,6 +177,7 @@ const FACT_KEYS: [&str; 18] = [
     "track_source",
     "rcx_rules",
     "platform_rcx_rules",
+    "rc_model",
 ];
 
 /// A kit of the table: its entry name and facts.
@@ -1630,12 +1677,7 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
         &ccs,
         &tech,
         &cells,
-        (
-            &e.layer_rc,
-            &e.via_rc,
-            &e.vt_classes,
-            kit.rcx_rules_file(root)?.as_deref(),
-        ),
+        (&rc_args(text, kit)?, &e.vt_classes),
         sc,
     )?];
     let name = kit.entry_name();
@@ -1768,11 +1810,15 @@ fn reference(
 }
 
 /// The `siliconcraft lib build` arguments of the wire RC of `kit`, for a library that joins the kit library:
-/// the libraries of a set have equal layers. The rows of the config ([`rc_row_args`]), then the
-/// extraction tables of the kit.
+/// the libraries of a set have equal layers. The model of the kit alone when it has one, else the
+/// rows of the config ([`rc_row_args`]) and the extraction tables of the kit.
 pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
+    let root = crate::workspace_root();
+    if let Some(m) = &kit.facts().rc_model {
+        return m.args(&root);
+    }
     let mut args = rc_row_args(text, kit)?;
-    if let Some(r) = kit.rcx_rules_file(&crate::workspace_root())? {
+    if let Some(r) = kit.rcx_rules_file(&root)? {
         args.extend(["--rcx-rules".into(), r.display().to_string()]);
     }
     Ok(args)
@@ -1841,6 +1887,20 @@ fn tech_rc_of(args: &[String]) -> Result<sc_libbuild::TechRc> {
                     bytes,
                 });
             }
+            [flag, json] if flag == "--rc-model" => {
+                let m: KitRcModel = serde_json::from_str(json)?;
+                let bytes = std::fs::read(&m.file)
+                    .with_context(|| format!("cannot read the wire model {}", m.file))?;
+                rc.model = Some(sc_libbuild::RcModelInput {
+                    name: m.file,
+                    bytes,
+                    corner: m.corner,
+                    temp_c: m.temp_c,
+                    track_fill: m.track_fill,
+                    layer_map: m.layer_map,
+                    nominal_resistance: m.nominal_resistance,
+                });
+            }
             other => anyhow::bail!("unexpected wire RC arguments {other:?}"),
         }
     }
@@ -1855,12 +1915,7 @@ fn build_kit(
     libertys: &[PathBuf],
     tech: &Path,
     cells: &[PathBuf],
-    (layer_rc, via_rc, vt_classes, rcx_rules): (
-        &[LayerRcRow],
-        &[ViaRcRow],
-        &[String],
-        Option<&Path>,
-    ),
+    (wire_data, vt_classes): (&[String], &[String]),
     sc: &Path,
 ) -> Result<PathBuf> {
     let dir = root.join("out/designs");
@@ -1886,20 +1941,11 @@ fn build_kit(
         "--cell-lefs".into(),
     ]);
     args.extend(cells.iter().map(|p| p.display().to_string()));
-    // The technology file has no layer RC; the rows of the kit entry are the parameters.
-    if !layer_rc.is_empty() {
-        args.extend(["--layer-rc".into(), serde_json::to_string(layer_rc)?]);
-    }
     if !vt_classes.is_empty() {
         args.push("--vt-classes".into());
         args.extend(vt_classes.iter().cloned());
     }
-    if !via_rc.is_empty() {
-        args.extend(["--via-rc".into(), serde_json::to_string(via_rc)?]);
-    }
-    if let Some(r) = rcx_rules {
-        args.extend(["--rcx-rules".into(), r.display().to_string()]);
-    }
+    args.extend(wire_data.iter().cloned());
     args.extend(["--out".into(), out.display().to_string()]);
     crate::sc_tools::sc(sc, &args)?;
     Ok(out)
@@ -1908,6 +1954,41 @@ fn build_kit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Breaks when a choice of the model of a kit does not reach the build, or a file that is not
+    /// there is left to the build.
+    #[test]
+    fn the_wire_model_of_a_kit_reaches_the_build() {
+        let text = "file = \"k.json\"\ncorner = \"typical\"\ntemp_c = 30.0\n\
+            track_fill = 0.5\nlayer_map = [\"Pad=\"]\nnominal_resistance = [\"Via1\"]\n";
+        let m: KitRcModel = toml::from_str(text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let e = m.args(dir.path()).unwrap_err().to_string();
+        assert!(e.contains("k.json is not a file"), "{e}");
+        std::fs::write(dir.path().join("k.json"), b"model").unwrap();
+        let rc = tech_rc_of(&m.args(dir.path()).unwrap()).unwrap();
+        assert!(rc.layers.is_empty() && rc.vias.is_empty() && rc.rcx.is_none());
+        let got = rc.model.unwrap();
+        assert_eq!(
+            (
+                got.bytes,
+                got.corner,
+                got.temp_c,
+                got.track_fill,
+                got.layer_map,
+                got.nominal_resistance
+            ),
+            (
+                b"model".to_vec(),
+                "typical".to_owned(),
+                30.0,
+                0.5,
+                vec!["Pad=".to_owned()],
+                vec!["Via1".to_owned()]
+            )
+        );
+        toml::from_str::<KitRcModel>(&format!("{text}scale = 1.0\n")).unwrap_err();
+    }
 
     /// The kit libraries are built with the extraction tables of the kit: the stored library
     /// has them, with as many metals as routing layers. Needs `nix develop .#synth` (the

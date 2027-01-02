@@ -369,6 +369,31 @@ fn non_negative(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError
 }
 
 impl Library {
+    /// Layers, cells and obstructions in range and ascending, and widths above the default.
+    fn check_extra(&self) -> Result<(), LibraryError> {
+        let e = &self.extra;
+        let wide = e.wrong_way_widths.iter().all(|(l, w)| {
+            let layer = self.layers.get(l.index());
+            layer.is_some_and(|l| l.kind == crate::library::LayerKind::Routing && *w > l.width)
+        });
+        if !wide || e.wrong_way_widths.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(invalid("extra.wrong_way_widths is not valid"));
+        }
+        let shapes = e.router_only.iter().all(|(c, list)| {
+            let count = self
+                .masters
+                .get(c.index())
+                .map_or(0, |m| m.obstructions.len());
+            !list.is_empty()
+                && list.iter().all(|&i| (i as usize) < count)
+                && list.windows(2).all(|w| w[0] < w[1])
+        });
+        if !shapes || e.router_only.windows(2).any(|w| w[0].0 >= w[1].0) {
+            return Err(invalid("extra.router_only is not valid"));
+        }
+        Ok(())
+    }
+
     /// The extraction tables: as many metals as routing layers, every table of a metal in
     /// range, every number finite.
     fn check_rcx(&self) -> Result<(), LibraryError> {
@@ -1573,8 +1598,15 @@ impl Library {
     /// Any error of [`Library::validate`], or [`LibraryError::Decode`] if encoding fails.
     pub fn digest(&self) -> Result<[u8; 32], LibraryError> {
         self.validate()?;
-        let body = postcard::to_stdvec(self).map_err(|e| LibraryError::Decode(e.to_string()))?;
+        let body = self.body(Vec::new())?;
         Ok(*blake3::hash(&body).as_bytes())
+    }
+
+    /// Adds the body to `out`: the library, and after it what its encoding leaves out.
+    fn body(&self, out: Vec<u8>) -> Result<Vec<u8>, LibraryError> {
+        let out =
+            postcard::to_extend(self, out).map_err(|e| LibraryError::Decode(e.to_string()))?;
+        super::rc_model::add_tail(self, out)
     }
 
     /// Checks every rule a well-formed library obeys.
@@ -1618,6 +1650,13 @@ impl Library {
         }
         check_wire_loads(&self.wire_loads)?;
         self.check_rcx()?;
+        if let Some(rc) = &self.rc_model {
+            rc.validate(&self.layers)?;
+            if self.rcx_rules.is_some() {
+                return Err(invalid("rc_model: the library has extraction tables too"));
+            }
+        }
+        self.check_extra()?;
         opt_num(self.nom_voltage_v, format_args!("nom_voltage_v"))?;
         if let Some(u) = &self.source_units {
             for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
@@ -1718,7 +1757,7 @@ pub fn encode(lib: &Library, input_hash: [u8; 32], meta: &Meta) -> Result<Vec<u8
     let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| invalid("metadata is too long"))?;
     let mut out = vec![0u8; HEADER_LEN];
     out.extend_from_slice(&meta_bytes);
-    let mut out = postcard::to_extend(lib, out).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let mut out = lib.body(out)?;
     let body = &out[HEADER_LEN + meta_bytes.len()..];
     let body_hash = *blake3::hash(body).as_bytes();
     let body_len = body.len() as u64;
@@ -1845,9 +1884,11 @@ pub fn decode(bytes: &[u8]) -> Result<(Library, [u8; 32], Meta), LibraryError> {
         postcard::from_bytes(meta_bytes).map_err(|e| LibraryError::Decode(e.to_string()))?;
     // The body matches its hash, so it is intact: a body that does not decode was written in
     // another library layout.
-    let mut lib: Library = postcard::from_bytes(body).map_err(|_| LibraryError::Layout)?;
+    let (mut lib, rest): (Library, _) =
+        postcard::take_from_bytes(body).map_err(|_| LibraryError::Layout)?;
+    super::rc_model::read_tail(&mut lib, rest)?;
     lib.validate()?;
-    let again = postcard::to_stdvec(&lib).map_err(|e| LibraryError::Decode(e.to_string()))?;
+    let again = lib.body(Vec::new())?;
     let meta_again = postcard::to_stdvec(&meta).map_err(|e| LibraryError::Decode(e.to_string()))?;
     if again != body || meta_again != meta_bytes {
         return Err(LibraryError::NotCanonical);
@@ -2081,6 +2122,8 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
+            extra: crate::library::LibraryExtra::default(),
             route: crate::library::RouteRules::default(),
             name: "test".into(),
             dbu_per_micron: 1000,
@@ -4390,6 +4433,110 @@ mod tests {
             l.rcx_rules = Some(std::sync::Arc::new(bad));
             let e = l.validate().unwrap_err();
             assert!(e.to_string().contains(want), "{want}: {e}");
+        }
+    }
+
+    /// Breaks when a library without a model has a byte for it, or the model does not come back, is
+    /// left out of the identity or is not checked against the layers.
+    #[test]
+    fn a_model_of_the_wires_is_behind_the_rest() {
+        use crate::library::{RcChoices, RcModel};
+        let mut l = lib();
+        let name = l
+            .layers
+            .iter()
+            .find(|x| x.kind == LayerKind::Routing)
+            .unwrap()
+            .name
+            .clone();
+        let content = sc_rckit::testing::content(&[&name], sc_rckit::testing::Second::Plates);
+        let file = sc_rckit::testing::bytes(content);
+        let of = |temp_c: f64, track_fill: f64, layers: &[&str]| {
+            let choices = RcChoices {
+                corner: "test".to_owned(),
+                temp_c,
+                track_fill,
+                nominal_resistance: Vec::new(),
+                layers: layers.iter().map(|n| Some((*n).to_owned())).collect(),
+            };
+            Some(std::sync::Arc::new(
+                RcModel::new("m", file.clone(), choices).unwrap(),
+            ))
+        };
+        let plain = l.body(Vec::new()).unwrap();
+        assert_eq!(plain, postcard::to_stdvec(&l).unwrap());
+        let digest = l.digest().unwrap();
+        l.rc_model = of(25.0, 0.5, &[&name]);
+        assert!(l.body(Vec::new()).unwrap().starts_with(&plain));
+        assert_ne!(l.digest().unwrap(), digest);
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, l);
+        for (want, bad) in [
+            ("temperature", of(f64::INFINITY, 0.5, &[&name])),
+            ("track fill", of(25.0, 1.5, &[&name])),
+            ("not one layer name", of(25.0, 0.5, &[])),
+            ("no layer other", of(25.0, 0.5, &["other"])),
+        ] {
+            l.rc_model = bad;
+            let e = l.validate().unwrap_err().to_string();
+            assert!(e.contains("rc_model") && e.contains(want), "{want}: {e}");
+        }
+        // Two sources of the same data.
+        l.rc_model = of(25.0, 0.5, &[&name]);
+        l.rcx_rules = Some(std::sync::Arc::new(sc_rcx_rules::Rules::from_tables(
+            1,
+            false,
+            sc_rcx_rules::SectionCounts::default(),
+            vec![],
+        )));
+        let e = l.validate().unwrap_err().to_string();
+        assert!(e.contains("extraction tables too"), "{e}");
+    }
+
+    /// Breaks when the rare parts of a library do not come back, or wrong ones are accepted.
+    #[test]
+    fn the_rare_parts_round_trip_and_are_validated() {
+        use crate::library::LibraryExtra;
+        type Edit = fn(&mut LibraryExtra);
+        let mut l = lib();
+        let layer = l
+            .layers
+            .iter()
+            .position(|x| x.kind == LayerKind::Routing)
+            .unwrap();
+        let width = l.layers[layer].width;
+        let layer = sc_core::id::LayerId::new(u32::try_from(layer).unwrap());
+        let shape = Shape {
+            layer,
+            rect: Rect {
+                lo: Point { x: 0, y: 0 },
+                hi: Point { x: 5, y: 5 },
+            },
+            mask: None,
+        };
+        l.masters[0].obstructions = vec![shape, shape];
+        l.extra = LibraryExtra {
+            wrong_way_widths: vec![(layer, width + 5)],
+            router_only: vec![(sc_core::id::LibCellId::new(0), vec![1])],
+        };
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, l);
+        let bad: [(&str, Edit); 5] = [
+            ("wrong_way", |e| e.wrong_way_widths[0].1 = 1),
+            ("wrong_way", |e| {
+                e.wrong_way_widths.push(e.wrong_way_widths[0]);
+            }),
+            ("router_only", |e| e.router_only[0].1 = vec![2]),
+            ("router_only", |e| e.router_only[0].1 = vec![1, 0]),
+            ("router_only", |e| {
+                e.router_only[0].0 = sc_core::id::LibCellId::new(9999);
+            }),
+        ];
+        for (want, edit) in bad {
+            let mut l = l.clone();
+            edit(&mut l.extra);
+            let e = l.validate().unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
         }
     }
 

@@ -539,6 +539,28 @@ pub const LB0176: Code = Code::error("LB0176");
 /// The extraction rules file of the build cannot be used.
 pub const LB0177: Code = Code::error("LB0177");
 
+/// `rc_model` and another source of wire data are both given.
+pub const LB0178: Code = Code::error("LB0178");
+
+/// A choice that goes with `rc_model` cannot be used.
+pub const LB0179: Code = Code::error("LB0179");
+
+/// The model file has no layer for a routing layer.
+pub const LB0180: Code = Code::error("LB0180");
+
+/// The model has no value for a default wire or for any via of a cut layer.
+pub const LB0181: Code = Code::error("LB0181");
+
+/// The model takes the place of values of the technology LEF.
+pub const LB0182: Code = Code::note("LB0182");
+
+/// The model has no resistance for a via definition.
+pub const LB0183: Code = Code::warning("LB0183");
+/// `temp_c` of `rc_model` is not the temperature of a Liberty file of the build.
+pub const LB0184: Code = Code::warning("LB0184");
+/// A cut layer between two metals of the model has no via definition.
+pub const LB0185: Code = Code::warning("LB0185");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1812,6 +1834,46 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0177,
         summary: "extraction rules file cannot be used",
         explanation: "The build is given extraction rules (`rcx_rules`) and the rules reader refuses the file. The diagnostics of the reader (`RCX` codes) come with this one and name the line. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0178,
+        summary: "two sources of wire data",
+        explanation: "The build is given an interconnect model file (`rc_model`) and also `layer_rc`, `via_rc` or `rcx_rules`. The model is the one source of the resistance and capacitance of a library, and values of two sources are never mixed. The message names the other parameters. Leave them out, or leave `rc_model` out. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0179,
+        summary: "choice of the wire model not usable",
+        explanation: "A value that goes with the model file in `rc_model` is not valid: `temp_c` is not a finite number, `track_fill` is not above 0 and at most 1, or an entry of `layer_map` is not `layer=name`, names no routing layer of the technology LEF, or names a layer twice. The message gives the value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0180,
+        summary: "routing layer not in the model file",
+        explanation: "The model file of `rc_model` has no wire layer with the name of a routing layer of the technology LEF. The message names the layers and lists those of the file. Give the other name in `layer_map` as `layer=name`, or `layer=` to leave the layer out; it then has no resistance and capacitance at all. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0181,
+        summary: "no value in the model file for a default wire or via",
+        explanation: "The library takes the resistance and capacitance of each layer from the model file: those of a wire of the default width on the tracks of the technology LEF, and those of a cut of its vias. The model has no answer for a wire, or for none of the vias of a cut layer: a size outside its tables, a layer without a resistance, one without temperature coefficients at another temperature than its nominal one, or a layer of the file between two layers of the LEF. The message names the layer and the reason. No other value is taken in its place. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0182,
+        summary: "model file replaces the wire data of the LEF",
+        explanation: "The technology LEF has resistances or capacitances of layers, and the build is given `rc_model`. The library has the values of the model only. The message gives the number of layers. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0183,
+        summary: "via definition without a resistance in the model file",
+        explanation: "The model file of `rc_model` has no answer for a via definition of the technology LEF: a cut of another size, metal that does not cover it, or a definition without a cut shape. The via has no resistance in the library. The message names the via and the reason. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0184,
+        summary: "wires and cells for different temperatures",
+        explanation: "The wire resistance of the library is for `temp_c` of `rc_model`, and a Liberty file of the build is for another temperature: its `nom_temperature`, or that of its `default_operating_conditions` (of its only `operating_conditions` group without a default). The message names both. Some signoff corners pair them on purpose; if this one does not, give the temperature of the cells as `temp_c`. Files of one temperature are one warning, and a file without a temperature is not compared. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0185,
+        summary: "cut layer without a via definition",
+        explanation: "The library is built with `rc_model`, and the technology LEF has no via definition of a cut layer between two routing layers of the model. The resistance of a cut depends on its size, which only a via gives, so the layer has none, and a wire estimate that passes the layer counts 0 there. The message names the layer. Severity: warning.",
     },
 ];
 

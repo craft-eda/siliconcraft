@@ -204,7 +204,10 @@ fn tree_network(
             tree.nodes.iter().position(here)
         };
         let to = found.map_or(pin, |n| nodes[n]);
-        build.piece(pin, to, |rc| rc.r_kohm += pin_stack(field, h_layer(grid)));
+        build.piece(pin, to, |rc| {
+            rc.r_kohm += pin_stack(field, h_layer(grid));
+            rc.c_ff += field.pin_stack_ff(h_layer(grid));
+        });
     }
     for &(from, to) in &tree.edges {
         let (p, q) = (tree.nodes[from as usize], tree.nodes[to as usize]);
@@ -222,6 +225,7 @@ fn tree_network(
             let corner_v = build.node((bx, ay), vl, None);
             build.piece(np, corner_h, hseg);
             build.piece(corner_h, corner_v, |rc| {
+                rc.c_ff += field.stack_ff(hl, vl, [true; 2]);
                 for l in hl.min(vl)..hl.max(vl) {
                     rc.r_kohm += field.layers()[l].via_up_kohm;
                 }
@@ -343,6 +347,7 @@ fn stack_pieces(
             };
             build.piece(na, nb, |rc| {
                 rc.r_kohm += stack(field, runs[k].layer, runs[q].layer);
+                rc.c_ff += field.stack_ff(runs[k].layer, runs[q].layer, [true; 2]);
                 pads(rc, grid, field, (runs[k].layer, runs[q].layer), place);
             });
         }
@@ -354,6 +359,7 @@ fn stack_pieces(
             let on_run = nodes.at(k, p.0);
             build.piece(pin, on_run, |rc| {
                 rc.r_kohm += pin_stack(field, w.layer);
+                rc.c_ff += field.pin_stack_ff(w.layer);
                 let tile = grid.tiles().index(ax.at(x), ay.at(y));
                 if w.layer > 0 {
                     add(rc, field, 0, tile, field.layers()[0].width_um);

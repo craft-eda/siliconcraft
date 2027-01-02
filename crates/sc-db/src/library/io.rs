@@ -503,6 +503,8 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
+            extra: crate::library::LibraryExtra::default(),
             name: "t".to_owned(),
             dbu_per_micron: 1000,
             manufacturing_grid: 1,

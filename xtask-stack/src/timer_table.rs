@@ -242,7 +242,7 @@ fn extract_all(
         .design
         .ext::<Groute>(&GROUTE)
         .context("no global route")?;
-    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let inp = wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
     let metal_of = |l: LayerId| inp.metal_of_layer.get(l.index()).copied().flatten();
     let (nets, _diags) =
         sc_extract::extract(snap, rules, &metal_of, job).map_err(|e| anyhow!("{}", e.message))?;
@@ -319,7 +319,7 @@ fn split(
 ) -> Result<()> {
     let d = &snap.design;
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
-    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let inp = wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
     let field = inp.field();
     let pins = wire_table::pins_of(d);
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
@@ -624,7 +624,7 @@ pub fn run(o: &Options) -> Result<()> {
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
     let table = in_pool(o.threads, || {
-        wire_table::table(&snap, &rules, o.clock, &job).map_err(|e| e.message)
+        wire_table::table(&snap, (&rules).into(), o.clock, &job).map_err(|e| e.message)
     })?;
     println!("estimated networks: {}", table.network_count());
     let mut arms: Vec<(&str, Option<Arc<TableWire>>)> = vec![
@@ -634,7 +634,8 @@ pub fn run(o: &Options) -> Result<()> {
     ];
     if o.source {
         let ts = in_pool(o.threads, || {
-            wire_table::table_with_source(&snap, &rules, o.clock, &job).map_err(|e| e.message)
+            wire_table::table_with_source(&snap, (&rules).into(), o.clock, &job)
+                .map_err(|e| e.message)
         })?;
         arms.push(("table+source", Some(ts)));
     }
@@ -642,7 +643,8 @@ pub fn run(o: &Options) -> Result<()> {
         let cap = g.grid.capacity.as_ref().context("no capacity inputs")?;
         let t0 = std::time::Instant::now();
         let pt = in_pool(o.threads, || {
-            wire_table::pattern_table(&snap, cap, &rules, o.clock, &job).map_err(|e| e.message)
+            wire_table::pattern_table(&snap, cap, (&rules).into(), o.clock, &job)
+                .map_err(|e| e.message)
         })?;
         println!(
             "pattern table: {} networks, made in {:.1} s",

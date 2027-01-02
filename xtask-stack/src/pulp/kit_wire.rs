@@ -148,8 +148,12 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
 /// The wire estimate of the corpus flow on `kit`, or none for a kit that says `wire_layers =
 /// true`: the timer then takes the mean over the routing layers of the library
 /// (`wire.signal_layer_range` unset). A kit with `wire_layers` and a wire row, or with neither,
-/// is an error; otherwise the kit is held to [`flow_wire`].
+/// is an error; otherwise the kit is held to [`flow_wire`]. None also for a kit with a model of its
+/// wires: the library has every value and refuses the knobs.
 pub(crate) fn flow_wire_or_layers(config_text: &str, kit: Kit) -> Result<Option<WireRc>> {
+    if kit.facts().rc_model.is_some() {
+        return Ok(None);
+    }
     let d = crate::pulp::kit::data(config_text, kit)?;
     let rows = d.wire_signal.is_some()
         || d.wire_clock.is_some()

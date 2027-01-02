@@ -36,6 +36,8 @@
 "sc-saif" = 1
 "sc-tclcore" = 1
 "sc-upf" = 2
+"sc-rcmodel" = 0
+"sc-rckit" = 1
 "sc-rcx-rules" = 1
 "sc-wave" = 1
 "sc-kernel" = 2
@@ -108,7 +110,7 @@
 "sc-api" = ["sc-core"]
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
-"sc-db" = ["sc-mmap", "sc-rcx-rules"]
+"sc-db" = ["sc-mmap", "sc-rckit", "sc-rcx-rules"]
 "sc-def" = ["sc-mmap"]
 "sc-word" = ["sc-db", "sc-irtext"]
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
@@ -289,9 +291,12 @@ build-allow = []
 "sc-api" = ["sc-core"]
 "sc-core" = []
 "sc-mmap" = []
-"sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rcx-rules"]
+"sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rckit", "sc-rcx-rules"]
 # The extraction tables the library stores (`Library::rcx_rules`); the reader crate is a leaf.
 "sc-rcx-rules" = ["sc-api", "sc-format"]
+# The file and its rule know nothing of this tool; `sc-rckit` makes diagnostics of its faults.
+"sc-rcmodel" = []
+"sc-rckit" = ["sc-api", "sc-rcmodel"]
 "sc-kernel" = ["sc-api", "sc-core", "sc-db"]
 "sc-worker" = ["sc-api", "sc-kernel"]
 "sc-slang" = ["sc-api", "sc-worker"]
@@ -334,6 +339,7 @@ build-allow = []
 ]
 "sc-lef" = ["serde_json"]
 "sc-rcx-rules" = ["schemars", "serde"]
+"sc-rcmodel" = ["serde", "serde_json", "sha2"]
 "sc-liberty" = ["winnow"]
 "sc-format" = ["serde_json"]
 "sc-kernel" = ["rayon", "serde_json"]

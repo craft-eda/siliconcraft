@@ -16,7 +16,7 @@ All integers are little-endian.
 | 76 | body length | 8 |
 | 84 | metadata length | 4 |
 | 88 | metadata (postcard) | metadata length |
-| after | body (postcard of `Library`) | body length |
+| after | body (postcard of `Library`, then that of `LibraryExtra` and of the wire model if it has one of them) | body length |
 
 The body is the postcard encoding of `Library`. The metadata block holds the tool
 version and the input paths. It is outside the body hash, so the same output built by another
@@ -198,6 +198,17 @@ section counts, tables and rows; floats by their bits) and the lookup index is b
 load. `Library::rcx_rules` returns them with no further parsing. `validate` rejects tables
 whose metal count differs from the number of routing layers, a table of a metal outside
 `1..=layer_count` and a row value that is not finite.
+
+`Library.rc_model` is the model of the wires and vias, or `None`. It is no field of the encoding of
+`Library`: a library with one has, behind it in the body, the choices of the build (corner,
+temperature, track fill, the name of each routing layer in the file) and the bytes of the
+interconnect model file. So a library without one has no byte for it. The file is read on load;
+`validate` checks the choices and that the file has a layer for each name.
+
+`Library.extra` has the parts that few technology files give: for a routing layer the width of a wire
+against its direction where that is more than the default width, and for a cell which of its
+obstructions are for the router only. It is stored like the wire model. `validate` checks that its
+layers, cells and obstructions exist and ascend.
 
 # Routing spacing tables
 

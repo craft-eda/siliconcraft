@@ -5255,6 +5255,7 @@ dependencies = [
  "sc-place",
  "sc-power",
  "sc-power-intent",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-replay",
  "sc-route",
@@ -5712,6 +5713,7 @@ dependencies = [
  "sc-api",
  "sc-core",
  "sc-mmap",
+ "sc-rckit",
  "sc-rcx-rules",
  "schemars 1.2.3",
  "serde",
@@ -5889,6 +5891,8 @@ dependencies = [
  "sc-db",
  "sc-drc",
  "sc-kernel",
+ "sc-rckit",
+ "sc-rcmodel",
  "sc-rcx-rules",
 ]
 
@@ -6056,6 +6060,8 @@ dependencies = [
  "sc-io",
  "sc-lef",
  "sc-liberty",
+ "sc-rckit",
+ "sc-rcmodel",
  "sc-rcx-rules",
  "sc-testdata",
  "sc-text",
@@ -6251,6 +6257,27 @@ dependencies = [
  "sc-sat",
  "sc-sim",
  "tracing",
+]
+
+[[package]]
+name = "sc-rckit"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-rckit",
+ "sc-rcmodel",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-rcmodel"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -6573,6 +6600,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-sdf",
  "sc-steiner",
@@ -8983,6 +9011,7 @@ dependencies = [
  "sc-libbuild",
  "sc-liberty",
  "sc-logic",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",

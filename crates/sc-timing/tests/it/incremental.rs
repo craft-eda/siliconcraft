@@ -3692,6 +3692,7 @@ fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
         r_kohm_per_um: r,
         via_up_kohm: 0.01,
         via_down_kohm: 0.02,
+        via_c: sc_grid::rates::ViaCap::default(),
     };
     let tiles = grid.len();
     let occ: Vec<LayerOcc> = (0..2)

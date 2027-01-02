@@ -430,12 +430,7 @@ pub(crate) fn build(
     let (fixed, fixed_notes) = fixed_wiring(d, libs, &ids)?;
     notes.extend(fixed_notes);
     let grid = libs.manufacturing_grid().max(1);
-    let (tech, tech_notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, tech_notes) = Tech::for_router(libs);
     notes.extend(tech_notes);
     for (i, l) in layers.iter_mut().enumerate() {
         l.min_width = tech.min_width(i).unwrap_or(l.width);

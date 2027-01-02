@@ -26,6 +26,8 @@
 //! The working set is the shapes, pins and vias of the one net: `O(n)` for `n` shapes, built
 //! and dropped per net.
 
+use std::collections::BTreeMap;
+
 use sc_core::dsu::Dsu;
 use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
 use sc_core::id::{LayerId, PinId, SegId, ViaId};
@@ -35,6 +37,8 @@ use sc_db::{Design, MasterRef, RcNode};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::extract::{ViaShapes, seg_rect_at};
 
+use crate::cap::mask_no;
+use crate::model::{BAD_VALUE, ModelRun, Pad, ViaCut, usable};
 use crate::{Issue, IssueKind, Tech};
 
 /// A straight piece of metal: its centre line from `lo` to `hi` along its direction, at
@@ -50,6 +54,8 @@ pub(crate) struct Wire {
     pub hi: Dbu,
     /// The width across, in database units; 0 for a landing.
     pub width: Dbu,
+    /// The mask, 0 for none.
+    pub mask: u8,
     /// The metal of the shape, for the touch tests.
     pub rect: Rect,
 }
@@ -149,6 +155,8 @@ pub(crate) struct Piece {
     pub c0: Dbu,
     /// The end along the wire, above `c0`.
     pub c1: Dbu,
+    /// Its resistor in [`Graph::res`].
+    pub res: u32,
 }
 
 /// The network of one net before the capacitance: nodes, resistors, wires and their pieces.
@@ -158,6 +166,101 @@ pub(crate) struct Graph {
     pub wires: Vec<Wire>,
     /// The pieces of each wire in order along it; none for a point.
     pub pieces: Vec<Vec<Piece>>,
+    /// The nodes of the points among the wires that have a width, by the index of the wire. Only
+    /// for a wire model, as `pads`.
+    pub points: BTreeMap<usize, u32>,
+    /// The metal of the vias.
+    pub pads: Vec<ViaPad>,
+    /// The cuts of the vias, for a wire model.
+    pub cuts: Vec<CutUse>,
+}
+
+/// The first cut of a via as it is used.
+pub(crate) struct CutUse {
+    /// The node on the metal below and above.
+    pub nodes: [u32; 2],
+    pub layers: [LayerId; 2],
+    /// Where it is; `None` when the definition has no cut shape.
+    pub rect: Option<Rect>,
+    pub cut: ViaCut,
+    /// The name of the via.
+    pub via: String,
+}
+
+/// A rectangle of a via on one of its metal layers, with the node of the via there.
+pub(crate) struct ViaPad {
+    pub layer: LayerId,
+    pub rect: Rect,
+    pub node: u32,
+}
+
+/// A rectangle of a via definition: whether it is on the top layer, the rectangle and its mask.
+type DefPad = (bool, Rect, u8);
+
+/// The metal of the via definitions on their two metal layers, by the index of a `ViaRef`.
+pub(crate) struct ViaMetal {
+    lib: Vec<Vec<DefPad>>,
+    design: Vec<Vec<DefPad>>,
+}
+
+impl ViaMetal {
+    pub(crate) fn new(d: &Design, libs: &sc_db::LibSet) -> Self {
+        let pads = |bottom: LayerId, top: LayerId, shapes: &[sc_db::library::Shape]| {
+            shapes
+                .iter()
+                .filter(|s| s.layer == bottom || s.layer == top)
+                .map(|s| {
+                    let mask = s.mask.map_or(0, |m| u8::try_from(m).unwrap_or(u8::MAX));
+                    (s.layer == top, s.rect, mask)
+                })
+                .collect()
+        };
+        let t = &d.via_defs;
+        Self {
+            lib: libs
+                .vias()
+                .iter()
+                .map(|v| pads(v.bottom, v.top, &v.shapes))
+                .collect(),
+            design: (0..t.len())
+                .map(|i| {
+                    let shapes = t.shapes_of(i).unwrap_or_default();
+                    pads(*t.bottom.get(i), *t.top.get(i), &shapes)
+                })
+                .collect(),
+        }
+    }
+
+    /// The placed metal of a via: whether it is on the top layer, the rectangle and the mask. A
+    /// mask of the via goes before that of its definition.
+    pub(crate) fn of<'a>(
+        &'a self,
+        via: &sc_db::Via,
+    ) -> impl Iterator<Item = (bool, Rect, u8)> + use<'a> {
+        let (list, i) = match via.via {
+            ViaRef::Lib(i) => (&self.lib, i),
+            ViaRef::Design(id) => (&self.design, id.raw()),
+        };
+        let (orient, at) = (via.orient, via.at);
+        let [bottom, top] = [via.mask.bottom(), via.mask.top()].map(mask_no);
+        list.get(i as usize)
+            .into_iter()
+            .flatten()
+            .filter_map(move |&(up, rect, mask)| {
+                let own = if up { top } else { bottom };
+                let rect = turn_rect(rect, orient, at)?;
+                Some((up, rect, if own == 0 { mask } else { own }))
+            })
+    }
+}
+
+/// What the graph needs of a wire model: the model for the vias, and their metal.
+#[derive(Clone, Copy)]
+pub(crate) struct OfModel<'a> {
+    pub run: ModelRun<'a>,
+    pub metal: &'a ViaMetal,
+    /// The via definitions of the library whose resistances stand in for the model.
+    pub vias: &'a [sc_db::library::ViaDef],
 }
 
 /// The rectangles of the via definitions, by the index of a `ViaRef`.
@@ -183,6 +286,9 @@ pub(crate) struct NetShapes<'a> {
     pub vias: &'a [ViaId],
     pub pins: &'a [PinId],
     pub ports: &'a [PortPin],
+    /// The wire model of the run, `None` for the tables. With a model the wires get a
+    /// resistance of 0 here, which `around::net_caps` replaces, and vias take that of the model.
+    pub model: Option<OfModel<'a>>,
 }
 
 /// A node position: layer and point. Its order is the order of the node numbers.
@@ -199,8 +305,12 @@ struct ViaUse {
     top: LayerId,
     at: Point,
     r: f64,
+    /// Its name and its first cut, for a wire model.
+    cut: Option<(String, ViaCut, Option<Rect>)>,
     /// The pad on the bottom and on the top layer.
     pads: [Rect; 2],
+    /// The metal on both layers; empty for the tables.
+    metal: Vec<(bool, Rect)>,
 }
 
 fn at_layer(layer: LayerId, p: Point) -> Key {
@@ -238,7 +348,7 @@ fn wire_rect(horiz: bool, fixed: Dbu, width: Dbu, lo: Dbu, hi: Dbu) -> Rect {
     clippy::many_single_char_names,
     reason = "the corners and sides of a rectangle"
 )]
-fn wire_of(d: &Design, seg: SegId) -> Result<Option<Wire>, ()> {
+pub(crate) fn wire_of(d: &Design, seg: SegId) -> Result<Option<Wire>, ()> {
     let s = d.segs.row(seg);
     let (a, b) = (s.a, s.b);
     let layer = s.layer;
@@ -252,6 +362,7 @@ fn wire_of(d: &Design, seg: SegId) -> Result<Option<Wire>, ()> {
             lo,
             hi,
             width,
+            mask: mask_no(s.mask),
             rect,
         }
     };
@@ -309,23 +420,91 @@ fn point_wire(layer: LayerId, p: Point, rect: Rect) -> Wire {
         lo: p.x,
         hi: p.x,
         width: 0,
+        mask: 0,
         rect,
     }
 }
 
-/// The two layers, the pads, the point and the resistance of a via, or `None` when its
-/// definition is not there.
-fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option<ViaUse> {
+/// The cuts among the rectangles of a via definition, placed by `place`.
+fn placed_cuts(
+    d: &Design,
+    via: ViaRef,
+    shapes: Option<&Vec<(u16, Rect)>>,
+    place: impl Fn(Rect) -> Option<Rect>,
+) -> Vec<Rect> {
+    let cut = match via {
+        ViaRef::Lib(i) => d
+            .libs
+            .as_ref()
+            .and_then(|l| l.vias().get(i as usize))
+            .map(|v| v.cut),
+        ViaRef::Design(id) => Some(d.via_defs.row(id).cut),
+    };
+    shapes
+        .into_iter()
+        .flatten()
+        .filter(|s| cut.is_some_and(|c| c.raw() == u32::from(s.0)))
+        .filter_map(|s| place(s.1))
+        .collect()
+}
+
+/// The question about a via: its first cut. `cuts` and `pads` are placed shapes. A definition without cut
+/// shapes is asked for without a size and counts as one cut at the via point `at`.
+fn via_cut(tech: &Tech, below: u8, at: Point, cuts: &[Rect], pads: [Rect; 2]) -> ViaCut {
+    let first = cuts.first();
+    // Twice the centre, to stay in whole units.
+    let centre = first.map_or((2 * i64::from(at.x), 2 * i64::from(at.y)), |c| {
+        (
+            i64::from(c.lo.x) + i64::from(c.hi.x),
+            i64::from(c.lo.y) + i64::from(c.hi.y),
+        )
+    });
+    let ends = |a: Dbu, b: Dbu, c: i64| [a, b].map(|v| tech.um(2 * i64::from(v) - c) / 2.0);
+    ViaCut {
+        below,
+        size_um: first.map(|c| {
+            [(c.lo.x, c.hi.x), (c.lo.y, c.hi.y)].map(|(a, b)| tech.um(i64::from(b) - i64::from(a)))
+        }),
+        pads: pads.map(|p| Pad {
+            x: ends(p.lo.x, p.hi.x, centre.0),
+            y: ends(p.lo.y, p.hi.y, centre.1),
+        }),
+    }
+}
+
+/// The resistance of a via from the model: that of its first cut, over the number of cuts.
+fn model_via(run: ModelRun<'_>, cut: &ViaCut, cuts: usize) -> Result<f64, &'static str> {
+    #[allow(clippy::cast_precision_loss, reason = "a cut count is small")]
+    match run.model.via_res(cut, run.temp_c) {
+        Ok(r) if usable(r) => Ok(r / cuts.max(1) as f64),
+        Ok(_) => Err(BAD_VALUE),
+        Err(e) => Err(e.reason),
+    }
+}
+
+/// The definition of a via: its layers, its resistance from the library, its
+/// name and its shapes.
+struct ViaParts<'a> {
+    bottom: LayerId,
+    top: LayerId,
+    r: Option<f64>,
+    name: String,
+    shapes: Option<&'a Vec<(u16, Rect)>>,
+}
+
+/// What the definition of a via says, or `None` when it is not there.
+fn via_parts<'a>(input: &NetShapes<'a>, via: ViaRef) -> Option<ViaParts<'a>> {
     let d = input.design;
     let tech = input.tech;
-    let v = d.vias.row(via);
-    let (bottom, top, own_r, name, shapes) = match v.via {
+    let (bottom, top, r, name, shapes) = match via {
         ViaRef::Lib(i) => {
             let def = d.libs.as_ref()?.vias().get(i as usize)?;
+            let of_corner = input.model.and_then(|m| m.vias.get(i as usize));
+            let of_corner = of_corner.filter(|v| v.name == def.name);
             (
                 def.bottom,
                 def.top,
-                def.r_kohm,
+                of_corner.map_or(def.r_kohm, |v| v.r_kohm),
                 def.name.clone(),
                 input
                     .via_tables
@@ -366,13 +545,31 @@ fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option
             )
         }
     };
+    Some(ViaParts {
+        bottom,
+        top,
+        r,
+        name,
+        shapes,
+    })
+}
+
+/// The two layers, the pads, the point and the resistance of a via, or `None` when its
+/// definition is not there.
+fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option<ViaUse> {
+    let d = input.design;
+    let tech = input.tech;
+    let v = d.vias.row(via);
+    let ViaParts {
+        bottom,
+        top,
+        r: own_r,
+        name,
+        shapes,
+    } = via_parts(input, v.via)?;
     if bottom.index() >= tech.layers.len() || top.index() >= tech.layers.len() {
         return None;
     }
-    let r = own_r.unwrap_or_else(|| {
-        issues.push(Issue::new(IssueKind::NoViaR, format!("via {name}")));
-        0.0
-    });
     // The pad of a layer: the box of the via rectangles on it, turned to the via, and the via
     // point. A via definition without rectangles has the point only.
     let pad = |layer: LayerId| -> Rect {
@@ -386,12 +583,40 @@ fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option
         }
         r
     };
+    let pads = [pad(bottom), pad(top)];
+    let cuts = placed_cuts(d, v.via, shapes, |r| turn_rect(r, v.orient, v.at));
+    let below = tech.layers[bottom.index()].metal;
+    let of_model = input.model.map(|m| {
+        let cut = via_cut(tech, below.unwrap_or(0), v.at, &cuts, pads);
+        let r = below.ok_or("the layer below has no metal number");
+        let r = r.and_then(|_| model_via(m.run, &cut, cuts.len()));
+        (r, cut)
+    });
+    let (of_model, cut) = of_model.map_or((None, None), |(r, c)| (Some(r), Some(c)));
+    let own_r = match of_model {
+        None => own_r,
+        Some(Ok(r)) => Some(r),
+        Some(Err(why)) => {
+            let what = format!("via {name}: {why}");
+            issues.push(Issue::new(IssueKind::ModelNoVia, what));
+            own_r
+        }
+    };
+    let r = own_r.unwrap_or_else(|| {
+        issues.push(Issue::new(IssueKind::NoViaR, format!("via {name}")));
+        0.0
+    });
     Some(ViaUse {
         bottom,
         top,
         at: v.at,
         r,
-        pads: [pad(bottom), pad(top)],
+        cut: cut.map(|c| (name, c, cuts.first().copied())),
+        pads,
+        metal: input
+            .model
+            .map(|m| m.metal.of(&v).map(|(up, rect, _)| (up, rect)).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -440,8 +665,9 @@ fn collect(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Collected {
     }
 }
 
-/// The overlapping wires of one cluster on one line as pieces of the widest width.
-fn merge_cluster(c: &[Wire], out: &mut Vec<Wire>) {
+/// The overlapping wires of one cluster on one line as pieces of the widest width, with the
+/// lowest mask of the wires of that width. `by_mask` also cuts where only the mask changes.
+fn merge_cluster(c: &[Wire], by_mask: bool, out: &mut Vec<Wire>) {
     let first = c[0];
     let mut cuts: Vec<Dbu> = c.iter().flat_map(|w| [w.lo, w.hi]).collect();
     cuts.sort_unstable();
@@ -455,24 +681,26 @@ fn merge_cluster(c: &[Wire], out: &mut Vec<Wire>) {
     };
     let reach_lo = c.iter().map(|w| along(w).0).min().unwrap_or(first.lo);
     let reach_hi = c.iter().map(|w| along(w).1).max().unwrap_or(first.hi);
-    // (lo, hi, width), equal neighbours joined.
-    let mut pieces: Vec<(Dbu, Dbu, Dbu)> = Vec::new();
+    // (lo, hi, width, mask), equal neighbours joined.
+    let mut pieces: Vec<(Dbu, Dbu, Dbu, u8)> = Vec::new();
     for p in cuts.windows(2) {
-        let Some(width) = c
+        let Some((width, std::cmp::Reverse(mask))) = c
             .iter()
             .filter(|w| w.lo <= p[0] && p[1] <= w.hi)
-            .map(|w| w.width)
+            .map(|w| (w.width, std::cmp::Reverse(w.mask)))
             .max()
         else {
             continue;
         };
         match pieces.last_mut() {
-            Some(last) if last.1 == p[0] && last.2 == width => last.1 = p[1],
-            _ => pieces.push((p[0], p[1], width)),
+            Some(last) if last.1 == p[0] && last.2 == width && (last.3 == mask || !by_mask) => {
+                last.1 = p[1];
+            }
+            _ => pieces.push((p[0], p[1], width, mask)),
         }
     }
     let n = pieces.len();
-    for (k, &(lo, hi, width)) in pieces.iter().enumerate() {
+    for (k, &(lo, hi, width, mask)) in pieces.iter().enumerate() {
         let r0 = if k == 0 { reach_lo.min(lo) } else { lo };
         let r1 = if k + 1 == n { reach_hi.max(hi) } else { hi };
         out.push(Wire {
@@ -482,6 +710,7 @@ fn merge_cluster(c: &[Wire], out: &mut Vec<Wire>) {
             lo,
             hi,
             width,
+            mask,
             rect: wire_rect(first.horiz, first.fixed, width, r0, r1),
         });
     }
@@ -489,7 +718,7 @@ fn merge_cluster(c: &[Wire], out: &mut Vec<Wire>) {
 
 /// Merges the overlapping wires on one line. The result is sorted by value, so it does not
 /// depend on the order of the segments.
-fn merge_collinear(wires: Vec<Wire>) -> Vec<Wire> {
+fn merge_collinear(wires: Vec<Wire>, by_mask: bool) -> Vec<Wire> {
     let (mut segs, points): (Vec<Wire>, Vec<Wire>) = wires.into_iter().partition(|w| w.lo < w.hi);
     segs.sort_by_key(|w| (w.layer.raw(), w.horiz, w.fixed, w.lo, w.hi, w.width));
     let mut out = Vec::with_capacity(segs.len() + points.len());
@@ -508,7 +737,7 @@ fn merge_collinear(wires: Vec<Wire>) -> Vec<Wire> {
         if j == i + 1 {
             out.push(w);
         } else {
-            merge_cluster(&segs[i..j], &mut out);
+            merge_cluster(&segs[i..j], by_mask, &mut out);
         }
         i = j;
     }
@@ -589,11 +818,11 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
     let Collected {
         wires: seg_wires,
         links,
-        via_uses,
+        mut via_uses,
     } = collect(input, issues);
     let design = input.design;
     let tech = input.tech;
-    let mut wires = merge_collinear(seg_wires);
+    let mut wires = merge_collinear(seg_wires, input.model.is_some());
     let n_wires = wires.len();
     // Landings and connection ends are points, so every node lies on a wire.
     for u in &via_uses {
@@ -844,7 +1073,9 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         // The rules give one value per um for the layer (no width term); a wire wider than the
         // default width has the resistance of the default width times the width ratio. Without
         // a rules value the library gives the resistance for every width.
-        let (r_per_um, scale) = if let Some(r) = layer.res_rules {
+        let (r_per_um, scale) = if input.model.is_some() {
+            (0.0, 1.0)
+        } else if let Some(r) = layer.res_rules {
             let wider = w.width > layer.width && layer.width > 0;
             (
                 r,
@@ -879,11 +1110,19 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
                 len += reach_hi - w.hi;
             }
             let um = f(len) / 1000.0;
+            let at = u32::try_from(res.len()).ok()?;
             res.push((a, b, um * r_per_um * scale));
-            pieces[wi].push(Piece { a, b, c0, c1 });
+            pieces[wi].push(Piece {
+                a,
+                b,
+                c0,
+                c1,
+                res: at,
+            });
         }
     }
-    for u in &via_uses {
+    let mut cuts = Vec::new();
+    for u in &mut via_uses {
         let (Some(a), Some(b)) = (
             index_of(at_layer(u.bottom, u.at)),
             index_of(at_layer(u.top, u.at)),
@@ -893,6 +1132,13 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         if a != b {
             res.push((a, b, u.r));
         }
+        cuts.extend(u.cut.take().map(|(via, cut, rect)| CutUse {
+            nodes: [a, b],
+            layers: [u.bottom, u.top],
+            rect,
+            cut,
+            via,
+        }));
     }
     let link_keys = links
         .iter()
@@ -915,10 +1161,34 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
                 .with_detail(format!("{} pieces", roots.len())),
         );
     }
+    let (mut points, mut pads) = (BTreeMap::new(), Vec::new());
+    if input.model.is_some() {
+        for (i, w) in wires.iter().enumerate().take(n_wires) {
+            if w.is_point()
+                && let (x, y) = w.ends()[0]
+                && let Some(node) = index_of(at_layer(w.layer, Point { x, y }))
+            {
+                points.insert(i, node);
+            }
+        }
+        for u in &via_uses {
+            for &(up, rect) in &u.metal {
+                let layer = if up { u.top } else { u.bottom };
+                if tech.layers[layer.index()].metal.is_some()
+                    && let Some(node) = index_of(at_layer(layer, u.at))
+                {
+                    pads.push(ViaPad { layer, rect, node });
+                }
+            }
+        }
+    }
     Some(Graph {
         nodes,
         res,
         wires,
         pieces,
+        points,
+        pads,
+        cuts,
     })
 }

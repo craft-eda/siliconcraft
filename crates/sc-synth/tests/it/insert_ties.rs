@@ -108,6 +108,8 @@ fn library(mut masters: Vec<Master>) -> Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: sc_db::library::LibraryExtra::default(),
         route: sc_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,

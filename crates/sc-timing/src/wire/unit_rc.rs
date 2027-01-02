@@ -47,19 +47,32 @@ pub struct Vias {
     /// Between the layers of the two directions: paid at each bend of a path and where a branch
     /// leaves a wire of the other direction.
     pub bend: f64,
+    /// The capacitance in fF of a stack from a pin to the wire, as `pin`: the landings and the end
+    /// of the wire, for a library with a model of its wires; else 0.
+    pub pin_c: [f64; 2],
+    /// The same of a bend, with the ends of both wires.
+    pub bend_c: f64,
+    /// The part of these that is the end of a horizontal and of a vertical wire, which a wire that goes
+    /// on past the stack does not have.
+    pub end_c: [f64; 2],
 }
 
 /// No via: the wire is a rate per um alone.
 pub const NO_VIA: Vias = Vias {
     pin: [0.0, 0.0],
     bend: 0.0,
+    pin_c: [0.0, 0.0],
+    bend_c: 0.0,
+    end_c: [0.0, 0.0],
 };
 
 impl Vias {
-    /// Whether no stack has a resistance, bit for bit [`NO_VIA`] up to the sign of a zero.
+    /// Whether no stack has a resistance or a capacitance, bit for bit [`NO_VIA`] up to the sign of a
+    /// zero.
     #[must_use]
     pub fn is_none(&self) -> bool {
-        self.pin[0] == 0.0 && self.pin[1] == 0.0 && self.bend == 0.0
+        let [pin, pin_c] = [self.pin, self.pin_c].map(|p| p[0] == 0.0 && p[1] == 0.0);
+        pin && pin_c && self.bend == 0.0 && self.bend_c == 0.0
     }
 }
 
@@ -96,6 +109,106 @@ pub fn segment_r(
     range: Option<(&str, &str)>,
     knob: &str,
 ) -> Result<(SegmentR, Vec<Diagnostic>), Diagnostic> {
+    let (pin, [h, v]) = segment_layers(layers, range, knob)?;
+    let rate = |i: usize| {
+        layers[i].r_kohm_per_um.ok_or_else(|| {
+            Diagnostic::new(
+                SEGMENT_LAYER_NO_R,
+                format!(
+                    "routing layer `{}`, the lowest {} layer of the signal wires, has no \
+                     resistance per micron",
+                    layers[i].name,
+                    if i == h { "horizontal" } else { "vertical" }
+                ),
+            )
+        })
+    };
+    let (via, warnings) = stacks(layers, pin, h, v);
+    Ok((
+        SegmentR {
+            h: rate(h)?,
+            v: rate(v)?,
+            via,
+        },
+        warnings,
+    ))
+}
+
+/// Gives the via stacks of [`segment_r`] the capacitance that the model of a library has for them.
+/// The warning `TIM0462` names the layers without a number for their part of it, which counts 0. A
+/// library without a model changes nothing.
+///
+/// # Errors
+/// As [`segment_r`] for the layers.
+pub(crate) fn stack_c(
+    lib: &sc_db::library::Library,
+    (range, knob): (Option<(&str, &str)>, &str),
+    via: &mut Vias,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    let Some(rc) = &lib.rc_model else {
+        return Ok(None);
+    };
+    let (pin, [h, v]) = segment_layers(&lib.layers, range, knob)?;
+    let dbu = f64::from(lib.dbu_per_micron);
+    // The build of the library has asked for the same wires.
+    let bad = |what: String| Diagnostic::new(crate::codes::INVARIANT, what);
+    let stack = rc
+        .stack(&lib.layers, dbu)
+        .map_err(|lost| bad(format!("the model has no layer {}", lost.join(", "))))?;
+    let all = stack
+        .stacks(rc, &lib.layers, &lib.route.vias, dbu)
+        .map_err(|(m, why)| bad(format!("the model has no wire of metal {m}: {why:?}")))?;
+    let metal = |i: usize| stack.metal_of_layer.get(i).copied().flatten();
+    // A layer that the model leaves out has no capacitance, so no wire of the estimate is on it.
+    let (Some(mh), Some(mv)) = (metal(h), metal(v)) else {
+        return Ok(None);
+    };
+    // The pins can be on such a layer. A stack then begins at the first one above it that the model has.
+    let p = (pin..lib.layers.len())
+        .find_map(metal)
+        .unwrap_or(mh.min(mv));
+    for (k, m) in [mh, mv].into_iter().enumerate() {
+        via.end_c[k] = all.wire_end(m, metal(pin) == Some(m));
+        via.pin_c[k] = if m == p {
+            via.end_c[k]
+        } else {
+            all.stack(p, m, [false, true])
+        };
+    }
+    via.bend_c = all.stack(mh, mv, [true; 2]);
+    let unknown: Vec<&str> = (pin.min(h).min(v)..=h.max(v))
+        .filter(|&i| lib.layers[i].kind == LayerKind::Routing)
+        .filter(|&i| metal(i).is_none_or(|m| all.unknown.contains(&m)))
+        .map(|i| lib.layers[i].name.as_str())
+        .collect();
+    Ok(no_stack_c(&unknown))
+}
+
+/// The warning `TIM0462` about the layers `names`, whose part of the capacitance of a via stack is not in the
+/// model; `None` without one.
+#[must_use]
+pub fn no_stack_c(names: &[&str]) -> Option<Diagnostic> {
+    (!names.is_empty()).then(|| {
+        Diagnostic::new(
+            crate::codes::NO_STACK_C,
+            format!(
+                "the model of the wires leaves a layer out, or has no ends of its wires or no overlap with the next layer: {}; the via stacks of signal wires have no capacitance from there",
+                names.join(", ")
+            ),
+        )
+    })
+}
+
+/// The positions in `layers` of the pin layer and of the layers of the horizontal and the vertical
+/// wires ([`segment_r`]).
+///
+/// # Errors
+/// `TIM0416` and `TIM0417` for the range; `TIM0458` when the layers in use lack a direction.
+fn segment_layers(
+    layers: &[Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<(usize, [usize; 2]), Diagnostic> {
     // The positions of the routing layers in `layers`, from the lowest.
     let routing: Vec<usize> = (0..layers.len())
         .filter(|&i| layers[i].kind == LayerKind::Routing)
@@ -135,29 +248,33 @@ pub fn segment_r(
         of(Direction::Horizontal, "horizontal")?,
         of(Direction::Vertical, "vertical")?,
     );
-    let rate = |i: usize| {
-        layers[i].r_kohm_per_um.ok_or_else(|| {
+    Ok((routing.first().copied().unwrap_or(h.min(v)), [h, v]))
+}
+
+/// The capacitance per um of the horizontal and the vertical wires on the layers of [`segment_r`].
+/// For a library whose layers have the values of a model, so that the resistance and the
+/// capacitance of a wire are those of one layer.
+///
+/// # Errors
+/// As [`segment_r`] for the layers; `TIM0403` for a layer without a capacitance.
+pub fn segment_c(
+    layers: &[Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<(f64, f64), Diagnostic> {
+    let (_, in_use) = segment_layers(layers, range, knob)?;
+    let [h, v] = in_use.map(|i| {
+        layers[i].c_ff_per_um.ok_or_else(|| {
             Diagnostic::new(
-                SEGMENT_LAYER_NO_R,
+                LAYER_NO_RC,
                 format!(
-                    "routing layer `{}`, the lowest {} layer of the signal wires, has no \
-                     resistance per micron",
-                    layers[i].name,
-                    if i == h { "horizontal" } else { "vertical" }
+                    "routing layer `{}` has no capacitance per micron",
+                    layers[i].name
                 ),
             )
         })
-    };
-    let pin = routing.first().copied().unwrap_or(h.min(v));
-    let (via, warnings) = stacks(layers, pin, h, v);
-    Ok((
-        SegmentR {
-            h: rate(h)?,
-            v: rate(v)?,
-            via,
-        },
-        warnings,
-    ))
+    });
+    Ok((h?, v?))
 }
 
 /// The via stacks between the positions `pin`, `h` and `v` of `layers` (the pin layer and the
@@ -191,6 +308,7 @@ fn stacks(layers: &[Layer], pin: usize, h: usize, v: usize) -> (Vias, Vec<Diagno
     let via = Vias {
         pin: [stack(pin, h), stack(pin, v)],
         bend: stack(h, v),
+        ..NO_VIA
     };
     let mut warnings = Vec::new();
     if !missing.is_empty() {

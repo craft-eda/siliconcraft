@@ -1218,7 +1218,7 @@ need = "Wire capacitance of a net from its global route and the extraction table
 reference = "rcx pattern tables"
 status = "in-progress"
 issues = [1950]
-note = "The expected capacitance per um of each layer in each tile from the fill of its tracks, summed per net over its stored global route with the ends of the runs at the real pins (a Steiner tree where no wire is stored); `cargo xtask wire-model` judges it against the extraction. The timer reads it when its estimator holds a table: the RC network of each net of the stored route, or of a route made by the pattern router of the estimate for every net, with the Steiner tree priced by the same rates for a net that has no network. `timing.wire = table` selects it for every timer a command builds on a placed design, from the tables of the library (`lib.build` `rcx_rules`); it is off by default, `corpus.wire=table` of `bench corpus pnr` runs the corpus flow with it"
+note = "The expected capacitance per um of each layer in each tile from the fill of its tracks, summed per net over its stored global route with the ends of the runs at the real pins (a Steiner tree where no wire is stored); `cargo xtask wire-model` judges it against the extraction. The timer reads it when its estimator holds a table: the RC network of each net of the stored route, or of a route made by the pattern router of the estimate for every net, with the Steiner tree priced by the same rates for a net that has no network. `timing.wire = table` selects it for every timer a command builds on a placed design, from the model or the tables of the library (`lib.build` `rc_model`, `rcx_rules`); it is off by default, `corpus.wire=table` of `bench corpus pnr` runs the corpus flow with it"
 
 [[capability]]
 guide = "timing/extraction#wire-trees"
@@ -1831,7 +1831,7 @@ need = "RC tables fitted to global-route results; calibrate unrouted RC against 
 reference = "est set_layer_rc"
 status = "in-progress"
 issues = [61, 32, 1671]
-note = "Own design. The timer reads the capacitance per um of a placed signal net from a table of the kit by the Steiner length of the net, smooth between bins; the table is fitted to routed extraction by `cargo xtask wire-fit` and stored with the source of each row. The sky130 kit has one; a kit without one takes the layer mean with a note. The resistance of a placed signal net comes from the layers of the library with no fit: per segment of its tree the resistance per um of one layer per direction, and a via stack where a path changes layer or reaches a pin. A stub capacitance per sink pin is a knob of the site, fitted per net to a reference SPEF by `cargo xtask wire-rc-fit`. The per-layer scale is not built."
+note = "Own design. The timer reads the capacitance per um of a placed signal net from a table of the kit by the Steiner length of the net, smooth between bins; the table is fitted to routed extraction by `cargo xtask wire-fit` and stored with the source of each row. The sky130 kit has one; a kit without one takes the layer mean with a note, and a library with a neighbourhood model (`rc_model`) reads no fitted table. The resistance of a placed signal net comes from the layers of the library with no fit: per segment of its tree the resistance per um of one layer per direction, and a via stack where a path changes layer or reaches a pin. A stub capacitance per sink pin is a knob of the site, fitted per net to a reference SPEF by `cargo xtask wire-rc-fit`. The per-layer scale is not built."
 
 [[capability]]
 guide = "timing/extraction#extraction-from-routed-shapes"
@@ -1840,7 +1840,7 @@ need = "Signoff-grade extraction"
 reference = "rcx"
 status = "in-progress"
 issues = [85]
-note = "`route.extract` builds an RC network per routed net from the extraction tables of the library (an OpenRCX rules file given to `lib.build`, or a file given to the command); coupling is added to the ground capacitance, so there are no coupling capacitors."
+note = "`route.extract` builds an RC network per routed net from the extraction tables of the library (an OpenRCX rules file given to `lib.build`, or a file given to the command); coupling is added to the ground capacitance, so there are no coupling capacitors. With a neighbourhood model (in the library from `lib.build` `rc_model`, or the file `model`) the command also writes the coupling per pair of nets and a SPEF file with coupling capacitors; the database stores them added to ground."
 
 [[capability]]
 guide = "timing/extraction#reduction-and-read-back"

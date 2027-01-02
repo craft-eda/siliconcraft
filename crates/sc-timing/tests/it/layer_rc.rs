@@ -73,6 +73,7 @@ fn tech_rc() -> TechRc {
             })
             .collect(),
         rcx: None,
+        model: None,
     }
 }
 

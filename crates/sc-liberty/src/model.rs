@@ -49,6 +49,9 @@ pub struct Library {
     /// `nom_voltage`: the supply voltage of the operating point, in the voltage unit of the
     /// file (Reference Manual R-2020.09, p20).
     pub nom_voltage: Option<Spanned<Num>>,
+    /// `nom_temperature`: the temperature of the operating point in degrees Celsius (Reference
+    /// Manual R-2020.09, p17).
+    pub nom_temperature: Option<Spanned<Num>>,
     /// `default_cell_leakage_power`: the leakage of a cell that gives no `cell_leakage_power` or
     /// a negative one, in the leakage power unit of the file (User Guide Volume 1, R-2020.09,
     /// p304 and p307).

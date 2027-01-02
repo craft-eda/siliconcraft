@@ -841,6 +841,7 @@ impl sc_timing::TableSource for Stars {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         };
         let occ = || LayerOcc {
             signal: vec![1.0],

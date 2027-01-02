@@ -177,7 +177,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "k_volt_cell_rise", "k_volt_fall_propagation", "k_volt_fall_transition", "k_volt_pin_cap",
         "k_volt_rise_propagation", "k_volt_rise_transition", "timing",
         "define_group");
-    Ignored("library", "operating point data lost"; "nom_process", "nom_temperature",
+    Ignored("library", "operating point data lost"; "nom_process",
         "k_process_cell_fall", "k_process_cell_rise", "k_process_fall_propagation",
         "k_process_fall_transition", "k_process_pin_cap", "k_process_rise_propagation",
         "k_process_rise_transition");
@@ -212,6 +212,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("library", "power data lost"; "switching_power_split_model", "power_model");
     Supported("library", "the power data reaches the library build as read, in the units of the file";
         "nom_voltage", "leakage_power_unit", "power_lut_template");
+    Supported("library", "the library build compares it with the temperature of the wire model";
+        "nom_temperature");
     Supported("library", "the leakage of a cell that gives none, or a negative one (the library build applies it)";
         "default_cell_leakage_power");
     Supported("power_lut_template", ""; "variable_1", "variable_2", "variable_3", "index_1",

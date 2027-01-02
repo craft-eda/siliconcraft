@@ -206,7 +206,11 @@ impl<'a> Ctx<'a> {
         let g = d
             .ext::<Groute>(&GROUTE)
             .context("the checkpoint has no global route")?;
-        let inp = sc_app::wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+        let inp =
+            sc_app::wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
+        let sc_app::wire_table::Rates::Tables(expect) = inp.expect else {
+            bail!("the comparison is for the extraction tables");
+        };
         Ok(Self {
             d,
             g,
@@ -217,7 +221,7 @@ impl<'a> Ctx<'a> {
             layers: inp.layers,
             occ: inp.occ,
             laws: inp.laws,
-            expect: inp.expect,
+            expect,
             n_nets: d.nets.len() as usize,
         })
     }

@@ -48,11 +48,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "LEF58_EOLKEEPOUT", "LEF58_LINEENDGAP", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
         "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
         "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE",
-        "LEF58_AREA", "LEF_CDN_AREA", "LEF58_ENCLOSUREWITHEOL", "LEF_CDN_ENCLOSUREWITHEOL");
+        "LEF58_AREA", "LEF_CDN_AREA", "LEF58_ENCLOSUREWITHEOL", "LEF_CDN_ENCLOSUREWITHEOL",
+        "LEF58_MINWIDTH");
     Supported("LAYER PROPERTY", "the layer type"; "LEF58_TYPE", "LEF_CDN_TYPE");
     Ignored("LAYER PROPERTY", "routing rule in a property lost"; "LEF58_MINSTEP",
         "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_FORBIDDENSPACING",
-        "LEF58_TWOWIRESFORBIDDENSPACING", "LEF58_MINWIDTH", "LEF58_ANTENNAGATEPLUSDIFF",
+        "LEF58_TWOWIRESFORBIDDENSPACING", "LEF58_ANTENNAGATEPLUSDIFF",
         "LEF58_VOLTAGESPACING", "LEF58_BACKSIDE", "LEF58_ENCLOSURETABLE", "LEF58_ARRAYSPACING",
         "LEF58_KEEPOUTZONE", "LEF58_MAXSPACING", "LEF58_REGION", "LEF58_SPANLENGTHTABLE",
         "LEF_CDN_SPANLENGTHTABLE", "LEF58_TRIMMEDMETAL", "LEF_CDN_TRIMMEDMETAL", "LEF58_WIDTH",
@@ -121,6 +122,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LEF58_ENCLOSUREWITHEOL", "a clause of a line end enclosure rule";
         "ENCLOSUREWITHEOL", "MASK", "CUTWITHIN", "EXCEPTNOCUTINOTHERMETALLENGTH", "CUTCLASS",
         "FROMABOVE", "FROMBELOW", "ENCLOSURE", "EXCEPTLINEENDSPACING", "ENCLOSURESPACING");
+    Supported("LEF58_MINWIDTH", "the width of wires against the direction of the layer";
+        "MINWIDTH", "WRONGDIRECTION");
+    Ignored("LEF58_MINWIDTH RIGHT DIRECTION", "minimum width of wires along the direction lost";
+        "MINWIDTH");
+    Ignored("LEF58_MINWIDTH UNREAD", "minimum width lost: not in the known form, not above 0, or a second one for a direction";
+        "MINWIDTH");
     Supported("LEF58_TYPE", "the layer type"; "TYPE");
     Ignored("LEF58_TYPE", "layer type lost: the clause is not modelled"; "LAYER", "VIRTUAL",
         "BOUNDARYTAP", "RCBLOCKAGE");
@@ -262,7 +269,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "LEF58_MANUFACTURINGGRID");
     Ignored("MACRO DENSITY", "macro density lost"; "LAYER", "RECT");
     Ignored("OBS LAYER", "power net exception lost"; "EXCEPTPGNET");
-    Ignored("OBS LAYER", "the spacing that other shapes keep to the obstruction is lost";
+    Ignored("OBS LAYER", "the spacing that other shapes keep to the obstruction is lost; a shape with \
+        the spacing 0 is stored as one for the router only";
         "SPACING", "DESIGNRULEWIDTH");
     Error("OBS", "path shapes are not supported"; "PATH");
     Error("OBS ITERATE", "iterated shapes are not supported"; "DO");

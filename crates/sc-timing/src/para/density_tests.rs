@@ -110,6 +110,7 @@ fn signal_unit_adds_the_rise_to_the_rate_before_the_detour_factor() {
         via: crate::wire::unit_rc::Vias {
             pin: [0.01, 0.03],
             bend: 0.04,
+            ..crate::wire::unit_rc::NO_VIA
         },
         sink_c: 0.02,
     };

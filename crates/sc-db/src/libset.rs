@@ -149,7 +149,7 @@ impl LibSet {
     /// [`LibSetError::Empty`] without libraries. [`LibSetError::Library`] when a library fails
     /// [`Library::validate`]. [`LibSetError::Dbu`] and
     /// [`LibSetError::Lists`] when a later library differs from the first in its database unit
-    /// or in its layer or site list. [`LibSetError::DuplicateCell`] when two cells share a
+    /// or in its layer or site list, or has another model of the wires. [`LibSetError::DuplicateCell`] when two cells share a
     /// name. [`LibSetError::Lists`] also when the set has more cells than a [`LibCellId`] can
     /// number.
     pub fn from_libraries(corner: &str, libs: Vec<LoadedLib>) -> Result<LibSet, LibSetError> {
@@ -176,6 +176,10 @@ impl LibSet {
                 (
                     "layer list differs from the first library",
                     lib.layers == first.library.layers,
+                ),
+                (
+                    "model of the wires differs from the first library",
+                    lib.rc_model.is_none() || lib.rc_model == first.library.rc_model,
                 ),
                 // A library without sites (the view of a memory macro on a kit whose sites are
                 // in the cell LEF) has no master that names a site.
@@ -286,6 +290,51 @@ impl LibSet {
     #[must_use]
     pub fn rcx_rules(&self) -> Option<&sc_rcx_rules::Rules> {
         self.libs.first().and_then(|l| l.library.rcx_rules())
+    }
+
+    /// The width of a wire on `layer` that gives none: the width of the layer, or the larger one that
+    /// the technology has for a wire against the direction of the layer (`along_x` tells whether
+    /// the wire runs along x).
+    #[must_use]
+    pub fn wire_width(&self, layer: LayerId, along_x: bool) -> Dbu {
+        let Some(l) = self.layers().get(layer.index()) else {
+            return 0;
+        };
+        let against = match l.direction {
+            Some(crate::library::Direction::Horizontal) => !along_x,
+            Some(crate::library::Direction::Vertical) => along_x,
+            _ => false,
+        };
+        let wide = self.libs.first().filter(|_| against).and_then(|f| {
+            let list = &f.library.extra.wrong_way_widths;
+            let i = list.binary_search_by_key(&layer, |w| w.0).ok()?;
+            Some(list[i].1)
+        });
+        wide.unwrap_or(l.width)
+    }
+
+    /// The obstructions of `cell` that are for the router only, as places in
+    /// [`Master::obstructions`], ascending.
+    #[must_use]
+    pub fn router_only(&self, cell: LibCellId) -> &[u32] {
+        let mut rest = cell.raw();
+        for l in &self.libs {
+            let n = u32::try_from(l.library.masters.len()).unwrap_or(u32::MAX);
+            if rest < n {
+                return l.library.extra.router_only(LibCellId::new(rest));
+            }
+            rest -= n;
+        }
+        &[]
+    }
+
+    /// The model of the wires and vias: that of the first library, like [`LibSet::layers`];
+    /// `None` when it was built without one.
+    #[must_use]
+    pub fn rc_model(&self) -> Option<&crate::library::RcModel> {
+        self.libs
+            .first()
+            .and_then(|l| l.library.rc_model.as_deref())
     }
 
     /// The layers. A [`LayerId`] is an index into this list.
@@ -473,6 +522,8 @@ pub(crate) mod testlib {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
+            extra: crate::library::LibraryExtra::default(),
             route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
@@ -516,6 +567,21 @@ pub(crate) mod testlib {
                 vec![Footprint { members }]
             },
         }
+    }
+
+    /// A model of the wires of `layers` at `temp_c`.
+    pub(crate) fn model(layers: &[&str], temp_c: f64) -> std::sync::Arc<crate::library::RcModel> {
+        let content = sc_rckit::testing::content(layers, sc_rckit::testing::Second::Plates);
+        let choices = crate::library::RcChoices {
+            corner: "test".to_owned(),
+            temp_c,
+            track_fill: 0.5,
+            nominal_resistance: Vec::new(),
+            layers: layers.iter().map(|n| Some((*n).to_owned())).collect(),
+        };
+        let bytes = sc_rckit::testing::bytes(content);
+        let model = crate::library::RcModel::new("m", bytes, choices).unwrap();
+        std::sync::Arc::new(model)
     }
 
     /// Writes `lib` as `file` in `dir` and returns the path as a string.
@@ -637,6 +703,34 @@ mod tests {
             matches!(&e, LibSetError::Lists { path, what } if path == &b && what.contains("layer"))
         );
         assert_eq!(code(e), "DB0203");
+    }
+
+    /// Breaks when a set has two models of the wires, of which only the first would be read.
+    #[test]
+    fn another_model_of_the_wires_is_a_mismatch() {
+        use super::testlib::model;
+        let set = |models: [Option<f64>; 2]| {
+            let libs = ["a", "b"].into_iter().zip(models);
+            let libs = libs.map(|(name, temp_c)| {
+                let mut l = tiny(name, &[name], &["met1"]);
+                l.rc_model = temp_c.map(|t| model(&["met1"], t));
+                LoadedLib {
+                    path: name.to_owned(),
+                    digest: [0; 32],
+                    library: std::sync::Arc::new(l),
+                }
+            });
+            LibSet::from_libraries("tt", libs.collect())
+        };
+        assert!(set([Some(25.0), Some(25.0)]).is_ok());
+        assert!(set([Some(25.0), None]).is_ok());
+        for two in [[Some(25.0), Some(35.0)], [None, Some(25.0)]] {
+            let e = set(two).unwrap_err();
+            assert!(
+                matches!(&e, LibSetError::Lists { path, what } if path == "b" && what.contains("model")),
+                "{e:?}"
+            );
+        }
     }
 
     #[test]

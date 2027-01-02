@@ -1334,6 +1334,13 @@ impl Timer {
             let lut = Lut::load()?;
             let mut ctx = crate::para::wire_ctx(libs, knobs, wire)?;
             ctx.table = para.table();
+            if let Some(table) = &ctx.table {
+                // The layers of a route are more than those of the trees, so its note stands for both.
+                let said = table.notes();
+                ctx.notes
+                    .retain(|n| !said.iter().any(|m| m.code() == n.code()));
+                ctx.notes.extend_from_slice(said);
+            }
             // A timer of the clock network alone has no signal wire, so no note of a slope.
             diags.extend(
                 ctx.notes

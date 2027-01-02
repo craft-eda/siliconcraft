@@ -219,6 +219,8 @@ fn libset() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: sc_db::library::LibraryExtra::default(),
     };
     LibSet::from_libraries(
         "tt",

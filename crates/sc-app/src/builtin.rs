@@ -423,7 +423,8 @@ mod tests {
                 "extra_liberty",
                 "tech_lef",
                 "cell_lefs",
-                "rcx_rules"
+                "rcx_rules",
+                "rc_model.file"
             ]
         );
         assert_eq!(m.outputs, ["out"]);

@@ -91,6 +91,7 @@ const CLOSED_BY_END: &[&str] = &[
     "LEF58_WIDTHTABLE",
     "LEF_CDN_WIDTHTABLE",
     "LEF58_ENCLOSURE",
+    "LEF58_MINWIDTH",
 ];
 
 /// The words and `;` of the text of a string token at `offset` in the file. Every byte of the
@@ -313,9 +314,8 @@ impl Reader<'_> {
             // So has `SPACING`.
             "SPACING" if on == On::Cut => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP" => {
-                Some(On::Routing)
-            }
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" | "AREA" | "ENCLOSUREWITHEOL" | "LINEENDGAP"
+            | "MINWIDTH" => Some(On::Routing),
             _ => Some(On::Cut),
         };
         if want.is_some_and(|w| w != on) {
@@ -425,6 +425,7 @@ impl Reader<'_> {
             "RECTONLY" => self.p_rect_only(c, rules),
             "AREA" => self.p_area(c, rules),
             "ENCLOSUREWITHEOL" => self.p_eol_enclosure(c, rules, own_name),
+            "MINWIDTH" => self.p_min_width(c, rules),
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
             spacing::CTX => self.p_routing_table(c, rules),
@@ -1191,6 +1192,27 @@ impl Reader<'_> {
             return Err(bad("`LEF58_RIGHTWAYONGRIDONLY` is given twice", c.span).into());
         }
         r.right_way_on_grid_only = Some(RightWayOnGridOnly { check_mask });
+        Ok(())
+    }
+
+    /// `MINWIDTH minWidth [WRONGDIRECTION] ;` (`lefTechLayerMinWidthParser.cpp`). Without
+    /// `WRONGDIRECTION` the rule is lost. So is one in another form, without a width above 0, and a second one: no published
+    /// reference defines the property, so a file with it is no error.
+    fn p_min_width(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+        let at = c.span;
+        let lost = |ctx| Err(Self::lost_fail(ctx, "MINWIDTH", at));
+        let width = self.c_eat(c, "MINWIDTH").then(|| self.c_num(c));
+        let Some(Ok(width)) = width else {
+            return lost("LEF58_MINWIDTH UNREAD");
+        };
+        if c.done() {
+            return lost("LEF58_MINWIDTH RIGHT DIRECTION");
+        }
+        let read = self.c_eat(c, "WRONGDIRECTION") && c.done();
+        if !read || width <= 0.0 || r.wrong_way_min_width.is_some() {
+            return lost("LEF58_MINWIDTH UNREAD");
+        }
+        r.wrong_way_min_width = Some(width);
         Ok(())
     }
 

@@ -1,8 +1,8 @@
 //! The wire rate field: the expected capacitance per um of a wire on each routing layer in each
 //! tile, from how full the tracks of the tiles are.
 //!
-//! [`RateField::build`] applies the model of [`sc_rcx_rules::Expect`] to the occupancy of every
-//! tile: the signal tracks and the supply and blocked tracks of each layer. A wire in a tile
+//! [`RateField::build`] applies a model ([`WireRates`]: [`sc_rcx_rules::Expect`] for the extraction
+//! tables, or the model of a library) to the occupancy of every tile: the signal tracks and the supply and blocked tracks of each layer. A wire in a tile
 //! then costs its length times the rate of its layer there; the field is the one place that
 //! knows the model, so a net sum over a global route and the estimate of the timer read the
 //! same numbers.
@@ -21,8 +21,66 @@ use sc_rcx_rules::{Expect, Fill};
 
 use crate::tiles::{Tile, TileGrid};
 
+/// The source of the expected capacitance: what a wire of a metal (from 1) has in expectation from
+/// how full the layers around it are.
+pub trait WireRates: Sync {
+    /// The number of metals.
+    fn metal_count(&self) -> usize;
+
+    /// The capacitance per um in fF of a wire of `metal` whose other tracks are occupied with
+    /// probability `neighbour`, with the layers filled as `fills` (index `metal - 1`).
+    fn rate(&self, metal: usize, neighbour: f64, fills: &[Fill]) -> f64;
+
+    /// What a wire of `metal` has more as the source of each metal above it, `(metal, rate)`, on
+    /// wires of at least [`WireRates::source_overlap_um`]. Only the extraction tables have it.
+    fn diag_as_source(&self, _metal: usize, _fills: &[Fill]) -> Vec<(usize, f64)> {
+        Vec::new()
+    }
+
+    /// The length in um from which a wire of `metal` has that term.
+    fn source_overlap_um(&self, _metal: usize) -> f64 {
+        0.0
+    }
+}
+
+impl WireRates for Expect {
+    fn metal_count(&self) -> usize {
+        Expect::metal_count(self)
+    }
+
+    fn rate(&self, metal: usize, neighbour: f64, fills: &[Fill]) -> f64 {
+        Expect::rate(self, metal, neighbour, fills)
+    }
+
+    fn diag_as_source(&self, metal: usize, fills: &[Fill]) -> Vec<(usize, f64)> {
+        Expect::diag_as_source(self, metal, fills)
+    }
+
+    fn source_overlap_um(&self, metal: usize) -> f64 {
+        Expect::source_overlap_um(self, metal)
+    }
+}
+
 /// The tiles per task of the build.
 const TILE_GRAIN: usize = 1 << 10;
+
+/// The capacitance at the vias of a layer of the route in fF, all 0 where the wire data has none. The
+/// length of a wire, its half width past an end and one width for each landing are priced by the
+/// rate of the layer; this is what comes on top.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViaCap {
+    /// The end of a wire at a via.
+    pub end: f64,
+    /// A landing of a stack that passes the layer.
+    pub landing: f64,
+    /// What the metals below and above the cut to the next layer have less, with landings on both.
+    pub cut: f64,
+    /// The same on top for each of the two that is a wire.
+    pub cut_wire: f64,
+    /// For the lowest layer of the route the stack down to the pin, with its landing there: below a
+    /// landing, and below the end of a wire.
+    pub down: [f64; 2],
+}
 
 /// What the rate of a layer needs besides the fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +96,8 @@ pub struct LayerRate {
     /// The resistance of the via stack from the layer below this one in the library (the pin
     /// layer for the lowest layer of the route) to this one in kOhm.
     pub via_down_kohm: f64,
+    /// The capacitance at its vias.
+    pub via_c: ViaCap,
 }
 
 /// The occupancy of one layer, in tracks per tile.
@@ -104,7 +164,7 @@ impl RateField {
     #[must_use]
     pub fn build(
         grid: &TileGrid,
-        expect: &Expect,
+        expect: &dyn WireRates,
         layers: &[LayerRate],
         occ: &[LayerOcc],
         laws: &[LengthLaw],
@@ -185,6 +245,12 @@ impl RateField {
         }
     }
 
+    /// The first layer with a tile whose rate is no number, as an index of the field: its wire data has no answer.
+    #[must_use]
+    pub fn without_rate(&self) -> Option<usize> {
+        self.c.iter().position(|l| l.iter().any(|c| !c.is_finite()))
+    }
+
     /// The grid of the field.
     #[must_use]
     pub fn grid(&self) -> &TileGrid {
@@ -262,11 +328,14 @@ impl RateField {
             }
         }
         let half = self.layers[layer].width_um / 2.0;
+        let end = self.layers[layer].via_c.end;
         if lo_end {
             w.add(&self.pad(layer, tile(i0), half));
+            w.c_ff += end;
         }
         if hi_end {
             w.add(&self.pad(layer, tile(i1), half));
+            w.c_ff += end;
         }
         w.c_ff += source;
         w
@@ -289,6 +358,35 @@ impl RateField {
     pub fn stack_kohm(&self, a: usize, b: usize) -> f64 {
         let (lo, hi) = (a.min(b), a.max(b));
         (lo..hi).map(|l| self.layers[l].via_up_kohm).sum()
+    }
+
+    /// The capacitance in fF on top of wires and landings of the via stack between the layers `a` and
+    /// `b`, whose lower and upper end is a wire or a landing. 0 without a cut.
+    #[must_use]
+    pub fn stack_ff(&self, a: usize, b: usize, wires: [bool; 2]) -> f64 {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut c = 0.0;
+        for l in lo..hi {
+            let v = &self.layers[l].via_c;
+            let count = u8::from(l == lo && wires[0]) + u8::from(l + 1 == hi && wires[1]);
+            c -= v.cut + v.cut_wire * f64::from(count);
+            if l > lo {
+                c += v.landing;
+            }
+        }
+        c
+    }
+
+    /// The same for the stack from a pin to a wire on `layer`, with the landing on the lowest layer
+    /// when it passes it.
+    #[must_use]
+    pub fn pin_stack_ff(&self, layer: usize) -> f64 {
+        let v = &self.layers[0].via_c;
+        if layer == 0 {
+            v.down[1]
+        } else {
+            v.down[0] + v.landing + self.stack_ff(0, layer, [false, true])
+        }
     }
 
     /// The resistance of the stack from a pin (on the pin layer, below the route) to `layer`.

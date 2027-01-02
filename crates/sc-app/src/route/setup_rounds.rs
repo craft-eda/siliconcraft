@@ -247,8 +247,7 @@ impl Steps for Real<'_> {
             ctx,
             ExtractParams {
                 rules: self.rules_file.map(str::to_owned),
-                rc_corner: None,
-                terms: None,
+                ..ExtractParams::default()
             },
         )?;
         let fig = self.measure(ctx)?;
@@ -512,6 +511,13 @@ route.repair_setup -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -
     }
 
     fn run(&self, ctx: &mut Ctx, p: RepairSetupParams) -> Result<RepairSetupOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        if let Some(c) = design.corners.first()
+            && super::extract::library_model(design, &c.rc)?.is_some()
+        {
+            super::extract::only_the_library(&[("rules", p.rules.is_some())])?;
+        }
         let rules = p.rules.clone();
         repair_setup_with(
             ctx,

@@ -284,6 +284,48 @@ fn corner_spacing_reads_both_corners() {
     );
 }
 
+/// Breaks when the width against the direction is lost, the one along it is taken for it, or its loss
+/// is not said.
+#[test]
+fn the_width_of_wires_against_the_direction() {
+    let (r, d) = routing(
+        "LEF58_MINWIDTH",
+        "MINWIDTH 0.05 ; MINWIDTH 0.1 WRONGDIRECTION ;",
+    );
+    assert_eq!(r.wrong_way_min_width, Some(0.1));
+    let lost: Vec<_> = d
+        .iter()
+        .filter(|d| d.message.contains("MINWIDTH"))
+        .collect();
+    assert_eq!(lost.len(), 1, "{d:?}");
+    assert_eq!(lost[0].code().as_str(), "LEF0003");
+    let (r, _) = routing("LEF58_MINWIDTH", "MINWIDTH 0.05 ;");
+    assert_eq!(r.wrong_way_min_width, None);
+}
+
+/// Breaks when a form of the property that no reference defines is an error, or is lost without a note.
+#[test]
+fn a_width_against_the_direction_in_another_form_is_a_note() {
+    for (value, width, notes) in [
+        // The `;` at the end can be missing.
+        ("MINWIDTH 0.1 WRONGDIRECTION", Some(0.1), 0),
+        (
+            "MINWIDTH 0.1 WRONGDIRECTION ; MINWIDTH 0.2 WRONGDIRECTION ;",
+            Some(0.1),
+            1,
+        ),
+        ("MINWIDTH 0 WRONGDIRECTION ;", None, 1),
+        ("MINWIDTH WRONGDIRECTION ;", None, 1),
+        ("MINWIDTH 0.1 SIDEWAYS ;", None, 1),
+        ("MINWIDTH 0.1 WRONGDIRECTION MASK 1 ;", None, 1),
+    ] {
+        let (r, d) = routing("LEF58_MINWIDTH", value);
+        assert_eq!(r.wrong_way_min_width, width, "{value}");
+        let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
+        assert_eq!(codes, vec!["LEF0003"; notes], "{value}: {d:?}");
+    }
+}
+
 #[test]
 fn width_table_pitch_on_grid_and_rect_only() {
     let (r, d) = routing(
