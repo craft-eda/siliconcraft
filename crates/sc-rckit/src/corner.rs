@@ -5,7 +5,8 @@ use sc_rcmodel::content::{Content, Corner as Sets, ResistanceSet, Role};
 use sc_rcmodel::rule::{Covers, Lack, LayerId, Rule, Wire};
 use sc_rcmodel::{Fault, Kit, Limits};
 
-use crate::codes::{RCM0301, RCM0302, RCM0303, RCM0304, code};
+use crate::codes::{RCM0301, RCM0302, RCM0303, RCM0304, RCM0305, code};
+use crate::metals::Metal;
 
 /// The faults that one message has at most.
 const FAULTS: usize = 5;
@@ -53,6 +54,18 @@ fn resistance<'a>(c: &'a Content, sets: &Sets) -> Vec<&'a ResistanceSet> {
     let own = find(&c.resistance, &sets.resistance);
     let like = own.and_then(|s| find(&c.resistance, s.like.as_ref()?));
     own.into_iter().chain(like).collect()
+}
+
+/// Whether the thickness of a layer follows the density of the metal around in a corner. Its own set of geometry has the
+/// metal whole, or the set that it is like.
+fn follows_density(c: &Content, sets: &Sets, layer: &str) -> bool {
+    let own = find(&c.geometry, &sets.geometry);
+    let like = own.and_then(|s| find(&c.geometry, s.like.as_ref()?));
+    let metal = own
+        .into_iter()
+        .chain(like)
+        .find_map(|s| find(&s.metals, layer));
+    metal.is_some_and(|m| m.thickness_change.is_some())
 }
 
 /// The wires and the kinds of vias of a corner with a resistance, by name, each with whether it has
@@ -194,6 +207,27 @@ impl Corner {
                 names.join(", ")
             ),
         ))
+    }
+
+    /// The warning about those of the metals of a design whose thickness follows the density of the metal around: it is
+    /// taken as the nominal one. `None` when there are none.
+    #[must_use]
+    pub fn thickness_note(&self, metals: &[Metal]) -> Option<Diagnostic> {
+        let c = self.content();
+        let sets = find(&c.corners, &self.name)?;
+        let names = metals.iter().filter_map(|m| self.rule.info(m.layer));
+        let names = names.map(|l| l.name.as_str());
+        let names: Vec<&str> = names.filter(|n| follows_density(c, sets, n)).collect();
+        (!names.is_empty()).then(|| {
+            Diagnostic::new(
+                RCM0305,
+                format!(
+                    "in the corner `{}` the thickness of {} follows the density of the metal around; this is not applied, and the resistance and the capacitance are for the nominal thickness",
+                    self.name,
+                    names.join(", ")
+                ),
+            )
+        })
     }
 
     /// The resistance of a wire in kOhm/um at a temperature in degrees Celsius.

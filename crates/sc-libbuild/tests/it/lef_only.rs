@@ -365,6 +365,46 @@ fn a_named_layer_has_its_nominal_resistance() {
     }
 }
 
+/// Breaks when a library is built for the nominal thickness of a layer whose thickness follows the density, and the build
+/// does not say so, or says it more than once.
+#[test]
+fn a_nominal_thickness_is_said_once_for_a_build() {
+    use sc_rcmodel::content::{Range, Sizes, Term, ThicknessChange};
+    let mut file = made_up();
+    let said = |name: &str, file: Content| {
+        let built = with_model(name, wires(file)).unwrap_or_else(|d| panic!("{d:#?}"));
+        let of = built
+            .diags
+            .iter()
+            .filter(|d| d.code().as_str() == "RCM0305");
+        of.map(|d| d.message.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(said("rc_fixed", file.clone()), [""; 0]);
+    for (_, metal) in &mut file.geometry[0].1.metals[1..] {
+        metal.thickness_change = Some(ThicknessChange {
+            ranges: vec![Range {
+                up_to: None,
+                terms: vec![Term {
+                    factor: 0.1,
+                    density: 1,
+                    width: 0,
+                }],
+            }],
+            sizes: Sizes::Drawn,
+            density: Sizes::Drawn,
+            density_limits: None,
+            limits: None,
+            window: None,
+        });
+    }
+    let found = said("rc_by_density", file);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("thickness of M2, m3 follows"),
+        "{found:?}"
+    );
+}
+
 /// Breaks when cells and wires for different temperatures are paired without a word, when one of the
 /// two places of a Liberty file is not read, or when equal ones are reported.
 #[test]

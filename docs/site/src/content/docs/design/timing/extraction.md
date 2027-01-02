@@ -133,6 +133,7 @@ The same run without the extraction takes 0.6 s and 277 MiB at its peak, so the 
 
 ### Known limits
 
+- Where a model file lets the thickness of a layer follow the density of the metal around (`thickness_change`), that is not applied: the resistance and the capacitance are for the nominal thickness, and the warning `RCM0305` names the layers.
 - Only the nearest wire on each side is in the question. What lies beyond the third layer below and above is a plate or nothing, as the model has it.
 - The walls of the cuts of a via are one number in the model. They go to the metal around in the parts that the wires and pads at the via have theirs, which is an estimate. With tables they have no capacitance.
 - The length of metal on the next layer counts, and metal past the reach of the model is not seen. A row of shapes that touch and go on there is taken as shorter than it is, as the rails of cells.

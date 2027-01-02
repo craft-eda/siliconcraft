@@ -463,6 +463,36 @@ fn with_front() -> Corner {
     Corner::read("made-up.json", text.as_bytes(), "typical", &[]).unwrap()
 }
 
+/// Breaks when an extraction takes the nominal thickness of a layer whose thickness follows the density and does not say
+/// so, or says it for each wire.
+#[test]
+fn a_nominal_thickness_is_said_once_for_an_extraction() {
+    let notes = |corner: Corner, names: &[&str]| {
+        let notes = FileModel::new(corner, names).unwrap().1;
+        let notes = notes.iter().filter(|d| d.code().as_str() == "RCM0305");
+        notes.map(|d| d.message.clone()).collect::<Vec<_>>()
+    };
+    let found = notes(with_front(), &["m1", "m2", "m3", "m4", "m5"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains("the thickness of m3 follows"),
+        "{found:?}"
+    );
+    assert_eq!(notes(with_front(), &["m1", "m2"]), [""; 0]);
+    assert_eq!(notes(corner(&LAYERS), &["m1", "m2", "m3"]), [""; 0]);
+    // Nothing of it comes from the wires.
+    let mut w = World::new();
+    w.route(["a", "b"], |t, [a, b]| {
+        for (net, y) in [(a, 0), (b, 340)] {
+            let mut s = wire(net, M1, pt(70, y), pt(1_930, y), 140);
+            s.mask = std::num::NonZeroU8::new(1);
+            t.add_seg(s).unwrap();
+        }
+    });
+    let (e, _) = ask(&w, with_front(), &["m3"], &|l| (l == M1).then_some(1));
+    assert!(!codes(&e).contains(&"RCM0305"), "{:?}", e.diags);
+}
+
 /// Breaks when the width of a neighbour does not get to the file, or a wire has the answer of one whose neighbour is of
 /// another width.
 #[test]

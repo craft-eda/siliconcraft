@@ -1,11 +1,13 @@
 //! A file as this tool reads it.
 
 use sc_rckit::expected::planes;
+use sc_rckit::metals::metals;
 use sc_rckit::testing::{
     ABOVE, BELOW, CUT, CUT_ALONE, CUTS, END, END_REACH, FAR_REACH, GROUND, LEAST, REACH, SIDE,
     Second, bytes, content, corner, ready,
 };
 use sc_rckit::{CODES, Corner};
+use sc_rcmodel::content::{Content, Range, Sizes, Term, ThicknessChange};
 use sc_rcmodel::rule::{
     Around, AroundCut, At, Beside, First, LayerId, NeighbourEnd, Prepared, Rect, Scratch, Side,
     Stop, Wire,
@@ -232,6 +234,60 @@ fn a_nominal_resistance_is_asked_for_and_said() {
         note.message
     );
     assert!(taken.nominal_note(25.0).is_none());
+}
+
+/// Breaks when a thickness that follows the density is taken as the nominal one without a word, when a layer that the
+/// design does not use or whose thickness is fixed is named, or when a corner does not look into the set of geometry that
+/// its own one is like.
+#[test]
+fn a_thickness_that_follows_the_density_is_said() {
+    let mut made = content(&["a", "b", "c"], Second::Plates);
+    let change = ThicknessChange {
+        ranges: vec![Range {
+            up_to: None,
+            terms: vec![Term {
+                factor: 0.1,
+                density: 1,
+                width: 0,
+            }],
+        }],
+        sizes: Sizes::Drawn,
+        density: Sizes::Drawn,
+        density_limits: None,
+        limits: None,
+        window: None,
+    };
+    let note = |made: &Content, names: &[&str]| {
+        let corner = Corner::read("k", &bytes(made.clone()), "test", &[]).unwrap();
+        let (used, _) = metals(corner.rule(), names).unwrap();
+        corner.thickness_note(&used)
+    };
+    assert!(note(&made, &["a", "b", "c"]).is_none());
+    for i in [0, 2] {
+        made.geometry[0].1.metals[i].1.thickness_change = Some(change.clone());
+    }
+    let said = note(&made, &["a", "b", "c"]).unwrap();
+    assert_eq!(said.code().as_str(), "RCM0305");
+    for part in [
+        "corner `test`",
+        "thickness of a, c follows",
+        "nominal thickness",
+    ] {
+        assert!(said.message.contains(part), "{part}: {}", said.message);
+    }
+    let said = note(&made, &["b", "c"]).unwrap();
+    assert!(said.message.contains("of c follows"), "{}", said.message);
+    assert!(note(&made, &["b"]).is_none());
+    // A set that is like this one and has a fixed thickness for `a`.
+    let like = made.geometry[0].0.clone();
+    let mut own = made.geometry[0].1.clone();
+    (own.like, own.dielectrics, own.above) = (Some(like), None, None);
+    own.metals.truncate(1);
+    own.metals[0].1.thickness_change = None;
+    made.geometry.push(("own".to_owned(), own));
+    made.corners[0].1.geometry = "own".to_owned();
+    let said = note(&made, &["a", "b", "c"]).unwrap();
+    assert!(said.message.contains("of c follows"), "{}", said.message);
 }
 
 /// Breaks when a record that is left out is not reported.
