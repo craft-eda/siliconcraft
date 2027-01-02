@@ -237,6 +237,12 @@ pub struct Pin {
     pub shapes: Vec<Shape>,
     /// The polygons of all `PORT` blocks, in file order.
     pub polygons: Vec<PolygonShape>,
+    /// The end of each `PORT` block, in file order.
+    pub ports: Vec<PortEnd>,
+    /// `LEF58_MUSTJOINALLPORTS` (`LEF_CDN_MUSTJOINALLPORTS`): every port of the pin is
+    /// connected on its own by routed metal (LEF/DEF 5.8, November 2024, Must Join All Ports
+    /// Rule). The shapes of one port are joined in the cell; two ports are not.
+    pub must_join: bool,
     /// The antenna statements of the pin, layers by name.
     pub antenna: PinAntenna,
     /// The oxide model of the last `ANTENNAMODEL` statement of the pin, 1 to 4.
@@ -245,6 +251,15 @@ pub struct Pin {
     pub span: Span,
     /// The statements of the block, by keyword.
     pub stmts: Stmts,
+}
+
+/// Where a `PORT` ends: the shapes and polygons of the pin read up to its `END`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortEnd {
+    /// The length of [`Pin::shapes`].
+    pub shapes: usize,
+    /// The length of [`Pin::polygons`].
+    pub polygons: usize,
 }
 
 /// A rectangle on a layer.

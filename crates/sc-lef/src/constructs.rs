@@ -193,7 +193,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "SPACING", "RESISTANCE");
     Supported("MACRO", ""; "CLASS", "ORIGIN", "FOREIGN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
     Supported("PROPERTY", "marks an abstract, estimated view"; "sc_abstract");
-    Supported("PIN", ""; "DIRECTION", "USE", "PORT");
+    Supported("PIN", ""; "DIRECTION", "USE", "PORT", "PROPERTY");
+    Supported("PIN PROPERTY", "every port of the pin is connected on its own";
+        "LEF58_MUSTJOINALLPORTS", "LEF_CDN_MUSTJOINALLPORTS");
+    Ignored("PIN PROPERTY", "pin data lost"; "*");
     Supported("PORT", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
     Supported("OBS", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
     Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
@@ -239,7 +242,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("top", "aliases and scripts are not supported"; "&ALIAS", "&CREATEFILE", "&OPENFILE",
         "&CLOSEFILE", "&MESSAGE", "&WARNING", "&ERROR", "&FATALERROR", "&DEFINE", "&DEFINEB",
         "&DEFINES");
-    Ignored("PIN", "pin data lost"; "PROPERTY", "NETEXPR", "SUPPLYSENSITIVITY",
+    Ignored("PIN", "pin data lost"; "NETEXPR", "SUPPLYSENSITIVITY",
         "GROUNDSENSITIVITY", "CURRENTSOURCE", "IV_TABLES", "LEAKAGE", "MAXDELAY", "MAXLOAD",
         "OUTPUTNOISEMARGIN", "INPUTNOISEMARGIN", "OUTPUTRESISTANCE", "PULLDOWNRES", "RESISTIVE",
         "RISESATCUR", "FALLSATCUR", "RISESLEWLIMIT", "FALLSLEWLIMIT", "RISETHRESH",
