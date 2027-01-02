@@ -1024,6 +1024,67 @@ fn an_end_says_how_far_it_needs_metal() {
     }
 }
 
+/// An end has the same answer, to the last bit, whether a caller gives all metal or only what comes nearer than
+/// [`Rule::end_reach`], each rectangle whole; and not when some of that is missing. What is further away is in front of long
+/// rows and of short ones.
+#[test]
+fn an_end_sees_metal_as_far_as_its_reach() {
+    let rule = Rule::new(&kit(), Some("typical")).unwrap();
+    let layer = rule.layer("m3").unwrap();
+    let wire = Wire {
+        layer,
+        width: 0.1,
+        mask: Some(1),
+        sides: [None; 2],
+    };
+    let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+    rule.prepare(&wire, &mut p).unwrap();
+    let reach = rule.end_reach(layer, Side::Below).unwrap();
+    let length = 3.0 * reach;
+    let [near, far] = [length - reach, length + reach];
+    let of = |across, along, mask| Shape {
+        across,
+        along,
+        mask,
+    };
+    let metal = [
+        // Under the wire from far before the end to far past it, and only past it.
+        of([-0.05, 0.02], [near - 2.0, length + 0.1], None),
+        of([0.06, 0.16], [length - 0.1, far + 2.0], Some(1)),
+        // A crossing wire, and what is in front of it.
+        of([-9.0, 9.0], [length + 0.3, length + 0.4], None),
+        of([-9.0, 9.0], [far - 0.05, far + 0.05], Some(2)),
+        // All of it is further away.
+        of([-0.03, 0.01], [near - 3.0, near - 2.1], Some(2)),
+        of([-0.3, 0.1], [far + 2.1, far + 3.0], Some(2)),
+        of([1.0, 9.0], [near - 0.2, near], Some(1)),
+        of([-9.0, 9.0], [far + 3.0, far + 3.1], Some(1)),
+    ];
+    let mut ask = |metal: &[Shape]| {
+        let around = before_plates(0, First::Metal(metal));
+        rule.per_um(&mut p, &around, length, &mut scratch).unwrap();
+        let stop = Stop {
+            at: At::End,
+            width: 0.1,
+            run: length,
+            ahead: None,
+            metal: &[],
+            stops: [false; 2],
+        };
+        let found = rule.end(&mut p, wire.mask, &stop, &mut scratch).unwrap();
+        let ends = scratch.ends[0].iter().take(4);
+        ends.chain([&found.total()]).map(|x| x.to_bits()).collect()
+    };
+    let within = |by: f64| -> Vec<Shape> {
+        let comes = |m: &&Shape| m.along[0] < length + by && m.along[1] > length - by;
+        metal.iter().filter(comes).copied().collect()
+    };
+    let wanted: Vec<u64> = ask(&metal);
+    assert_eq!(within(reach).len(), 4);
+    assert_eq!(ask(&within(reach)), wanted);
+    assert_ne!(ask(&metal[..2]), wanted);
+}
+
 /// Metal on a second layer with its sides the wrong way round, without a width or a length, or without a number is no
 /// answer, as on the next layer.
 #[test]

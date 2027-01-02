@@ -43,8 +43,15 @@ fn cuts(all: impl Iterator<Item = [f64; 2]>) -> Vec<f64> {
     all
 }
 
-/// Each place by itself: to the metal, and the changes of the planes.
+/// Each place by itself: to the metal, and the changes of the planes. The metal is cut first.
 fn plain(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
+    let reach = tip.tips.reach();
+    let [low, high] = [tip.at - reach, tip.at + reach].map(crate::rule::strips::on_grid);
+    let cut = |m: &Shape| Shape {
+        along: m.along.map(|y| y.clamp(low, high)),
+        ..*m
+    };
+    let metal: Vec<Shape> = metal.iter().map(cut).collect();
     let (mut out, mut change) = (vec![0.0; metal.len()], [0.0; 2]);
     let limits = [[-1.0, 1.0]].into_iter();
     let across = cuts(
@@ -91,10 +98,6 @@ fn plain(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
             ];
             let of = |part: [f64; 2]| {
                 let mut adds = [0.0; 4];
-                let (inside, past) = (tip.tips.inside, PAST * tip.tips.lone);
-                if place - size > past || place + size < -inside {
-                    return adds;
-                }
                 for k in [0, 1] {
                     let masks = masks[k].map(|i| i.and_then(|i| metal[i].mask));
                     let acts = silicon([size, gaps[k]], masks);
@@ -137,6 +140,30 @@ fn metal() -> impl Strategy<Value = Vec<Shape>> {
     proptest::collection::vec(one, 0..24)
 }
 
+/// What an end of a wire gives to some metal and takes from the planes.
+fn charges(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
+    let rects: Vec<Rect> = metal
+        .iter()
+        .map(|m| Rect {
+            across: m.across,
+            along: m.along,
+        })
+        .collect();
+    let mut strips = Strips::default();
+    strips.set(&rects);
+    strips.measure();
+    let (mut rows, mut work, mut places) = (Metal::default(), Work::default(), Worth::default());
+    Walk::default().rows(&strips, &Even, &mut rows);
+    places.set(&rows);
+    let mut out = vec![0.0; metal.len()];
+    let mut of = |at: [u32; 2]| places.between(&rows, at, |x, _| [Even.up_to(x); TERMS])[0];
+    let mut silicon = |size, masks| Ok(silicon(size, masks));
+    let change = tip
+        .charges(&rows, &mut of, (metal, &mut silicon), (&mut work, &mut out))
+        .unwrap();
+    (out, change)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
 
@@ -156,24 +183,7 @@ proptest! {
             start,
             at: f64::from(at) * 0.1,
         };
-        let rects: Vec<Rect> = metal
-            .iter()
-            .map(|m| Rect { across: m.across, along: m.along })
-            .collect();
-        let mut strips = Strips::default();
-        strips.set(&rects);
-        strips.measure();
-        let (mut rows, mut work, mut places) = (Metal::default(), Work::default(), Worth::default());
-        Walk::default().rows(&strips, &Even, &mut rows);
-        places.set(&rows);
-        let mut out = vec![0.0; metal.len()];
-        let mut of = |at: [u32; 2]| places.between(&rows, at, |x, _| [Even.up_to(x); TERMS])[0];
-        let change = tip.charges(
-            &rows,
-            &mut of,
-            (&metal, &mut |size, masks| Ok(silicon(size, masks))),
-            (&mut work, &mut out),
-        ).unwrap();
+        let (out, change) = charges(&tip, &metal);
         let (wanted, planes) = plain(&tip, &metal);
         let most = wanted.iter().chain(&planes).fold(1e-3, |m: f64, x| m.max(x.abs()));
         for (a, b) in out.iter().zip(&wanted).chain(change.iter().zip(&planes)) {
@@ -181,5 +191,54 @@ proptest! {
         }
         // Not everything may be nothing.
         prop_assert!(metal.len() < 20 || wanted.iter().any(|x| x.abs() > 1e-6));
+    }
+
+    /// Metal further away than an end sees changes no bit: rows of its own, what stands in front of a long row, and what
+    /// makes that longer, with sides at the same places and between them.
+    #[test]
+    fn metal_further_away_changes_no_bit(
+        near in metal(),
+        far in metal(),
+        start: bool,
+        up: bool,
+        past: bool,
+        at in -4..4_i32,
+    ) {
+        let kit = Kit::read(
+            include_bytes!("../../tests/data/made-up.json"),
+            &Limits::default(),
+        ).unwrap();
+        let rule = Rule::new(&kit, Some("typical")).unwrap();
+        let l = rule.model(rule.layer("m3").unwrap()).unwrap();
+        let tip = Near {
+            tips: l.tips[usize::from(up)].as_ref().unwrap(),
+            reaches: &l.reaches[&(up, false, false)],
+            up,
+            left: 0.7,
+            start,
+            at: f64::from(at) * 0.1,
+        };
+        let reach = tip.tips.reach();
+        // Some of the near metal goes on past the distance.
+        let mut metal = near;
+        for m in metal.iter_mut().step_by(3) {
+            let to = if past { tip.at + reach + 1.0 } else { tip.at - reach - 1.0 };
+            m.along = [m.along[0].min(to), m.along[1].max(to)];
+        }
+        let (wanted, planes) = charges(&tip, &metal);
+        let count = metal.len();
+        let edge = if past { tip.at + reach } else { tip.at - reach };
+        metal.extend(far.iter().map(|m| {
+            // From the place where the distance ends on, or where the long ones do.
+            let size = m.along[1] - m.along[0];
+            let from = f64::midpoint(m.along[0], 2.4);
+            let along = if past { [edge + from, edge + from + size] } else { [edge - from - size, edge - from] };
+            Shape { along, across: m.across.map(|x| x + 0.03), ..*m }
+        }));
+        let (out, change) = charges(&tip, &metal);
+        let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        prop_assert_eq!(bits(&out[..count]), bits(&wanted));
+        prop_assert_eq!(bits(&change), bits(&planes));
+        prop_assert!(out[count..].iter().all(|x| x.abs() <= 0.0));
     }
 }

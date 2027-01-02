@@ -278,7 +278,12 @@ fn patterns_belong_to_a_geometry() {
         .iter()
         .map(|n| (n.code, n.place.as_str()))
         .collect();
-    let all = ["corners.typical", "corners.factors", "corners.low"];
+    let all = [
+        "corners.typical",
+        "corners.factors",
+        "corners.low",
+        "corners.damaged",
+    ];
     assert_eq!(places, all.map(|p| (RCM0202, p)));
     let etched = read(&with("\"table\": -0.001", "\"table\": -0.002")).unwrap();
     assert_eq!(etched.notes(), []);
@@ -302,7 +307,7 @@ fn a_lining_can_begin_above_the_bottom() {
         sc_rcmodel::solved_for(kit.content(), "nominal").unwrap()
     };
     assert_ne!(digest("0"), digest("0.03"));
-    assert!(!read(&text("0")).unwrap().write().contains("rise"));
+    assert!(!read(&text("0")).unwrap().write().contains("\"rise\": 0,"));
     assert_eq!(read(&text("-0.01")).unwrap_err()[0].code, RCM0106);
 }
 
@@ -312,20 +317,27 @@ fn a_lining_can_begin_above_the_bottom() {
 fn cuts_have_sizes_in_silicon() {
     // The file has them already; here the kind of via, the axis of a table and a number are others.
     let text = |via: &str, axis: &str| {
-        let own = "\"v3\": {\n     \"bias\": {\"shorter\": 0.02, \"longer\": {\"axes\": [{\"name\": \"longer\"";
-        let other = format!(
-            "\"{via}\": {{\n     \"bias\": {{\"shorter\": 0.01, \"longer\": {{\"axes\": [{{\"name\": \"{axis}\""
-        );
-        with(own, &other)
+        let mut v: serde_json::Value = serde_json::from_str(MADE_UP).unwrap();
+        let vias = v["geometry"]["nominal"]["vias"].as_object_mut().unwrap();
+        let mut own = vias.remove("v3").unwrap();
+        own["bias"]["shorter"] = 0.01.into();
+        own["bias"]["longer"]["axes"][0]["name"] = axis.into();
+        vias.insert(via.to_owned(), own);
+        v.to_string()
     };
     let kit = read(&text("v3", "longer")).unwrap();
-    let all = ["corners.typical", "corners.factors", "corners.low"];
+    let all = [
+        "corners.typical",
+        "corners.factors",
+        "corners.low",
+        "corners.damaged",
+    ];
     let places: Vec<_> = kit.notes().iter().map(|n| n.place.as_str()).collect();
     assert_eq!(places, all);
     let again = read(&kit.write()).unwrap();
     assert_eq!(again.content(), kit.content());
-    let bias = &kit.content().geometry[0].1.vias[0];
-    assert_eq!(bias.0, "v3");
+    let all = &kit.content().geometry[0].1.vias;
+    let bias = all.iter().find(|(name, _)| name == "v3").unwrap();
     assert_eq!(bias.1.shorter, sc_rcmodel::content::Table::Number(0.01));
     let fault = |via: &str, axis: &str| {
         let faults = read(&text(via, axis)).unwrap_err();
@@ -334,6 +346,42 @@ fn cuts_have_sizes_in_silicon() {
     let place = |s: &str| format!("geometry.nominal.vias.{s}");
     assert_eq!(fault("v3", "width"), (RCM0106, place("v3.bias")));
     assert_eq!(fault("v9", "longer"), (RCM0107, place("v9")));
+}
+
+/// The digest is that of the text on the page: one object without a space or a line feed, also where a table of it has
+/// several lines in the file, and with numbers that have no exponent.
+#[test]
+fn a_digest_is_of_one_text() {
+    use sha2::{Digest, Sha256};
+    let text = concat!(
+        r#"{"dielectrics":[{"bottom":0,"top":3,"permittivity":4},{"bottom":3,"top":4,"permittivity":3}],"above":1,"#,
+        r#""metals":{"#,
+        r#""1":{"bottom":1,"thickness":0.2}"#,
+        r#","2":{"bottom":1.6,"thickness":0.2"#,
+        r#","damage":{"bottom":1.6,"top":1.8,"permittivity":5,"least":0.01}}"#,
+        r#","3":{"bottom":1.6,"thickness":0.2}"#,
+        r#","4":{"bottom":2.2,"thickness":0.2,"slope":0.05,"linings":[{"side":0.01,"top":0.02,"rise":0.005,"permittivity":5}]"#,
+        r#","damage":{"bottom":2.2,"top":2.4,"permittivity":6,"least":0}}"#,
+        r#","5":{"bottom":2.8,"thickness":0.2}"#,
+        r#","6":{"bottom":3.1,"thickness":0.05}"#,
+        r#","7":{"bottom":3.4,"thickness":0.2}}"#,
+        r#","vias":{"1":{"shorter":0.01,"longer":0.005}"#,
+        r#","2":{"shorter":0.01"#,
+        r#","longer":{"axes":[{"name":"shorter","sizes":"drawn","points":[0.1,0.2]}"#,
+        r#",{"name":"longer","sizes":"drawn","points":[0.1,0.2]}],"values":[0,0.01,0,0.02],"outside":"hold"}}"#,
+        r#","3":{"shorter":{"axes":[{"name":"shorter","sizes":"drawn","points":[0.06,0.1]}"#,
+        r#",{"name":"longer","sizes":"drawn","points":[0.1,0.2]}],"values":[0.02,0.0000025,0.018,0.022],"outside":"hold"}"#,
+        r#","longer":{"axes":[{"name":"longer","sizes":"drawn","points":[0.06,0.1]}],"values":[0.005,0.015],"outside":"hold"}}}}"#,
+    );
+    let digest = Sha256::digest(text);
+    let digest = digest
+        .iter()
+        .fold(String::new(), |all, b| all + &format!("{b:02x}"));
+    let kit = read(MADE_UP).unwrap();
+    assert_eq!(
+        sc_rcmodel::solved_for(kit.content(), "nominal"),
+        Some(digest)
+    );
 }
 
 /// Each limit holds, and one less than what the file has is too few.

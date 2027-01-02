@@ -624,11 +624,15 @@ impl Rule {
             let half = 0.5 * silicon.gaps[i];
             if let Some(d) = metal.damage.as_ref().filter(|_| state.has_damage) {
                 let here = silicon::drawn(&d.side, w.width, spacings[i])?.max(0.0);
-                let [least, most, here] =
-                    [span.damage[0], span.damage[1], here].map(|x| x.min(half));
-                if most > least {
-                    state.damage[i] = (here - least) / (most - least);
-                }
+                state.damage[i] = [f64::INFINITY, half].map(|room| {
+                    let all = [span.damage[0], span.damage[1], here];
+                    let [least, most, here] = all.map(|x| x.min(room));
+                    if most > least {
+                        (here - least) / (most - least)
+                    } else {
+                        0.0
+                    }
+                });
             }
             let Some((spacing, other)) = *side else {
                 continue;
@@ -1131,8 +1135,9 @@ impl Rule {
         front.around(&asked, each, (&size, &shield), out)
     }
 
-    /// How far to both sides of an end, along the wire, its question needs the metal on the next layer of a side, in um.
-    /// Rectangles that come nearer are given whole.
+    /// How far to both sides of an end, along the wire, metal on the next layer of a side has a say in its answer, in um.
+    /// Rectangles that come nearer are given whole, with those that go on from them: where the sides of metal act is from how
+    /// long these are. All else further away changes no bit of the answer.
     ///
     /// # Errors
     ///
@@ -1145,8 +1150,9 @@ impl Rule {
     }
 
     /// How far along the wire an end needs all metal on the next layer of a side, as far across as [`Rule::next_reach`] says,
-    /// in um: back from the end, into its piece and what is before that, and past it. On the line of the wire itself it
-    /// needs metal as far as [`Rule::end_reach`].
+    /// in um: back from the end, into its piece and what is before that, and past it. Metal from there to
+    /// [`Rule::end_reach`] gets nothing of the end. It says how long the metal within is, and how far in front of it the
+    /// next is.
     ///
     /// # Errors
     ///
@@ -1963,3 +1969,7 @@ fn capacitors(c: &content::Content, corner: &content::Corner) -> Vec<(String, Ca
     }
     all.into_iter().collect()
 }
+
+#[cfg(test)]
+#[path = "solved_tests.rs"]
+mod solved_tests;

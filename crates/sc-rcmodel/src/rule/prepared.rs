@@ -17,8 +17,9 @@ pub(crate) struct State {
     pub(crate) width: f64,
     /// Infinite where there is no neighbour.
     pub(crate) gaps: [f64; 2],
-    /// How far the damage on each side is from the least to the largest one.
-    pub(crate) damage: [f64; 2],
+    /// How far the damage on each side is from the least to the largest one: for the patterns without neighbours, and for
+    /// those with them, where the gap leaves room for only so much.
+    pub(crate) damage: [[f64; 2]; 2],
     /// One less the width over that of the neighbour.
     pub(crate) neighbour: [f64; 2],
     /// The move of the bottom over the largest one, and how much further that of each neighbour is.
@@ -135,7 +136,8 @@ impl State {
         };
         let mut factor = 1.0;
         if self.has_damage {
-            factor *= parabola(self.damage[side], [0.5, one(2)?], [1.0, one(3)?]);
+            let part = self.damage[side][count.min(1)];
+            factor *= parabola(part, [0.5, one(2)?], [1.0, one(3)?]);
         }
         if count > 0 && gap.is_finite() {
             factor *= parabola(self.neighbour[side], [-0.5, one(0)?], [0.5, one(1)?]);

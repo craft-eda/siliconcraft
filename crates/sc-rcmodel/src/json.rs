@@ -252,10 +252,11 @@ fn write_number(out: &mut String, x: f64) {
     let _ = write!(out, "{}", plain(x));
 }
 
-fn write_numbers(out: &mut String, values: &[Option<f64>]) {
+fn write_numbers(out: &mut String, values: &[Option<f64>], space: &str) {
     for (i, x) in values.iter().enumerate() {
         if i > 0 {
-            out.push_str(", ");
+            out.push(',');
+            out.push_str(space);
         }
         match x {
             Some(x) => write_number(out, *x),
@@ -293,7 +294,8 @@ impl Json {
         }
     }
 
-    fn write_on_one_line(&self, out: &mut String) {
+    /// `space` is what follows a comma and a colon.
+    fn write_on_one_line(&self, out: &mut String, space: &str) {
         match self {
             Self::Null => out.push_str("null"),
             Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -301,16 +303,17 @@ impl Json {
             Self::Text(s) => write_text(out, s),
             Self::Numbers(n) => {
                 out.push('[');
-                write_numbers(out, &n.values);
+                write_numbers(out, &n.values, space);
                 out.push(']');
             }
             Self::List(l) => {
                 out.push('[');
                 for (i, v) in l.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(", ");
+                        out.push(',');
+                        out.push_str(space);
                     }
-                    v.write_on_one_line(out);
+                    v.write_on_one_line(out, space);
                 }
                 out.push(']');
             }
@@ -318,11 +321,13 @@ impl Json {
                 out.push('{');
                 for (i, (k, v)) in m.iter().enumerate() {
                     if i > 0 {
-                        out.push_str(", ");
+                        out.push(',');
+                        out.push_str(space);
                     }
                     write_text(out, k);
-                    out.push_str(": ");
-                    v.write_on_one_line(out);
+                    out.push(':');
+                    out.push_str(space);
+                    v.write_on_one_line(out, space);
                 }
                 out.push('}');
             }
@@ -333,7 +338,7 @@ impl Json {
     fn write(&self, out: &mut String, depth: usize, start: usize) {
         if !self.has_lines() {
             let before = out.len();
-            self.write_on_one_line(out);
+            self.write_on_one_line(out, " ");
             let length = out.get(start..).map_or(0, |l| l.chars().count());
             if length <= WIDTH || self.is_whole() {
                 return;
@@ -355,7 +360,7 @@ impl Json {
                     if i > 0 {
                         begin(out, i);
                     }
-                    write_numbers(out, run);
+                    write_numbers(out, run, " ");
                 }
                 out.push(']');
             }
@@ -363,7 +368,7 @@ impl Json {
                 out.push('[');
                 for (i, x) in n.values.iter().enumerate() {
                     begin(out, i);
-                    write_numbers(out, std::slice::from_ref(x));
+                    write_numbers(out, std::slice::from_ref(x), " ");
                 }
                 out.push(']');
             }
@@ -385,8 +390,15 @@ impl Json {
                 }
                 out.push('}');
             }
-            _ => self.write_on_one_line(out),
+            _ => self.write_on_one_line(out, " "),
         }
+    }
+
+    /// The text without a space or a line feed.
+    pub(crate) fn to_compact(&self) -> String {
+        let mut out = String::new();
+        self.write_on_one_line(&mut out, "");
+        out
     }
 
     /// The text of a file with this value.

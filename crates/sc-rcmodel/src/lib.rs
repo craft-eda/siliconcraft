@@ -118,7 +118,7 @@ impl Kit {
 #[must_use]
 pub fn solved_for(content: &Content, geometry: &str) -> Option<String> {
     let g = write::Geometry::new(&content.geometry, geometry)?;
-    let text = write::solved_for(&content.layers, &content.vias, &g).to_text();
+    let text = write::solved_for(&content.layers, &content.vias, &g).to_compact();
     let hex = |b: &u8| format!("{b:02x}");
     Some(Sha256::digest(text.as_bytes()).iter().map(hex).collect())
 }

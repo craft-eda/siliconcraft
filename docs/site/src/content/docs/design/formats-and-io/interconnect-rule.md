@@ -116,7 +116,7 @@ For a wire along `y`, in silicon, with what the format says of a layer unless th
 | `alone(B, A)` | `own`, planes `B`, `A` | `w` | Every pair of planes |
 | `one(B, A)`, `two(B, A)` | and `right`; and `left` | `w`, `g` | The same |
 | `thin`, `wide`: one, two | Neighbours `w / 1.5` and `2 w` wide | `w`, `g` | The two *extreme* pairs: `near`, the first plane on both sides, and `open`, ground and nothing |
-| `half`, `full`: alone, one, two | `damage` of all wires halfway from `D0` to `D1`, and `D1`: the least and largest value of its table, each no less than 0 and no more than `g/2` | `w`, `g` | The extreme pairs, when `D1 > D0` |
+| `half`, `full`: alone, one, two | With `D0` and `D1` the least and largest value of the table of `damage`, no less than 0, and `a = min(D0, g/2)`, `b = min(D1, g/2)`: all wires have the damage `(a + b)/2` for `half` and `b` for `full`. Without neighbours `g` is infinite | `w`, `g` | The extreme pairs, when `D1 > D0` |
 | `down`: alone, one, two | The bottom of all wires moved by `S`, the value of `bottom_move` that is furthest from 0, the negative one when two are | `w`, `g` | Every pair, with `bottom_move` |
 | `beside`: one, two | The bottom of the neighbours only | `w`, `g` | The same |
 | `between`: one, two | `times` `f` between facing walls | `w`, `g`, `f` without 1 | Every pair, with `mask_factor` |
@@ -154,7 +154,7 @@ ratio(change, kind of term; k) = read(R; W, G(s)), and at each point of the reco
 planes     = the two terms below and above. Their sum is one term in E(e) and place
 E(e, kind) = P(u; 1/2: ratio(half), 1: ratio(full)) * P(v; -1/2: ratio(thin), 1/2: ratio(wide))     for e = near, open
              P(x; a: y, b: z) = the parabola through (0, 1), (a, y), (b, z)
-             u = (D(s) - D0) / (D1 - D0), each no more than G(s)/2; factor 1 when D1 = D0
+             u = (D(s) - D0) / (D1 - D0), for k = 1, 2 with each of the three no more than G(s)/2; factor 1 when D1 = D0
              v = clamp(1 - W/N(s), -1/2, 1/2); factor 1 for k = 0 or nothing on the side
 place(kind)= planes:    x = below + above of V0                   neighbour: x = neighbour of V(k)
              n, o = the same quantity in near and in open, read from the points w, g of thin only
@@ -174,6 +174,8 @@ T(s, k)    = V(k) * F(planes or neighbour) * H * A                for each term
 
 - below and above: `max(0, T(l,1) + T(r,1) - (T(l,0) + T(r,0))/2 + g(E(l), E(r)))`;
 - neighbour on side `s`, when there is one: `max(0, T(s,1) + min(0, g(T(l,2) - T(l,1), T(r,2) - T(r,1))))`.
+
+**Solved places come back.** For a wire whose width, gaps, damage, bottom and factor are those of a point, the answer is what was solved there. So the patterns without neighbours are read for the damage that the wire has, also where a gap would leave no room for it. Three things are not so on purpose: damage and the width of neighbours change `below` and `above` by one factor, so only their sum comes back; a change of a term that is next to nothing counts bit by bit (`B` above); and a second neighbour never gives the first one more.
 
 ## 6. Crossing wires and the second layer
 
@@ -220,6 +222,8 @@ With `C(i, j)` from section 5 for plane `i` below and `j` above, for each um: ne
 
 **Steps for rectangles.** All metal of a layer, of any net, is given as rectangles: `across` the wire, from its middle, and `along` it, from the start of the piece. For a part of a plate only their union counts, not how it is cut.
 
+*What has to be given.* Metal is given whole. A rectangle on a next layer that comes near enough to a piece or to an end to count is given with its full length, and so is each one that goes on from it along the wire, where the two touch over more than a corner. How far a side moves depends on the whole length of its metal, by `h/(h + l)`, so metal that is cut where a tool stops looking gives another answer. Other metal that lies further from an end than `20 c0` can be left out. For a piece the gap in front of metal counts as far as the largest `cs`, and further where a table of the process for the layer goes on further, or has other values for the masks in front.
+
 1. Cut along the wire at each side of a rectangle. In each row the metal is a set of intervals across, those that touch being one.
 2. Each interval moves each of its sides out, by the gap to the next one in the same row.
 3. Cut across the wire at each side before and after the move. At each place the rows that cover it make pieces along the wire, those that touch being one.
@@ -247,7 +251,7 @@ For the second layer both moves are `r tanh(gap/r) / (2 tanh(3))`, and `r/2` fro
 
 Between the points of one spacing `s` each number is a chain of lines `u(x)`: from 0 at `x1 - 4 c0/c(s)` to the first point `x1`, on through all points before `3 c0/c(s)`, and to 0 there. It is 0 outside. `U(x)` is its integral up to `x`.
 
-At a stop, take the metal as it is after step 3 for the *crossing* term: at each place across a row of pieces along the wire. Each piece is taken whole, also what lies before or past our piece, and for the gap on each side of it, with `W` its width in silicon and `s` as above, `s` then held to the spacings of the points:
+At a stop, take the metal as it is after step 3 for the *crossing* term: at each place across a row of pieces along the wire. An end sees each row up to `20 c0` from it, before and past it: what lies further away does not count, metal that only comes up to there lies outside (on the grid of 1e-9 um of section 6), and a side that is cut has nothing in front of it. Where the sides lie across the wire stays as for our piece. Each piece is then taken whole, also what lies before or past our piece, and for the gap on each side of it, with `W` its width in silicon and `s` as above, `s` then held to the spacings of the points:
 
 1. `p` is its middle past the drawn end, and `c(s)` is with the `s` of this piece, for both spacings of the points. In the points of the two spacings around `s`, take the mean of each of the four `u` from `x0 = (p - (W - cw)/2)/c(s)` to `x1 = (p + (W - cw)/2)/c(s)`, which is `(U(x1) - U(x0))/(x1 - x0)`; for a piece not wider than `cw` it is `u(p/c(s))`. Between the two a line in `ln s`.
 2. Only its own number, not the other three, times `(W + q(W))/2` over `c(s)`, `q(W)` being `q` for a wire `W` wide.
@@ -450,7 +454,6 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 
 - A neighbour counts as wide as the wire is drawn and has nothing on its other side. A second neighbour would be one more record, and a new rule.
 - A caller that gives `width` and `spacing` for crossing metal that stops over the wire or runs beside it gets the mean of a row that is not there. Such metal needs its rectangles.
-- An end over metal that goes on further than `Rule::end_reach`: a caller that cuts it there loses a little.
 - Metal beyond the third layer is left out. The top metal of a stack whose next layers are empty gets too little.
 - A lone wire along on the second layer, with nothing behind it, acts less close beside the wire than the rule has it, and more further out. The rule uses the mean of the solved places of a row and the one over the middle only.
 - Metal ahead of an end gets a little too much, and the total of the end with it. Very close to the end the planes lose too much for it and the crossing wires too little, which cancels in the total.
@@ -460,6 +463,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - Not tested for ends: wires of our own that are wider, a pad of our own wire beside neighbours, a second layer that is no plate, and how the rest divides between below and above.
 - A wide wire alone on the next layer, far from others like it, gets too much from a wire that it crosses.
 - A small piece of metal right below a wire can get too little, and metal further to the side too much.
+- Damage that differs much from side to side, or much from the dielectric around it, is not known well from two solved amounts.
 - Capacitance does not follow the density.
 - With one layer above, the mix of two sets of records is between a share of 0 and of 1 on the second layer below, and was not measured between. With one layer below there is no such mix.
 - A cut has the same walls whatever is around it, and one cut or many count the same.

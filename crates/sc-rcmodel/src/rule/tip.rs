@@ -9,12 +9,11 @@ use super::next::Shape;
 use super::prepared::{Over, Prepared, State};
 use super::silicon::Mask;
 use super::sort::{Plane, Tip};
-use super::strips::{Listed, Part, Row, Rows as Metal};
+use super::strips::{Listed, Part, Rows as Metal};
 
 /// Past the end nothing is added from this many `c` of a lone crossing wire on.
 pub(crate) const PAST: f64 = 3.0;
-/// So many of them to both sides of an end, metal that goes on further acts as if it went on for ever: the largest error
-/// is a few attofarad.
+/// So many of them to both sides of an end it reaches metal. A row is cut there: what lies further away does not count.
 pub(crate) const ENDLESS: f64 = 20.0;
 /// Further inside than the last solved place the charge falls to nothing over this many of them.
 pub(crate) const FADE: f64 = 4.0;
@@ -220,8 +219,10 @@ pub(crate) struct Tips {
     width: f64,
     /// `c` of a lone crossing wire.
     lone: f64,
-    /// How far back from the end a crossing wire has a say.
+    /// How far back from the end a crossing wire has a say, and how far past it. That is over the gap of the wire too: with
+    /// one between two spacings its place is over its own `c`, and the points of the closer spacing go on further.
     inside: f64,
+    past: f64,
     /// By spacing.
     rows: Vec<Rows>,
 }
@@ -361,6 +362,26 @@ fn run(
     Ok((wires.collect(), planes))
 }
 
+/// The largest `c` of a wire that reads the points of each spacing: one with a gap up to the spacings beside it.
+fn largest(rows: &[Rows], half: impl Fn(f64) -> Result<f64, Lack>) -> Result<Vec<f64>, Lack> {
+    /// `c` is a smooth curve between two spacings, and is looked at in so many places.
+    const PLACES: u32 = 64;
+    /// What it can have more between two of them.
+    const MORE: f64 = 1.001;
+    let mut out: Vec<f64> = rows.iter().map(|r| r.half).collect();
+    for (i, w) in rows.windows(2).enumerate() {
+        let way = (w[1].spacing / w[0].spacing).ln() / f64::from(PLACES);
+        for k in 1..PLACES {
+            let here = MORE * half(w[0].spacing * (f64::from(k) * way).exp())?;
+            out[i] = out[i].max(here);
+            out[i + 1] = out[i + 1].max(here);
+        }
+        out[i] = out[i].max(w[1].half);
+        out[i + 1] = out[i + 1].max(w[0].half);
+    }
+    Ok(out)
+}
+
 impl Tips {
     /// From the patterns of one side of a layer.
     pub(crate) fn new(
@@ -443,20 +464,25 @@ impl Tips {
             r.points.sort_by(|a, b| a.0.total_cmp(&b.0));
             r.finish(half(&over, reaches, cross, r.spacing)?, lone);
         }
-        let first = |r: &Rows| -r.points.first().map_or(0.0, |p| p.0) * r.half;
-        let inside = rows.iter().map(first).fold(0.0, f64::max) + FADE * lone;
+        let most = largest(&rows, |gap| half(&over, reaches, cross, gap))?;
+        let each = rows.iter().zip(most);
+        let (inside, past) = each.fold((0.0_f64, 0.0_f64), |(inside, past), (r, most)| {
+            let [first, last] = [r.points.first(), r.points.last()].map(|p| p.map_or(0.0, |p| p.0));
+            (inside.max((r.fade - first) * most), past.max(last * most))
+        });
         Ok(Self {
             over,
             width: cross,
             lone,
             inside,
+            past,
             rows,
         })
     }
 
     /// How far back from an end, into its piece, and how far past it rows of metal have a say.
     pub(crate) fn rows(&self) -> [f64; 2] {
-        [self.inside, PAST * self.lone]
+        [self.inside, self.past]
     }
 
     /// How far to both sides of an end metal is needed.
@@ -504,12 +530,112 @@ struct Beside {
     adds: Adds,
 }
 
+/// A row as an end reaches it: cut at [`ENDLESS`] `c` from the end.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    along: [f64; 2],
+    gaps: [f64; 2],
+    /// At each of its ends its own mask and that of what is in front.
+    masks: [[Mask; 2]; 2],
+    /// The range of its parts in the list of these.
+    parts: [usize; 2],
+    places: [u32; 2],
+}
+
 /// Memory for the rows near an end.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Work {
+    cut: Vec<Cut>,
+    parts: Vec<Part>,
     near: Vec<Beside>,
     /// For each place the next one that no row has yet.
     free: Vec<u32>,
+}
+
+impl Cut {
+    /// What an end at a place reaches of a row within a distance, if anything.
+    fn new(
+        Listed { row, places }: &Listed,
+        whole: &[Part],
+        [low, high]: [f64; 2],
+        metal: &[Shape],
+        parts: &mut Vec<Part>,
+    ) -> Option<Self> {
+        let within = |[a, b]: [f64; 2]| [a.max(low), b.min(high)];
+        let along = within(row.along);
+        if along[0] >= along[1] {
+            return None;
+        }
+        let start = parts.len();
+        let inside = whole.iter().map(|(along, owner)| (within(*along), *owner));
+        parts.extend(inside.filter(|([a, b], _)| a < b));
+        let mask = |i: Option<u32>| metal.get(i? as usize)?.mask;
+        // At the cut it is what lies there, and not what the row ends with.
+        let seen = &parts[start..];
+        let own = [seen.first(), seen.last()].map(|p| mask(p.map(|p| p.1)));
+        // Nothing is in front of a side at the cut, and neither where the next metal lies past it.
+        let reaches = [
+            row.along[0] > low && super::strips::on_grid(row.along[0] - row.gaps[0]) > low,
+            row.along[1] < high && super::strips::on_grid(row.along[1] + row.gaps[1]) < high,
+        ];
+        let front = |k: usize| {
+            if reaches[k] {
+                (row.gaps[k], [own[k], mask(row.ends[k][1])])
+            } else {
+                (f64::INFINITY, [own[k], None])
+            }
+        };
+        let (low, high) = (front(0), front(1));
+        Some(Self {
+            along,
+            gaps: [low.0, high.0],
+            masks: [low.1, high.1],
+            parts: [start, parts.len()],
+            places: *places,
+        })
+    }
+
+    /// Whether another one is the same metal for an end, and goes on where this one stops across the wire.
+    fn goes_on(&self, o: &Self, parts: &[Part]) -> bool {
+        let bits = |x: [f64; 2]| x.map(f64::to_bits);
+        let of = |c: &Self| parts[c.parts[0]..c.parts[1]].iter();
+        let same = |(a, b): (&Part, &Part)| bits(a.0) == bits(b.0) && a.1 == b.1;
+        self.places[1] == o.places[0]
+            && bits(self.along) == bits(o.along)
+            && bits(self.gaps) == bits(o.gaps)
+            && self.masks == o.masks
+            && of(self).len() == of(o).len()
+            && of(self).zip(of(o)).all(same)
+    }
+}
+
+/// Lists the rows as an end reaches them. A row that metal further away has parted is one again, and their order comes from
+/// where they are. So no sum depends on metal that the end does not see, not even by its rounding.
+fn cut(
+    rows: &Metal,
+    range: [f64; 2],
+    metal: &[Shape],
+    (out, parts): (&mut Vec<Cut>, &mut Vec<Part>),
+) {
+    out.clear();
+    parts.clear();
+    out.extend(
+        rows.all
+            .iter()
+            .filter_map(|l| Cut::new(l, rows.parts(&l.row), range, metal, parts)),
+    );
+    out.sort_unstable_by(|a, b| {
+        let by = a.along[0].total_cmp(&b.along[0]);
+        by.then(a.along[1].total_cmp(&b.along[1]))
+            .then(a.places.cmp(&b.places))
+    });
+    out.dedup_by(|next, last| {
+        let same = last.goes_on(next, parts);
+        if same {
+            last.places[1] = next.places[1];
+        }
+        same
+    });
 }
 
 /// What the process makes of a piece of metal of a length with a gap in front of its end, with the masks of both.
@@ -554,17 +680,26 @@ impl Near<'_> {
         (metal, silicon): (&[Shape], &mut Silicon),
         (work, out): (&mut Work, &mut [f64]),
     ) -> Result<[f64; 2], Lack> {
-        let Work { near, free: next } = work;
+        let Work {
+            cut: seen,
+            parts,
+            near,
+            free: next,
+        } = work;
         near.clear();
+        let reach = ENDLESS * self.tips.lone;
+        let range = [self.at - reach, self.at + reach].map(super::strips::on_grid);
+        cut(rows, range, metal, (seen, parts));
         // To the metal by its own places, and how far the last row is that has anything.
         let (mut all, mut most) = (0.0, 0.0_f64);
-        for Listed { row, places } in &rows.all {
-            let worth = worth(*places);
+        for row in seen.iter() {
+            let worth = worth(row.places);
             if worth.abs() <= 0.0 {
                 continue;
             }
             let middle = self.beyond(f64::midpoint(row.along[0], row.along[1]));
-            let adds = self.row(row, rows.parts(row), worth, (metal, silicon), out)?;
+            let of = &parts[row.parts[0]..row.parts[1]];
+            let adds = self.row(row, of, worth, silicon, out)?;
             if adds.iter().any(|x| x.abs() > 0.0) {
                 all += worth * adds[0];
                 most = most.max(super::strips::on_grid(middle.abs()));
@@ -572,7 +707,7 @@ impl Near<'_> {
             near.push(Beside {
                 far: super::strips::on_grid(middle.abs()),
                 begin: row.along[0],
-                places: *places,
+                places: row.places,
                 adds,
             });
         }
@@ -614,14 +749,14 @@ impl Near<'_> {
     /// What the end adds near a row, for all of its places together one. Its rectangles get their shares.
     fn row(
         &self,
-        row: &Row,
+        row: &Cut,
         parts: &[Part],
         worth: f64,
-        (metal, silicon): (&[Shape], &mut Silicon),
+        silicon: &mut Silicon,
         out: &mut [f64],
     ) -> Result<Adds, Lack> {
         // By more than half of a size further than these, as metal can be wider in silicon.
-        let (inside, past) = (self.tips.inside, PAST * self.tips.lone);
+        let (inside, past) = (self.tips.inside, self.tips.past);
         let [a, b] = row.along;
         let (size, place) = (b - a, self.beyond(f64::midpoint(a, b)));
         if place - size > past || place + size < -inside {
@@ -630,8 +765,7 @@ impl Near<'_> {
         }
         let mut spots = [None, None];
         for (k, spot) in spots.iter_mut().enumerate() {
-            let mask = |i: Option<u32>| metal.get(i? as usize)?.mask;
-            let acts = silicon([size, row.gaps[k]], row.ends[k].map(mask))?;
+            let acts = silicon([size, row.gaps[k]], row.masks[k])?;
             *spot = self.tips.spot(self.reaches, acts, place)?;
         }
         let of = |part: [f64; 2]| {
