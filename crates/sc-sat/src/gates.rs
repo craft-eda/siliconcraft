@@ -9,28 +9,42 @@
 use crate::solver::SatSolver;
 use crate::types::Lit;
 
+/// Where clauses go: a solver, or a view of one that renames variables before it adds them.
+/// Every [`SatSolver`] is one. The clauses of a gate ([`crate::gates`]) are written for this
+/// trait, so a caller that keeps its own map from nodes to variables can make them too.
+pub trait Clauses {
+    /// Adds a clause.
+    fn clause(&mut self, lits: &[Lit]);
+}
+
+impl<S: SatSolver + ?Sized> Clauses for S {
+    fn clause(&mut self, lits: &[Lit]) {
+        self.add_clause(lits);
+    }
+}
+
 /// Adds the 3 clauses of `out = a & b`.
-pub fn add_and<S: SatSolver + ?Sized>(solver: &mut S, out: Lit, a: Lit, b: Lit) {
-    solver.add_clause(&[!out, a]);
-    solver.add_clause(&[!out, b]);
-    solver.add_clause(&[out, !a, !b]);
+pub fn add_and<S: Clauses + ?Sized>(solver: &mut S, out: Lit, a: Lit, b: Lit) {
+    solver.clause(&[!out, a]);
+    solver.clause(&[!out, b]);
+    solver.clause(&[out, !a, !b]);
 }
 
 /// Adds the 4 clauses of `out = a ^ b`.
-pub fn add_xor<S: SatSolver + ?Sized>(solver: &mut S, out: Lit, a: Lit, b: Lit) {
-    solver.add_clause(&[!out, a, b]);
-    solver.add_clause(&[!out, !a, !b]);
-    solver.add_clause(&[out, !a, b]);
-    solver.add_clause(&[out, a, !b]);
+pub fn add_xor<S: Clauses + ?Sized>(solver: &mut S, out: Lit, a: Lit, b: Lit) {
+    solver.clause(&[!out, a, b]);
+    solver.clause(&[!out, !a, !b]);
+    solver.clause(&[out, !a, b]);
+    solver.clause(&[out, a, !b]);
 }
 
 /// Adds the clause of `cube -> out`: when every literal of `cube` holds, so does `out`. The
 /// cubes of a cover of a function and of a cover of its complement, the second with the
 /// complemented output, are the clauses of a gate that has this function.
-pub fn add_implicant<S: SatSolver + ?Sized>(solver: &mut S, out: Lit, cube: &[Lit]) {
+pub fn add_implicant<S: Clauses + ?Sized>(solver: &mut S, out: Lit, cube: &[Lit]) {
     let mut clause: Vec<Lit> = cube.iter().map(|&l| !l).collect();
     clause.push(out);
-    solver.add_clause(&clause);
+    solver.clause(&clause);
 }
 
 #[cfg(test)]
@@ -42,6 +56,7 @@ mod tests {
     use super::*;
     use crate::BatSolver;
     use crate::solver::{Budget, SatResult};
+    use crate::types::Var;
     use sc_kernel::Job;
 
     /// For every value of the inputs, the output is forced to the value of the gate: the other
@@ -130,5 +145,27 @@ mod tests {
                 assert_eq!(forced, both || want, "row {row} both {both}: {r:?}");
             }
         }
+    }
+
+    /// A view that is no solver takes the clauses of a gate: the clauses are the same as a solver
+    /// gets, and reach the view unchanged.
+    #[test]
+    fn a_sink_that_is_no_solver_gets_the_clauses() {
+        struct Collect(Vec<Vec<Lit>>);
+        impl Clauses for Collect {
+            fn clause(&mut self, lits: &[Lit]) {
+                self.0.push(lits.to_vec());
+            }
+        }
+        let (o, a, b) = (Lit::pos(Var(2)), Lit::pos(Var(0)), Lit::neg(Var(1)));
+        let mut c = Collect(Vec::new());
+        add_and(&mut c, o, a, b);
+        assert_eq!(c.0, vec![vec![!o, a], vec![!o, b], vec![o, !a, !b]]);
+        let mut c = Collect(Vec::new());
+        add_xor(&mut c, o, a, b);
+        assert_eq!(c.0.len(), 4);
+        let mut c = Collect(Vec::new());
+        add_implicant(&mut c, o, &[a, b]);
+        assert_eq!(c.0, vec![vec![!a, !b, o]]);
     }
 }
