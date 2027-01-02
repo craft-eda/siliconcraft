@@ -551,22 +551,23 @@ fn test_profile(sel: &Selection) -> &'static str {
 /// crate itself changed. One table serves both, so they cannot drift.
 ///
 /// `sc-app`: without default features, and the profiling feature `tracy` (builds the Tracy C++
-/// client). `sc-cli`: without the default terminal UI (`siliconcraft run FLOW` then prints plain lines),
-/// `tracy`, and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
-/// scoped run, so every feature is tested in both states. The scoped clippy run lints their code
+/// client). `sc-cli`: without the default terminal UI (`siliconcraft run FLOW` then prints plain lines)
+/// and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
+/// scoped run. `siliconcraft` (the program): without the terminal UI and with `tracy`. Every
+/// feature is tested in both states. The scoped clippy run lints their code
 /// with `--all-features`.
-const VARIANTS: [(&str, &[&[&str]]); 2] = [
+const VARIANTS: [(&str, &[&[&str]]); 3] = [
     (
         "sc-app",
         &[&["--no-default-features"], &["--features", "tracy"]],
     ),
     (
         "sc-cli",
-        &[
-            &["--no-default-features"],
-            &["--features", "tracy"],
-            &["--features", "highlight"],
-        ],
+        &[&["--no-default-features"], &["--features", "highlight"]],
+    ),
+    (
+        "siliconcraft",
+        &[&["--no-default-features"], &["--features", "tracy"]],
     ),
 ];
 
@@ -827,9 +828,9 @@ mod tests {
     }
 
     #[test]
-    fn the_variant_table_names_the_feature_sets_of_both_crates() {
+    fn the_variant_table_names_the_feature_sets_of_the_crates() {
         let table: Vec<(&str, usize)> = VARIANTS.iter().map(|(c, v)| (*c, v.len())).collect();
-        assert_eq!(table, [("sc-app", 2), ("sc-cli", 3)]);
+        assert_eq!(table, [("sc-app", 2), ("sc-cli", 2), ("siliconcraft", 2)]);
         assert!(VARIANTS[1].1.contains(&&["--features", "highlight"][..]));
     }
 

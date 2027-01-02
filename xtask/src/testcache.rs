@@ -968,7 +968,11 @@ mod tests {
             fx.references("xtask-stack", true).root,
             "view benchmarks must include root fixtures in their key"
         );
-        assert!(fx.references("sc-cli", true).bins.contains("siliconcraft"));
+        assert!(
+            fx.references("siliconcraft", true)
+                .bins
+                .contains("siliconcraft")
+        );
         assert!(
             fx.references("sc-frontend", true)
                 .bins

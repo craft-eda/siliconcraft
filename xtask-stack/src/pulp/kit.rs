@@ -1992,7 +1992,7 @@ mod tests {
 
     /// The kit libraries are built with the extraction tables of the kit: the stored library
     /// has them, with as many metals as routing layers. Needs `nix develop .#synth` (the
-    /// libraries and `SC_ORFS`) and a built `siliconcraft` (`cargo build -p sc-cli`).
+    /// libraries and `SC_ORFS`) and a built `siliconcraft` (`cargo build -p siliconcraft`).
     #[test]
     #[ignore = "builds the kit libraries; needs the synth shell and target/debug/siliconcraft"]
     fn the_kit_libraries_store_the_extraction_tables() {

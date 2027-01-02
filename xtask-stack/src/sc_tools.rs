@@ -10,7 +10,7 @@ use crate::corpus::{Job, step_text};
 use crate::pulp::kit_table::{CONFIG, Config};
 
 /// The cargo arguments of the release `siliconcraft`.
-pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "--locked"];
+pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "siliconcraft", "--locked"];
 
 /// The release `siliconcraft` binary, built now, in a target folder that this source tree owns
 /// ([`xtask::claim::claim_target`]).

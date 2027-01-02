@@ -551,7 +551,7 @@ pub enum Action {
         /// The CPU time limit of the run, in seconds.
         #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
         cpu_limit: u64,
-        /// Also record every allocation (the Tracy memory profile, `sc-cli` feature
+        /// Also record every allocation (the Tracy memory profile, `siliconcraft` feature
         /// `tracy-alloc`). Costly; off by default.
         #[arg(long)]
         alloc: bool,

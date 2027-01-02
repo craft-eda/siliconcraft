@@ -15,7 +15,8 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 | 4 | the command crates (`sc-cmd-*`), none yet |
 | 5 | [sc-app](/crates/sc-app/) |
 | 6 | [sc-cli](/crates/sc-cli/) |
+| 7 | [siliconcraft](/crates/siliconcraft/) |
 
-The command line (`sc-cli`) holds no command logic. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `sc-api`.
+The command line (`sc-cli`) holds no command logic; the program `siliconcraft` is its `main`. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `sc-api`.
 
 The `sc-equiv*` crates form an isolated group: each depends only on the crates its own list names (see the dependency rule of Equivalence), and on external crates. See [Equivalence](/design/equivalence-check/).

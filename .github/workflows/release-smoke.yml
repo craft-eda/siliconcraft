@@ -36,10 +36,10 @@ jobs:
           path: archives
       - name: Elaborate SystemVerilog from the archive
         shell: bash
-        run: cargo xtask release-worker check "archives/sc-cli-${{ matrix.target }}.tar.xz"
+        run: cargo xtask release-worker check "archives/siliconcraft-${{ matrix.target }}.tar.xz"
       - name: Install from the archive and elaborate SystemVerilog
         shell: bash
-        run: cargo xtask release-worker install "archives/sc-cli-${{ matrix.target }}.tar.xz"
+        run: cargo xtask release-worker install "archives/siliconcraft-${{ matrix.target }}.tar.xz"
       - name: Route the counter of the example kit with the archive
         shell: bash
-        run: cargo xtask example-kit smoke "archives/sc-cli-${{ matrix.target }}.tar.xz"
+        run: cargo xtask example-kit smoke "archives/siliconcraft-${{ matrix.target }}.tar.xz"

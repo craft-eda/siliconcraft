@@ -123,6 +123,10 @@ const KIT_PREFIX: &str = "example-kit/";
 /// help examples print.
 const CLI_CRATE: &str = "sc-cli";
 
+/// The package of the program (`main` of `sc-cli`): the process tests of the command line are
+/// here, so a change of `CLI_CRATE` tests it too.
+const PROGRAM_CRATE: &str = "siliconcraft";
+
 /// One workspace package.
 #[derive(Debug, Clone)]
 pub struct Package {
@@ -319,7 +323,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         );
         tested.clone_from(&crates);
     }
-    let cli = crates.contains(CLI_CRATE);
+    let cli = crates.contains(CLI_CRATE) || crates.contains(PROGRAM_CRATE);
     Selection {
         full,
         changed: seeds,
@@ -344,6 +348,11 @@ pub fn quick_select(ws: &Workspace, changed: &[String]) -> Selection {
         .collect();
     let mut sel = select(ws, &own);
     sel.tested.clone_from(&sel.changed);
+    // The process tests of the command line are in the program package, which no other crate
+    // pulls in as a dependent, so a change of the command line tests it by name.
+    if sel.changed.contains(CLI_CRATE) && ws.packages.iter().any(|p| p.name == PROGRAM_CRATE) {
+        sel.tested.insert(PROGRAM_CRATE.to_owned());
+    }
     sel.docs = false;
     sel.guide = false;
     sel.help = false;
@@ -990,6 +999,41 @@ mod tests {
 
     /// The quick gate tests the crates that own a changed file and no dependents, also when the
     /// change is workspace-wide or a tooling file.
+    fn with_program() -> Workspace {
+        Workspace {
+            packages: vec![
+                pkg("sc-cli", "crates/sc-cli", &[]),
+                pkg("siliconcraft", "crates/siliconcraft", &["sc-cli"]),
+                pkg("sc-other", "crates/sc-other", &[]),
+            ],
+            external_inputs: vec![],
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_command_line_tests_the_program_in_the_quick_gate() {
+        let ws = with_program();
+        let q = quick_select(&ws, &["crates/sc-cli/src/lib.rs".into()]);
+        assert_eq!(names(&q), ["sc-cli", "siliconcraft"]);
+        assert_eq!(
+            q.tested.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["sc-cli", "siliconcraft"]
+        );
+        let other = quick_select(&ws, &["crates/sc-other/src/lib.rs".into()]);
+        assert!(!other.tested.contains("siliconcraft"));
+        let own = quick_select(&ws, &["crates/siliconcraft/src/main.rs".into()]);
+        assert!(!own.tested.contains("sc-cli"));
+    }
+
+    #[test]
+    fn a_change_only_in_the_program_package_selects_the_guide_and_help_examples() {
+        let ws = with_program();
+        let s = sel(&ws, &["crates/siliconcraft/src/main.rs"]);
+        assert!(s.guide && s.help && s.docs, "{s:?}");
+        let other = sel(&ws, &["crates/sc-other/src/lib.rs"]);
+        assert!(!other.guide && !other.help, "{other:?}");
+    }
+
     #[test]
     fn the_quick_selection_tests_the_changed_crates_only() {
         let ws = chain();

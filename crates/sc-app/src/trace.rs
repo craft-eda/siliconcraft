@@ -445,7 +445,7 @@ pub mod tracy {
     use tracing_subscriber::registry::LookupSpan;
     use tracing_tracy::client::{Client, PlotConfiguration, PlotFormat, PlotName, Span};
 
-    /// The global allocator of the memory profile (`sc-cli` feature `tracy-alloc`): the system allocator with a Tracy memory
+    /// The global allocator of the memory profile (`siliconcraft` feature `tracy-alloc`): the system allocator with a Tracy memory
     /// profile and no call stack (a call stack on every allocation is costly).
     pub type ProfiledSystem = tracing_tracy::client::ProfiledAllocator<std::alloc::System>;
 

@@ -448,7 +448,7 @@ pub fn run(root: &Path, bless: bool, allow_skip: bool) -> Result<()> {
     if std::env::var_os("SC_IHP_IO").is_none() {
         bail!("SC_IHP_IO is not set: run inside `nix develop`");
     }
-    cmd::run("cargo", &["build", "-p", "sc-cli", "--locked"])?;
+    cmd::run("cargo", &["build", "-p", "siliconcraft", "--locked"])?;
     examples::link_binary(root)?;
     let reg = Registry::standard(&build())
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;

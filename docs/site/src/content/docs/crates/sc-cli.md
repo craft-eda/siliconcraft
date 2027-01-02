@@ -3,7 +3,7 @@ title: sc-cli
 description: The siliconcraft command line.
 ---
 
-Layer 6.
+Layer 6. The program `siliconcraft` is `main` of the package [siliconcraft](/crates/siliconcraft/); this crate is its library.
 
 `sc-cli` owns the `siliconcraft` command line:
 

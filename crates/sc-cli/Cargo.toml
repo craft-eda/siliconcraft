@@ -16,16 +16,8 @@ workspace = true
 name = "sc_cli"
 path = "src/lib.rs"
 
-[[bin]]
-name = "siliconcraft"
-path = "src/main.rs"
-
 [features]
 default = ["tui"]
-# Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
-tracy = ["sc-app/tracy"]
-# Tracy memory profile of every allocation. Costly: use it with a viewer attached.
-tracy-alloc = ["tracy"]
 # The terminal UI (`src/tui/`): `siliconcraft watch` and the interactive and drawn `siliconcraft run`, on ratatui
 # and crossterm. Without it `siliconcraft run FLOW` prints plain lines.
 # Syntax colours for the source row of RTL snippets, from tree-sitter and its grammar of
@@ -41,7 +33,6 @@ tui = [
 ]
 
 [dependencies]
-mimalloc = { workspace = true }
 annotate-snippets = "0.12.18"
 clap = { version = "4.6.7", features = ["string"] }
 crossterm = { version = "0.29.0", default-features = false, features = [
@@ -96,8 +87,3 @@ tempfile = "3.27.0"
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
-
-# The only package that `dist` releases (`dist-workspace.toml`). `publish` is false for the
-# whole workspace, which `dist` reads as "not released" without this.
-[package.metadata.dist]
-dist = true

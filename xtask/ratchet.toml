@@ -159,7 +159,7 @@ unreachable-pub = [
   "crates/sc-app/src/lib.rs",
   "crates/sc-check/src/lib.rs",
   "crates/sc-cli/src/lib.rs",
-  "crates/sc-cli/src/main.rs",
+  "crates/siliconcraft/src/main.rs",
   "crates/sc-ctree/src/lib.rs",
   "crates/sc-equiv-aig/src/lib.rs",
   "crates/sc-equiv-search/src/lib.rs",

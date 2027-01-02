@@ -105,6 +105,7 @@ default-members = [
   "crates/sc-word",
   "crates/sc-word-lean",
   "crates/sc-worker",
+  "crates/siliconcraft",
 ]
 
 [workspace.dependencies]

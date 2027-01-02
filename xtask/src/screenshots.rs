@@ -309,7 +309,7 @@ pub fn run(root: &Path, only: Only, out: Option<PathBuf>) -> Result<()> {
             "build",
             "--release",
             "-p",
-            "sc-cli",
+            "siliconcraft",
             "--bin",
             "siliconcraft",
         ],

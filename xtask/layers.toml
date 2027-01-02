@@ -115,6 +115,7 @@ feature = "mutation-controls"
 "sc-render" = 7
 "sc-craft-adapter" = 7
 "sc-ui" = 7
+"siliconcraft" = 7
 
 [same-layer]
 "sc-cli" = ["sc-server", "sc-tcl"]
