@@ -319,6 +319,101 @@ fn a_cut_is_asked_for_with_what_is_around_it() {
     }
 }
 
+/// Breaks when metal ahead of a cut counts although it is only ahead of the rest of the pad, or is not taken where the pad ends.
+#[test]
+fn metal_ahead_of_a_cut_is_straight_ahead_of_it() {
+    let asked = |x: i32| {
+        let mut w = World::new();
+        w.route(["a", "b"], |t, [a, b]| {
+            let shape = |layer, (x, y): (i32, i32)| {
+                let r = Rect {
+                    lo: pt(-x, -y),
+                    hi: pt(x, y),
+                };
+                Shape::unmasked(layer, r)
+            };
+            // The cut is 0.1 um wide, and its pad on m2 0.4 um.
+            let shapes = vec![
+                shape(V1, (50, 50)),
+                shape(M1, (70, 70)),
+                shape(M2, (200, 70)),
+            ];
+            let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
+            let here = pt(20_000, 30_000);
+            let mut v = via_at(a, here);
+            v.via = sc_db::ViaRef::Design(def);
+            t.add_via(v).unwrap();
+            t.add_seg(wire(a, M2, here, pt(here.x, here.y + 5_000), 140))
+                .unwrap();
+            // The other net begins 0.1 um below the pad, `x` to the right of the cut.
+            let (from, to) = (pt(here.x + x, 25_000), pt(here.x + x, 29_760));
+            t.add_seg(wire(b, M2, from, to, 140)).unwrap();
+        });
+        let m = Closed {
+            cut: Some(0.25),
+            ..Closed::default()
+        };
+        go(&w, &m);
+        let cuts = m.cuts.lock().unwrap();
+        let [[_, above]] = cuts[..] else {
+            panic!("{cuts:?}");
+        };
+        assert_eq!(above.ahead_um[1], None);
+        above.ahead_um[0]
+    };
+    // 0.07 um of the other wire are on each side of its middle.
+    for x in [0, 119] {
+        let gap = asked(x).unwrap();
+        assert!((gap - 0.1).abs() < 1e-9, "{x} {gap}");
+    }
+    assert_eq!(asked(120), None);
+    assert_eq!(asked(200), None);
+}
+
+/// Breaks when a pin that stops inside a cut has a length below 0 past it.
+#[test]
+fn a_pin_that_stops_inside_a_cut_goes_no_distance_past_it() {
+    let at = pt(20_000, 30_000);
+    let mut w = World::with_library(add_cell);
+    let top = w.top;
+    w.route(["a"], |t, [a]| {
+        let inst = t
+            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .unwrap();
+        t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+        let p = t.add_pin(inst, "a").unwrap();
+        t.connect(p, Some(a)).unwrap();
+        let shape = |layer, half: i32| {
+            let r = Rect {
+                lo: pt(-half, -half),
+                hi: pt(half, half),
+            };
+            Shape::unmasked(layer, r)
+        };
+        let shapes = vec![shape(V1, 50), shape(M1, 70), shape(M2, 70)];
+        let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
+        // The pin ends at 4 um, 0.03 um before the cut does.
+        let here = pt(at.x + 3_980, at.y + 570);
+        let mut v = via_at(a, here);
+        v.via = sc_db::ViaRef::Design(def);
+        t.add_via(v).unwrap();
+        t.add_seg(wire(a, M2, here, pt(here.x, at.y + 5_000), 140))
+            .unwrap();
+    });
+    let m = Closed {
+        cut: Some(0.25),
+        ..Closed::default()
+    };
+    go(&w, &m);
+    let cuts = m.cuts.lock().unwrap();
+    let [[below, _]] = cuts[..] else {
+        panic!("{cuts:?}");
+    };
+    assert!((below.on_pin - 0.7).abs() < 1e-9, "{below:?}");
+    assert!((below.past_um[0] - 3.93).abs() < 1e-9, "{below:?}");
+    assert!(below.past_um[1].abs() < 1e-9, "{below:?}");
+}
+
 /// Breaks when a wire that stops at the edge of a pin of its net has an end there: the pin goes on from it.
 #[test]
 fn a_pin_goes_on_from_the_end_of_its_wire() {
