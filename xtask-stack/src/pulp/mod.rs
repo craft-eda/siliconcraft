@@ -17,6 +17,7 @@ pub(crate) mod grade;
 pub(crate) mod groups;
 pub(crate) mod host;
 pub(crate) mod identity;
+pub(crate) mod identity_equiv;
 pub(crate) mod kit;
 pub(crate) mod kit_table;
 pub(crate) mod kit_wire;
@@ -411,10 +412,40 @@ pub enum Action {
         /// Do not run `help-examples` (it must change nothing).
         #[arg(long)]
         skip_help_examples: bool,
+        /// Check the equivalence check instead of the flow: runs the synthesis of each
+        /// `--variant` (`ibex.minimal` by default, or `ibex.full`), then `equiv.netlist`,
+        /// `equiv.frontend` and the negative control (the netlist with a swapped gate, which must
+        /// be `different`), and digests every file they write. `--out` stores the digests (the
+        /// files go to `FILE.files/`), `--against` compares them with a record of another build
+        /// and names every file, and its first line or byte, that differs. `--threads` may be 1.
+        #[arg(long)]
+        equiv: bool,
+        /// With `--equiv`: the record of another build. The checks of this build run on the
+        /// netlist, the register record and the faulty netlist that build wrote (`FILE.files/`),
+        /// and must write what it wrote for them.
+        #[arg(long, value_name = "FILE", requires = "equiv")]
+        cross: Option<PathBuf>,
         /// Keep the compared texts of every run (events and metrics, per step) in this folder,
         /// to read a difference; default a temporary folder.
         #[arg(long, value_name = "DIR")]
         details: Option<PathBuf>,
+        /// Also run `ibex.full` (slow): its netlist, checkpoints, events and metrics are compared
+        /// too. Not with `--equiv`, which takes `--variant ibex.full`.
+        #[arg(long)]
+        with_ibex_full: bool,
+        /// With `--equiv`: let a tree with changes to tracked files be a side of `--against` or
+        /// `--cross` (the record says `.dirty`, so the build cannot be found again).
+        #[arg(long, requires = "equiv")]
+        allow_dirty: bool,
+        /// With `--equiv`: let `--against` or `--cross` be the same commit or the same binary
+        /// (a check of the run to run and the thread count, not of two builds).
+        #[arg(long, requires = "equiv")]
+        allow_same_build: bool,
+        /// With `--equiv`: a TOML file of `[[replace]]` rows (`old`, `new`, `reason`); the record
+        /// of `--against` or `--cross` is compared again after each `old` is replaced by `new`,
+        /// and the uses of each row are printed. Nothing is replaced without the file.
+        #[arg(long, value_name = "FILE", requires = "equiv")]
+        replace: Option<PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -734,7 +765,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             against,
             cost_out,
             skip_help_examples,
+            equiv,
+            cross,
             details,
+            with_ibex_full,
+            allow_dirty,
+            allow_same_build,
+            replace,
         } => identity::run(
             root,
             &identity::Args {
@@ -745,7 +782,15 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 against: against.clone(),
                 cost_out: cost_out.clone(),
                 help_examples: !*skip_help_examples,
+                equiv: *equiv,
+                cross: cross.clone(),
                 details: details.clone(),
+                with_ibex_full: *with_ibex_full,
+                same_build: identity::SameBuild {
+                    dirty: *allow_dirty,
+                    same: *allow_same_build,
+                },
+                replace: replace.clone(),
             },
         ),
         Action::PnrDeterminism {
