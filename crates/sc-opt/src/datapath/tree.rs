@@ -204,6 +204,7 @@ fn faults() -> TreeFaults {
         skip_check: armed(TreeFault::CheckSkipped),
         stale_roles: armed(TreeFault::StaleRoles),
         no_judgement: armed(TreeFault::NoJudgement),
+        folded_matrix: false,
     }
 }
 

@@ -109,6 +109,17 @@ struct Netlist {
 /// The stage `lower` and the pass `tree_arrival` on `pre`, with the operand of the last addend
 /// (the plain addend after a product) 0.5 ns late.
 fn netlist_side(pre: &WordIr, booth: bool) -> Netlist {
+    netlist_side_with(pre, booth, &|_| {}, TreeFaults::default())
+}
+
+/// [`netlist_side`] with `edit` applied to the lowered Bit IR before the pass (what logic
+/// optimisation may do to the role literals of a region) and the faults `faults` of the pass.
+fn netlist_side_with(
+    pre: &WordIr,
+    booth: bool,
+    edit: &dyn Fn(&mut BitIr),
+    faults: TreeFaults,
+) -> Netlist {
     let (merged, _) = csa_merge(pre, &CsaCfg::default()).unwrap();
     let word = if booth {
         golden_booth(&merged, &booth_record(), &BTreeSet::new(), None)
@@ -123,7 +134,8 @@ fn netlist_side(pre: &WordIr, booth: bool) -> Netlist {
         arith_regions: Some(0),
         ..LowerOpts::default()
     };
-    let l = lower(&word, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut l = lower(&word, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
+    edit(&mut l.bit);
     let mut db = Db::new();
     let mut t = db.begin();
     for (k, (name, rec)) in l.regions.iter().enumerate() {
@@ -160,7 +172,6 @@ fn netlist_side(pre: &WordIr, booth: bool) -> Netlist {
         counters: CounterModel::from_lib(match_lib()).unwrap(),
         and: 40_000,
     };
-    let faults = TreeFaults::default();
     let plans = plan_trees(&l.bit, &sites, &arrive, &model, faults).unwrap();
     let mut ir = l.bit.clone();
     let opts = CheckOpts {
@@ -454,6 +465,85 @@ fn a_faulted_record_is_refused_or_not_proved_and_never_differs() {
         assert!(
             s.iter().all(|o| !matches!(o, OutStatus::Differs(_))),
             "{name}: {s:?}"
+        );
+    }
+}
+
+/// The literal of the input bit `name[bit]` of `top`.
+fn input(bit: &BitIr, name: &str, i: u32) -> sc_bit::Lit {
+    let m = top(bit);
+    let cut = comb_cut(bit, m);
+    let key = name_key(bit, m);
+    let want = format!("{name}[{i}]");
+    cut.inputs
+        .iter()
+        .find(|(p, _)| key(p).as_deref() == Some(want.as_str()))
+        .map_or_else(|| panic!("no input {want}"), |(_, l)| *l)
+}
+
+/// A role literal of the rebuilt region that is a constant on the netlist side only (a bit of a
+/// plain row tied to 0), or two factor bits that are one signal in complement there (their
+/// partial product is the constant 0 there): the plan numbers the structural matrix, whose
+/// heights do not depend on those values, so it fits the golden matrix, where they are signals,
+/// and is built and proved. With the pass on the placement of the lowering (`folded_matrix`)
+/// the constant is dropped from its column on the netlist side only and the plan does not fit
+/// (`SYN1735`): the regression of a plan that counts the values of the literals.
+#[test]
+fn a_literal_that_is_constant_on_the_netlist_side_only_keeps_the_plan() {
+    type Edit = fn(&mut BitIr);
+    let tie: Edit = |bit| {
+        let a = input(bit, "a0", 0);
+        bit.replace_uses(a, sc_bit::Lit::FALSE).unwrap();
+    };
+    let opposite: Edit = |bit| {
+        let (a, b) = (input(bit, "a", 0), input(bit, "b", 0));
+        bit.replace_uses(b, a.not()).unwrap();
+    };
+    for (name, text, edit, plain) in [
+        ("a plain bit tied to 0", ROWS, tie, true),
+        ("two factor bits in complement", UNSIGNED, opposite, false),
+    ] {
+        let pre = read(text);
+        let n = netlist_side_with(&pre, false, &edit, TreeFaults::default());
+        let g = golden(&pre, &n, None);
+        assert_eq!(
+            (
+                g.trees.plan_replayed,
+                g.trees.plan_refused,
+                g.trees.plan_unproved
+            ),
+            (1, 0, 0),
+            "{name}: {:?}",
+            g.notes
+        );
+        if plain {
+            assert_eq!((g.trees.proved, g.trees.out_of_scope), (1, 0), "{name}");
+        } else {
+            assert_eq!((g.trees.proved, g.trees.out_of_scope), (0, 1), "{name}");
+        }
+        assert!(codes(&g).is_empty(), "{name}: {:?}", g.notes);
+        let folded = netlist_side_with(
+            &pre,
+            false,
+            &edit,
+            TreeFaults {
+                folded_matrix: true,
+                ..TreeFaults::default()
+            },
+        );
+        let g = golden(&pre, &folded, None);
+        assert_eq!(
+            (g.trees.plan_replayed, g.trees.plan_refused),
+            (0, 1),
+            "{name}: {:?}",
+            g.notes
+        );
+        assert!(
+            g.notes
+                .iter()
+                .any(|d| d.code().as_str() == "SYN1735" && d.message.contains("column 0 has")),
+            "{name}: {:?}",
+            g.notes
         );
     }
 }

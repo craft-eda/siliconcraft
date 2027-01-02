@@ -89,13 +89,23 @@ impl Lowerer<'_> {
         if self.log_trees {
             // The golden side makes no region: the same rows, one adder; the counters of the plan
             // of the record `tree_arrival` for this sum when one fits, else the Dadda tree.
-            let (mat, _, addends) = self.build_tree(m, w, tree, operands, dp)?;
-            let cols = mat.into_columns();
+            // A plan numbers the structural matrix (`Matrix::structural`); the Dadda tree keeps
+            // the placement of the lowering. The partial products of both placements are the same
+            // gates (hashed), so a sum whose plan is not taken makes no other gate.
             let module = self.word.module_name(md.w).to_owned();
-            if let Some(plan) = self.take_plan(&module, w, &addends, &cols) {
-                return self.sum_replayed(m, cols, dp, (op, w), (leaves, product), &plan);
+            if self
+                .plans
+                .get(&module)
+                .is_some_and(|l| l.iter().any(|(_, used)| !used))
+            {
+                let (mat, _, addends) = self.build_tree(m, w, tree, operands, dp, true)?;
+                let cols = mat.into_columns();
+                if let Some(plan) = self.take_plan(&module, w, &addends, &cols) {
+                    return self.sum_replayed(m, cols, dp, (op, w), (leaves, product), &plan);
+                }
             }
-            return self.sum_logged_tree(m, cols, dp, op, w, (leaves, product));
+            let (mat, ..) = self.build_tree(m, w, tree, operands, dp, false)?;
+            return self.sum_logged_tree(m, mat.into_columns(), dp, op, w, (leaves, product));
         }
         self.tree_region(m, w, dp, tree, operands)
     }
@@ -112,7 +122,7 @@ impl Lowerer<'_> {
         operands: &[Operands],
     ) -> R<Vec<Lit>> {
         self.in_sum_region(m, w, dp, |lw, tag| {
-            let (mat, roles, addends) = lw.build_tree(m, w, tree, operands, tag)?;
+            let (mat, roles, addends) = lw.build_tree(m, w, tree, operands, tag, false)?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(SumBuilt {
                 sum,
@@ -122,7 +132,9 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The rows of the matrix of a tree, the operand roles and the addends of its record.
+    /// The rows of the matrix of a tree, the operand roles and the addends of its record; with
+    /// `structural` the placement of a plan of the record `tree_arrival` (`Matrix::structural`),
+    /// else the placement of the lowering.
     #[allow(
         clippy::too_many_lines,
         reason = "the addends of one tree in the order of the sum"
@@ -134,8 +146,13 @@ impl Lowerer<'_> {
         tree: &Tree,
         operands: &[Operands],
         dp: Option<DpRegionId>,
+        structural: bool,
     ) -> R<BuiltTree> {
-        let mut mat = Matrix::new(w);
+        let mut mat = if structural {
+            Matrix::structural(w)
+        } else {
+            Matrix::new(w)
+        };
         mat.sub_pow_noop = self.cast_fault == CastFault::MaccSubPowNoop;
         let faults = RowFaults {
             sign_positive: self.cast_fault == CastFault::MaccBaughWooleySignPositive,

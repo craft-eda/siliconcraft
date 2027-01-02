@@ -561,3 +561,76 @@ fn a_rebuilt_counter_tree_is_replayed_and_proved_by_synth_check() {
         assert_eq!(metric("synth.check.plan_unproved"), Some(0.0), "{diags:?}");
     }
 }
+
+/// The Booth multiply-accumulate of `MAC16` in a module whose factors the top ties to eight
+/// bits: their top bits become constants in the module only after it is lowered (the
+/// constants of the instance pins), so the Booth rows of the top digits, whose windows read them,
+/// are constants on the netlist side and signals on the golden side, which lowers the module
+/// before the propagation.
+const MAC16_TIED: &str = "sc.word 1
+module \"mac\" {
+  %0 = input \"a\" : i16
+  %1 = input \"b\" : i16
+  %2 = input \"c\" : i32
+  %3 = sext %0 : i32
+  %4 = sext %1 : i32
+  %5 = mul %3, %4 : i32
+  %6 = add %5, %2 : i32
+  output \"y\" %6
+}
+module \"top\" {
+  %0 = input \"a\" : i8
+  %1 = input \"b\" : i8
+  %2 = input \"c\" : i32
+  %3 = zext %0 : i16
+  %4 = zext %1 : i16
+  %5 = inst \"mac\" \"u\" (%3, %4, %2) : i32
+  output \"y\" %5
+}
+";
+
+/// A rebuilt counter tree over Booth rows whose bits logic folded to constants on the netlist
+/// side only: the plan numbers the structural matrix, so the golden side builds and proves it
+/// (`plan_replayed`, no `plan_refused`) and `synth.check` proves every output.
+#[test]
+fn a_rebuilt_tree_over_booth_rows_with_constant_bits_is_replayed() {
+    let reg = registry();
+    let mut c = design(&reg, MAC16_TIED, MAC16_TIED);
+    let w = word(MAC16_TIED);
+    let top = w
+        .modules()
+        .into_iter()
+        .find(|m| w.module_name(*m) == "top")
+        .unwrap();
+    c.env.knobs.insert(
+        "synth.word.legalize_booth.mode".into(),
+        KnobValue::Str("always".into()),
+    );
+    c.env
+        .knobs
+        .insert("datapath.tree".into(), KnobValue::Bool(true));
+    let (cmds, _) = sc_io::sdc::read(MAC16_LATE_C.as_bytes(), "late.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(Tops::new(&[top.raw()]))).unwrap();
+    t.add_constraints("late.sdc", "default", cmds).unwrap();
+    let _ = t.commit("constraints");
+    flow(&reg, &mut c);
+    let plans =
+        c.db.snapshot()
+            .design
+            .ext::<sc_synth::TreeRecord>(&sc_synth::TREE_ARRIVAL)
+            .map_or(0, |r| r.plans().len());
+    assert!(plans >= 1, "the late addend makes a plan");
+    let _ = c.env.events.take_sorted();
+    let out = check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out["outputs_unproved"], 0, "{out}");
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    let (diags, metrics) = c.env.events.take_sorted();
+    let metric = |n: &str| metrics.iter().find(|m| m.name == n).map(|m| m.value);
+    assert!(
+        metric("synth.check.plan_replayed").unwrap() >= 1.0,
+        "{diags:?}"
+    );
+    assert_eq!(metric("synth.check.plan_refused"), Some(0.0), "{diags:?}");
+    assert_eq!(metric("synth.check.plan_unproved"), Some(0.0), "{diags:?}");
+}

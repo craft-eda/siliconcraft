@@ -53,6 +53,10 @@ pub(crate) struct Matrix {
     konst: Vec<bool>,
     /// Fault of the tests: a borrow in the constant row is not made.
     pub(crate) sub_pow_noop: bool,
+    /// The placement of a plan of the record `tree_arrival` ([`Matrix::structural`]): every bit
+    /// a row places is a bit of its column, a constant literal too, so the heights depend only
+    /// on the rows and never on the values of their literals.
+    structural: bool,
 }
 
 impl Matrix {
@@ -62,6 +66,22 @@ impl Matrix {
             cols: vec![Vec::new(); width],
             konst: vec![false; width],
             sub_pow_noop: false,
+            structural: false,
+        }
+    }
+
+    /// An empty matrix of `width` columns for the plan of a counter tree: the rows are placed as
+    /// [`Matrix::new`] places them, except that no bit is folded by its value (a constant 0 or
+    /// 1 literal stays a bit of its column, a subtracted one its complement and a borrow), so the
+    /// column heights are a function of the rows alone. The constant row then holds only what
+    /// the rules add (the borrows of subtracted bits, with the sign corrections they make). The
+    /// pass `tree_arrival` plans and builds on it and the golden side of `synth.check` replays
+    /// the plan on it, so a literal that became a constant on one side only does not move the
+    /// numbering of the plan. The lowering never uses it.
+    pub(crate) fn structural(width: usize) -> Matrix {
+        Matrix {
+            structural: true,
+            ..Matrix::new(width)
         }
     }
 
@@ -108,6 +128,9 @@ impl Matrix {
         }
         if !neg {
             self.push(col, l);
+        } else if self.structural {
+            self.cols[col].push(l.not());
+            self.sub_pow(col);
         } else if l == Lit::TRUE {
             self.sub_pow(col);
         } else if l != Lit::FALSE {
@@ -119,7 +142,14 @@ impl Matrix {
     /// Adds the bit `l` at weight `2^col`. The constant 0 and a column past the top are
     /// dropped; the constant 1 joins the constant.
     pub(crate) fn push(&mut self, col: usize, l: Lit) {
-        if col >= self.cols.len() || l == Lit::FALSE {
+        if col >= self.cols.len() {
+            return;
+        }
+        if self.structural {
+            self.cols[col].push(l);
+            return;
+        }
+        if l == Lit::FALSE {
             return;
         }
         if l == Lit::TRUE {

@@ -125,10 +125,21 @@ impl SumSite {
             .collect()
     }
 
-    /// The matrix of the site, with `and` making each partial product.
-    fn matrix<E>(&self, and: &mut dyn FnMut(Lit, Lit) -> Result<Lit, E>) -> Result<Matrix, E> {
+    /// The matrix of the site, with `and` making each partial product: with `structural` the
+    /// placement of a plan ([`Matrix::structural`], whose heights are those of the record and
+    /// never of the values of the role literals), else the placement of the lowering, which folds
+    /// the constants.
+    fn matrix<E>(
+        &self,
+        structural: bool,
+        and: &mut dyn FnMut(Lit, Lit) -> Result<Lit, E>,
+    ) -> Result<Matrix, E> {
         let consts = self.constants();
-        let mut mat = Matrix::new(self.width);
+        let mut mat = if structural {
+            Matrix::structural(self.width)
+        } else {
+            Matrix::new(self.width)
+        };
         for (k, d) in self.addends.iter().enumerate() {
             let rows = self.rows(k, &consts);
             place_rows(
@@ -426,6 +437,11 @@ pub struct TreeFaults {
     pub no_judgement: bool,
     /// The roles of the final adder are not set again.
     pub stale_roles: bool,
+    /// The plan is made and built on the placement of the lowering, which folds the constant
+    /// role literals, not on the structural one: a reader whose literals are not constant
+    /// there does not fit the plan (the regression of the record, for the tests of the golden
+    /// side; no hook of the pass).
+    pub folded_matrix: bool,
 }
 
 /// The delays the plan reads, in fs: the counters and the AND of a partial product.
@@ -467,23 +483,34 @@ pub fn plan_trees(
                 .unwrap_or(0)
         };
         let mut next = base;
-        let mat = site.matrix::<Diagnostic>(&mut |x, y| {
-            if let Some(l) = Lit::fold_and(x, y) {
-                return Ok(l);
-            }
-            let at = time(&times, x)
-                .max(time(&times, y))
-                .saturating_add(model.and);
-            let l = Lit::new(NodeId::new(next), false);
-            times.insert(next, at);
-            next += 1;
-            Ok(l)
-        })?;
-        let arrivals: Vec<Vec<u64>> = mat
-            .into_columns()
-            .iter()
-            .map(|c| c.iter().map(|l| time(&times, *l)).collect())
-            .collect();
+        // The times of the columns of the matrix of `structural` (a partial product at the later
+        // of its factors plus the AND; a constant at 0).
+        let mut columns = |structural: bool| -> Result<Vec<Vec<u64>>, Diagnostic> {
+            let mat = site.matrix::<Diagnostic>(structural, &mut |x, y| {
+                if let Some(l) = Lit::fold_and(x, y) {
+                    return Ok(l);
+                }
+                let at = time(&times, x)
+                    .max(time(&times, y))
+                    .saturating_add(model.and);
+                let l = Lit::new(NodeId::new(next), false);
+                times.insert(next, at);
+                next += 1;
+                Ok(l)
+            })?;
+            Ok(mat
+                .into_columns()
+                .iter()
+                .map(|c| c.iter().map(|l| time(&times, *l)).collect())
+                .collect())
+        };
+        // The plan numbers the structural matrix (a constant role literal is a signal at 0, whose
+        // counters the sink folds); the Dadda tree the region has is timed on the placement of
+        // the lowering, the constants folded, as it was built. The constants cost the plan their
+        // counters in the model and cost the Dadda tree nothing, so a plan that is taken is
+        // earlier than the tree it replaces.
+        let arrivals = columns(!faults.folded_matrix)?;
+        let folded = columns(false)?;
         let heights: Vec<usize> = arrivals.iter().map(Vec::len).collect();
         let fault = if faults.by_index {
             TdmFault::ByIndex
@@ -499,7 +526,7 @@ pub fn plan_trees(
         // The judgement: both trees timed in the same model on the same arrivals.
         let flat: Vec<u64> = arrivals.iter().flatten().copied().collect();
         let planned = tdm::rows_key(&tdm::row_times(&plan, &flat, &model.counters));
-        let (dadda_rows, _) = crate::tree_row::dadda_rows(&arrivals, &model.counters)?;
+        let (dadda_rows, _) = crate::tree_row::dadda_rows(&folded, &model.counters)?;
         let dadda = tdm::rows_key(&dadda_rows);
         Ok(Judged {
             take: planned < dadda || faults.no_judgement,
@@ -590,7 +617,7 @@ fn build_site(
 ) -> Result<Built, Diagnostic> {
     let (rows, tree_made) = {
         let mut s = BitSink::new(ir, site.module, Some(site.region));
-        let mat = site.matrix(&mut |x, y| s.and(x, y))?;
+        let mat = site.matrix(!faults.folded_matrix, &mut |x, y| s.and(x, y))?;
         let flat: Vec<Lit> = mat.into_columns().into_iter().flatten().collect();
         let mut calls = 0usize;
         let lits = tdm::apply(plan, &flat, |half, ins, out| {
