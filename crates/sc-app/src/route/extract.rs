@@ -269,6 +269,8 @@ struct ModelSource {
     names: Vec<String>,
     numbers: Vec<Option<u8>>,
     temp_c: f64,
+    /// What messages call the file.
+    file: String,
 }
 
 impl ModelSource {
@@ -290,6 +292,7 @@ impl ModelSource {
             names,
             numbers,
             temp_c: p.temp_c.unwrap_or(f64::NAN),
+            file: path.to_owned(),
         })
     }
 
@@ -313,6 +316,7 @@ impl ModelSource {
             names,
             numbers,
             temp_c: choices.temp_c,
+            file: "the model of the library".to_owned(),
         }
     }
 }
@@ -325,7 +329,10 @@ fn from_model(
     p: &ExtractParams,
 ) -> Result<Made, Diagnostic> {
     let names: Vec<&str> = source.names.iter().map(String::as_str).collect();
-    let (model, mut diags) = sc_extract::FileModel::new(source.corner, &names)?;
+    // A file with a fault is used, and what the fault takes from it is told at each use.
+    let mut diags = source.corner.notes(&source.file);
+    let (model, more) = sc_extract::FileModel::new(source.corner, &names)?;
+    diags.extend(more);
     let metal_of = |l: LayerId| source.numbers.get(l.index()).copied().flatten();
     // Only a SPEF file has the node of each coupling.
     let keep = if p.spef.is_some() {

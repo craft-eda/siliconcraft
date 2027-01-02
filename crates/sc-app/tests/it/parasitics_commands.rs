@@ -1388,7 +1388,8 @@ fn route_extract_takes_a_model_file() {
     };
     let other: Vec<String> = names.iter().map(|n| format!("{n}_x")).collect();
     let refs: Vec<&str> = other.iter().map(String::as_str).collect();
-    let content = sc_rckit::testing::content(&refs, sc_rckit::testing::Second::Plates);
+    let mut content = sc_rckit::testing::content(&refs, sc_rckit::testing::Second::Plates);
+    content.incomplete = Some("one layer has no ends".to_owned());
     let bytes = sc_rckit::testing::bytes(content);
     std::fs::write(file("m.json"), bytes).unwrap();
     let map: Vec<String> = names.iter().map(|n| format!("{n}={n}_x")).collect();
@@ -1400,7 +1401,12 @@ fn route_extract_takes_a_model_file() {
         all[key] = json!(file(name));
     }
     let out = run(&reg, "route.extract", &mut ctx, all).unwrap();
-    let _ = ctx.env.events.take_sorted();
+    let told = format!("{:?}", ctx.env.events.take_sorted());
+    // What the reader says about the file is told here too, not only when a library is built with it.
+    assert!(
+        told.contains("RCM0203") && told.contains("one layer has no ends"),
+        "{told}"
+    );
     let number = |v: &serde_json::Value| v.as_f64().unwrap();
     let (total, coupling) = (
         number(&out["ground_ff"]),
