@@ -373,9 +373,38 @@ fn a_connection_that_is_no_wire_is_refused() {
              y <= s;",
             "port of mode inout of a block that is on no pad wire @ q",
         ),
+        // The left one of two vectors is the lowest in an array of them.
+        (
+            "a, b : inout std_logic_vector(1 downto 0)",
+            "type rows is array (0 to 1) of std_logic_vector(1 downto 0); signal r : rows;",
+            "u : PAD port map (a(0), open); v : PAD port map (b(0), open); r <= a & b;",
+            "RTL0272 a & b: logic reads the inout `a`; tri-state logic on an inout is not \
+             supported",
+        ),
         ("p : linkage std_logic", "", "", "port of mode linkage @ p"),
     ] {
         let text = format!("{wrap}{}", entity("t", ports, declarations, body));
         assert_eq!(refused(&text), [want], "{body}");
     }
+}
+
+/// An assignment of a wire to one that another assignment drives is an error beside that of the
+/// other one.
+#[test]
+fn a_wire_with_another_driver_is_refused() {
+    let text = entity(
+        "t",
+        "p : inout std_logic; a, e : in std_logic",
+        "signal w : std_logic;",
+        "u : PAD port map (w, open); w <= p; w <= a when e else 'Z';",
+    );
+    assert_eq!(
+        refused(&text),
+        [
+            "RTL0202 w <= p;: bit 0 of `w` has more than one driver: the assignment to `w` from \
+             `p` joins pad wires, and another source drives it",
+            "RTL0273 w <= a when e else 'Z';: logic drives the inout `w`; tri-state logic on an \
+             inout is not supported",
+        ]
+    );
 }

@@ -471,8 +471,7 @@ impl<'a> Body<'_, 'a> {
 
     /// Takes the joins on a wire, with the errors of those that may not be there.
     fn join(&mut self, joins: &[Join<'a>], wiring: &Wiring, ties: &[Tie<'a>]) {
-        let sides = joins.iter().filter(|j| !matches!(j.of, Of::Name(_)));
-        let mut targets = Targets::new(wiring, sides.map(|j| (&j.to, &j.from)));
+        let mut targets = Targets::new(wiring, joins.iter().map(|j| (&j.to, &j.from)));
         let items = self.word.items.iter().filter_map(|item| self.target(item));
         let ties = ties.iter().filter(|tie| !tie.is_inout);
         let ties = ties.filter_map(|tie| {

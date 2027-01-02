@@ -176,7 +176,7 @@ A module that another one instantiates has one more output `<port>#en` for each 
 
 A pad wire has no value: it joins `inout` ports to the `inout` pins of instances, as entries of the attach list of the module. The rules and the errors are those of `sc_frontend::pads`, which the readers of SystemVerilog use too:
 
-- A port of mode `inout` is on a pad wire, and so is each signal and port that an assignment, a port map or a pin joins to one with no logic between: names, parts of them, concatenations and conversions.
+- A port of mode `inout` is on a pad wire, and so is each signal and port that an assignment, a port map or a pin joins to one with no logic between: names, parts of them, concatenations that make a vector, and conversions.
 - A port of mode `in`, `out` or `buffer` on a pad wire is an `inout` port of its module (note in `Elaborated::pads`). It has to be on pad wires whole.
 - The pins of mode `in` and `out` of library cells can be on a wire: they load it or drive it.
 - Logic that reads or drives a pad wire is refused, also a three-state driver. An `inout` port of an entity therefore goes to a pad cell.
