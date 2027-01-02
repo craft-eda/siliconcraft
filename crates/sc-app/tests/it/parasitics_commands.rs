@@ -1377,10 +1377,12 @@ fn lacks_are_counted(out: &serde_json::Value, told: &str) {
         ("no_cap_ends", "EXT0124"),
         ("no_ahead_ends", "EXT0133"),
         ("no_cap_cuts", "EXT0131"),
+        ("too_small_nets", "EXT0137"),
     ] {
         assert_eq!(lacks(key) > 0, told.contains(code), "{key}: {out} {told}");
     }
     assert!(lacks("no_cap_cuts") > 0, "{out}");
+    assert!(lacks("too_small_nets") > 0, "{out}");
 }
 
 /// `route.extract` with a model file: the stored networks are the folded ones, and the files have

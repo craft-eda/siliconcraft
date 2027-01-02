@@ -95,6 +95,9 @@ pub struct ModelSums {
     pub no_cap_um: f64,
     /// The length whose resistance is that of the library in um.
     pub no_res_um: f64,
+    /// The number of nets whose total capacitance is too small, because a piece of wire, an end or a cut of them has no
+    /// value in the model and counts as 0. Do not use their totals.
+    pub too_small_nets: u64,
     /// The number of ends of wires that add no capacitance.
     pub no_cap_ends: u64,
     /// The number of ends of wires that are taken as if nothing were ahead of them.
@@ -400,6 +403,7 @@ fn from_model(
         length_um: sum(|c| c.length_um),
         no_cap_um: sum(|c| c.no_cap_um),
         no_res_um: sum(|c| c.no_res_um),
+        too_small_nets: made.too_small,
         no_cap_ends: made.lacks.ends,
         no_ahead_ends: made.lacks.ahead,
         no_past_ends: made.lacks.neighbours,

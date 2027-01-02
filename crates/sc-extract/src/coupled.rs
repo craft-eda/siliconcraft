@@ -158,6 +158,19 @@ pub struct Lacks {
     pub other_pins: u64,
 }
 
+/// Whether something of a net has no value and counts as 0.
+pub(crate) fn is_too_small(issues: &[Issue]) -> bool {
+    issues.iter().any(|i| {
+        matches!(
+            i.kind,
+            IssueKind::ModelNoCap
+                | IssueKind::ModelNoEnd
+                | IssueKind::ModelNoFront
+                | IssueKind::ModelNoCut
+        )
+    })
+}
+
 impl Lacks {
     /// Those of one net.
     pub(crate) fn of(issues: &[Issue]) -> Self {
@@ -209,6 +222,9 @@ pub struct Extraction {
     pub coverage: Vec<Coverage>,
     /// What the model had no answer for, beside lengths of wire.
     pub lacks: Lacks,
+    /// The nets whose total is too small, because a piece of wire, an end, the metal ahead of one or a cut has no value
+    /// and counts as 0 (`EXT0137`).
+    pub too_small: u64,
     /// The diagnostics, folded, in the order of the first net they occur on.
     pub diags: Vec<Diagnostic>,
 }

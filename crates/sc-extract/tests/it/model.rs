@@ -822,7 +822,7 @@ fn masks_are_part_of_the_question() {
     let m = Closed::default();
     let e = go(&w, &m);
     assert!(m.asked.lock().unwrap().is_empty());
-    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0121"]);
+    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0137", "EXT0121"]);
     assert!(
         e.diags[0].message.contains("m1: a mask number above 3"),
         "{:?}",
@@ -869,7 +869,7 @@ fn a_piece_without_an_answer_is_reported_and_counted() {
         ..Closed::default()
     };
     let e = go(&w, &m);
-    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0121"]);
+    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0137", "EXT0121"]);
     let text = &e.diags[0].message;
     for part in [
         "net b and 1 more",
@@ -880,14 +880,14 @@ fn a_piece_without_an_answer_is_reported_and_counted() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(
-        e.diags[2].message.contains("of 10 um of wire"),
+        e.diags[3].message.contains("of 10 um of wire"),
         "{:?}",
-        e.diags[2]
+        e.diags[3]
     );
     assert!(
-        e.diags[2].message.contains("4 um (40.00 %)"),
+        e.diags[3].message.contains("4 um (40.00 %)"),
         "{:?}",
-        e.diags[2]
+        e.diags[3]
     );
     assert_eq!(e.coverage.len(), 1);
     let c = e.coverage[0];
@@ -920,13 +920,22 @@ fn wire_on_a_layer_that_the_map_leaves_out_is_counted() {
         &Job::new(None),
     )
     .unwrap();
-    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0121"]);
+    assert_eq!(codes(&e), ["EXT0118", "EXT0119", "EXT0137", "EXT0121"]);
     for part in ["net a", "layer m1", "no metal number", "1.2 um of wire get"] {
         assert!(e.diags[0].message.contains(part), "{:?}", e.diags[0]);
     }
-    let share = &e.diags[2].message;
+    let share = &e.diags[3].message;
     for part in ["of 1.2 um of wire", "capacitance for 1.2 um (100.00 %)"] {
         assert!(share.contains(part), "{share}");
+    }
+    assert_eq!(e.too_small, 1);
+    let told = &e.diags[2].message;
+    for part in [
+        "of 1 of 2 extracted nets is too small",
+        "the first is a: ",
+        "counts as 0",
+    ] {
+        assert!(told.contains(part), "{told}");
     }
     let c = e.coverage.iter().find(|c| c.layer == M1).unwrap();
     assert_eq!((c.length_um, c.no_cap_um), (1.2, 1.2));
@@ -982,7 +991,7 @@ fn values_that_are_not_usable_are_refused() {
             ..Closed::default()
         };
         let e = go(&w, &m);
-        assert_eq!(codes(&e), ["EXT0118", "EXT0121"], "{bad}");
+        assert_eq!(codes(&e), ["EXT0118", "EXT0137", "EXT0121"], "{bad}");
         assert!(
             e.diags[0]
                 .message
@@ -1860,7 +1869,10 @@ fn ends_without_a_number_are_reported() {
         (Ok((0.0, f64::NAN)), no_value, vec![neighbours]),
     ] {
         let e = made(end);
-        let got = e.diags.iter().filter(|d| d.code().as_str() != "EXT0110");
+        // An end that adds nothing makes the total of its net too small. How far a neighbour acts only shifts it.
+        assert_eq!(e.too_small > 0, told.contains(&wires));
+        assert_eq!(codes(&e).contains(&"EXT0137"), told.contains(&wires));
+        let got = e.diags.iter().filter(|d| d.code().as_str() == "EXT0124");
         let got: Vec<_> = got.map(|d| (d.code().as_str(), &d.message)).collect();
         assert_eq!(got.len(), told.len(), "{got:?}");
         for ((code, text), told) in got.into_iter().zip(told) {

@@ -969,7 +969,12 @@ pub fn extract_model(
         let couplings = Couplings::new(caps.couplings, g.nodes.len(), keep);
         (
             caps.gnd,
-            (couplings, caps.cover, caps.below, Lacks::of(issues)),
+            (
+                couplings,
+                caps.cover,
+                caps.below,
+                (Lacks::of(issues), coupled::is_too_small(issues)),
+            ),
         )
     })?;
     let mut diags = tech.notes.clone();
@@ -981,8 +986,12 @@ pub fn extract_model(
         lengths: no_length.values().sum(),
         ..Lacks::default()
     };
-    for (net, rc, (couplings, of_net, below, of_cuts)) in made {
+    let mut too_small: (u64, Option<NetId>) = (0, None);
+    for (net, rc, (couplings, of_net, below, (of_cuts, is_small))) in made {
         sums.add(net, &below);
+        if is_small {
+            too_small = (too_small.0 + 1, too_small.1.or(Some(net)));
+        }
         lacks.add(&of_cuts);
         for (slot, c) in of_net {
             cover.entry(slot).or_default().add(&c);
@@ -991,6 +1000,7 @@ pub fn extract_model(
     }
     let mut coverage = Vec::with_capacity(cover.len());
     diags.extend(sums.note(d));
+    diags.extend(small_note(d, nets.len(), too_small));
     for (slot, c) in cover {
         tech.cover_notes(slot, &c, &mut diags);
         coverage.push(Coverage {
@@ -1022,7 +1032,21 @@ pub fn extract_model(
         nets,
         coverage,
         lacks,
+        too_small: too_small.0,
         diags,
+    })
+}
+
+/// The warning about the nets whose total is too small: how many of `all`, and the first.
+fn small_note(d: &Design, all: usize, (count, first): (u64, Option<NetId>)) -> Option<Diagnostic> {
+    first.map(|first| {
+        Diagnostic::new(
+            codes::EXT0137,
+            format!(
+                "the total capacitance of {count} of {all} extracted nets is too small, the first is {}: a piece of wire, an end or a cut of them has no value in the model and counts as 0; do not use the totals of these nets",
+                net_label(d, first)
+            ),
+        )
     })
 }
 

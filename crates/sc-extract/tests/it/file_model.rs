@@ -153,7 +153,7 @@ fn crossing_wires_on_another_layer_have_no_answer() {
     assert_eq!(
         codes(&e),
         [
-            "EXT0129", "EXT0110", "EXT0118", "EXT0118", "EXT0121", "EXT0121"
+            "EXT0129", "EXT0110", "EXT0118", "EXT0118", "EXT0137", "EXT0121", "EXT0121"
         ]
     );
     assert!(
@@ -189,12 +189,12 @@ fn a_via_has_the_resistance_of_the_file() {
     // 0.1 um by 0.2 um, ten degrees above the nominal temperature.
     close(e.nets[0].rc.res[0].2, 1.1 * VIA / 1000.0 / 0.02);
     close(e.nets[1].rc.res[0].2, 0.015);
-    assert_eq!(codes(&e), ["EXT0120", "EXT0131"]);
+    assert_eq!(codes(&e), ["EXT0120", "EXT0131", "EXT0137"]);
     let warned = e
         .diags
         .iter()
         .filter(|d| d.severity() == sc_api::diag::Severity::Warning);
-    assert_eq!(warned.count(), 2);
+    assert_eq!(warned.count(), 3);
     assert_eq!(
         e.lacks,
         Lacks {
@@ -202,7 +202,7 @@ fn a_via_has_the_resistance_of_the_file() {
             ..Lacks::default()
         }
     );
-    for d in &e.diags {
+    for d in e.diags.iter().filter(|d| d.code().as_str() != "EXT0137") {
         assert!(
             d.message
                 .contains("net b: via via1_lib: the via definition has no cut shape"),
@@ -317,7 +317,7 @@ fn a_wire_with_two_ends_is_a_stretch_of_the_file() {
     let patterns = &mut without.capacitance[0].1.patterns;
     patterns.retain(|p| !(p.per_box && p.pattern.starts_with("m1 ")));
     let (e, _) = ask(&w, ready(without), &names, &metal_of);
-    assert_eq!(codes(&e), ["EXT0124"; 2]);
+    assert_eq!(codes(&e), ["EXT0124", "EXT0124", "EXT0137"]);
     assert!(e.lacks.ends > 0 && e.lacks.neighbours > 0, "{:?}", e.lacks);
     for (d, told) in e.diags.iter().zip([
         "net a and 1 more: layer m1: no patterns for ends",
@@ -650,4 +650,58 @@ fn an_end_without_a_length_keeps_its_charge_and_is_told() {
     let ends = |mask| 2.0 * long(mask, 1_930) - long(mask, 3_930);
     assert!(ends(2) > 1e-5, "{}", ends(2));
     assert!(ends(1) > ends(2) + 1e-6, "{} {}", ends(1), ends(2));
+}
+
+/// Breaks when the piece of wire below metal whose gap the process closes has no value, or a net with a missing piece is not
+/// told as one whose total is too small.
+#[test]
+fn a_gap_that_the_process_closes_has_a_value() {
+    // Each side of the metal grows by 0.01 um, so 0.02 um is the least gap that closes.
+    let mut file = testing::content(&LAYERS, Second::Wires);
+    for (name, metal) in file.geometry.iter_mut().flat_map(|g| &mut g.1.metals) {
+        if name == "m2" {
+            metal.bias = vec![vec![sc_rcmodel::content::ByMasks {
+                pairs: None,
+                table: sc_rcmodel::content::Table::Number(0.01),
+            }]];
+        }
+    }
+    let solved = sc_rcmodel::solved_for(&file, "drawn").unwrap();
+    for set in &mut file.capacitance {
+        set.1.solved_for.clone_from(&solved);
+    }
+    let bytes = testing::bytes(file);
+    let of = |gap: i32| {
+        let mut w = World::new();
+        let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+            t.add_seg(wire(a, M1, pt(70, 0), pt(3_930, 0), 140))
+                .unwrap();
+            for x in [1_000, 1_140 + gap] {
+                t.add_seg(wire(b, M2, pt(x, -2_000), pt(x, 2_000), 140))
+                    .unwrap();
+            }
+        });
+        let corner = Corner::read("made-up.json", &bytes, "test", &[]).unwrap();
+        let e = ask(&w, corner, &["m1", "m2", "m3"], &metal_of).0;
+        let m1 = e.coverage.iter().find(|c| c.layer == M1).unwrap();
+        close(m1.no_cap_um, 0.0);
+        // The wires of `b` are closer than any file knows, so that net has no value and says so.
+        assert_eq!(e.too_small, 1, "{:?}", e.diags);
+        let told = e.diags.iter().find(|d| d.code().as_str() == "EXT0137");
+        let told = &told.unwrap().message;
+        assert!(
+            told.starts_with(
+                "the total capacitance of 1 of 2 extracted nets is too small, the first is b: "
+            ),
+            "{told}"
+        );
+        to(&e, a, b)
+    };
+    let couplings = [30, 20, 10, 5].map(of);
+    assert!(couplings[3] > 0.0, "{couplings:?}");
+    // It goes down a little as the wires come closer, and does not jump where the gap closes.
+    for pair in couplings.windows(2) {
+        let less = 1.0 - pair[1] / pair[0];
+        assert!((0.0..0.05).contains(&less), "{couplings:?}");
+    }
 }

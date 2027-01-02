@@ -70,6 +70,8 @@ pub const EXT0134: Code = Code::warning("EXT0134");
 pub const EXT0135: Code = Code::note("EXT0135");
 /// A wire model does not know how much longer than drawn the metal is at an end.
 pub const EXT0136: Code = Code::warning("EXT0136");
+/// The totals of some nets are too small, because what has no value counts as 0.
+pub const EXT0137: Code = Code::warning("EXT0137");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -284,5 +286,10 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0136,
         summary: "length of the end of metal not in the model",
         explanation: "The metal of a wire ends elsewhere than it is drawn, and a model file says by how much for each layer, and where a layer has several masks for each of them. It has no number for some ends here, as for a mask without a table. Such an end is incomplete: the charge that the model has for the end is added, and that of the missing length is not, and for other nets the metal ends where it is drawn. The message names the layer, the reason of the model and the number of ends, of all nets with wires. The output `model.no_length_ends` of `route.extract` has the number for all. Use a model file with these tables. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0137,
+        summary: "totals of nets that are too small",
+        explanation: "The wire model has no value for a piece of wire (`EXT0118`), an end (`EXT0124`), the metal ahead of an end (`EXT0133`) or the cuts of a via (`EXT0131`) of some nets. What has no value counts as 0, so the total capacitance of these nets is too small, by an amount that nobody knows. Do not use their totals, nor delays from them. The message gives the number of these nets, the number of all extracted nets and the first of them. The output `model.too_small_nets` of `route.extract` has the number too, so a script can stop. Use a model file that covers the design in this corner. Severity: warning.",
     },
 ];
