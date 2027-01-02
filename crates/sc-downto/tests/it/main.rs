@@ -17,6 +17,7 @@ mod instances;
 mod libs;
 mod machine;
 mod meaning;
+mod mixtures;
 mod options;
 mod pads;
 mod render;
