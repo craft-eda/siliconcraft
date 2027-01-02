@@ -473,7 +473,7 @@ sc_api::knobs! {
         /// Write a product of two factors that are no constants as the rows of its radix-4
         /// Booth digits (MacSorley 1961), plain terms of a `macc`, where `mode` takes it. Off,
         /// the pass changes nothing and the lowering keeps the AND rows of each product.
-        rows: bool = true, any, proposed, experimental, semantic;
+        rows: bool = false, any, proposed, experimental, semantic;
         /// Which products become Booth rows: `auto` compares the delay of the sum with the AND
         /// rows, `d(and2) + stages(h_and) * d_fa`, and with the Booth rows, `d(xor2) +
         /// d(select) + stages(h_booth) * d_fa` (the stages of a Dadda tree, Dadda 1965; the

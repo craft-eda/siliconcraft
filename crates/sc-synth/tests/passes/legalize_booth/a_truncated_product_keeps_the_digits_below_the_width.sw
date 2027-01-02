@@ -1,4 +1,4 @@
-# RUN: word(legalize_booth{mode="auto"})
+# RUN: word(legalize_booth{rows=true, mode="auto"})
 # MUTATE: legalize_booth.window_shifted
 # MUTATE: legalize_booth.drop_tag
 sc.word 1

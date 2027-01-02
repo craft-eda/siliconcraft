@@ -474,6 +474,10 @@ fn a_booth_multiply_accumulate_is_proved_by_synth_check() {
     let reg = registry();
     let mut c = design(&reg, MAC16, MAC16);
     c.env.knobs.insert(
+        "synth.word.legalize_booth.rows".into(),
+        KnobValue::Bool(true),
+    );
+    c.env.knobs.insert(
         "synth.word.legalize_booth.mode".into(),
         KnobValue::Str("always".into()),
     );
@@ -522,6 +526,10 @@ fn a_rebuilt_counter_tree_is_replayed_and_proved_by_synth_check() {
     let reg = registry();
     for tree in [true, false] {
         let mut c = design(&reg, MAC16, MAC16);
+        c.env.knobs.insert(
+            "synth.word.legalize_booth.rows".into(),
+            KnobValue::Bool(true),
+        );
         c.env.knobs.insert(
             "synth.word.legalize_booth.mode".into(),
             KnobValue::Str("always".into()),
@@ -602,6 +610,10 @@ fn a_rebuilt_tree_over_booth_rows_with_constant_bits_is_replayed() {
         .into_iter()
         .find(|m| w.module_name(*m) == "top")
         .unwrap();
+    c.env.knobs.insert(
+        "synth.word.legalize_booth.rows".into(),
+        KnobValue::Bool(true),
+    );
     c.env.knobs.insert(
         "synth.word.legalize_booth.mode".into(),
         KnobValue::Str("always".into()),

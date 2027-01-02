@@ -64,7 +64,7 @@
 //! without an AND or XOR cell gives the unit delays of `CounterModel::gates` (XOR 2, AND 1,
 //! select 2, full adder 4) and the note `SYN1732`: no
 //! silent fallback. The first few products of a run get the note `SYN1733` with both
-//! estimates. `rows = false` (it is on by default) and `mode = never` turn the pass off; off it
+//! estimates. `rows = false` (the default) and `mode = never` turn the pass off; off it
 //! changes nothing, so a run without it is reproduced bit for bit.
 //!
 //! The edits. A `macc` and a lone `mul` are rewritten in place (`WordIr::rewrite_op`: the same
@@ -309,7 +309,8 @@ pub struct BoothCfg {
 }
 
 impl Default for BoothCfg {
-    /// The defaults of the knobs: on, `auto`, no margin, the unit delays.
+    /// The pass on (the knob `rows` is off by default), with the defaults of the other knobs:
+    /// `auto`, no margin, the unit delays.
     fn default() -> BoothCfg {
         BoothCfg {
             rows: true,

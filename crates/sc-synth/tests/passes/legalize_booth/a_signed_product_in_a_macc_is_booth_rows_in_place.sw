@@ -1,4 +1,4 @@
-# RUN: word(legalize_booth{mode="auto"})
+# RUN: word(legalize_booth{rows=true, mode="auto"})
 # MUTATE: legalize_booth.neg_dropped
 # MUTATE: legalize_booth.two_as_one
 # MUTATE: legalize_booth.carry_in_unmasked
