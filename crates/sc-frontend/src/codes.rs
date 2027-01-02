@@ -372,6 +372,16 @@ pub const EXTERN_PARAMETERS: Code = Code::error("RTL0445");
 pub const ASTLI_NO_EFFECT: Code = Code::note("RTL0446");
 /// slang marks a part of the design invalid and gives no error for it.
 pub const INVALID_NO_ERROR: Code = Code::error("RTL0447");
+/// A port between the languages has a form whose bits have no agreed order.
+pub const MIXED_PORT_FORM: Code = Code::error("RTL0460");
+/// An instance of a module of the other language gives a port the other direction.
+pub const MIXED_PORT_DIRECTION: Code = Code::error("RTL0461");
+/// An instance of a module of the other language lacks an input.
+pub const MIXED_PORT_MISSING: Code = Code::error("RTL0462");
+/// A name fits several names of the other language.
+pub const MIXED_NAME_CASE: Code = Code::error("RTL0463");
+/// No module of the other language has the name of an instance.
+pub const MIXED_NO_MODULE: Code = Code::error("RTL0464");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1399,6 +1409,31 @@ pub const CODES: &[CodeInfo] = &[
         summary: "setting of slang without effect on the astli reader",
         explanation: "The knob `frontend.sv_reader` is `astli`, and `frontend.compat` is `vcs` or `frontend.allow_use_before_declare` is on. Both make slang accept what IEEE 1800-2023 does not allow. `astli` has no such mode, so it reads the sources as without the setting, and what it refuses is `RTL0438`. It takes a name that is used before its declaration. When an outer scope declares the same name, such a use reads the outer one, as the standard says, while slang with the setting reads the one that follows. The message names the setting. Severity: note.",
     },
+    CodeInfo {
+        code: MIXED_PORT_FORM,
+        summary: "port that cannot pass between SystemVerilog and VHDL",
+        explanation: "An instance in one language of a module in the other has a port whose form does not pass between `SystemVerilog`/Verilog and VHDL: a record, an unpacked struct or array, an array of other elements than single bits, a user enumeration, an `inout` port or a three-state output. Neither standard says which bit of the one side is which bit of the other. The message names the port and the form. Give the port a vector or a single bit, and convert on both sides. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_DIRECTION,
+        summary: "cross-language port with the other direction",
+        explanation: "An instance crossing between SystemVerilog/Verilog and VHDL has a port as an input that is an output of the target module or entity, or the reverse: a component declaration does not have the mode of the port that it stands for. The message names the port. Correct the declaration. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_MISSING,
+        summary: "cross-language instance lacks an input",
+        explanation: "The module or entity that an instance of the other language stands for has an input that the component declaration or the instance does not have, so nothing would drive it. A default value that the module declares for the input is not used, because it does not pass from one language to the other. The message names the input. Add the port to the component declaration and connect it. An output may be left out. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_NAME_CASE,
+        summary: "ambiguous name between SystemVerilog and VHDL",
+        explanation: "A basic identifier of VHDL has no case, so a name that crosses between SystemVerilog/Verilog and VHDL is looked for as it is and then without case. Here it fits several modules or ports of the other language that differ only in case, or two ports of an instance fit one port of the module. The message names them. Rename one, or write an extended identifier (`\\Name\\`) in VHDL, whose case counts. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_NO_MODULE,
+        summary: "instance of a module that the other language lacks",
+        explanation: "An instance is read as one of a module of the other language, and the sources of that language give no module of its name. The message has the name. Check that the sources define the module under the conditions of this run (defines, configurations). Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1603,6 +1638,11 @@ mod tests {
             (EXTERN_NO_CELL, "error"),
             (EXTERN_PARAMETERS, "error"),
             (ASTLI_NO_EFFECT, "note"),
+            (MIXED_PORT_FORM, "error"),
+            (MIXED_PORT_DIRECTION, "error"),
+            (MIXED_PORT_MISSING, "error"),
+            (MIXED_NAME_CASE, "error"),
+            (MIXED_NO_MODULE, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

@@ -33,6 +33,16 @@ pub enum Lang {
     Vhdl,
 }
 
+impl Lang {
+    /// The name of the language in a message.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Lang::Sv => "SystemVerilog",
+            Lang::Vhdl => "VHDL",
+        }
+    }
+}
+
 /// One elaborated exchange tagged with its source language.
 #[derive(Clone, Debug)]
 pub struct Fragment {

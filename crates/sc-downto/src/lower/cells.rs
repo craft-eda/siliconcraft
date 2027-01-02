@@ -14,6 +14,7 @@ use sc_api::diag::{Diagnostic, Location};
 use sc_core::id::LibCellId;
 use sc_core::names::split_bus_bit;
 use sc_frontend::cells::{BlackBox, BlackBoxes, CellPort, Cells, Dir, Library, Standing};
+use sc_frontend::link::plain;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -122,16 +123,6 @@ impl<'a> Boxes<'a> {
             [Some(pin.name.as_str()), bus].into_iter().flatten()
         });
         spelled(name, names).map_or_else(|| plain(name).0, str::to_owned)
-    }
-}
-
-/// The characters of a name of VHDL, and whether it is an extended identifier, whose case counts
-/// (IEEE 1076-2008 15.4.3).
-fn plain(name: &str) -> (String, bool) {
-    let inner = name.strip_prefix('\\').and_then(|n| n.strip_suffix('\\'));
-    match inner {
-        Some(inner) => (inner.replace("\\\\", "\\"), true),
-        None => (name.to_owned(), false),
     }
 }
 
