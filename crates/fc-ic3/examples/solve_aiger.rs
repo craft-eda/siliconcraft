@@ -10,6 +10,8 @@
 //! - `--cpu <s>`: stop after that much processor time. The verdict is then `stopped`, with the
 //!   counts up to there. The clock is read here and only ends the run; the engine has none.
 //! - `--record <file>`: write the calls.
+//! - `--time-check`: after the run, check the invariant once more and give its time (`check=`),
+//!   which is in `run=` and `us_per_call=` is without it.
 //! - `--parts`: after the run, the table of where the memory of the engine is (words of eight
 //!   bytes) and the memory that the check of the invariant needs on top of the engine.
 //!
@@ -304,7 +306,7 @@ fn run(args: &[String]) {
     let file = args.first().expect("a file");
     let mut cfg = Config::default();
     let (mut limit, mut record) = (None, None);
-    let mut parts = false;
+    let (mut parts, mut time_check) = (false, false);
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().expect("a value").as_str();
@@ -329,6 +331,7 @@ fn run(args: &[String]) {
                 };
             }
             "--parts" => parts = true,
+            "--time-check" => time_check = true,
             "--dynamic" => (cfg.dynamic, cfg.drop_po) = (true, false),
             o => panic!("unknown option {o}"),
         }
@@ -379,7 +382,7 @@ fn run(args: &[String]) {
     let ran = cpu() - started;
     // The check of an invariant on the solver of the caller, again: its time is taken off.
     let checked = match &proof {
-        Some(fc_ts::Proof::Invariant(inv)) => {
+        Some(fc_ts::Proof::Invariant(inv)) if time_check => {
             let t = cpu();
             let make = || factory();
             check_invariant(&ts, cfg.property, inv, &make, &Job::default()).expect("the invariant");
