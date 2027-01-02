@@ -507,14 +507,15 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - Two short pads beside each other that both end have no pattern. Saying that the neighbour stops takes too much from it there.
 - Between close neighbours, over metal that stops over the wire or runs beside it, as cell pins and the pads of vias, the neighbours and the planes get too much and the metal on the next layers too little. It grows with the length of the wire.
 - Not tested for ends: wires of our own that are wider, a pad of our own wire beside neighbours, a second layer that is no plate, and how the rest divides between below and above.
-- A wide wire alone on the next layer, far from others like it, gets too much from a wire that it crosses.
+- A wide wire alone on the next layer, far from others like it, gets too much from a wire that it crosses, and the ends of that wire take a part of this back.
+- An end without neighbours on the layer below the top one, with nothing above, gets too little, because its patterns have a plate above.
 - A small piece of metal right below a wire can get too little, and metal further to the side too much.
 - Damage that differs much from side to side, or much from the dielectric around it, is not known well from two solved amounts.
 - Metal of the next layer far to the side, with neighbours of the wire between, gets too much, and the neighbours on the layer of the wire a little too little.
 - Metal of the next layer that runs along right under or over a wire, for long and with nothing else there, makes the total too low.
 - Capacitance does not follow the density.
 - With one layer above, the mix of two sets of records is between a share of 0 and of 1 on the second layer below, and was not measured between. With one layer below there is no such mix.
-- How a pin with a corner counts was found on cuts in routed nets of sky130, and nothing else tests it. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
+- Metal ahead of a pad or a pin at a cut that is only as wide as what it faces counts like a wire across, which is too much. A cut that is not square was not solved, and neither was a pin that covers a part of the cut with metal ahead of it. How a pin with a corner counts was found on cuts in routed nets of sky130, and nothing else tests it. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
 
 ## In the code
 

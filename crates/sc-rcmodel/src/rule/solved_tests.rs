@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::load::SMALL;
 use super::sort::{Change, Entry, Plane as Behind, Role, Stops, Tip};
 use super::tip::{FAR, PAST};
+use super::walls::{Counts, Walls};
 use super::*;
 use crate::content::{ByMasks, Content, Damage, Grid, Quantity, Sizes, Table, TableAxis};
 
@@ -387,7 +388,58 @@ impl Asker<'_> {
     }
 }
 
-/// Every place of the patterns for parallel wires and for ends that a process can lead to.
+/// Every pattern of a cut at its own gaps and on its own pin. The process stays as it is, as all sizes of a pattern are met
+/// without it: a gap by being the smallest one or far away, and a pin by acting as wide and as long as it is in silicon.
+fn cut_places(c: &Content, corner: &str, score: &mut Score) {
+    let rule = Rule::new(&Kit::new(c.clone()).unwrap(), Some(corner)).unwrap();
+    for (i, via) in rule.vias.iter().enumerate() {
+        let all = || via.cuts.iter();
+        for w in all() {
+            let Ok(want) = w.adds else {
+                *score.right.entry("without").or_default() += 1;
+                continue;
+            };
+            let name = &c.vias[i].0;
+            let drawn = via.sizes.iter().flatten().find(|size| {
+                let made = via.bias.as_ref().map_or(Ok(**size), |b| cut(b, **size));
+                is_cut(w.size, made.unwrap())
+            });
+            let drawn = *drawn.unwrap_or_else(|| panic!("{name}: a pattern of no drawn cut"));
+            let like = all().filter(|o| is_cut(o.size, w.size) && o.place.counts == w.place.counts);
+            let sum = |w: &Walls| w.place.gaps[0] + w.place.gaps[1];
+            let least = like.map(sum).fold(f64::INFINITY, f64::min);
+            // The far neighbours are several times as far as the close ones, which differ by what the process does.
+            let gaps = if sum(w) > 2.0 * least {
+                [f64::INFINITY; 2]
+            } else {
+                rule.least_gaps(via).unwrap()
+            };
+            let p = w.place;
+            let pin = (p.counts != Counts::All).then_some(Pin {
+                above: p.counts == Counts::NotAbove,
+                covers: 1.0,
+                frame: 1.0,
+                width: p.width,
+                past: [p.past; 2],
+            });
+            let around = AroundCut {
+                gaps: gaps.map(|g| [g; 2]),
+                pin,
+                ..AroundCut::NOTHING
+            };
+            let id = ViaId(u16::try_from(i).unwrap());
+            let found = rule.cut(id, drawn, &around).map_or(f64::NAN, |f| f.0);
+            score.add(
+                "cuts",
+                &format!("{name} {drawn:?} {p:?}"),
+                [[found, 0.0, 0.0, 0.0], [want, 0.0, 0.0, 0.0]],
+                [want.abs(), 0.0],
+            );
+        }
+    }
+}
+
+/// Every place of the patterns for parallel wires, for ends and for cuts that a process can lead to.
 fn ask(c: &Content, corner: &str, slack: f64) -> Score {
     let chosen = find(&c.corners, corner).unwrap();
     let geometry = Geometry::new(&c.geometry, &chosen.geometry).unwrap();
@@ -457,6 +509,7 @@ fn ask(c: &Content, corner: &str, slack: f64) -> Score {
             asker.near(t, &mut score);
         }
     }
+    cut_places(c, corner, &mut score);
     score
 }
 
@@ -488,7 +541,7 @@ fn a_solved_place_of_a_file_comes_back() {
         println!("{corner}: {:?}, {} wrong", score.right, score.wrong.len());
         assert_eq!(score.wrong, Vec::<String>::new(), "{corner}");
         assert!(
-            ["wires", "ends", "near"]
+            ["wires", "ends", "near", "cuts"]
                 .iter()
                 .all(|k| score.right.contains_key(k)),
             "{corner}"
