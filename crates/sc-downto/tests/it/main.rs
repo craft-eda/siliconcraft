@@ -13,6 +13,7 @@ mod generated;
 mod generics;
 mod hierarchy;
 mod instances;
+mod latches;
 #[path = "../../../sc-astli/tests/it/libs.rs"]
 mod libs;
 mod machine;

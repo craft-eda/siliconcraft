@@ -16,6 +16,7 @@ mod choice;
 mod drivers;
 mod emit;
 mod expr;
+mod free;
 mod inst;
 mod kinds;
 mod meta;

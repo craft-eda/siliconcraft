@@ -48,9 +48,12 @@ impl Body<'_, '_> {
             words.push(self.sized(val, &shape, at)?);
         }
         let is_known = hits.iter().any(|h| self.ops.known(*h).is_some());
-        // The op has no form for arrays, and a store of an array wants one value of that type.
-        let is_array = words.iter().any(|w| self.ops.view(*w).is_some());
-        let word = if is_exact && !is_known && !is_array && hits.len() > 1 {
+        // The op has no form for arrays, and a store of an array wants one value of that type. It
+        // has none for bits that only some arms write either.
+        let is_other =
+            |w: &ValueId| self.ops.view(*w).is_some() || !self.ops.free_in(*w).is_empty();
+        let is_other = words.iter().any(is_other);
+        let word = if is_exact && !is_known && !is_other && hits.len() > 1 {
             let any = self.ops.nary(OpKind::Or, &hits, at)?;
             let mut select = vec![self.ops.not(any, at)?];
             select.extend(hits.iter().rev());
