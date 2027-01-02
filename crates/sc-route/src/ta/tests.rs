@@ -121,6 +121,7 @@ fn net(
         wires,
         vias,
         class: crate::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 

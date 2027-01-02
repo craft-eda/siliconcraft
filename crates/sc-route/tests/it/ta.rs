@@ -114,6 +114,7 @@ fn net(
         wires,
         vias,
         class: sc_route::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 

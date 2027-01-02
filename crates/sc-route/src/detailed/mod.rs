@@ -9,6 +9,7 @@
 //! - `initdr`: the members of the clips of row 0 and the plan of each net in a clip.
 //! - `graph`: the graph of one clip and its conflict marks.
 //! - `window`: the search of one clip.
+//! - `via_only`: what is kept off the pins that are reached by a via inside them only.
 //! - `repair`, `strategy`, `flows`: the rows of the table, the clips of a row and their order.
 //! - `saved`: the state between rows as a file.
 //!
@@ -39,6 +40,7 @@ pub mod repair;
 pub mod saved;
 pub mod stall;
 pub mod strategy;
+pub(crate) mod via_only;
 pub(crate) mod window;
 
 use crate::rows::RowUnits;
@@ -116,6 +118,21 @@ pub struct DetailedNet {
     pub vias: Vec<GGuideVia>,
     /// Its class; it only sorts the counters of the repair and changes no route.
     pub class: NetClass,
+    /// Its pins with `VIAINPINONLY` on the layers of the range: no planar connection to them.
+    pub via_only: Vec<ViaOnlyPin>,
+}
+
+/// One pin (port) with `VIAINPINONLY` with shapes on a layer of the range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViaOnlyPin {
+    /// The index of the layer in the range.
+    pub layer: u8,
+    /// All placed shapes of the pin, by library layer: a cut of a via is inside the pin by
+    /// those below or above it.
+    pub shapes: Vec<(u16, Rect)>,
+    /// The pads on the layer of the vias of the access points of the pin. Planar metal of the
+    /// net that touched one would join the pin through it.
+    pub pads: Vec<Rect>,
 }
 
 /// The input of a pass.

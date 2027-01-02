@@ -443,6 +443,10 @@ impl AccessResult {
                     layer_name(layer)
                 ),
                 Reason::Blocked => "every point is blocked by a fixed shape near it".to_owned(),
+                Reason::NoCutInside { layer, tried } => format!(
+                    "it is reached by a via inside it only (VIAINPINONLY), and none of {tried} points on {} has a via with a cut inside the pin and no violation",
+                    layer_name(layer)
+                ),
             };
             let port = input.cells[input.insts[a.inst as usize].cell as usize]
                 .pins

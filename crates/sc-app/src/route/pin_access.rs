@@ -147,6 +147,7 @@ fn access_pins(m: &Master) -> Vec<AccessPin> {
         let pin = |shapes: &[sc_db::library::Shape], index: usize| AccessPin {
             name: p.name.clone(),
             signal,
+            via_only: signal && p.via_in_pin_only,
             pieces: pieces(shapes),
             port: (signal && count > 1).then(|| PinPort {
                 of: u16::try_from(i).unwrap_or(u16::MAX),
@@ -303,6 +304,7 @@ pub(crate) fn build(
             class: layer_class(l.kind),
             horizontal: l.direction.map(|x| matches!(x, Direction::Horizontal)),
             width: l.width,
+            min_width: l.width,
             x_tracks: tracks(TrackDir::X),
             y_tracks: tracks(TrackDir::Y),
             on_grid: libs
@@ -400,6 +402,7 @@ pub(crate) fn build(
                         },
                     }],
                     port: None,
+                    via_only: false,
                 }],
                 obstructions: Vec::new(),
                 block: true,
@@ -434,6 +437,9 @@ pub(crate) fn build(
         libs.manufacturing_grid(),
     );
     notes.extend(tech_notes);
+    for (i, l) in layers.iter_mut().enumerate() {
+        l.min_width = tech.min_width(i).unwrap_or(l.width);
+    }
     let rules = DrcRules::new(tech);
     Ok(Built {
         input: AccessInput {

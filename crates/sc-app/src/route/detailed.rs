@@ -30,7 +30,7 @@ use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, NetClass,
-    Terminal, route_rows, saved::RowIo,
+    Terminal, ViaOnlyPin, route_rows, saved::RowIo,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -493,9 +493,11 @@ fn input_of(
             tracks,
         });
     }
-    let as_terminal = |c: &sc_route::access::PlacedPoint| -> Option<Terminal> {
+    // `via_only`: a pin on a layer of the range is reached by the via of its point all the
+    // same, never on its layer.
+    let as_terminal = |c: &sc_route::access::PlacedPoint, via_only: bool| -> Option<Terminal> {
         let at = sc_core::geom::Point { x: c.x, y: c.y };
-        if let Some(&layer) = route_of.get(&c.point.layer) {
+        if !via_only && let Some(&layer) = route_of.get(&c.point.layer) {
             return Some(Terminal {
                 at,
                 layer,
@@ -515,11 +517,15 @@ fn input_of(
     };
     let terminal = |k: u32, pin: u16| -> Option<(Terminal, Vec<Terminal>)> {
         let c = access.data.chosen(k, pin)?;
-        let first = as_terminal(&c)?;
+        let via_only = built.input.cells[built.input.insts[k as usize].cell as usize]
+            .pins
+            .get(usize::from(pin))
+            .is_some_and(|p| p.via_only);
+        let first = as_terminal(&c, via_only)?;
         // The other points of the pin, best first: the route may end at any of them.
         let mut alts: Vec<Terminal> = Vec::new();
         for q in access.data.points_of(k, pin) {
-            if let Some(t) = as_terminal(&q)
+            if let Some(t) = as_terminal(&q, via_only)
                 && t != first
                 && !alts.contains(&t)
             {
@@ -570,6 +576,8 @@ fn input_of(
             continue;
         }
         let mut terminals: Vec<(Terminal, Vec<Terminal>)> = Vec::new();
+        // The shapes of the pins on the layers of the range that only a via may reach.
+        let mut via_only: Vec<ViaOnlyPin> = Vec::new();
         // The pins of the net that need access: the signal pins and the I/O pins.
         let mut real = 0usize;
         for &p in net_pins.row(row as usize) {
@@ -606,7 +614,9 @@ fn input_of(
             let pin16 = u16::try_from(pin).unwrap_or(u16::MAX);
             for p in cell.ports_of(pin16, master.pins.len()) {
                 real += 1;
-                match terminal(k, p) {
+                let found = terminal(k, p);
+                via_only.extend(via_only_pins(built, &route_of, k, p, found.as_ref()));
+                match found {
                     Some(t) => terminals.push(t),
                     None => match cell.pins.get(usize::from(p)).and_then(|a| a.port) {
                         Some(port) => missing.add_port(|| {
@@ -660,6 +670,7 @@ fn input_of(
                 clock: clock_nets.contains(&row),
                 ndr: false,
             },
+            via_only,
         });
     }
     let bounds = |v: &[i64]| -> Vec<i32> {
@@ -682,6 +693,67 @@ fn input_of(
         missing,
         unaccessed,
     ))
+}
+
+/// Pin `pin` of the placed cell `k`, once per layer of the range it has shapes on, when only a
+/// via may reach it.
+fn via_only_pins(
+    built: &Built,
+    route_of: &BTreeMap<u16, u8>,
+    k: u32,
+    pin: u16,
+    points: Option<&(Terminal, Vec<Terminal>)>,
+) -> Vec<ViaOnlyPin> {
+    let inst = &built.input.insts[k as usize];
+    let cell = &built.input.cells[inst.cell as usize];
+    let Some(p) = cell.pins.get(usize::from(pin)).filter(|p| p.via_only) else {
+        return Vec::new();
+    };
+    let shapes: Vec<(u16, sc_core::geom::Rect)> = p
+        .pieces
+        .iter()
+        .filter_map(|x| {
+            let r = sc_core::geom::place_rect(x.rect, cell.size, inst.orient, inst.at)?;
+            Some((x.layer, r))
+        })
+        .collect();
+    let on: BTreeSet<u8> = shapes
+        .iter()
+        .filter_map(|s| route_of.get(&s.0).copied())
+        .collect();
+    // The pads the vias of its points leave on a layer.
+    let pads = |layer: u8| -> Vec<sc_core::geom::Rect> {
+        let lib = route_of.iter().find(|x| *x.1 == layer).map(|x| *x.0);
+        let mut out = Vec::new();
+        let all = points
+            .into_iter()
+            .flat_map(|(first, more)| std::iter::once(first).chain(more));
+        for t in all {
+            let Some(v) = t.via.and_then(|v| built.input.vias.get(v as usize)) else {
+                continue;
+            };
+            out.extend(v.pieces.iter().filter(|p| Some(p.layer) == lib).map(|p| {
+                sc_core::geom::Rect {
+                    lo: sc_core::geom::Point {
+                        x: p.rect.lo.x + t.at.x,
+                        y: p.rect.lo.y + t.at.y,
+                    },
+                    hi: sc_core::geom::Point {
+                        x: p.rect.hi.x + t.at.x,
+                        y: p.rect.hi.y + t.at.y,
+                    },
+                }
+            }));
+        }
+        out
+    };
+    on.into_iter()
+        .map(|layer| ViaOnlyPin {
+            layer,
+            shapes: shapes.clone(),
+            pads: pads(layer),
+        })
+        .collect()
 }
 
 /// The supply nets that have a placed I/O pin.

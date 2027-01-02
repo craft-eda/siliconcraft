@@ -36,6 +36,9 @@ pub struct AccessLayer {
     pub horizontal: Option<bool>,
     /// The default wire width.
     pub width: Dbu,
+    /// The minimum width of a routing layer, which a cut wider than it is measured by inside a
+    /// pin ([`sc_drc::via_in_pin::cut_inside`]).
+    pub min_width: Dbu,
     /// The vertical tracks (positions along x).
     pub x_tracks: Vec<TrackPattern>,
     /// The horizontal tracks (positions along y).
@@ -90,6 +93,9 @@ pub struct AccessPin {
     /// pin of its own to the analysis: it gets its own points, and the points of two ports are
     /// checked against each other like those of two pins.
     pub port: Option<PinPort>,
+    /// `VIAINPINONLY`: the pin gets no planar access, and only points whose via has a cut
+    /// inside its shapes (for a port, the shapes of the port).
+    pub via_only: bool,
 }
 
 /// One port of a pin that must be joined.
