@@ -18,3 +18,4 @@ sc-word = { path = "../sc-word" }
 [dev-dependencies]
 sc-astli = { path = "../sc-astli" }
 sc-db = { path = "../sc-db" }
+sc-frontend = { path = "../sc-frontend", features = ["testing"] }

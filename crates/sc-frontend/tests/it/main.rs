@@ -3,6 +3,7 @@
 mod anchor;
 mod fixtures;
 mod fold;
+mod link;
 mod lower;
 mod manifest;
 mod read_order;

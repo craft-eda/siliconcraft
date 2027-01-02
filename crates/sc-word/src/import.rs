@@ -10,6 +10,10 @@
 //! real module for a library module that held its place, or a library cell that both halves use.
 //! [`WordIr::compacted`] is the same copy into an empty value.
 //!
+//! [`link`] makes one value of several that call modules of each other, where no order of imports
+//! has every module there before it is used. It also lets a module stand for one whose ports have
+//! other names or another order.
+//!
 //! The copy is serial: it appends rows to the tables in one order, and each row is a few words.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +22,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
 
 use crate::attach::{Member, MemberOf};
-use crate::codes::{WRD0103, WRD0166, WRD0167};
+use crate::codes::{WRD0103, WRD0112, WRD0166, WRD0167, WRD0168};
 use crate::ids::{NONE, OpId, StrId, ValueId, WModuleId};
 use crate::ir::{AttrForm, PORT_VECTOR, WordIr, attr_form};
 use crate::op::OpKind;
@@ -66,6 +70,70 @@ impl From<Diagnostic> for ImportError {
     }
 }
 
+/// A module of one of the values of a [`link`]: the index of the value and the module in it.
+pub type PartModule = (usize, WModuleId);
+
+/// The module that stands for another one in a [`link`], and which port is which. Names are not
+/// compared, so the two can have other names and another order of the ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stand {
+    /// The module, which the link copies.
+    pub by: PartModule,
+    /// For each input of the module that is stood for, the position of its input in `by`. Every
+    /// input of `by` is there once.
+    pub inputs: Vec<u32>,
+    /// For each output of the module that is stood for, the position of its output in `by`, each
+    /// once. An output of `by` that is not there is a result of the instances that nothing reads.
+    pub outputs: Vec<u32>,
+    /// For each `inout` port of the module that is stood for, the position of its `inout` port in
+    /// `by`, each once. One of `by` that is not there is on no wire of the instances.
+    pub inouts: Vec<u32>,
+}
+
+/// What the instances of a module of the source call in the value that is built.
+struct Callee<'a> {
+    module: WModuleId,
+    /// Which port is which, when that is not the order of the two modules.
+    ports: Option<PortMap<'a>>,
+}
+
+struct PortMap<'a> {
+    inputs: &'a [u32],
+    outputs: &'a [u32],
+    inouts: &'a [u32],
+    /// The width of each output of the module that is called.
+    widths: Vec<u32>,
+}
+
+impl Callee<'_> {
+    fn same(module: WModuleId) -> Self {
+        Callee {
+            module,
+            ports: None,
+        }
+    }
+
+    /// The place of the operand `k` of an instance of the source in the operands of the copy.
+    fn input(&self, k: u32) -> u32 {
+        at(self.ports.as_ref().map(|p| p.inputs), k)
+    }
+
+    /// The place of the result `k` of an instance of the source in the results of the copy.
+    fn output(&self, k: u32) -> u32 {
+        at(self.ports.as_ref().map(|p| p.outputs), k)
+    }
+
+    /// The place of the `inout` port `k` of an instance of the source in those of the copy.
+    fn inout(&self, k: u32) -> u32 {
+        at(self.ports.as_ref().map(|p| p.inouts), k)
+    }
+}
+
+/// Where the map has `k`. A wire that names a port that is not there names none in the copy too.
+fn at(map: Option<&[u32]>, k: u32) -> u32 {
+    map.map_or(k, |map| map.get(k as usize).copied().unwrap_or(NONE))
+}
+
 /// One module to copy.
 struct Source {
     module: WModuleId,
@@ -79,8 +147,13 @@ fn missing(msg: String) -> Diagnostic {
     Diagnostic::new(WRD0103, msg)
 }
 
-/// The names and widths of the ports of a module: inputs, outputs, `inout` ports.
-fn ports(ir: &WordIr, m: WModuleId) -> [Vec<(&str, u32)>; 3] {
+/// The names and widths of the ports of the module `m` of `ir`, each list in order: inputs, outputs,
+/// `inout` ports.
+///
+/// # Panics
+/// Panics when `m` is not a module of `ir`.
+#[must_use]
+pub fn ports(ir: &WordIr, m: WModuleId) -> [Vec<(&str, u32)>; 3] {
     let of = |kind| {
         ir.port_ops(m, kind)
             .into_iter()
@@ -194,7 +267,7 @@ impl WordIr {
                         ops,
                         values,
                     };
-                    source.check(from, modules)?;
+                    source.check(from, |callee| modules.contains_key(&callee))?;
                     sources.push(source);
                 }
             }
@@ -237,6 +310,24 @@ impl WordIr {
         sources: &[Source],
         region: impl Fn(DpRegionId) -> DpRegionId,
     ) -> BTreeMap<WModuleId, WModuleId> {
+        let mut to: BTreeMap<WModuleId, Callee<'_>> = modules
+            .iter()
+            .filter_map(|(m, t)| match t {
+                Take::Use(u) => Some((*m, Callee::same(*u))),
+                Take::Copy => None,
+            })
+            .collect();
+        for s in sources {
+            to.insert(s.module, Callee::same(self.push_header(from, s)));
+        }
+        for s in sources {
+            self.push_body(from, s, &to, &region);
+        }
+        to.into_iter().map(|(m, c)| (m, c.module)).collect()
+    }
+
+    /// Adds the module `s` of `from` with its `inout` ports and no op.
+    fn push_header(&mut self, from: &WordIr, s: &Source) -> WModuleId {
         // Every field of the source, so that a new one does not build until the copy has it.
         let WordIr {
             // Read by `push_source_ops`, one row per live op, operand and result.
@@ -281,58 +372,58 @@ impl WordIr {
             member_hi: _,
             by_module,
         } = wires;
-        let mut to: BTreeMap<WModuleId, WModuleId> = modules
-            .iter()
-            .filter_map(|(m, t)| match t {
-                Take::Use(u) => Some((*m, *u)),
-                Take::Copy => None,
-            })
-            .collect();
-        for s in sources {
-            let library = *modules_library.get(s.module.raw());
-            let new = self.push_module(from.module_name(s.module), library);
-            to.insert(s.module, new);
-            for row in &by_module[s.module.index()].inouts {
-                let name = from.str(StrId::new(*inout_name.get(*row)));
-                self.push_inout(new, name, *inout_width.get(*row));
-            }
+        let library = *modules_library.get(s.module.raw());
+        let new = self.push_module(from.module_name(s.module), library);
+        for row in &by_module[s.module.index()].inouts {
+            let name = from.str(StrId::new(*inout_name.get(*row)));
+            self.push_inout(new, name, *inout_width.get(*row));
         }
-        for s in sources {
-            let first = self.op_count();
-            self.push_source_ops(from, s, &to, &region);
-            // The ops of the source got consecutive IDs in their order.
-            let op = |o: OpId| {
-                let k = s.ops.partition_point(|x| *x < o);
-                OpId::new(first + u32::try_from(k).unwrap_or(NONE))
-            };
-            for e in from.attach_entries(s.module) {
-                let members: Vec<Member> = e
-                    .members
-                    .iter()
-                    .map(|mem| Member {
-                        of: match mem.of {
-                            MemberOf::Port { port } => MemberOf::Port { port },
-                            MemberOf::Pin { inst, pin } => MemberOf::Pin {
-                                inst: op(inst),
-                                pin,
-                            },
-                            MemberOf::Load { inst, pin } => MemberOf::Load {
-                                inst: op(inst),
-                                pin,
-                            },
-                            MemberOf::Drive { inst, result } => MemberOf::Drive {
-                                inst: op(inst),
-                                result,
-                            },
+        new
+    }
+
+    /// Adds what the module `s` of `from` holds to its copy. `to` has the copy and the callee of
+    /// every instance in `s`.
+    fn push_body(
+        &mut self,
+        from: &WordIr,
+        s: &Source,
+        to: &BTreeMap<WModuleId, Callee<'_>>,
+        region: &impl Fn(DpRegionId) -> DpRegionId,
+    ) {
+        let first = self.op_count();
+        self.push_source_ops(from, s, to, region);
+        let callee = |inst: OpId| &to[&WModuleId::new(from.op_attr(inst)[0])];
+        // The ops of the source got consecutive IDs in their order.
+        let op = |o: OpId| {
+            let k = s.ops.partition_point(|x| *x < o);
+            OpId::new(first + u32::try_from(k).unwrap_or(NONE))
+        };
+        for e in from.attach_entries(s.module) {
+            let members: Vec<Member> = e
+                .members
+                .iter()
+                .map(|mem| Member {
+                    of: match mem.of {
+                        MemberOf::Port { port } => MemberOf::Port { port },
+                        MemberOf::Pin { inst, pin } => MemberOf::Pin {
+                            inst: op(inst),
+                            pin: callee(inst).inout(pin),
                         },
-                        lo: mem.lo,
-                        hi: mem.hi,
-                    })
-                    .collect();
-                self.push_attach(to[&s.module], e.name, &members);
-            }
+                        MemberOf::Load { inst, pin } => MemberOf::Load {
+                            inst: op(inst),
+                            pin: callee(inst).input(pin),
+                        },
+                        MemberOf::Drive { inst, result } => MemberOf::Drive {
+                            inst: op(inst),
+                            result: callee(inst).output(result),
+                        },
+                    },
+                    lo: mem.lo,
+                    hi: mem.hi,
+                })
+                .collect();
+            self.push_attach(to[&s.module].module, e.name, &members);
         }
-        to
     }
 
     /// Adds the ops of `s` to the copy of its module.
@@ -340,18 +431,27 @@ impl WordIr {
         &mut self,
         from: &WordIr,
         s: &Source,
-        to: &BTreeMap<WModuleId, WModuleId>,
+        to: &BTreeMap<WModuleId, Callee<'_>>,
         region: &impl Fn(DpRegionId) -> DpRegionId,
     ) {
+        let map = |op: OpId| match from.op_kind(op) {
+            OpKind::Inst => to[&WModuleId::new(from.op_attr(op)[0])].ports.as_ref(),
+            _ => None,
+        };
         // The new value of each value, before any op is built: an operand may be the result of
         // a later op (a register that its own output feeds).
         let mut new_value = vec![NONE; s.values.len()];
         let mut next = self.value_count();
-        for r in s.ops.iter().flat_map(|o| from.op_results(*o)) {
-            if let Some(k) = s.values.rank(r) {
-                new_value[k as usize] = next;
-                next += 1;
+        for &op in &s.ops {
+            let map = map(op);
+            let results = from.op_results(op);
+            let count = map.map_or(results.len(), |p| p.widths.len());
+            for (i, r) in (0..).zip(results) {
+                if let Some(k) = s.values.rank(r) {
+                    new_value[k as usize] = next + map.map_or(i, |p| p.outputs[i as usize]);
+                }
             }
+            next += u32::try_from(count).unwrap_or(NONE);
         }
         let value = |v: ValueId| {
             let k = s.values.rank(v.raw());
@@ -375,18 +475,27 @@ impl WordIr {
                 }
                 AttrForm::Named => [a, self.intern(from.str(StrId::new(b)))],
                 AttrForm::Inst => [
-                    to[&WModuleId::new(a)].raw(),
+                    to[&WModuleId::new(a)].module.raw(),
                     self.intern(from.str(StrId::new(b))),
                 ],
                 AttrForm::Pool => self.push_pool(&from.pool_words(op)),
             };
-            let args: Vec<ValueId> = from.op_args(op).into_iter().map(value).collect();
-            let results: Vec<Ty> = from
-                .op_results(op)
-                .map(|r| from.value_ty(ValueId::new(r)))
-                .collect();
+            let mut args: Vec<ValueId> = from.op_args(op).into_iter().map(value).collect();
+            let results: Vec<Ty> = if let Some(p) = map(op) {
+                let given = std::mem::take(&mut args);
+                args.resize(given.len(), ValueId::new(NONE));
+                for (v, at) in given.into_iter().zip(p.inputs) {
+                    args[*at as usize] = v;
+                }
+                // The results of an instance are integers, whatever the source of the output is.
+                p.widths.iter().map(|w| Ty::Int(*w)).collect()
+            } else {
+                from.op_results(op)
+                    .map(|r| from.value_ty(ValueId::new(r)))
+                    .collect()
+            };
             let new = self.add_op_unchecked(
-                to[&s.module],
+                to[&s.module].module,
                 kind,
                 &args,
                 attr,
@@ -403,7 +512,7 @@ impl WordIr {
 
 impl Source {
     /// Every operand, callee and attached instance of the module is in the copy.
-    fn check(&self, from: &WordIr, modules: &BTreeMap<WModuleId, Take>) -> Result<(), Diagnostic> {
+    fn check(&self, from: &WordIr, has: impl Fn(WModuleId) -> bool) -> Result<(), Diagnostic> {
         let name = from.module_name(self.module);
         for &op in &self.ops {
             if let Some(v) = from
@@ -417,7 +526,7 @@ impl Source {
             }
             if from.op_kind(op) == OpKind::Inst {
                 let [callee, inst] = from.op_attr(op);
-                if !modules.contains_key(&WModuleId::new(callee)) {
+                if !has(WModuleId::new(callee)) {
                     let message = format!(
                         "instance {:?} of module {name:?} calls {}, which the import neither copies nor replaces",
                         from.str(StrId::new(inst)),
@@ -479,4 +588,206 @@ fn same_ports(from: &WordIr, m: WModuleId, ir: &WordIr, to: WModuleId) -> Result
         ));
     }
     Ok(())
+}
+
+fn misfit(msg: String) -> Diagnostic {
+    Diagnostic::new(WRD0168, msg)
+}
+
+/// Makes one value of modules of `parts` that call each other. `copy` names the modules to copy,
+/// in the order that they get in the result, and `stands` says for each other module that an
+/// instance of those calls which copied module stands for it. The result of the call has the
+/// module of the new value for each module of `copy` and of `stands`.
+///
+/// A module of `stands` is a placeholder for a module of another part, or a library module that
+/// another part has too. The operands, results and wire members of its instances go to the ports
+/// that [`Stand`] gives. The rest of a copy is as for [`WordIr::import`], with `region` for the
+/// region tag of the part of an index. The cost is linear in the copied modules and in the ports
+/// of `stands`.
+///
+/// # Errors
+/// `WRD0103` when a module of `copy` or `stands` is missing or dead, or when an op or a wire names
+/// something that is not live in its module, `WRD0112` when two modules of `copy` have one name, and
+/// `WRD0168` when the modules do not fit: a module is twice in `copy` or also in `stands`, the
+/// callee of an instance is in neither, or a module cannot stand for another with the ports that
+/// are given.
+pub fn link(
+    parts: &[&WordIr],
+    copy: &[PartModule],
+    stands: &BTreeMap<PartModule, Stand>,
+    region: impl Fn(usize, DpRegionId) -> DpRegionId,
+) -> Result<(WordIr, BTreeMap<PartModule, WModuleId>), Diagnostic> {
+    let part = |(p, m): PartModule| match parts.get(p) {
+        Some(ir) if ir.check_module(m).is_ok() => Ok(*ir),
+        _ => Err(missing(format!("part {p} has no live module {m}"))),
+    };
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    let mut copied: BTreeSet<PartModule> = BTreeSet::new();
+    for &of in copy {
+        let name = part(of)?.module_name(of.1);
+        if stands.contains_key(&of) || !copied.insert(of) {
+            return Err(misfit(format!(
+                "module {name:?} of part {} has two places in the link",
+                of.0
+            )));
+        }
+        if !names.insert(name) {
+            return Err(Diagnostic::new(
+                WRD0112,
+                format!("two modules of the link have the name {name:?}"),
+            ));
+        }
+    }
+    // The width of each output of the module that stands for another.
+    let mut widths: BTreeMap<PartModule, Vec<u32>> = BTreeMap::new();
+    for (&of, stand) in stands {
+        let (from, by) = (part(of)?, part(stand.by)?);
+        if !copied.contains(&stand.by) {
+            return Err(misfit(format!(
+                "module {:?} is to stand for module {:?}, and the link does not copy it",
+                by.module_name(stand.by.1),
+                from.module_name(of.1)
+            )));
+        }
+        widths.insert(of, stand.check(from, of.1, by)?);
+    }
+    let mut sources = Vec::with_capacity(copy.len());
+    for &(p, m) in copy {
+        let from = parts[p];
+        let ops = from.ops_of(m);
+        let values = ValueRank::of_results(from, &ops);
+        let source = Source {
+            module: m,
+            ops,
+            values,
+        };
+        source.check_calls(from, |callee| {
+            let of = (p, callee);
+            stands.contains_key(&of) || copied.contains(&of)
+        })?;
+        source.check(from, |_| true)?;
+        sources.push((p, source));
+    }
+
+    let mut out = WordIr::new();
+    // Per part, as an instance names its callee by the module of its own part.
+    let mut to: Vec<BTreeMap<WModuleId, Callee<'_>>> =
+        parts.iter().map(|_| BTreeMap::new()).collect();
+    for (p, s) in &sources {
+        let new = out.push_header(parts[*p], s);
+        to[*p].insert(s.module, Callee::same(new));
+    }
+    for ((p, m), stand) in stands {
+        let module = to[stand.by.0][&stand.by.1].module;
+        let map = PortMap {
+            inputs: &stand.inputs,
+            outputs: &stand.outputs,
+            inouts: &stand.inouts,
+            widths: widths.remove(&(*p, *m)).unwrap_or_default(),
+        };
+        let callee = Callee {
+            module,
+            ports: Some(map),
+        };
+        to[*p].insert(*m, callee);
+    }
+    for (p, s) in &sources {
+        out.push_body(parts[*p], s, &to[*p], &|r| region(*p, r));
+    }
+    let modules = to.into_iter().enumerate();
+    let modules = modules.flat_map(|(p, of)| {
+        of.into_iter()
+            .map(move |(m, callee)| ((p, m), callee.module))
+    });
+    Ok((out, modules.collect()))
+}
+
+impl Source {
+    /// Every instance of the module fits its callee, and `has` knows the callee.
+    fn check_calls(
+        &self,
+        from: &WordIr,
+        has: impl Fn(WModuleId) -> bool,
+    ) -> Result<(), Diagnostic> {
+        let mut counts: BTreeMap<WModuleId, [usize; 2]> = BTreeMap::new();
+        for &op in &self.ops {
+            if from.op_kind(op) != OpKind::Inst {
+                continue;
+            }
+            let [callee, inst] = from.op_attr(op);
+            let callee = WModuleId::new(callee);
+            let what = || {
+                format!(
+                    "instance {:?} of module {:?}",
+                    from.str(StrId::new(inst)),
+                    from.module_name(self.module)
+                )
+            };
+            if !has(callee) {
+                return Err(misfit(format!(
+                    "{} calls {callee}, which the link neither copies nor replaces",
+                    what()
+                )));
+            }
+            let want = counts.entry(callee).or_insert_with(|| {
+                [OpKind::Input, OpKind::Output].map(|kind| from.port_ops(callee, kind).len())
+            });
+            if [from.op_args(op).len(), from.op_results(op).len()] != *want {
+                return Err(misfit(format!(
+                    "{} does not fit the ports of its module",
+                    what()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Stand {
+    /// The widths of the outputs of the module of `by`, when it can stand for module `m` of
+    /// `from`.
+    fn check(&self, from: &WordIr, m: WModuleId, by: &WordIr) -> Result<Vec<u32>, Diagnostic> {
+        let bad = |why: String| {
+            misfit(format!(
+                "module {:?} cannot stand for module {:?}: {why}",
+                by.module_name(self.by.1),
+                from.module_name(m)
+            ))
+        };
+        let (want, have) = (ports(from, m), ports(by, self.by.1));
+        let maps = [
+            ("input", &self.inputs),
+            ("output", &self.outputs),
+            ("`inout`", &self.inouts),
+        ];
+        for (((kind, map), want), have) in maps.into_iter().zip(&want).zip(&have) {
+            if map.len() != want.len() {
+                let (n, all) = (map.len(), want.len());
+                return Err(bad(format!("{n} {kind} ports are given and not {all}")));
+            }
+            let mut is_used = vec![false; have.len()];
+            for (at, (name, width)) in map.iter().zip(want) {
+                let Some((other, w)) = have.get(*at as usize) else {
+                    return Err(bad(format!("it has no {kind} port {at} for {name:?}")));
+                };
+                if w != width {
+                    return Err(bad(format!(
+                        "{kind} port {other:?} has {w} bits and {name:?} {width}"
+                    )));
+                }
+                if std::mem::replace(&mut is_used[*at as usize], true) {
+                    return Err(bad(format!("{kind} port {other:?} is given twice")));
+                }
+            }
+            if let Some(k) = is_used.iter().position(|used| !used)
+                && *kind == *"input"
+            {
+                return Err(bad(format!(
+                    "nothing is given for its input {:?}",
+                    have[k].0
+                )));
+            }
+        }
+        Ok(have[1].iter().map(|(_, width)| *width).collect())
+    }
 }

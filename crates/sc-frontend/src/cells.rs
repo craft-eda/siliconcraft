@@ -225,7 +225,7 @@ pub fn several_libraries(entity: &str, libraries: &[(&str, Location)]) -> Diagno
 }
 
 /// The direction of a port of a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Dir {
     /// An input.
     In,
@@ -236,7 +236,7 @@ pub enum Dir {
 }
 
 /// A port of the library module of a cell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CellPort {
     /// The name.
     pub name: String,
@@ -334,6 +334,8 @@ pub struct CellModule {
 pub struct Cells<'a> {
     libs: Option<&'a LibSet>,
     made: BTreeMap<String, CellModule>,
+    /// The placeholders, by the name of the module and the ports.
+    foreign: BTreeMap<String, BTreeMap<Vec<CellPort>, WModuleId>>,
 }
 
 /// Whether a pin carries a signal.
@@ -348,6 +350,7 @@ impl<'a> Cells<'a> {
         Cells {
             libs,
             made: BTreeMap::new(),
+            foreign: BTreeMap::new(),
         }
     }
 
@@ -455,6 +458,34 @@ impl<'a> Cells<'a> {
             at
         };
         Ok((&self.made[of.cell], at))
+    }
+
+    /// The library module that holds the place of the module `name` of the other language, as
+    /// instances with `ports` see it, until [`crate::link::link`] puts the module there. Nothing is
+    /// known of its paths, so each output reads each input. Two component declarations can give
+    /// one module other ports, so there is a placeholder for each list of ports.
+    ///
+    /// # Errors
+    /// An error of the Word IR.
+    pub fn foreign(
+        &mut self,
+        ir: &mut WordIr,
+        name: &str,
+        ports: Vec<CellPort>,
+    ) -> Result<WModuleId, Diagnostic> {
+        let all = self.foreign.entry(name.to_owned()).or_default();
+        if let Some(made) = all.get(&ports) {
+            return Ok(*made);
+        }
+        // `#` is in no name of a cell and in no basic identifier. So the name is never that of a
+        // module of the half.
+        let own = format!("{name}#{}", all.len());
+        let word = ir.add_library_module(&own)?;
+        add_ports(ir, word, &ports, |_, inputs| {
+            inputs.iter().map(|(_, v)| *v).collect()
+        })?;
+        all.insert(ports, word);
+        Ok(word)
     }
 }
 
@@ -568,6 +599,40 @@ fn left_out(master: &Master, pins: &[Vec<usize>]) -> Vec<(CellPort, Vec<usize>)>
     out
 }
 
+/// Adds `ports` to the library module `word`, the inputs first. `reads` gives the inputs that
+/// reach the output at a position of `ports`, from the position and the value of each input.
+fn add_ports(
+    ir: &mut WordIr,
+    word: WModuleId,
+    ports: &[CellPort],
+    reads: impl Fn(usize, &[(usize, ValueId)]) -> Vec<ValueId>,
+) -> Result<(), Diagnostic> {
+    // The inputs first, so that an output can name the inputs it depends on.
+    let mut inputs = Vec::new();
+    for (k, CellPort { name, dir, width }) in ports.iter().enumerate() {
+        if *dir == Dir::In {
+            let width = *width;
+            let op = ir.add_op(word, OpSpec::Input { name, width }, None, None)?;
+            inputs.push((k, ValueId::new(ir.op_results(op).start)));
+        }
+    }
+    for (k, CellPort { name, dir, width }) in ports.iter().enumerate() {
+        let width = *width;
+        match dir {
+            Dir::In => {}
+            Dir::InOut => {
+                ir.add_inout(word, name, width)?;
+            }
+            Dir::Out => {
+                let deps = &reads(k, &inputs);
+                let output = OpSpec::LibraryOutput { name, width, deps };
+                ir.add_op(word, output, None, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The pins of each port, bit 0 first, or what does not fit.
 fn pins_of(master: &Master, ports: &[CellPort]) -> Result<Vec<Vec<usize>>, String> {
     let pin_of = |name: &str| master.pins.iter().position(|p| p.name == name);
@@ -630,17 +695,6 @@ fn add_module(
     pins: Vec<Vec<usize>>,
 ) -> Result<CellModule, Diagnostic> {
     let word = ir.add_library_module(cell)?;
-    // The inputs first, so that an output can name the inputs it depends on.
-    let mut input_of_pin: BTreeMap<usize, ValueId> = BTreeMap::new();
-    for (CellPort { name, dir, width }, list) in ports.iter().zip(&pins) {
-        if *dir != Dir::In {
-            continue;
-        }
-        let width = *width;
-        let op = ir.add_op(word, OpSpec::Input { name, width }, None, None)?;
-        let v = ValueId::new(ir.op_results(op).start);
-        input_of_pin.extend(list.iter().map(|k| (*k, v)));
-    }
     // An input reaches an output through a combinational arc of the cell. The data inputs
     // of the storage of a flop or a latch (the pins of `next_state`) reach the outputs
     // through the storage, which breaks the path; the other combinational arcs stay, such as
@@ -651,36 +705,30 @@ fn add_module(
         .filter_map(|q| q.next_state.as_ref())
         .flat_map(function_pins)
         .collect();
-    for (CellPort { name, dir, width }, list) in ports.iter().zip(&pins) {
-        let width = *width;
-        match dir {
-            Dir::In => continue,
-            Dir::InOut => {
-                ir.add_inout(word, name, width)?;
-                continue;
-            }
-            Dir::Out => {}
-        }
+    let port_of: BTreeMap<usize, usize> = pins
+        .iter()
+        .enumerate()
+        .flat_map(|(port, list)| list.iter().map(move |pin| (*pin, port)))
+        .collect();
+    add_ports(ir, word, &ports, |port, inputs| {
         let mut deps: Vec<ValueId> = master
             .arcs
             .iter()
             .filter(|a| {
                 a.kind == ArcKind::Combinational
-                    && list.contains(&usize::from(a.to))
+                    && pins[port].contains(&usize::from(a.to))
                     && !storage.contains(&usize::from(a.from))
             })
-            .filter_map(|a| input_of_pin.get(&usize::from(a.from)).copied())
+            .filter_map(|a| {
+                let from = port_of.get(&usize::from(a.from))?;
+                let at = inputs.binary_search_by_key(from, |(port, _)| *port).ok()?;
+                Some(inputs[at].1)
+            })
             .collect();
         deps.sort_unstable();
         deps.dedup();
-        let deps = &deps;
-        ir.add_op(
-            word,
-            OpSpec::LibraryOutput { name, width, deps },
-            None,
-            None,
-        )?;
-    }
+        deps
+    })?;
     Ok(CellModule { word, ports, pins })
 }
 

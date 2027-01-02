@@ -15,6 +15,7 @@ use sc_word::{OpKind, Report, VerifyOptions};
 
 use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
+use crate::cells::{CellPort, Cells, Dir, Standing};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
     RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, RTL0278,
@@ -2140,6 +2141,45 @@ fn library_paths_come_from_the_combinational_arcs() {
     };
     assert_eq!(codes(&through_a), ["WRD0104"]);
     assert_eq!(codes(&build("B")), Vec::<String>::new());
+}
+
+#[test]
+fn the_arcs_of_a_cell_follow_its_pins_in_any_order_of_the_ports() {
+    // `A` reaches `Y` of `MIX` through logic, `B` does not.
+    let set = icg_set();
+    let at = Location::Span {
+        file: "t.sv".to_owned(),
+        start: 0,
+        end: 0,
+    };
+    let of = Standing {
+        module: "mix",
+        cell: "MIX",
+        at: &at,
+    };
+    let port = |name: &str, dir| CellPort {
+        name: name.to_owned(),
+        dir,
+        width: 1,
+    };
+    let y = || port("Y", Dir::Out);
+    for (ports, inputs, a) in [
+        (vec![port("B", Dir::In), y(), port("A", Dir::In)], "BA", 1),
+        (vec![y(), port("A", Dir::In), port("B", Dir::In)], "AB", 0),
+    ] {
+        let mut ir = sc_word::WordIr::new();
+        Cells::new(Some(&set))
+            .black_box(&mut ir, of, ports)
+            .unwrap();
+        let (first, second) = inputs.split_at(1);
+        assert_eq!(
+            sc_word::print(&ir, &Design::new()),
+            format!(
+                "sc.word 1\nlibrary \"MIX\" {{\n  %0 = input \"{first}\" : i1\n  \
+                 %1 = input \"{second}\" : i1\n  %2 = output \"Y\" %{a} : i1\n}}\n"
+            )
+        );
+    }
 }
 
 #[test]

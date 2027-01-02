@@ -15,6 +15,7 @@ mod hierarchy;
 mod instances;
 #[path = "../../../sc-astli/tests/it/libs.rs"]
 mod libs;
+mod link;
 mod machine;
 mod meaning;
 mod mixtures;

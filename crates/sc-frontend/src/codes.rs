@@ -396,6 +396,16 @@ pub const VHDL_METAVALUE: Code = Code::note("RTL0457");
 pub const VHDL_DIVISION: Code = Code::note("RTL0458");
 /// Regions of VHDL sources between comment directives are skipped.
 pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
+/// A port between the languages has a form whose bits have no agreed order.
+pub const MIXED_PORT_FORM: Code = Code::error("RTL0460");
+/// An instance of a module of the other language gives a port the other direction.
+pub const MIXED_PORT_DIRECTION: Code = Code::error("RTL0461");
+/// An instance of a module of the other language lacks an input.
+pub const MIXED_PORT_MISSING: Code = Code::error("RTL0462");
+/// A name fits several names of the other language.
+pub const MIXED_NAME_CASE: Code = Code::error("RTL0463");
+/// No module of the other language has the name of an instance.
+pub const MIXED_NO_MODULE: Code = Code::error("RTL0464");
 /// An entry of the black boxes names an entity that several VHDL libraries have.
 pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
 /// The last of several architectures of an entity is used.
@@ -1048,7 +1058,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port, and no two ports may have the name of one pin or bus. Outputs and pads may be left out. A later module, component or entity that names the same cell may list its ports in another order and may leave out other outputs and pads, but each of its ports must have the name and the width that the cell has: the ports of the first one and, for each output or pad that this leaves out, one port per pin or, for a whole bus that is left out, one port of the bus. A cell that the RTL first instantiates by its name has one port per signal input and output pin, and no pad. So `p` of two bits after `p[0]` and `p[1]` of one bit each is refused. The message names the module, the port or pin and the cell, and what differs. Severity: error.",
+        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port, and no two ports may have the name of one pin or bus. Outputs and pads may be left out. A later module, component or entity that names the same cell may list its ports in another order and may leave out other outputs and pads, but each of its ports must have the name and the width that the cell has: the ports of the first one and, for each output or pad that this leaves out, one port per pin or, for a whole bus that is left out, one port of the bus. A cell that the RTL first instantiates by its name has one port per signal input and output pin, and no pad. So `p` of two bits after `p[0]` and `p[1]` of one bit each is refused. The link of a SystemVerilog and a VHDL half has the same rule for a cell that both use. The message names the module, the port or pin and the cell, and what differs. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
@@ -1490,6 +1500,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `frontend.translate_off` is on, so the text of VHDL sources between a comment `-- synthesis translate_off` and the next `-- synthesis translate_on` is not read. The first word of a directive is `synthesis`, `synopsys` or `pragma`, and the second one is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same words with `_on`. The message counts the regions. A directive without its other half is an error (`RTL0451`). Switch the knob off to have each region refused. Severity: note.",
     },
     CodeInfo {
+        code: MIXED_PORT_FORM,
+        summary: "port that cannot pass between SystemVerilog and VHDL",
+        explanation: "An instance in one language of a module in the other has a port whose form does not pass between `SystemVerilog`/Verilog and VHDL: a record, an unpacked struct or array, an array of other elements than single bits, a user enumeration, an `inout` port or a three-state output. Neither standard says which bit of the one side is which bit of the other. The message names the port and the form. Give the port a vector or a single bit, and convert on both sides. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_DIRECTION,
+        summary: "cross-language port with the other direction",
+        explanation: "An instance crossing between SystemVerilog/Verilog and VHDL has a port as an input that is an output of the target module or entity, or the reverse: a component declaration does not have the mode of the port that it stands for. The message names the port. Correct the declaration. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_PORT_MISSING,
+        summary: "cross-language instance lacks an input",
+        explanation: "The module or entity that an instance of the other language stands for has an input that the component declaration or the instance does not have, so nothing would drive it. A default value that a SystemVerilog module declares for the input is not used for a component that lacks it, because the component is all that the VHDL reader knows. The message names the input. Add the port to the component declaration and connect it. An output may be left out. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_NAME_CASE,
+        summary: "ambiguous name between SystemVerilog and VHDL",
+        explanation: "A basic identifier of VHDL has no case, so a name that crosses between SystemVerilog/Verilog and VHDL is looked for as it is and then without case. Here it fits several modules or ports of the other language that differ only in case, or two ports of an instance fit one port of the module. The message names them. Rename one, or write an extended identifier (`\\Name\\`) in VHDL, whose case counts. Severity: error.",
+    },
+    CodeInfo {
+        code: MIXED_NO_MODULE,
+        summary: "instance of a module that the other language lacks",
+        explanation: "An instance is read as one of a module of the other language, and the sources of that language give no module of its name. The message has the name. Check that the sources define the module under the conditions of this run (defines, configurations). Severity: error.",
+    },
+    CodeInfo {
         code: VHDL_BLACK_BOX_LIBRARY,
         summary: "black-box entry names entities of several VHDL libraries",
         explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
@@ -1720,6 +1755,11 @@ mod tests {
             (VHDL_METAVALUE, "note"),
             (VHDL_DIVISION, "note"),
             (VHDL_REGIONS_SKIPPED, "note"),
+            (MIXED_PORT_FORM, "error"),
+            (MIXED_PORT_DIRECTION, "error"),
+            (MIXED_PORT_MISSING, "error"),
+            (MIXED_NAME_CASE, "error"),
+            (MIXED_NO_MODULE, "error"),
             (VHDL_BLACK_BOX_LIBRARY, "error"),
             (VHDL_ARCHITECTURE, "note"),
             (DOWNTO_SIZE, "error"),

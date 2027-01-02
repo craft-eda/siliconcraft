@@ -25,6 +25,8 @@
 //!   tree for a read and one select per element for a write, and an array above
 //!   `frontend.array_warn_bits` is `RTL0212` (`lower::array`). A conditional with a z arm is a
 //!   tri-state driver, `word.tristate` (`lower::tristate`).
+//! - Two languages: [`link`] makes one Word IR of the halves of a design in `SystemVerilog` and
+//!   VHDL, each from the reader of its language.
 //! - Shared by the readers: [`pads`] has the nets that go through pads of a library cell, and
 //!   [`tri_merge`] the merge of several tri-state drivers of one net.
 #![allow(
@@ -43,6 +45,7 @@ pub(crate) mod fold;
 pub mod fuzz;
 pub mod ghdl;
 pub mod knobs;
+pub mod link;
 pub mod lower;
 pub mod mixed;
 pub mod pads;

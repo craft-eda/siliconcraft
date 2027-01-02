@@ -16,6 +16,7 @@ use sc_core::names::split_bus_bit;
 use sc_frontend::cells::{
     BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Library, Standing,
 };
+use sc_frontend::link::plain;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -172,16 +173,6 @@ fn in_library_order(
         })
     });
     (all.chain(nulls).collect(), order)
-}
-
-/// The characters of a name of VHDL, and whether it is an extended identifier, whose case counts
-/// (IEEE 1076-2008 15.4.3).
-fn plain(name: &str) -> (String, bool) {
-    let inner = name.strip_prefix('\\').and_then(|n| n.strip_suffix('\\'));
-    match inner {
-        Some(inner) => (inner.replace("\\\\", "\\"), true),
-        None => (name.to_owned(), false),
-    }
 }
 
 /// The one of `all` that the name `name` of VHDL stands for: the equal one, or else the only one

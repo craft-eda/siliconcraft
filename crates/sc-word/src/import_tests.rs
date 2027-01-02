@@ -21,8 +21,8 @@ use crate::ir::PORT_VECTOR;
 use crate::text::roundtrip_tests::{Plan, all_ops, plan};
 use crate::units::{COLUMNS, column_name};
 use crate::{
-    ImportError, Member, MemberOf, NameClash, OpId, OpKind, OpSpec, Probes, StrId, Take, Ty,
-    ValueId, VerifyOptions, WModuleId, WordIr, parse, print, verify,
+    ImportError, Member, MemberOf, NameClash, OpId, OpKind, OpSpec, PartModule, Probes, Stand,
+    StrId, Take, Ty, ValueId, VerifyOptions, WModuleId, WordIr, link, parse, print, verify,
 };
 
 fn read(text: &str) -> (WordIr, Db) {
@@ -766,6 +766,38 @@ fn place(ir: &mut WordIr, k: usize, s: &Spec) -> WModuleId {
 /// Module `k` with its body: constants, registers and instances of the modules `callees`.
 /// `junk` adds ops that are killed again.
 fn body_of(ir: &mut WordIr, k: usize, s: &Spec, callees: &[(WModuleId, Spec)], junk: bool) {
+    let callees: Vec<Called> = callees.iter().map(|(m, s)| Called::whole(*m, s)).collect();
+    body_with(ir, k, s, &callees, junk);
+}
+
+/// A module that a body calls, with the places of its ports.
+#[derive(Clone, Debug)]
+struct Called {
+    module: WModuleId,
+    spec: Spec,
+    /// For each input of the module, the input of the spec that it is.
+    ins: Vec<u32>,
+    /// For each output of the module, the output of the spec that it is.
+    outs: Vec<u32>,
+    /// The outputs of the spec that a body reads.
+    read: Vec<u32>,
+}
+
+impl Called {
+    fn whole(module: WModuleId, s: &Spec) -> Called {
+        let all = |n: usize| (0..u32::try_from(n).unwrap()).collect::<Vec<_>>();
+        Called {
+            module,
+            spec: s.clone(),
+            ins: all(s.ins.len()),
+            outs: all(s.outs.len()),
+            read: all(s.outs.len()),
+        }
+    }
+}
+
+/// As [`body_of`], with modules whose ports have any order.
+fn body_with(ir: &mut WordIr, k: usize, s: &Spec, callees: &[Called], junk: bool) {
     let m = ir.add_module(&format!("m{k}")).unwrap();
     let mut vals = Vec::new();
     for (i, w) in s.ins.iter().enumerate() {
@@ -806,7 +838,8 @@ fn body_of(ir: &mut WordIr, k: usize, s: &Spec, callees: &[(WModuleId, Spec)], j
             vals.push(value_of(ir, m, OpSpec::Const(&bits)));
             continue;
         }
-        let (callee, c) = &callees[*p as usize % callees.len()];
+        let sub = &callees[*p as usize % callees.len()];
+        let c = &sub.spec;
         let args: Vec<ValueId> = c
             .ins
             .iter()
@@ -816,7 +849,8 @@ fn body_of(ir: &mut WordIr, k: usize, s: &Spec, callees: &[(WModuleId, Spec)], j
                 fit(ir, m, v, *w)
             })
             .collect();
-        let (callee, name, args) = (*callee, &format!("u{i}"), &args[..]);
+        let args: Vec<ValueId> = sub.ins.iter().map(|at| args[*at as usize]).collect();
+        let (callee, name, args) = (sub.module, &format!("u{i}"), &args[..]);
         let span = crate::SrcSpan {
             file: if s.half { "a.sv" } else { "b.vhd" },
             start: *p % 1000,
@@ -824,7 +858,11 @@ fn body_of(ir: &mut WordIr, k: usize, s: &Spec, callees: &[(WModuleId, Spec)], j
         };
         let inst = OpSpec::Inst { callee, name, args };
         let inst = ir.add_op(m, inst, None, Some(span)).unwrap();
-        vals.extend(ir.op_results(inst).map(ValueId::new));
+        let results = ir.op_results(inst).start;
+        for out in &sub.read {
+            let at = (0..).zip(&sub.outs).find(|(_, o)| *o == out).unwrap().0;
+            vals.push(ValueId::new(results + at));
+        }
         pins.extend(c.inout.map(|w| (inst, w)));
     }
     for (i, w) in s.outs.iter().enumerate() {
@@ -901,6 +939,381 @@ fn a_design_cut_into_halves_is_put_together_again() {
             Ok(())
         })
         .unwrap();
+}
+
+// ----- a link -----
+
+/// The numbers from 0 to `n` in an order that `seed` makes.
+fn shuffled(n: usize, seed: u32) -> Vec<u32> {
+    let mut all: Vec<u32> = (0..u32::try_from(n).unwrap()).collect();
+    all.sort_by_key(|k| {
+        (
+            k.wrapping_add(1)
+                .wrapping_mul(seed | 1)
+                .wrapping_mul(0x9e37_79b9),
+            *k,
+        )
+    });
+    all
+}
+
+/// A generated design is cut into three parts at random. Each part has placeholders for the
+/// modules of the others, with other port names, another order of the ports and without some
+/// outputs. The link of the parts is the design.
+#[test]
+fn parts_that_call_each_other_are_linked_to_the_design() {
+    let moved = std::cell::Cell::new(0);
+    let specs = vec((spec(), 0usize..3, any::<u32>()), 1..14);
+    runner(256, 0x0628_0012)
+        .run(&specs, |specs| {
+            let mut whole = WordIr::new();
+            let mut parts = [WordIr::new(), WordIr::new(), WordIr::new()];
+            // Per part, the modules of the design as the bodies of the part call them, in the
+            // whole design and in the part.
+            let mut in_whole: [Vec<Called>; 3] = Default::default();
+            let mut in_part: [Vec<Called>; 3] = Default::default();
+            let mut copy = Vec::new();
+            let mut stands = BTreeMap::new();
+            for (k, (s, home, seed)) in specs.iter().enumerate() {
+                body_with(&mut whole, k, s, &in_whole[*home], false);
+                body_with(&mut parts[*home], k, s, &in_part[*home], true);
+                let name = format!("m{k}");
+                let there = by_name(&whole, &name);
+                copy.push((*home, by_name(&parts[*home], &name)));
+                for (h, ir) in parts.iter_mut().enumerate() {
+                    if h == *home {
+                        in_whole[h].push(Called::whole(there, s));
+                        in_part[h].push(Called::whole(copy[k].1, s));
+                        continue;
+                    }
+                    let seed = seed.rotate_left(u32::try_from(h).unwrap() * 7);
+                    let inputs = shuffled(s.ins.len(), seed);
+                    let mut outputs = shuffled(s.outs.len(), seed);
+                    outputs.truncate(s.outs.len() - seed as usize % (s.outs.len() + 1));
+                    let pick =
+                        |all: &[u32], by: &[u32]| by.iter().map(|k| all[*k as usize]).collect();
+                    let view = Spec {
+                        ins: pick(&s.ins, &inputs),
+                        outs: pick(&s.outs, &outputs),
+                        ..s.clone()
+                    };
+                    let module = place(ir, k, &view);
+                    let mut read = outputs.clone();
+                    read.sort_unstable();
+                    in_whole[h].push(Called {
+                        read: read.clone(),
+                        ..Called::whole(there, s)
+                    });
+                    in_part[h].push(Called {
+                        module,
+                        spec: s.clone(),
+                        ins: inputs.clone(),
+                        outs: outputs.clone(),
+                        read,
+                    });
+                    if !inputs.is_sorted() || !outputs.is_sorted() {
+                        moved.set(moved.get() + 1);
+                    }
+                    stands.insert(
+                        (h, module),
+                        Stand {
+                            by: copy[k],
+                            inputs,
+                            outputs,
+                            inouts: s.inout.iter().map(|_| 0).collect(),
+                        },
+                    );
+                }
+            }
+            let parts: Vec<&WordIr> = parts.iter().collect();
+            let (linked, modules) = link(&parts, &copy, &stands, |_, r| r).unwrap();
+            prop_assert_eq!(text(&linked), text(&whole));
+            prop_assert!(linked.content_eq(&whole));
+            for (of, stand) in &stands {
+                prop_assert_eq!(modules[of], modules[&stand.by]);
+            }
+            prop_assert_eq!(modules.len(), copy.len() + stands.len());
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        moved.get() > 500,
+        "{moved:?} placeholders with another order"
+    );
+}
+
+const REAL: &str = "sc.word 1\nlibrary \"sub\" {\n  %0 = input \"a\" : i2\n  %1 = input \"b\" : i2\n  \
+                    %2 = output \"x\" %0 : i2\n  %3 = output \"y\" %1 : i2\n  \
+                    %4 = output \"z\" %1 : i2\n}\n";
+const HELD: &str = "sc.word 1\nlibrary \"SUB\" {\n  %0 = input \"B\" : i2\n  %1 = input \"A\" : i2\n  \
+                    %2 = output \"Y\" %0, %1 : i2\n  %3 = output \"X\" %0, %1 : i2\n}\n";
+
+/// A part that calls `SUB`, whose output `X` drives a wire that its input `B` loads.
+fn on_a_wire() -> WordIr {
+    let (mut ir, _) = read(HELD);
+    let m = ir.add_module("top").unwrap();
+    let (name, width) = ("i", 2);
+    let i = value_of(&mut ir, m, OpSpec::Input { name, width });
+    let hole = value_of(&mut ir, m, OpSpec::Undef { width });
+    let (callee, name, args) = (by_name(&ir, "SUB"), "u", &[hole, i][..]);
+    let inst = OpSpec::Inst { callee, name, args };
+    let inst = ir.add_op(m, inst, None, None).unwrap();
+    let value = ValueId::new(ir.op_results(inst).start);
+    let name = "o";
+    ir.add_op(m, OpSpec::Output { name, value }, None, None)
+        .unwrap();
+    ir.add_inout(m, "w", 2).unwrap();
+    let on = |of| Member { of, lo: 0, hi: 2 };
+    let members = [
+        on(MemberOf::Port { port: 0 }),
+        on(MemberOf::Drive { inst, result: 1 }),
+        on(MemberOf::Load { inst, pin: 0 }),
+    ];
+    ir.add_attach(m, "w", &members).unwrap();
+    ir
+}
+
+fn stand(by: PartModule, inputs: &[u32], outputs: &[u32]) -> Stand {
+    Stand {
+        by,
+        inputs: inputs.to_vec(),
+        outputs: outputs.to_vec(),
+        inouts: Vec::new(),
+    }
+}
+
+/// The operands, the results and the wire members go to the ports that the caller gives, and an
+/// output that the placeholder does not have is a result too.
+#[test]
+fn the_ports_of_an_instance_and_its_wires_move_together() {
+    let half = on_a_wire();
+    no_errors(&half);
+    let (real, _) = read(REAL);
+    let (top, held) = (by_name(&half, "top"), by_name(&half, "SUB"));
+    let sub = (1, by_name(&real, "sub"));
+    // The second list moves the outputs and leaves the inputs, so the two maps are not equal.
+    for (inputs, args, pin) in [([1, 0], "%0, %1", "b"), ([0, 1], "%1, %0", "a")] {
+        let stands = BTreeMap::from([((0, held), stand(sub, &inputs, &[1, 0]))]);
+        let (ir, modules) = link(&[&half, &real], &[sub, (0, top)], &stands, |_, r| r).unwrap();
+        no_errors(&ir);
+        assert_eq!(modules[&(0, held)], modules[&sub]);
+        let want = format!(
+            "module \"top\" {{\n  %0 = input \"i\" : i2\n  %1 = undef : i2\n  \
+             %2, %3, %4 = inst \"sub\" \"u\" ({args}) : i2, i2, i2\n  output \"o\" %3\n  \
+             inout \"w\" : i2\n  attach \"w\" port \"w\" 0..2, drive \"u\" \"x\" 0..2, \
+             load \"u\" \"{pin}\" 0..2\n}}\n"
+        );
+        assert_eq!(text(&ir), format!("{REAL}{want}"));
+    }
+}
+
+/// The modules to copy, what stands for the others, the code and a part of the message.
+type LinkCase<'a> = (
+    &'a [PartModule],
+    &'a [(PartModule, Stand)],
+    &'a str,
+    &'a str,
+);
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table of cases")]
+fn a_link_that_does_not_fit_is_an_error() {
+    let half = on_a_wire();
+    let (real, _) = read(&format!(
+        "{REAL}library \"pad\" {{\n  inout \"p\" : i1\n}}\n"
+    ));
+    let (wide, _) = read(&REAL.replace("\"b\" : i2", "\"b\" : i3"));
+    let top = (0, by_name(&half, "top"));
+    let held = (0, by_name(&half, "SUB"));
+    let sub = (1, by_name(&real, "sub"));
+    let pad = (1, by_name(&real, "pad"));
+    let broad = (2, by_name(&wide, "sub"));
+    let gone = (1, WModuleId::new(9));
+    let far = (7, WModuleId::new(0));
+    let parts = [&half, &real, &wide];
+    let good = stand(sub, &[1, 0], &[1, 0]);
+    let cases: [LinkCase<'_>; 16] = [
+        (&[gone], &[], "WRD0103", "part 1 has no live module wmod#9"),
+        (&[far], &[], "WRD0103", "part 7 has no live module"),
+        (
+            &[sub],
+            &[(held, stand(gone, &[], &[]))],
+            "WRD0103",
+            "part 1 has",
+        ),
+        (&[sub, broad], &[], "WRD0112", "have the name \"sub\""),
+        (
+            &[sub, sub],
+            &[],
+            "WRD0168",
+            "\"sub\" of part 1 has two places",
+        ),
+        (
+            &[sub, held],
+            &[(held, good.clone())],
+            "WRD0168",
+            "\"SUB\" of part 0 has two",
+        ),
+        (
+            &[sub, top],
+            &[],
+            "WRD0168",
+            "instance \"u\" of module \"top\" calls wmod#0",
+        ),
+        (
+            &[top],
+            &[(held, good.clone())],
+            "WRD0168",
+            "the link does not copy it",
+        ),
+        (
+            &[sub],
+            &[(held, stand(sub, &[1], &[1, 0]))],
+            "WRD0168",
+            "1 input ports are given and not 2",
+        ),
+        (
+            &[sub],
+            &[(held, stand(sub, &[1, 0], &[1]))],
+            "WRD0168",
+            "1 output ports are given and not 2",
+        ),
+        (
+            &[sub],
+            &[(held, stand(sub, &[1, 2], &[1, 0]))],
+            "WRD0168",
+            "no input port 2 for \"A\"",
+        ),
+        (
+            &[sub],
+            &[(held, stand(sub, &[1, 1], &[1, 0]))],
+            "WRD0168",
+            "input port \"b\" is given twice",
+        ),
+        (
+            &[sub],
+            &[(held, stand(sub, &[1, 0], &[2, 2]))],
+            "WRD0168",
+            "output port \"z\" is given twice",
+        ),
+        (
+            &[broad],
+            &[(held, stand(broad, &[1, 0], &[1, 0]))],
+            "WRD0168",
+            "input port \"b\" has 3 bits and \"B\" 2",
+        ),
+        (
+            &[sub],
+            &[(pad, stand(sub, &[], &[]))],
+            "WRD0168",
+            "nothing is given for its input \"a\"",
+        ),
+        (
+            &[pad],
+            &[(held, stand(pad, &[], &[]))],
+            "WRD0168",
+            "0 input ports are given and not 2",
+        ),
+    ];
+    for (copy, stands, code, want) in cases {
+        let stands = stands.iter().cloned().collect();
+        let d = link(&parts, copy, &stands, |_, r| r).unwrap_err();
+        assert_eq!(d.code().as_str(), code, "{}", d.message);
+        assert!(d.message.contains(want), "{want}: {}", d.message);
+    }
+    // Every pad of the callee has one of the cell that stands for it.
+    let (wide, _) =
+        read("sc.word 1\nlibrary \"pad\" {\n  inout \"p\" : i2\n  inout \"q\" : i1\n}\n");
+    let of = (1, by_name(&wide, "pad"));
+    let by = (0, pad.1);
+    for (inouts, want) in [
+        (&[][..], "0 `inout` ports are given and not 2"),
+        (&[0, 0], "`inout` port \"p\" has 1 bits and \"p\" 2"),
+        (&[1, 0], "it has no `inout` port 1 for \"p\""),
+    ] {
+        let inouts = inouts.to_vec();
+        let pads = Stand {
+            inouts,
+            ..stand(by, &[], &[])
+        };
+        let stands = BTreeMap::from([(of, pads)]);
+        let d = link(&[&real, &wide], &[by], &stands, |_, r| r).unwrap_err();
+        assert_eq!(d.code().as_str(), "WRD0168");
+        assert!(d.message.ends_with(want), "{want}: {}", d.message);
+    }
+}
+
+/// A wire on a pad is on the pad of the same name of the cell that stands for the callee, and a
+/// pad that only this cell has is on no wire.
+#[test]
+fn the_pads_of_an_instance_move_with_its_wires() {
+    let pads = "library \"PAD\" {\n  inout \"p\" : i1\n  inout \"q\" : i1\n  inout \"r\" : i1\n}\n";
+    let (real, _) = read(&format!("sc.word 1\n{pads}"));
+    let half = |cell: &str| {
+        format!(
+            "{cell}module \"top\" {{\n  inst \"PAD\" \"u\" ()\n  inout \"w\" : i1\n  \
+             inout \"v\" : i1\n  attach \"w\" port \"w\" 0..1, pin \"u\" \"r\" 0..1\n  \
+             attach \"v\" port \"v\" 0..1, pin \"u\" \"p\" 0..1\n}}\n"
+        )
+    };
+    let few = half("library \"PAD\" {\n  inout \"r\" : i1\n  inout \"p\" : i1\n}\n");
+    let (few, _) = read(&format!("sc.word 1\n{few}"));
+    let by = (1, by_name(&real, "PAD"));
+    let inouts = vec![2, 0];
+    let cell = Stand {
+        inouts,
+        ..stand(by, &[], &[])
+    };
+    let stands = BTreeMap::from([((0, by_name(&few, "PAD")), cell)]);
+    let top = (0, by_name(&few, "top"));
+    let (ir, _) = link(&[&few, &real], &[by, top], &stands, |_, r| r).unwrap();
+    no_errors(&ir);
+    assert_eq!(text(&ir), format!("sc.word 1\n{}", half(pads)));
+}
+
+#[test]
+fn a_link_gives_each_part_its_region_tags() {
+    let (ir, _) = read(
+        "sc.word 1\ndp_region #0 \"a\"\nmodule \"m\" {\n  %0 = input \"a\" : i8\n  \
+         %1 = not %0 : i8 #0\n  output \"y\" %1\n}\n",
+    );
+    let (other, _) = read(
+        "sc.word 1\ndp_region #0 \"b\"\nmodule \"n\" {\n  %0 = input \"a\" : i8\n  \
+         %1 = neg %0 : i8 #0\n  output \"y\" %1\n}\n",
+    );
+    let m = WModuleId::new(0);
+    let tag = |p, r: DpRegionId| DpRegionId::new(r.raw() + 3 + u32::try_from(p).unwrap());
+    let (out, _) = link(&[&ir, &other], &[(1, m), (0, m)], &BTreeMap::new(), tag).unwrap();
+    let tags: Vec<_> = (0..6).map(|o| out.op_dp_region(OpId::new(o))).collect();
+    let tag = |r| Some(DpRegionId::new(r));
+    assert_eq!(tags, [None, tag(4), None, None, tag(3), None]);
+}
+
+/// A chain of modules that goes from one part to the other at each level needs no stack.
+#[test]
+fn a_deep_chain_between_two_parts_is_linked() {
+    let n = 50_000;
+    let mut parts = [WordIr::new(), WordIr::new()];
+    let mut copy: Vec<PartModule> = Vec::new();
+    let mut stands = BTreeMap::new();
+    for k in 0..n {
+        let (h, name) = (k % 2, format!("m{k}"));
+        let m = parts[h].add_module(&name).unwrap();
+        if let Some(below) = copy.last() {
+            let callee = parts[h].add_library_module(&format!("m{}", k - 1)).unwrap();
+            let (name, args) = ("u", &[][..]);
+            let inst = OpSpec::Inst { callee, name, args };
+            parts[h].add_op(m, inst, None, None).unwrap();
+            stands.insert((h, callee), stand(*below, &[], &[]));
+        }
+        copy.push((h, m));
+    }
+    let (ir, _) = link(&[&parts[0], &parts[1]], &copy, &stands, |_, r| r).unwrap();
+    assert_eq!(ir.modules().len(), n);
+    for o in 0..ir.op_count() {
+        assert_eq!(ir.op_attr(OpId::new(o))[0], o);
+        assert_eq!(ir.op_module(OpId::new(o)).raw(), o + 1);
+    }
 }
 
 // ----- size -----
