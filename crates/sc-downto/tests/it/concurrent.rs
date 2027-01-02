@@ -222,6 +222,19 @@ fn a_target_is_a_part_an_alias_or_an_aggregate() {
     });
 }
 
+/// A concurrent call is a process that calls the procedure when one of its inputs changes
+/// (IEEE 1076-2008 11.4).
+#[test]
+fn a_concurrent_call_drives_the_actuals_of_its_outputs() {
+    let text = top(
+        "a, b : in std_ulogic_vector(3 downto 0); q, r : out std_ulogic_vector(3 downto 0)",
+        "procedure split (signal x, y : in std_ulogic_vector; signal p, n : out std_ulogic_vector) is
+         begin p <= x and y; n <= x and not y; end;",
+        "split(a, b, q, r);",
+    );
+    check(&text, patterns([16, 16]), |[a, b]| [a & b, a & !b]);
+}
+
 #[test]
 fn a_constant_or_a_generic_has_its_value_where_it_is_read() {
     let text = format!(

@@ -673,6 +673,12 @@ fn a_construct_without_a_form_is_named_at_its_place() {
             "s <= t;",
             "a physical or floating-point value is not static (DT0706) @ t",
         ),
+        (
+            "signal m : std_ulogic_vector(0 to 3);",
+            "m(to_integer(u)) <= a(0); q <= m(0);",
+            "a target with an index that is not static is not lowered by this version of the stage \
+             (DT0700) @ m(to_integer(u))",
+        ),
     ]);
 }
 
