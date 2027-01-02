@@ -320,6 +320,15 @@ fn forms_that_do_not_pass_are_refused() {
             format!("{head} `z` is a three-state output, {tail}"),
         ]
     );
+
+    // One side is enough, also when the other one has the port as an input or has no such port.
+    for leaf in ["  %0 = input \"pad\" : i1\n", ""] {
+        let leaf = format!("library \"m\" {{\n{leaf}}}\n");
+        assert_eq!(
+            refused(&[vhdl(&leaf, &["m"], &[]), sv(real, &[], &["m"])]),
+            [format!("{head} `pad` is an `inout` port, {tail}")]
+        );
+    }
 }
 
 #[test]
