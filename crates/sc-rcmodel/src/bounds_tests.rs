@@ -223,6 +223,42 @@ fn a_grid_has_few_places() {
     assert!(count <= 4 * all, "{count} for {all}");
 }
 
+/// The charges on the wires of one second layer are this many times larger, or its drawn width is.
+fn rows(times: f64, narrow: Option<f64>) -> Kit {
+    let mut c = made_up();
+    let rows = |r: &&mut Record| r.pattern.contains("alone, wires of m1 along");
+    for r in patterns(&mut c).iter_mut().filter(rows) {
+        let on = r.charge.iter_mut().filter(|(g, _)| g == "row");
+        on.flat_map(|(_, l)| l).flatten().for_each(|x| *x *= times);
+    }
+    let m1 = c.layers.iter_mut().find(|(n, _)| n == "m1").unwrap();
+    m1.1.width = [narrow.or(m1.1.width[0]), None];
+    Kit::new(c).unwrap()
+}
+
+/// Breaks when a charge of the file says how many wires of a row are added up. With the first factors that takes time, and
+/// with the last one it has no end.
+#[test]
+fn a_charge_is_no_number_of_wires() {
+    let count = |kit: &Kit| {
+        steps::take();
+        let found = Rule::new(kit, Some("typical"));
+        (found, steps::take())
+    };
+    let (_, usual) = count(&rows(1.0, None));
+    for times in [1e3, 1e5, 1e300] {
+        let (found, here) = count(&rows(times, None));
+        found.unwrap();
+        assert!(here <= usual, "{here} for {usual} at {times}");
+    }
+    // The reach is without the drawn width, so wires can be as wide as this lets them be.
+    let (found, here) = count(&rows(1e7, Some(1e7)));
+    let fault = found.unwrap_err();
+    assert_eq!(fault.code, RCM0102);
+    assert!(fault.text.contains("more than 1000000 places"), "{fault}");
+    assert!(here <= usual, "{here} for {usual}");
+}
+
 /// Breaks when each point is compared with any number of others.
 #[test]
 fn a_use_has_few_points() {

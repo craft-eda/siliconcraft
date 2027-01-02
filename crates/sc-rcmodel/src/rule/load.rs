@@ -88,6 +88,8 @@ pub(crate) struct Acts {
     power: [f64; 2],
 }
 
+const TOO_LARGE: Lack = range("the reach of the metal on the second layer is too large");
+
 /// The limits of the spread.
 const SPREAD: [f64; 2] = [0.5, 3.0];
 
@@ -141,7 +143,8 @@ fn are_even(here: &[&Entry], height: f64) -> bool {
 }
 
 /// The spread with which wires `wide` at a `pitch` and a height have this share of a plate when one of them is over
-/// the middle of the wire.
+/// the middle of the wire. They are no wider than the widest drawn one and [`WIDEST`] of the height together, so
+/// [`most_wires`] says how many the sum goes over.
 fn spread(share: f64, wide: f64, pitch: f64, height: f64) -> f64 {
     /// Halvings of the limits, which leave nothing but rounding.
     const HALVINGS: u32 = 60;
@@ -154,6 +157,7 @@ fn spread(share: f64, wide: f64, pitch: f64, height: f64) -> f64 {
         let mut sum = one(0.0);
         let mut middle = pitch;
         while middle - 0.5 * wide < FARTHEST * h {
+            steps::count(1);
             sum += 2.0 * one(middle);
             middle += pitch;
         }
@@ -170,6 +174,22 @@ fn spread(share: f64, wide: f64, pitch: f64, height: f64) -> f64 {
         }
     }
     f64::midpoint(low, high)
+}
+
+/// How much wider than drawn the wires of a row act. No spread lets that be more than this, and the sum for one would go over
+/// as many wires as the charges say.
+fn reach(found: f64, height: f64) -> Result<f64, Lack> {
+    if found > 0.0 && found <= WIDEST * height {
+        Ok(found)
+    } else {
+        Err(TOO_LARGE)
+    }
+}
+
+/// The most wires on one side of a row that a sum for its spread goes over: up to the width of the curve, and half of a wire
+/// further. Each acts at most [`WIDEST`] of the height wider than it is drawn, or it has no answer.
+fn most_wires(height: f64, narrow: f64, pitch: f64) -> f64 {
+    (1.5 * WIDEST * height + 0.5 * narrow) / pitch + 1.0
 }
 
 /// What is known about the capacitance of a layer.
@@ -221,8 +241,10 @@ fn ratio(without: f64, with: f64, total: f64) -> f64 {
 /// The most points of all records for one use. Each is compared with each other one.
 pub(crate) const MOST_POINTS: usize = 1000;
 /// The most places of a corner: those of the grid over all sizes of each use, and the wires of each row on a second layer
-/// that the sum for its spread goes over.
+/// that the sum for its spread goes over, each as [`SUMS`] places.
 pub(crate) const MOST_PLACES: usize = 1_000_000;
+/// A wire of such a row is as much work as so many places, as the sum is made for each halving of the limits of the spread.
+const SUMS: f64 = 10.0;
 
 /// Builds the layers of a corner.
 pub(crate) struct Loader<'a> {
@@ -249,15 +271,24 @@ impl Loader<'_> {
                 return 0;
             };
             let height = self.height(*layer, *on).unwrap_or(0.0);
-            // Rows with more have no answer.
+            let narrow = self.least.get(*on).copied().unwrap_or(0.0);
+            // Rows with more over the height have no answer, and one that has too many by its drawn width alone is too much.
             let first = all.iter().filter(|e| same(e.at[5], 0.0) && e.at[4] > 0.0);
-            let each = first.map(|e| (height * WIDEST / e.at[4]).min(MOST_WIRES));
+            let each = first.map(|e| {
+                let pitch = e.at[4];
+                let counts = WIDEST * height < MOST_WIRES * pitch;
+                if counts {
+                    most_wires(height, narrow, pitch)
+                } else {
+                    0.0
+                }
+            });
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "each is at most `MOST_WIRES`"
+                reason = "it is above 0, and what is too large for the type is too much"
             )]
-            let all = each.sum::<f64>() as usize;
+            let all = (SUMS * each.sum::<f64>()) as usize;
             all
         };
         let each = self.sorted.iter();
@@ -572,7 +603,7 @@ impl Loader<'_> {
                     }
                     let narrow = self.least.get(on).copied().unwrap_or(0.0);
                     let wide = mean / plane * pitch;
-                    let reach = wide - narrow;
+                    let reach = reach(wide - narrow, height)?;
                     let over = first.charge.ok_or(HOLE)?[0] / plane;
                     // Without anything behind it does not matter.
                     let known = left > 0.0 && left < bare && mean < plane;
@@ -583,9 +614,7 @@ impl Loader<'_> {
                     };
                     let spread = spread(over, wide, pitch, height);
                     if !(reach > 0.0 && reach <= FARTHEST * height * spread) {
-                        return Err(range(
-                            "the reach of the metal on the second layer is too large",
-                        ));
+                        return Err(TOO_LARGE);
                     }
                     out.push((1.0 / gap, [reach, spread, power]));
                 }
