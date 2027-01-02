@@ -3,8 +3,8 @@
 //! A record holds a list of trees and the user data of clock tree synthesis (skew groups,
 //! balance points, exceptions). A tree starts at a root (a clock source, or the output of a
 //! clock gate of the tree above) and follows nets through buffers and inverters to its
-//! leaves: sinks (register clock pins and every other load) and gates (cells that are not
-//! repeaters, whose outputs root the trees below). Each tree stores its nodes as columns
+//! leaves: gates (clock gates and the plain gates that lead to a clock pin, whose outputs root
+//! the trees below) and sinks (register clock pins and every other load). Each tree stores its nodes as columns
 //! (struct of arrays) in breadth-first order, so the children of a node are one contiguous
 //! range and no node owns an allocation of its own.
 //!
@@ -59,11 +59,12 @@ pub enum Role {
     Buffer,
     /// An inverting repeater; its object is its input pin.
     Inverter,
-    /// A cell that is not a repeater (a clock gate, a plain gate, or a repeater whose output
-    /// is the source of another clock); its object is its input pin on the tree. It ends the
-    /// tree; its output roots a tree below.
+    /// A cell whose output roots a tree below: a clock gate, a plain gate that leads to a clock
+    /// pin, or a repeater whose output is the source of another clock. Its object is its input
+    /// pin on the tree. It ends the tree.
     Gate,
-    /// A load of the tree that ends it: a register clock pin, a data pin, an output port.
+    /// A load of the tree that ends it: a register clock pin, a data pin, the input of a plain
+    /// gate that leads to no clock pin, an output port.
     Sink,
     /// A point of the planned topology with no cell.
     Steiner,
@@ -591,6 +592,13 @@ impl Tree {
     /// Sets the gate of the tree above whose output is the root.
     pub(crate) fn set_parent_gate(&mut self, gate_in: PinId) {
         self.meta.parent_gate = Some(gate_in.raw());
+    }
+
+    /// Makes a sink of the gate node `i`. Both are leaves, and the order of the nodes does not
+    /// read the role, so the tree stays in canonical form.
+    pub(crate) fn gate_to_sink(&mut self, i: u32) {
+        let f = &mut self.flags[i as usize];
+        *f = (*f & !ROLE_MASK) | Role::Sink.code();
     }
 
     /// The same tree with every row ID renumbered, or the first ID that the map drops.

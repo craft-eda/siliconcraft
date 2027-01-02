@@ -142,10 +142,79 @@ pub fn net_name(d: &Design, n: NetId) -> String {
 pub(crate) enum Load {
     /// A repeater; its output pin, if the instance has one.
     Repeater(Repeater, Option<PinId>),
-    /// A cell that ends the tree; its output pin roots a tree below, if it has one.
+    /// A clock gate: it ends the tree; its output pin roots a tree below, if it has one.
     Gate(Option<PinId>),
+    /// A plain gate, a combinational cell with one output that is no repeater, and its output
+    /// pin. It is a gate of the tree only where it leads to a clock pin (`lead.rs`).
+    Plain(Option<PinId>),
     /// A pin that ends the tree.
     Sink,
+}
+
+/// The master of the instance of `pin` and the pin's index in it.
+pub(crate) fn master_pin<'a>(
+    d: &Design,
+    libs: &'a LibSet,
+    pin: PinId,
+) -> Option<(&'a Master, usize, InstId)> {
+    let inst = pin_inst(d, pin)?;
+    if inst.raw() >= d.insts.len() {
+        return None;
+    }
+    let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+        return None;
+    };
+    if c.raw() >= libs.cell_count() {
+        return None;
+    }
+    let m = libs.master(c);
+    let name = d.name(*d.pins.port.get(pin.raw()));
+    let ix = m
+        .pins
+        .binary_search_by(|mp| mp.name.as_str().cmp(name))
+        .ok()?;
+    Some((m, ix, inst))
+}
+
+/// The pin of `inst` for master pin `ix` of `m`.
+pub(crate) fn pin_of(d: &Design, inst: InstId, m: &Master, ix: usize) -> Option<PinId> {
+    let want = m.pins.get(ix)?.name.as_str();
+    inst_pins(d, inst).find(|&p| d.name(*d.pins.port.get(p.raw())) == want)
+}
+
+/// What load pin `pin` is.
+pub(crate) fn load(d: &Design, libs: &LibSet, pin: PinId) -> Load {
+    let Some((m, ix, inst)) = master_pin(d, libs, pin) else {
+        return Load::Sink;
+    };
+    // Not `PinRole`: a clock net's load is a pin that clock passes through, so only an input
+    // can be one; an output or inout pin on the net is a sink, whatever it drives.
+    if m.pins[ix].direction != PinDirection::Input {
+        return Load::Sink;
+    }
+    let from = u16::try_from(ix).unwrap_or(u16::MAX);
+    let (mut logic, mut with_fn) = (None, 0);
+    for (o, p) in m.pins.iter().enumerate() {
+        if p.direction != PinDirection::Output {
+            continue;
+        }
+        match m.clock_pass(from, u16::try_from(o).unwrap_or(u16::MAX)) {
+            Some(ClockPass::Passes) => {
+                return Load::Repeater(Repeater::Buffer, pin_of(d, inst, m, o));
+            }
+            Some(ClockPass::Inverts) => {
+                return Load::Repeater(Repeater::Inverter, pin_of(d, inst, m, o));
+            }
+            Some(ClockPass::GateInput) => return Load::Gate(pin_of(d, inst, m, o)),
+            None if p.function.is_some() => (with_fn, logic) = (with_fn + 1, Some(o)),
+            None => {}
+        }
+    }
+    // A combinational cell with one output: the clock passes it where it leads to a clock pin.
+    match logic {
+        Some(o) if with_fn == 1 && m.seq.is_none() => Load::Plain(pin_of(d, inst, m, o)),
+        _ => Load::Sink,
+    }
 }
 
 /// The design and library with the indexes a trace needs: the ports of the top module by net
@@ -209,70 +278,23 @@ impl<'a> View<'a> {
             .map(|e| PortId::new(e.1))
     }
 
-    /// The master of the instance of `pin` and the pin's index in it.
+    /// [`master_pin`] in the design of the view.
     pub fn master_pin(&self, pin: PinId) -> Option<(&'a Master, usize, InstId)> {
-        let d = self.d;
-        let inst = pin_inst(d, pin)?;
-        if inst.raw() >= d.insts.len() {
-            return None;
-        }
-        let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
-            return None;
-        };
-        if c.raw() >= self.libs.cell_count() {
-            return None;
-        }
-        let m = self.libs.master(c);
-        let name = d.name(*d.pins.port.get(pin.raw()));
-        let ix = m
-            .pins
-            .binary_search_by(|mp| mp.name.as_str().cmp(name))
-            .ok()?;
-        Some((m, ix, inst))
+        master_pin(self.d, self.libs, pin)
     }
 
-    /// The pin of `inst` for master pin `ix` of `m`.
-    fn pin_of(&self, inst: InstId, m: &Master, ix: usize) -> Option<PinId> {
-        let want = m.pins.get(ix)?.name.as_str();
-        inst_pins(self.d, inst).find(|&p| self.d.name(*self.d.pins.port.get(p.raw())) == want)
+    /// [`pin_of`] in the design of the view.
+    pub fn pin_of(&self, inst: InstId, m: &Master, ix: usize) -> Option<PinId> {
+        pin_of(self.d, inst, m, ix)
     }
 
-    /// What load pin `pin` is.
+    /// [`load`] in the design of the view.
     pub fn load(&self, pin: PinId) -> Load {
-        let Some((m, ix, inst)) = self.master_pin(pin) else {
-            return Load::Sink;
-        };
-        // Not `PinRole`: a clock net's load is a pin that clock passes through, so only an input
-        // can be one; an output or inout pin on the net is a sink, whatever it drives.
-        if m.pins[ix].direction != PinDirection::Input {
-            return Load::Sink;
-        }
-        let from = u16::try_from(ix).unwrap_or(u16::MAX);
-        let (mut logic, mut with_fn) = (None, 0);
-        for (o, p) in m.pins.iter().enumerate() {
-            if p.direction != PinDirection::Output {
-                continue;
-            }
-            match m.clock_pass(from, u16::try_from(o).unwrap_or(u16::MAX)) {
-                Some(ClockPass::Passes) => {
-                    return Load::Repeater(Repeater::Buffer, self.pin_of(inst, m, o));
-                }
-                Some(ClockPass::Inverts) => {
-                    return Load::Repeater(Repeater::Inverter, self.pin_of(inst, m, o));
-                }
-                Some(ClockPass::GateInput) => return Load::Gate(self.pin_of(inst, m, o)),
-                None if p.function.is_some() => (with_fn, logic) = (with_fn + 1, Some(o)),
-                None => {}
-            }
-        }
-        // A combinational cell with one output: the clock passes it.
-        match logic {
-            Some(o) if with_fn == 1 && m.seq.is_none() => Load::Gate(self.pin_of(inst, m, o)),
-            _ => Load::Sink,
-        }
+        load(self.d, self.libs, pin)
     }
 
-    /// The role of a node for load pin `pin` and its output pin, if it drives on.
+    /// The role of a node for load pin `pin` and its output pin, if it drives on. A plain gate is
+    /// a gate here; the caller makes a sink of one that leads to no clock pin (`lead.rs`).
     pub fn role_of(&self, pin: PinId) -> (Role, Option<PinId>) {
         match self.load(pin) {
             Load::Repeater(k, out) => {
@@ -284,7 +306,7 @@ impl<'a> View<'a> {
                     (Role::Inverter, out)
                 }
             }
-            Load::Gate(out) => (Role::Gate, out),
+            Load::Gate(out) | Load::Plain(out) => (Role::Gate, out),
             Load::Sink => (Role::Sink, None),
         }
     }

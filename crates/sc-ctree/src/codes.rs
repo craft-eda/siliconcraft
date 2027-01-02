@@ -120,7 +120,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DROPPED_EDIT,
         summary: "the clock tree record was dropped by an edit it cannot follow",
-        explanation: "A transaction changed a clock tree in a way the hooks of the record cannot express: a cell that is not a buffer or an inverter was put on a clock net, a clock gate left a tree, a clock source stopped driving its net, the buffers of a tree now form a loop (the trace reaches a net twice), or two trees were joined (they share a pin, a port or a driven net). The record no longer holds the trees and the fact `clock_tree` is lost; the cells stay in the netlist. The message names the cell or pin. Run `cts.adopt` to derive the record again. Severity: note.",
+        explanation: "A transaction changed a clock tree in a way the hooks of the record cannot express: a clock gate, or a plain gate that leads to a clock pin, was put on a clock net or left a tree, a plain gate on a clock net now leads to a clock pin or no longer does, a clock source stopped driving its net, the buffers of a tree now form a loop (the trace reaches a net twice), or two trees were joined (they share a pin, a port or a driven net). The record no longer holds the trees and the fact `clock_tree` is lost; the cells stay in the netlist. The message names the cell or pin. Run `cts.adopt` to derive the record again. Severity: note.",
     },
     CodeInfo {
         code: DROPPED_PLACEMENT,

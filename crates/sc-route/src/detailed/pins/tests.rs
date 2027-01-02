@@ -85,6 +85,7 @@ pub(crate) fn input() -> DetailedInput {
         pin_layers: vec![layer(0, false)],
         vias: vec![via("mcon", 0, 1, 2), via("v1", 2, 3, 4)],
         nets: Vec::new(),
+        masks: crate::masks::WireMasks::default(),
     }
 }
 
@@ -111,6 +112,7 @@ pub(crate) fn kit<'a>(t: &'a Tech, i: &'a DetailedInput) -> Kit<'a> {
         pitch: 200,
         tech: t,
         extent: 50,
+        masks: &crate::masks::NO_MASKS,
     }
 }
 

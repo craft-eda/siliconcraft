@@ -1386,6 +1386,191 @@ set_output_delay 0.2 -clock clk [get_ports {q[*]}]
 set_load 0.01 [all_outputs]
 ";
 
+/// A clock that enters a gate through two pins: `mix` drives the clock pins of `n` registers and
+/// `sel` an output port, and `n` registers sit on the clock port.
+fn two_pin_gates(n: usize) -> String {
+    use std::fmt::Write as _;
+    let mut v = format!(
+        "module top (clk, en, d, q, y);\n  input clk, en; input [{m}:0] d; output [{m}:0] q; \
+         output y; wire gx;\n  \
+         sky130_fd_sc_hd__a21o_2 mix (.A1(clk), .A2(en), .B1(clk), .X(gx));\n  \
+         sky130_fd_sc_hd__a21o_2 sel (.A1(clk), .A2(en), .B1(clk), .X(y));\n",
+        m = 2 * n - 1
+    );
+    for i in 0..2 * n {
+        let ck = if i < n { "gx" } else { "clk" };
+        let _ = writeln!(
+            v,
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (.D(d[{i}]), .CLK({ck}), .Q(q[{i}]));"
+        );
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// `cts.refine` takes a clock that enters a gate through two pins. The record has the tree below
+/// the gate `mix` under one of them, so the other is a load of its net and no end of the clock. The
+/// gate `sel` leads to no clock pin, so both of its pins are data. The skew of the step is that of
+/// the registers alone.
+#[test]
+fn refine_takes_a_gate_that_the_clock_enters_through_two_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        check_build_report(),
+        step("refine", "cts.refine", &serde_json::json!({})),
+    ]
+    .concat();
+    let sdc = format!("{GATED_SDC}set_output_delay 0.2 -clock clk [get_ports y]\n");
+    let (s, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &two_pin_gates(12),
+        &sdc,
+        CELLS,
+        &tail,
+        0.25,
+    ));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let snap = s.db().snapshot();
+    let mut tk = sc_timing::TimingKnobs::default();
+    "steiner".clone_into(&mut tk.wire);
+    "propagated".clone_into(&mut tk.clocks);
+    let wk = sc_timing::WireKnobs::default();
+    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = sc_kernel::Job::new(None);
+    let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+    let pins: Vec<_> = (0..24)
+        .map(|i| t.vertex(&format!("f{i}/CLK")).unwrap())
+        .collect();
+    let rise: Vec<f64> = t
+        .clock_pin_times(sc_timing::Scenario(0), &pins, &job)
+        .unwrap()
+        .iter()
+        .map(|x| x.as_ref().unwrap().latency[1][0])
+        .collect();
+    let (lo, hi) = rise
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &x| {
+            (l.min(x), h.max(x))
+        });
+    let skew = metric(&sink, "cts.refine.skew_ps");
+    assert!((skew - (hi - lo)).abs() < 1e-6, "{skew} and {}", hi - lo);
+}
+
+/// A divider register `div` on `clk` whose output is the clock `clk_slow` of `n` registers. It
+/// is also the select of the mux `mx`, which drives the output port `y` through a buffer, and
+/// goes through the gate `nx` to the data pin of `div` itself. `n` registers sit on `clk`.
+fn divided(n: usize) -> String {
+    use std::fmt::Write as _;
+    let mut v = format!(
+        "module top (clk, en, d, q, y);\n  input clk, en; input [{m}:0] d; output [{m}:0] q; \
+         output y; wire cs, nq, ym;\n  \
+         sky130_fd_sc_hd__dfxtp_2 div (.D(nq), .CLK(clk), .Q(cs));\n  \
+         sky130_fd_sc_hd__nand2_1 nx (.A(cs), .B(en), .Y(nq));\n  \
+         sky130_fd_sc_hd__mux2_1 mx (.A0(d[0]), .A1(d[1]), .S(cs), .X(ym));\n  \
+         sky130_fd_sc_hd__buf_1 ob (.A(ym), .X(y));\n",
+        m = 2 * n - 1
+    );
+    for i in 0..2 * n {
+        let ck = if i < n { "cs" } else { "clk" };
+        let _ = writeln!(
+            v,
+            "  sky130_fd_sc_hd__dfxtp_1 f{i} (.D(d[{i}]), .CLK({ck}), .Q(q[{i}]));"
+        );
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// A clock that is the select of a mux to an output port ends at the mux, as in the timer: the
+/// build puts no clock buffer behind it, and the refinement has a latency at every buffer. The
+/// skew of the refinement is that of the registers: the mux and the gate count in no figure.
+#[test]
+fn a_gate_that_leads_to_no_clock_pin_ends_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        check_build_report(),
+        step("refine", "cts.refine", &serde_json::json!({})),
+        step("after", "cts.report", &serde_json::json!({})),
+    ]
+    .concat();
+    let sdc = format!(
+        "{GATED_SDC}create_generated_clock -name clk_slow -source [get_ports clk] -divide_by 2 \
+         [get_pins div/Q]\nset_output_delay 0.2 -clock clk [get_ports y]\n"
+    );
+    let (s, r, sink) = run_report(&flow_util(
+        dir.path(),
+        &divided(40),
+        &sdc,
+        CELLS,
+        &tail,
+        0.25,
+    ));
+    assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+    let d = s.db().snapshot().design;
+    let rec = ClockTreeRecord::of(&d).unwrap();
+    assert!(rec.is_live());
+    let name = |o| sc_ctree::netlist::obj_name(&d, o);
+    let mut roots: Vec<String> = rec.trees().iter().map(|t| name(t.root())).collect();
+    roots.sort();
+    assert_eq!(roots, ["clk", "div/Q"]);
+    let slow = rec
+        .trees()
+        .iter()
+        .find(|t| name(t.root()) == "div/Q")
+        .unwrap();
+    let data: Vec<String> = (0..slow.len())
+        .filter(|&i| slow.role(i) == Role::Sink)
+        .map(|i| name(slow.obj(i)))
+        .filter(|n| !n.ends_with("/CLK"))
+        .collect();
+    assert_eq!(data.len(), 2, "{data:?}");
+    assert!(data.contains(&"mx/S".to_owned()) && data.contains(&"nx/A".to_owned()));
+    // The mux still drives the buffer of the port alone, and the buffer is not one of a tree.
+    let mut on_mux: Vec<String> = Vec::new();
+    let pin = |want: &str| {
+        (0..d.pins.len())
+            .map(sc_core::id::PinId::new)
+            .find(|&p| d.pins.is_alive(p) && name(Obj::Pin(p)) == want)
+            .unwrap()
+    };
+    let net = *d.pins.net.get(pin("mx/X").raw());
+    for p in 0..d.pins.len() {
+        let p = sc_core::id::PinId::new(p);
+        if d.pins.is_alive(p) && *d.pins.net.get(p.raw()) == net {
+            on_mux.push(name(Obj::Pin(p)));
+        }
+    }
+    on_mux.sort();
+    assert_eq!(on_mux, ["mx/X", "ob/A"]);
+    assert!(rec.find(Obj::Pin(pin("ob/A"))).is_none());
+    // The figures are those of the registers.
+    let regs = register_clock_pins(&d).len() as u64;
+    let trees = output(&r, "after")["trees"].as_array().unwrap();
+    let counted: u64 = trees
+        .iter()
+        .flat_map(|t| t["latency"].as_array().unwrap())
+        .map(|l| l["sinks"].as_u64().unwrap())
+        .sum();
+    assert_eq!(counted, regs, "{trees:?}");
+    let ends = |f: &str, pick: fn(f64, f64) -> f64| {
+        trees
+            .iter()
+            .flat_map(|t| t["latency"].as_array().unwrap())
+            .map(|l| l["rise"][f].as_f64().unwrap())
+            .reduce(pick)
+            .unwrap()
+    };
+    let (hi, lo) = (ends("max_latency", f64::max), ends("min_latency", f64::min));
+    let after = &output(&r, "refine")["after"];
+    let fig = |f: &str| after[f].as_f64().unwrap();
+    assert!((fig("latency_max_ps") - hi).abs() < 1e-6, "{after} {hi}");
+    assert!(
+        (fig("skew_ps") - (hi - lo)).abs() < 1e-6,
+        "{after} {hi} {lo}"
+    );
+}
+
 /// The worst slew, by the timer on propagated clocks with Steiner wires, at the pins that the
 /// output of the gate `gate` drives.
 #[allow(

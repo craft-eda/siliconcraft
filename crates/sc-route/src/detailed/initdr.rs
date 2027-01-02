@@ -541,6 +541,7 @@ mod tests {
             pitch: 200,
             tech: t,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         }
     }
 

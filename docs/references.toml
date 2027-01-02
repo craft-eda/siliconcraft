@@ -5327,3 +5327,11 @@ authors = ["Fabio Somenzi"]
 title = "CUDD: CU Decision Diagram Package, release 3.0.0"
 year = 2015
 note = "C source as packaged by nixpkgs (cudd-3.0.0.tar.gz); BSD-3-Clause, Regents of the University of Colorado. The BDD core is ported to crates/sc-bdd."
+
+[chobp08]
+authors = ["Minsik Cho", "Yongchan Ban", "David Z. Pan"]
+title = "Double Patterning Technology Friendly Detailed Routing"
+venue = "ICCAD 2008"
+pages = "506-511"
+year = 2008
+summary = "Routes and colours two-mask metal at once: the path search counts wire that cannot be coloured and stitches. The detailed router instead takes the mask from the track, which the floorplan fixed before routing; the paper is the alternative that the design page names."

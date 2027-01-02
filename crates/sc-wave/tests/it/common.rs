@@ -1,6 +1,7 @@
 //! Helpers of the tests.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_wave::{Activity, BitActivity, SampleBlock, Wave};
 
@@ -21,12 +22,14 @@ pub fn at<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
         .install(f)
 }
 
-/// A file in the temp directory that is removed at the end of the test.
+/// A file in a folder of its own in the temp directory, removed with it at the end of the test.
 pub struct Temp(pub PathBuf);
 
 impl Temp {
     pub fn new(name: &str, contents: &[u8]) -> Self {
-        let dir = std::env::temp_dir().join(format!("sc-wave-test-{}", std::process::id()));
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sc-wave-test-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join(name);
         std::fs::write(&path, contents).expect("write temp file");
@@ -36,7 +39,9 @@ impl Temp {
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(dir) = self.0.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 

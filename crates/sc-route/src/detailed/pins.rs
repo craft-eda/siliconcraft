@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_core::geom::{Point, Rect};
+use sc_core::mask::Mask;
 
 use super::graph::{
     EMPTY, Kit, PIN_SHORT, PIN_SPACE, PadGaps, WindowGraph, is_block, is_fixed, pad_gaps, slot,
@@ -36,6 +37,8 @@ use super::{DetailedInput, Terminal};
 pub(super) struct PinPad {
     pub lib: u16,
     pub rect: Rect,
+    /// The mask of the pad; `None` on a layer without masks.
+    pub mask: Mask,
 }
 
 /// An access point of the window with its via.
@@ -197,7 +200,13 @@ impl WindowGraph {
             .chain(input.pin_layers.iter())
             .find(|x| x.lib == v.bottom);
         let bottom_on = below.is_none_or(|b| on_track(&b.tracks, across(b.horizontal)));
-        let pad = |lib: u16| via_pad(input, via, lib, t.at).map(|rect| PinPad { lib, rect });
+        let pad = |lib: u16| {
+            via_pad(input, via, lib, t.at).map(|rect| PinPad {
+                lib,
+                rect,
+                mask: input.masks.pad(lib, t.at),
+            })
+        };
         let k = self.pins.nodes.len() as u32;
         self.pins.nodes.push(PinNode {
             at: t.at,
@@ -264,6 +273,19 @@ impl WindowGraph {
     /// Marks the pin nodes whose via pad on library layer `lib` meets `rect` of `owner`: `cut`
     /// is true for a rectangle of a cut layer. Owners that are fixed shapes leave no mark.
     pub fn mark_pins(&mut self, kit: &Kit<'_>, lib: u16, rect: Rect, owner: u32, cut: bool) {
+        self.mark_pins_of(kit, lib, rect, None, owner, cut);
+    }
+
+    /// [`WindowGraph::mark_pins`] for metal of the mask `mask`.
+    pub fn mark_pins_of(
+        &mut self,
+        kit: &Kit<'_>,
+        lib: u16,
+        rect: Rect,
+        mask: Mask,
+        owner: u32,
+        cut: bool,
+    ) {
         if self.pins.nodes.is_empty() || owner == EMPTY || is_fixed(owner) || is_block(owner) {
             return;
         }
@@ -324,7 +346,7 @@ impl WindowGraph {
                 let gaps = (!cut).then(|| {
                     let l = usize::from(lib);
                     let horizontal = kit.tech.layers[l].horizontal;
-                    pad_gaps(kit.tech, l, horizontal, pad.rect, rect)
+                    pad_gaps(kit.tech, l, horizontal, (pad.rect, pad.mask), (rect, mask))
                 });
                 let (sx, sy) = gaps.as_ref().map_or((bound, bound), PadGaps::most);
                 let gap_x = (rect.lo.x - p.hi.x).max(p.lo.x - rect.hi.x);
@@ -370,7 +392,13 @@ impl WindowGraph {
         let Some(v) = input.vias.get(via as usize) else {
             return;
         };
-        let pad = |lib: u16| via_pad(input, via, lib, at).map(|rect| PinPad { lib, rect });
+        let pad = |lib: u16| {
+            via_pad(input, via, lib, at).map(|rect| PinPad {
+                lib,
+                rect,
+                mask: input.masks.pad(lib, at),
+            })
+        };
         self.mark_pads(
             kit,
             [
@@ -386,11 +414,11 @@ impl WindowGraph {
         for (pad, cut) in pads {
             let Some(p) = pad else { continue };
             if let Some(l) = kit.layers.iter().position(|x| x.lib == p.lib) {
-                self.mark_metal(kit, l, p.rect, owner);
+                self.mark_metal_of(kit, l, p.rect, p.mask, owner);
             } else if let Some(l) = kit.pairs.iter().position(|x| x.cut_lib == p.lib) {
                 self.mark_cut(kit, l, p.rect, owner);
             } else {
-                self.mark_pins(kit, p.lib, p.rect, owner, cut);
+                self.mark_pins_of(kit, p.lib, p.rect, p.mask, owner, cut);
                 if cut {
                     self.mark_cut_across(kit, p.lib, p.rect, owner);
                 }

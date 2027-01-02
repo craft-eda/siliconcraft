@@ -2,7 +2,8 @@
 //! another tool.
 //!
 //! Each clock source starts a tree; the trace follows repeaters to the leaves; the output of
-//! each gate it ends in starts a tree below. Trees of one wave (the clock sources, then the
+//! each gate it ends in starts a tree below. A plain gate that leads to no clock pin is a sink
+//! and starts none (`lead.rs`). Trees of one wave (the clock sources, then the
 //! gates found by the wave before) are traced in parallel, one task per tree; the record sorts
 //! them by root, so the result is the same at any thread count. Memory: the pin table of the
 //! design as nets (8 bytes a pin) for the whole command, and per task the nodes of its tree.
@@ -18,9 +19,10 @@ use crate::codes::{
     NO_CLOCK, NO_LIBRARY, NOT_FLAT, ONLY_OUTPUT_PORTS, OUTPUT_PORT_CLOCK, ROOT_NO_NET,
     VIRTUAL_CLOCK,
 };
+use crate::lead::{Leads, end_at_data};
 use crate::netlist::{Load, View, obj_name, pin_live, pin_net};
 use crate::record::{ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
-use crate::trace::{AllLoads, Keep, Traced, trace};
+use crate::trace::{AllLoads, GateEnd, Keep, Traced, trace};
 
 /// A clock and its source, as the caller resolved it from the constraints.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,17 +213,19 @@ pub fn adopt_stopping_at(
     // Gate input of each clock root that is also the output of a gate.
     let mut gate_of_root: Vec<(u64, PinId)> = Vec::new();
     let keep = Keep::none();
+    let mut behind = Leads::new(roots.keys().copied().collect());
     while !wave.is_empty() {
-        let traced: Vec<Traced> = sc_kernel::try_map(&wave, |_, (o, n, meta)| {
+        let mut traced: Vec<Traced> = sc_kernel::try_map(&wave, |_, (o, n, meta)| {
             trace(&view, &loads, meta.clone(), *o, *n, &keep)
                 .map_err(|e| e.diagnostic(d, &meta.clocks))
         })?;
+        end_at_data(&view, &loads, &mut behind, &mut traced)?;
         let mut next = Vec::new();
         for t in traced {
             let mut gates = t.gates.clone();
             gates.sort_unstable();
-            for (gin, gout) in gates {
-                let Some(out) = gout else { continue };
+            for GateEnd { pin: gin, out, .. } in gates {
+                let Some(out) = out else { continue };
                 let obj = Obj::Pin(out);
                 let Some(k) = obj.key() else { continue };
                 if roots.contains_key(&k) {

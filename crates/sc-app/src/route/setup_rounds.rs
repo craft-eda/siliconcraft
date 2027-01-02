@@ -226,7 +226,7 @@ impl Steps for Real<'_> {
     }
 
     fn rules(&mut self, ctx: &mut Ctx) -> Result<u64, Diagnostic> {
-        Ok(check_design(ctx, Scope::Routed, Masks::Ignore)?.3.len() as u64)
+        Ok(check_design(ctx, Scope::Routed, Masks::Router)?.3.len() as u64)
     }
 
     fn round(&mut self, ctx: &mut Ctx, allowed: u64) -> Result<Ran, Diagnostic> {

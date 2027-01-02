@@ -136,6 +136,8 @@ pub struct DetailedInput {
     pub nets: Vec<DetailedNet>,
     /// The metal the repair keeps (see [`held`]); empty for a route from nothing.
     pub held: held::Held,
+    /// The masks of the wires and via pads, on the layers that have them.
+    pub masks: crate::masks::WireMasks,
 }
 
 impl DetailedInput {
@@ -429,6 +431,7 @@ pub(crate) fn kit_of<'a>(
         pitch: if smallest == i64::MAX { 1 } else { smallest },
         tech,
         extent: via_extent(input),
+        masks: &input.masks,
     })
 }
 

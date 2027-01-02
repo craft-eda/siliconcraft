@@ -12,6 +12,7 @@
 
 mod adopt;
 mod common;
+mod data_gate;
 mod hook;
 mod record;
 mod remove;

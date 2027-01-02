@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use sc_api::diag::Diagnostic;
 
-use super::model::{Direction, Library, Shape};
+use super::model::{Direction, LayerKind, Library, Shape};
 use super::rules::{
     AdjacentCuts, AntennaRules, AreaRule, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable,
     EolEnclosure, EolKeepOut, EolSpacing, LineEndGap, MinSize, MinimumCut, NonDefaultRule, Pitch,
@@ -948,7 +948,7 @@ fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
 }
 
 /// True when the layer has a routing spacing table of the kind `is` with a `SAMEMASK` or
-/// `MASK` clause, which the router does not honour.
+/// `MASK` clause.
 fn has_masked_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
     r.routing_spacing_tables.iter().any(|t| {
         is(&t.kind)
@@ -1009,6 +1009,18 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
     .collect()
 }
 
+/// True for an entry of [`unused_in`] that stands for a mask clause of the wires of a routing
+/// layer only, which the router honours.
+fn of_wire_masks(name: &str) -> bool {
+    matches!(
+        name,
+        "LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK"
+            | "LEF58_SPACINGTABLE PARALLELRUNLENGTH"
+            | "LEF58_SPACINGTABLE TWOWIDTHS"
+            | "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH"
+    )
+}
+
 /// One warning for each layer and each stored rule of it that the router does not honour, in
 /// layer order: `DB0038` for the rules of `unhonoured_in`, then `DB0041` for those of
 /// `unused_in`. The function returns them; it does not print or record them.
@@ -1020,13 +1032,15 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
             .into_iter()
             .map(|r| (crate::error::DB0038, r))
             .chain(
-                // No wire or via is given a mask.
-                layer
-                    .masks
-                    .is_some()
+                // Cuts are given no mask; wires are, on layers whose tracks have masks.
+                (layer.masks.is_some() && layer.kind != LayerKind::Routing)
                     .then_some("MASK")
                     .into_iter()
-                    .chain(unused_in(rules))
+                    .chain(
+                        unused_in(rules)
+                            .into_iter()
+                            .filter(|r| layer.kind != LayerKind::Routing || !of_wire_masks(r)),
+                    )
                     .map(|r| (crate::error::DB0041, r)),
             );
         for (code, rule) in tagged {
