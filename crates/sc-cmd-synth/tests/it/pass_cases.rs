@@ -134,6 +134,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "recover_area",
     },
     FaultEnum {
+        name: "RecoverBuffersFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "recover_buffers",
+        prefix: "",
+        pass: "recover_buffers",
+    },
+    FaultEnum {
         name: "SizeFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "size",

@@ -102,7 +102,9 @@ fn axes_of(layers: &[AccessLayer], l: usize) -> Axes {
 
 /// The vias per bottom layer that keep their top layer in the routing range, in the order they
 /// are tried: default vias first, then those whose top metal runs along the preferred direction
-/// of its layer `[@fastpass24, p. 1569]`, then library order. At most [`MAX_VIAS`].
+/// of its layer `[@fastpass24, p. 1569]`, then those whose bottom metal does too, then the order
+/// of the input. At most [`MAX_VIAS`]; a via of a generate rule goes before a via the library
+/// lists does.
 fn via_lists(input: &AccessInput) -> Vec<Vec<u32>> {
     let mut out = vec![Vec::new(); input.layers.len()];
     for (i, v) in input.vias.iter().enumerate() {
@@ -117,17 +119,31 @@ fn via_lists(input: &AccessInput) -> Vec<Vec<u32>> {
     for list in &mut out {
         list.sort_by_key(|&i| {
             let v = &input.vias[i as usize];
-            let along = v.box_on(v.top).is_some_and(|b| {
-                let h = input.layers[usize::from(v.top)].horizontal;
-                match h {
-                    Some(true) => b.width() >= b.height(),
-                    Some(false) => b.height() >= b.width(),
-                    None => true,
-                }
-            });
-            (!v.default, !along, i)
+            let along = |layer: u16| {
+                v.box_on(layer)
+                    .is_some_and(|b| match input.layers[usize::from(layer)].horizontal {
+                        Some(true) => b.width() >= b.height(),
+                        Some(false) => b.height() >= b.width(),
+                        None => true,
+                    })
+            };
+            (!v.default, !along(v.top), !along(v.bottom), i)
         });
-        list.truncate(MAX_VIAS);
+        let listed = list
+            .iter()
+            .filter(|&&i| !input.vias[i as usize].generated)
+            .count();
+        let (mut own, mut rules) = (MAX_VIAS, MAX_VIAS.saturating_sub(listed));
+        list.retain(|&i| {
+            let room = if input.vias[i as usize].generated {
+                &mut rules
+            } else {
+                &mut own
+            };
+            let keep = *room > 0;
+            *room = room.saturating_sub(1);
+            keep
+        });
     }
     out
 }

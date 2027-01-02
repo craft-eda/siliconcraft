@@ -1,4 +1,4 @@
-# RUN: optimize {"phases": ["recovery"], "legalize_changed": true}
+# RUN: optimize opt.recovery.buffers=false {"phases": ["recovery"], "legalize_changed": true}
 sc.netlist 1
 liberty ../../../../sc-opt/tests/libs/sky130_footprints.lib
 tech_lef ../../../../sc-opt/tests/libs/sky130.tlef

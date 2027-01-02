@@ -1,0 +1,44 @@
+# RUN: netlist(recover_buffers)
+# MUTATE: recover_buffers.clock_goes
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 10 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_input_delay 0.1 -clock clk [get_ports a]
+die 0 0 100000 100000
+pin clk 0 10000
+pin a 0 50000
+place i0 10000 50000
+place f0 40000 50000
+place cb 10000 10000
+module top (clk, a);
+  input clk, a;
+  wire w;
+  wire q0;
+  wire ck;
+  sky130_fd_sc_hd__buf_8 cb (.A(clk), .X(ck));
+  sky130_fd_sc_hd__inv_1 i0 (.A(a), .Y(w));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(ck), .D(w), .Q(q0));
+endmodule
+# CHECK: module top (clk, a);
+# CHECK: sky130_fd_sc_hd__buf_8 cb (
+# CHECK: // diag OPT0308: the buffer recovery took 0 buffers out in 1 passes and 0 commits

@@ -905,28 +905,6 @@ impl Command<Ctx> for MapCmd {
             "synth.map.exact_passes",
             f64::from(mapped.exact_passes),
         );
-        // The exact passes in rounds (a pool of more than one thread): what each did; the
-        // passes after the second are counted with the second.
-        for (k, r) in mapped.exact.iter().enumerate() {
-            if r.rounds == 0 {
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss, reason = "a count is far below 2^53")]
-            for (name, v) in [
-                ("visits", r.visits),
-                ("rounds", r.rounds),
-                ("reevaluations", r.reevaluations),
-                ("changed", r.changed),
-                ("reads_total", r.reads_total),
-                ("reads_max", r.reads_max),
-                ("cost_total", r.cost_total),
-                ("cost_max", r.cost_max),
-            ] {
-                ctx.env
-                    .events
-                    .metric(None, &format!("synth.map.exact_{}_{name}", k + 1), v as f64);
-            }
-        }
         if opts.multi_output {
             let p = &mapped.pairs;
             #[allow(

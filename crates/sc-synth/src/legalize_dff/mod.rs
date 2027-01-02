@@ -40,8 +40,10 @@
 //! numbers) and costs in proportion to the flops that change, not to the design.
 //!
 //! The check ([`LegalizeRefinement`]) takes each flop to its next-state function with no
-//! controls (`next = sync ? v : en ? d : q`) on both sides and compares them, and every flop
-//! that is left must be legal ([`illegal_controls`], `SYN0139`).
+//! controls (`next = sync ? v : en ? d : q`) on both sides and compares them on random patterns
+//! (a simulation), proves the next state of each flop that the rule `holds` changed exactly by
+//! SAT (the evidence of the run, [`HoldEvidence`]), and every flop that is left must be legal
+//! ([`illegal_controls`], `SYN0139`).
 
 use std::collections::BTreeMap;
 
@@ -106,13 +108,25 @@ pub enum DffFault {
     HoldSyncTaken,
     /// The holds are taken without a clock gate as the carrier of the enable.
     HoldWithoutGate,
-    /// The holds of a flop that has no enable are taken too.
-    HoldWithoutEnable,
+    /// The holds of a flop that has no enable are left in its data.
+    HoldEnableRequired,
+    /// The walk of the data stops at 8 levels and 32 multiplexers.
+    HoldDepthLimited,
+    /// An AND is never read as a multiplexer with a constant arm.
+    HoldAndNotRead,
+    /// An AND whose both operands reach a hold is read as a multiplexer too.
+    HoldAndBothHold,
+    /// The constant arm of an AND read as a multiplexer is the other constant.
+    HoldAndConstFlipped,
+    /// The group of a flop is also keyed by the form of its data.
+    HoldGroupByShape,
+    /// The holds of a flop on the falling clock edge are taken too.
+    HoldFallingTaken,
 }
 
 impl DffFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [DffFault; 15] = [
+    pub const ALL: [DffFault; 21] = [
         DffFault::HoldDropped,
         DffFault::ResetDropped,
         DffFault::ResetValueFlipped,
@@ -127,7 +141,13 @@ impl DffFault {
         DffFault::HoldBelowMinWidth,
         DffFault::HoldSyncTaken,
         DffFault::HoldWithoutGate,
-        DffFault::HoldWithoutEnable,
+        DffFault::HoldEnableRequired,
+        DffFault::HoldDepthLimited,
+        DffFault::HoldAndNotRead,
+        DffFault::HoldAndBothHold,
+        DffFault::HoldAndConstFlipped,
+        DffFault::HoldGroupByShape,
+        DffFault::HoldFallingTaken,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `legalize_dff.`.
@@ -148,7 +168,13 @@ impl DffFault {
             DffFault::HoldBelowMinWidth => "hold_below_min_width",
             DffFault::HoldSyncTaken => "hold_sync_taken",
             DffFault::HoldWithoutGate => "hold_without_gate",
-            DffFault::HoldWithoutEnable => "hold_without_enable",
+            DffFault::HoldEnableRequired => "hold_enable_required",
+            DffFault::HoldDepthLimited => "hold_depth_limited",
+            DffFault::HoldAndNotRead => "hold_and_not_read",
+            DffFault::HoldAndBothHold => "hold_and_both_hold",
+            DffFault::HoldAndConstFlipped => "hold_and_const_flipped",
+            DffFault::HoldGroupByShape => "hold_group_by_shape",
+            DffFault::HoldFallingTaken => "hold_falling_taken",
         }
     }
 
@@ -172,6 +198,17 @@ pub struct DffReport {
     pub gated: u64,
     /// Flops whose holds in the data became part of their enable (the rule `holds`).
     pub holds: u64,
+    /// The flops whose walk of the rule met its bound and left gates as leaves, whether or not
+    /// they took a hold.
+    pub holds_capped: u64,
+}
+
+/// What the pass hands to its check: the flops whose holds the rule `holds` took, in element
+/// order (the check proves their next state).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoldEvidence {
+    /// The flops.
+    pub flops: Vec<SeqId>,
 }
 
 /// What one flop needs: its row as read, and which of its controls go into the data.
@@ -206,6 +243,9 @@ pub struct LegalizeDff {
     /// The rule `holds` ([`holds`]): the fewest flops of a group that take their holds into the
     /// enable; `None` is off.
     holds: Option<u32>,
+    /// The most gates the rule `holds` visits for one flop (a test hook; the default is the bound
+    /// of the rule).
+    bound: usize,
     /// A test-only fault.
     pub fault: Option<DffFault>,
     /// The counts of the last run.
@@ -221,7 +261,7 @@ impl LegalizeDff {
     )
     .with_parts(&[Fact::Bit], &[Fact::Bit])
     .with_knobs(&["synth", "run.self_check"])
-    .with_codes(&["SYN0130", "SYN0139"])
+    .with_codes(&["SYN0130", "SYN0139", "SYN0145"])
     .with_phases(&["legalize_dff", "rewrite_check"])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_check(CheckKind::Output {
@@ -236,6 +276,7 @@ impl LegalizeDff {
         LegalizeDff {
             carriers,
             holds: None,
+            bound: holds::MAX_GATES,
             fault: None,
             report: DffReport::default(),
         }
@@ -246,6 +287,15 @@ impl LegalizeDff {
     #[must_use]
     pub fn with_holds(mut self, min_width: u32) -> LegalizeDff {
         self.holds = Some(min_width);
+        self
+    }
+
+    /// The pass with the walk of the rule `holds` bounded at `gates` gates for each flop (a test
+    /// hook: a small bound shows that a gate at the bound is a leaf everywhere and the result is
+    /// exact).
+    #[must_use]
+    pub fn with_visit_bound(mut self, gates: usize) -> LegalizeDff {
+        self.bound = gates;
         self
     }
 
@@ -426,22 +476,30 @@ fn fold(
 }
 
 impl Pass<BitSubject> for LegalizeDff {
-    type Evidence = ();
+    type Evidence = HoldEvidence;
 
     fn meta(&self) -> PassMeta {
         Self::META
     }
 
-    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<HoldEvidence, Diagnostic> {
         let _phase = env.live.phase("legalize_dff");
         self.report = DffReport::default();
         let carriers = self.effective();
         let fault = self.fault;
         let gate = carriers.gate() || fault == Some(DffFault::HoldWithoutGate);
+        let mut evidence = HoldEvidence::default();
         if let (Some(min_width), true) = (self.holds, gate) {
-            let seqs = holds::select(&subject.ir, &carriers, min_width, fault)?;
+            let rules = holds::Rules {
+                bound: self.bound,
+                fault,
+            };
+            let selected = holds::select(&subject.ir, &carriers, min_width, rules)?;
             env.job.check()?;
-            self.report.holds = holds::apply(&mut subject.ir, &carriers, &seqs, fault)?;
+            let applied = holds::apply(&mut subject.ir, &carriers, &selected.flops, rules)?;
+            self.report.holds = applied.flops.len() as u64;
+            self.report.holds_capped = selected.capped;
+            evidence.flops = applied.flops;
         }
         let total = subject.ir.seq_count();
         let starts: Vec<u32> = (0..total).step_by(CHUNK).collect();
@@ -515,7 +573,7 @@ impl Pass<BitSubject> for LegalizeDff {
                 .with_payload(serde_json::json!({"module": module, "bits": bits, "first": first})),
             );
         }
-        Ok(())
+        Ok(evidence)
     }
 }
 

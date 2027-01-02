@@ -1517,7 +1517,12 @@ fn legalize_dff_pass(
     if let Some(Mutation::LegalizeDff(f)) = mutation {
         pass.fault = Some(f);
     }
-    run_pass(env, &mut pass, subject, &LegalizeRefinement::new(carriers)).map(|_| ())
+    let check = LegalizeRefinement::new(carriers);
+    run_pass(env, &mut pass, subject, &check)?;
+    for d in check.take_open() {
+        env.emit(d);
+    }
+    Ok(())
 }
 
 /// Runs the pass of the script of the logic optimisation that `spec` names (`balance`,

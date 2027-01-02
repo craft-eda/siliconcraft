@@ -15,4 +15,5 @@ mod common;
 mod hook;
 mod read;
 mod record;
+mod scopes;
 mod view;

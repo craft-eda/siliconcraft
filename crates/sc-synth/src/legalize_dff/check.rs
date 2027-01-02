@@ -8,18 +8,34 @@
 //! patterns (every output of every module, paired by number, as the other Bit IR rewrites),
 //! and [`illegal_controls`] lists the flops of the result that keep a control that no usable
 //! flop carries.
+//!
+//! The comparison on patterns is a simulation: a hold condition that is rare (a write enable
+//! that a random pattern seldom sets) is hardly hit. So the flops that the rule `holds` changed
+//! (the evidence of the run) are also proved exactly: the next state `en ? d : q` of each flop
+//! before and after are built on a copy of the result, whose gates are the gates of the input
+//! and those of the pass, and their equality is a SAT query over the combinational cone
+//! (`clock_gating::prove`, the prover of the other Bit IR passes, a fresh solver for each flop
+//! under `sat.inproc_conflicts`), the flops in parallel costed by their cones. A refutation is a
+//! mismatch; a query the budget leaves open does not reject the result and is counted
+//! ([`LegalizeRefinement::take_open`], the warning `SYN0145`).
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use sc_api::knob::Knobs;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::hash::HashTable;
 use sc_bit::{BitIr, Lit, NodeKind, SeqId, SeqInfo, SetReset};
-use sc_kernel::Env;
+use sc_check::CheckOpts;
+use sc_kernel::{Env, try_map, try_map_costed};
 use sc_pass::{Check, Mismatch};
+use sc_sat::Budget;
 
-use super::{async_kind, enable_stays, sync_stays};
+use super::{HoldEvidence, async_kind, enable_stays, sync_stays};
 use crate::adders::BitSink;
-use crate::codes::SYN0139;
+use crate::clock_gating::{RelKind, Relation, Verdict, cone_cost, prove};
+use crate::codes::{SYN0139, SYN0145};
 use crate::dce::BitSubject;
 use crate::ff_extract::Carriers;
 use crate::prefix::GateSink;
@@ -122,24 +138,130 @@ pub fn illegal_controls(ir: &BitIr, carriers: &Carriers) -> Vec<Diagnostic> {
 #[derive(Clone, Debug)]
 pub struct LegalizeRefinement {
     carriers: Carriers,
+    /// The flops of the last check whose proof the budget left open: the first flop and the count.
+    open: Arc<Mutex<Option<(String, u64)>>>,
 }
 
 impl LegalizeRefinement {
     /// The check of a run with `carriers`.
     #[must_use]
     pub fn new(carriers: Carriers) -> LegalizeRefinement {
-        LegalizeRefinement { carriers }
+        LegalizeRefinement {
+            carriers,
+            open: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// `SYN0145` for the flops of the last check that the exact proof left open (empty when it
+    /// decided every one).
+    #[must_use]
+    pub fn take_open(&self) -> Vec<Diagnostic> {
+        let open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        open.into_iter()
+            .map(|(first, count)| {
+                Diagnostic::new(
+                    SYN0145,
+                    format!(
+                        "legalize_dff: the exact proof of the next state left {count} flops that took their holds open (the first is {first}); the simulation found no difference"
+                    ),
+                )
+                .with_payload(serde_json::json!({"open": count, "first": first}))
+            })
+            .collect()
+    }
+
+    /// The next state of each flop of `evidence`, before and after, proved equal on the cone.
+    fn prove_holds(
+        &self,
+        before: &BitIr,
+        after: &BitIr,
+        evidence: &HoldEvidence,
+        env: &Env,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        if evidence.flops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
+        let opts = CheckOpts {
+            sim_words: 0,
+            budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            escalation: 0,
+            members: 1,
+            local: false,
+            seed: 0,
+        };
+        // Both next states on a copy of the result: the gates of the input are in it, and a
+        // flop reads the same literals.
+        let mut ir = after.clone();
+        let mut tables: BTreeMap<u32, HashTable> = BTreeMap::new();
+        let mut rels = Vec::with_capacity(evidence.flops.len());
+        for &seq in &evidence.flops {
+            let Some((m, _)) = after.seq_live(seq) else {
+                continue;
+            };
+            let table = tables.remove(&m.raw()).unwrap_or_default();
+            let mut sink = BitSink::with_table(&mut ir, m, None, table);
+            let a = next_state(&mut sink, &before.seq_info(seq), false);
+            let b = next_state(&mut sink, &after.seq_info(seq), false);
+            tables.insert(m.raw(), sink.into_table());
+            rels.push((
+                seq,
+                Relation {
+                    m,
+                    kind: RelKind::Equal,
+                    a: a?,
+                    b: b?,
+                },
+            ));
+        }
+        let costs = try_map(&rels, |_, (_, r)| Ok(cone_cost(&ir, r)))?;
+        let order: Vec<usize> = (0..rels.len()).collect();
+        let verdicts = try_map_costed(
+            &order,
+            |&i| costs[i],
+            |_, &i| prove(&ir, &rels[i].1, &opts, &env.job.child(None)).map(|(v, _)| v),
+        )?;
+        let mut out = Vec::new();
+        let mut open: Option<(String, u64)> = None;
+        for ((seq, rel), v) in rels.iter().zip(verdicts) {
+            let name = after.str(after.seq_name(*seq)).to_owned();
+            match v {
+                Verdict::Holds => {}
+                Verdict::Refuted { why, .. } => out.push(Mismatch {
+                    unit: after.module_name(rel.m).to_owned(),
+                    what: name,
+                    pattern: 0,
+                    before: "next state of the input".to_owned(),
+                    after: format!("next state of the result differs: {why}"),
+                }),
+                Verdict::Undecided | Verdict::Loop => {
+                    open = Some(match open {
+                        Some((first, n)) => (first, n + 1),
+                        None => (name, 1),
+                    });
+                }
+            }
+        }
+        *self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = open;
+        Ok(out)
     }
 }
 
 impl Check<BitSubject> for LegalizeRefinement {
-    type Evidence = ();
+    type Evidence = HoldEvidence;
 
     fn check(
         &self,
         before: &BitSubject,
         after: &BitSubject,
-        (): &(),
+        evidence: &HoldEvidence,
         env: &Env,
         patterns: u32,
     ) -> Result<Vec<Mismatch>, Diagnostic> {
@@ -157,6 +279,7 @@ impl Check<BitSubject> for LegalizeRefinement {
         b.ir = unfolded(&before.ir)?;
         a.ir = unfolded(&after.ir)?;
         out.extend(simulate(&b, &a, env, patterns, |_, _, _, _| {})?);
+        out.extend(self.prove_holds(&before.ir, &after.ir, evidence, env)?);
         Ok(out)
     }
 }

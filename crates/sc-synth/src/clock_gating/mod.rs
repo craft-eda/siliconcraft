@@ -60,6 +60,7 @@ mod hold;
 mod key;
 mod prove;
 use prove::Recycle;
+pub(crate) use prove::{Verdict, cone_cost, prove};
 mod record;
 mod rewrite;
 mod share;

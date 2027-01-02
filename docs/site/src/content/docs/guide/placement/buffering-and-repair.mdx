@@ -626,7 +626,7 @@ The repair spends area on delay cells: the step line gives the area added. It ca
 ### Area and leakage recovery
 
 <GuideSection id="area-and-leakage-recovery" written>
-The phase `recovery` is the last phase of every stage of `optimize`. It takes cells one size down while the design rules hold and every setup endpoint keeps the margin `opt.repair_timing.setup_margin`, so a design that meets its clock ends with less area and with slack near the margin: raise the margin to keep more slack. The phase costs run time, and `opt.recovery.enabled=false` leaves it out of the stages ([Area recovery on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-area-recovery/) has the measurements).
+The phase `recovery` is the last phase of every stage of `optimize`. It first takes out the plain buffers that the timing does not need (`opt.recovery.buffers=false` leaves that step out), then it takes cells one size down while the design rules hold and every setup endpoint keeps the margin `opt.repair_timing.setup_margin`, so a design that meets its clock ends with less area and with slack near the margin: raise the margin to keep more slack. The phase costs run time, and `opt.recovery.enabled=false` leaves it out of the stages ([Area recovery on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-area-recovery/) has the measurements).
 </GuideSection>
 
 ### Interleaved rounds

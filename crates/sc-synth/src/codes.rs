@@ -89,6 +89,8 @@ pub const SYN0139: Code = Code::error("SYN0139");
 pub const SYN0140: Code = Code::note("SYN0140");
 // `SYN0141` to `SYN0144` (a list of forced definitions that is unknown, refused or not read) are
 // retired and never reused: the list is gone.
+/// The exact proof of the holds that `legalize_dff` took out of the data left some flops open.
+pub const SYN0145: Code = Code::warning("SYN0145");
 /// The design has no Bit IR to optimise.
 pub const SYN0206: Code = Code::error("SYN0206");
 /// The design has no library set to price the logic optimisation with.
@@ -909,6 +911,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0140,
         summary: "constants at the inputs of a module are not used because a constraint names the pins",
         explanation: "A constraint can name a pin of an instance, and a pin that a constraint names keeps its meaning at every occurrence of its module: no fact of the ports is applied to the bit. This note counts, for one module, the input bits that every occurrence ties to the same constant and that a constraint names, so the module keeps the logic that the constant would fold, and names the first of them. The count is read from the instance pins after the propagation. One note for each module with such bits. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0145,
+        summary: "the proof of the next state of flops that took their holds left some open",
+        explanation: "The rule `holds` of the pass `legalize_dff` moves the holds in the data of a flop into its enable. The check of the pass compares the next state on random patterns and, for each flop the rule changed, proves the next state before and after equal by SAT over its combinational cone within `sat.inproc_conflicts` conflicts. The solver did not decide some of these flops within the budget, and the simulation found no difference. The result stays (an undecided proof never rejects it) and `synth.check` compares the netlist with the design. A difference that the proof finds is a mismatch of the self-check and fails the step. The message gives the number of flops and the first one. The limit is a count of conflicts, never time. Severity: warning.",
     },
     CodeInfo {
         code: SYN0138,

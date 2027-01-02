@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
-use sc_core::hier_name::{HierPath, seg};
+use sc_core::hier_name::{Form, HierPath};
 
 use crate::model::Direction;
 use crate::view::{DesignView, Name, ObjectKind, ScopeId};
@@ -86,6 +86,10 @@ impl Overlay<'_> {
         let Some((parent, leaf)) = path.split_leaf() else {
             return true;
         };
+        // A scope is an instance, also when its name has several segments.
+        if self.view.scope(path).is_some() {
+            return true;
+        }
         self.view.scope(&parent).is_some_and(|s| {
             self.view
                 .objects(s, ObjectKind::Instance)
@@ -240,6 +244,12 @@ impl Index {
     }
 }
 
+/// The path of the instance `name` of the scope `at`; the name may have several segments.
+fn child_path(at: &HierPath, name: &str) -> Option<HierPath> {
+    let below = HierPath::parse(Form::Flat, name).ok()?;
+    (!below.is_root()).then(|| at.concat(&below))
+}
+
 /// The instances of the design by module (or library cell), each list sorted by path. It is built
 /// once, in parallel over the subtrees of the scopes and collected in path order, so the result is
 /// the same at any thread count; its size is the number of instances. A lookup of the instances
@@ -255,18 +265,18 @@ pub(crate) fn instances_by_model(
             .iter()
             .zip(view.instance_modules(s))
         {
-            if let Ok(l) = seg(n) {
-                out.push((m.clone(), at.join(l)));
+            if let Some(p) = child_path(at, n) {
+                out.push((m.clone(), p));
             }
         }
         let below: Vec<Vec<(Name, HierPath)>> = view
             .children(s)
             .par_iter()
             .map(|&c| {
-                let Ok(l) = seg(view.scope_name(c)) else {
+                let Some(p) = child_path(at, view.scope_name(c)) else {
                     return Vec::new();
                 };
-                walk(view, c, &at.join(l))
+                walk(view, c, &p)
             })
             .collect();
         for b in below {
@@ -300,17 +310,6 @@ pub(crate) fn instances_by_model(
         out.entry(m).or_default().push(p);
     }
     out
-}
-
-/// Whether `p` is below `from` (not `from` itself).
-pub(crate) fn is_below(p: &HierPath, from: &HierPath) -> bool {
-    let mut a = p.segments();
-    for f in from.segments() {
-        if a.next() != Some(f) {
-            return false;
-        }
-    }
-    a.next().is_some()
 }
 
 // ---- patterns ------------------------------------------------------------------------------
@@ -800,84 +799,96 @@ impl Run<'_, '_> {
         &entries[lo..lo + n]
     }
 
+    /// Whether the search returns the entry `e` of `s` that the last part of the pattern
+    /// matched.
+    fn takes(&self, s: ScopeId, e: Entry) -> bool {
+        let sr = self.sr;
+        let q = self.q;
+        match e.kind {
+            Kind::Instance => {
+                let leaf = e.child == NONE || sr.is_macro(s, e);
+                q.types.has(Types::INST) && leaf_ok(q.leaf, leaf)
+            }
+            Kind::Port => {
+                let view = sr.overlay.view;
+                let dir = view.port_directions(s).get(e.i as usize).copied().flatten();
+                q.types.has(Types::PORT)
+                    && q.leaf != Leaf::LeafOnly
+                    && q.direction.is_none_or(|d| dir == Some(d))
+            }
+            Kind::Net => q.types.has(Types::NET),
+            Kind::Process => q.types.has(Types::PROCESS),
+        }
+    }
+
+    /// Matches the parts of the pattern from `j` in the scope `s`. A name takes one part that
+    /// matches all of it; the name of a child scope with several segments also takes one part
+    /// per segment.
     fn walk(&mut self, s: ScopeId, j: usize, abs: &str, rel: &str) {
         let sr = self.sr;
         let q = self.q;
-        let k = q.parts.len();
-        let part = &q.parts[j];
+        let parts = &q.parts[j..];
+        let part = &parts[0];
         let entries = &sr.index.scopes[s.0 as usize];
         let range = self.range(s, entries, part);
         sr.examined.set(sr.examined.get() + range.len() as u64);
-        if j + 1 < k {
-            let mut found: Vec<(Entry, String)> = Vec::new();
-            for e in range {
-                if e.kind == Kind::Instance && part.is_match(sr.name(s, *e)) {
-                    found.push((*e, sr.name(s, *e).to_owned()));
-                }
-            }
-            for (e, name) in found {
-                if e.child != NONE {
-                    if q.traverse_macros || !sr.is_macro(s, e) {
-                        let abs2 = join(abs, &name);
-                        let rel2 = join(rel, &name);
-                        self.walk(ScopeId(e.child), j + 1, &abs2, &rel2);
-                    }
-                } else if j + 2 == k && self.wants_pins() && q.leaf != Leaf::NonLeaf {
-                    let mut pins = Vec::new();
-                    self.pins(s, e, &join(rel, &name), j + 1, &mut pins);
-                    self.out.extend(pins);
-                }
-            }
-            return;
-        }
         let mut names: Vec<String> = Vec::new();
-        let view = sr.overlay.view;
+        // The instances to search below, with the number of parts their names took.
+        let mut below: Vec<(Entry, usize)> = Vec::new();
         for e in range {
             let name = sr.name(s, *e);
-            if !part.is_match(name) {
-                continue;
-            }
-            let take = match e.kind {
-                Kind::Instance => {
-                    let leaf = e.child == NONE || sr.is_macro(s, *e);
-                    q.types.has(Types::INST) && leaf_ok(q.leaf, leaf)
+            let whole = part.is_match(name).then_some(1);
+            let split = (e.child != NONE).then(|| by_segment(parts, name)).flatten();
+            for used in whole.into_iter().chain(split) {
+                if used == parts.len() {
+                    if self.takes(s, *e) {
+                        names.push(name.to_owned());
+                    }
+                } else if e.kind == Kind::Instance {
+                    below.push((*e, used));
                 }
-                Kind::Port => {
-                    let dir = view.port_directions(s).get(e.i as usize).copied().flatten();
-                    q.types.has(Types::PORT)
-                        && q.leaf != Leaf::LeafOnly
-                        && q.direction.is_none_or(|d| dir == Some(d))
-                }
-                Kind::Net => q.types.has(Types::NET),
-                Kind::Process => q.types.has(Types::PROCESS),
-            };
-            if take {
-                names.push(name.to_owned());
             }
         }
-        if q.types.has(Types::MODEL) && k == 1 {
-            let mods = view.instance_modules(s);
-            for e in entries {
-                if e.kind == Kind::Instance
-                    && mods.get(e.i as usize).is_some_and(|m| part.is_match(m))
-                {
-                    let leaf = e.child == NONE || sr.is_macro(s, *e);
-                    if leaf_ok(q.leaf, leaf) {
-                        names.push(sr.name(s, *e).to_owned());
+        if parts.len() == 1 {
+            let view = sr.overlay.view;
+            if q.types.has(Types::MODEL) && q.parts.len() == 1 {
+                let mods = view.instance_modules(s);
+                for e in entries {
+                    if e.kind == Kind::Instance
+                        && mods.get(e.i as usize).is_some_and(|m| part.is_match(m))
+                    {
+                        let leaf = e.child == NONE || sr.is_macro(s, *e);
+                        if leaf_ok(q.leaf, leaf) {
+                            names.push(sr.name(s, *e).to_owned());
+                        }
                     }
                 }
+                sr.examined.set(sr.examined.get() + entries.len() as u64);
             }
-            sr.examined.set(sr.examined.get() + entries.len() as u64);
-        }
-        if !sr.overlay.made.is_empty()
-            && let Some(m) = sr.overlay.made.scope(abs)
-        {
-            self.made(m, part, &mut names);
+            if !sr.overlay.made.is_empty()
+                && let Some(m) = sr.overlay.made.scope(abs)
+            {
+                self.made(m, part, &mut names);
+            }
         }
         names.sort_unstable();
         names.dedup();
         for n in names {
             self.out.push(join(rel, &n));
+        }
+        for (e, used) in below {
+            let name = sr.name(s, e);
+            if e.child != NONE {
+                if q.traverse_macros || !sr.is_macro(s, e) {
+                    let abs2 = join(abs, name);
+                    let rel2 = join(rel, name);
+                    self.walk(ScopeId(e.child), j + used, &abs2, &rel2);
+                }
+            } else if used + 1 == parts.len() && self.wants_pins() && q.leaf != Leaf::NonLeaf {
+                let mut pins = Vec::new();
+                self.pins(s, e, &join(rel, name), j + used, &mut pins);
+                self.out.extend(pins);
+            }
         }
     }
 
@@ -917,6 +928,22 @@ impl Run<'_, '_> {
             }
         }
     }
+}
+
+/// The number of parts that `name` takes when each of its segments is matched by one part;
+/// `None` for a name of one segment.
+fn by_segment(parts: &[Part], name: &str) -> Option<usize> {
+    if !sc_core::hier_name::has_sep(name) {
+        return None;
+    }
+    let mut used = 0;
+    for segment in sc_core::hier_name::split(name) {
+        if !parts.get(used)?.is_match(segment) {
+            return None;
+        }
+        used += 1;
+    }
+    Some(used)
 }
 
 fn leaf_ok(want: Leaf, leaf: bool) -> bool {

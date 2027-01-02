@@ -52,6 +52,8 @@
 //!   changes with every commit.
 //! - The number of `"pid"` and `"elapsed_s"` becomes `<n>`: a process id and the seconds a job
 //!   of `offload.*` ran are facts of the host at the time of the run.
+//! - The value of `"alive"` becomes `<alive>`: whether the process of such a job is still there is
+//!   one as well.
 //! - The line of `note[RTL0436]` is dropped: the slang worker says it uses seccomp on a host
 //!   whose kernel has no Landlock, so the line depends on the host, not on the example.
 //!
@@ -171,6 +173,18 @@ fn process_number(line: &str) -> Option<String> {
     })
 }
 
+/// The line with the value of `alive` of a job of `offload.*` replaced by `<alive>`; `None` when it
+/// has none. The process of a job that is done can still be there when its result is read, so the
+/// value depends on the load of the host.
+fn process_alive(line: &str) -> Option<String> {
+    let key = "\"alive\": ";
+    let pos = line.find(key)? + key.len();
+    let rest = ["true", "false"]
+        .iter()
+        .find_map(|v| line[pos..].strip_prefix(v))?;
+    Some(format!("{}<alive>{rest}", &line[..pos]))
+}
+
 /// Replaces the unstable parts of `text`; see the module documentation.
 pub fn normalise(text: &str, root: &str) -> String {
     let mut out = String::new();
@@ -179,7 +193,7 @@ pub fn normalise(text: &str, root: &str) -> String {
         if line.starts_with("note[RTL0436]: ") {
             continue;
         }
-        if let Some(line) = process_number(line) {
+        if let Some(line) = process_number(line).or_else(|| process_alive(line)) {
             out.push_str(&line);
         } else if let Some(pos) = line.find("\"input_hash\": \"") {
             let comma = if line.trim_end().ends_with(',') {
@@ -874,6 +888,16 @@ mod tests {
         assert_eq!(
             normalise(t, "/r"),
             "  \"pid\": <n>,\n  \"elapsed_s\": <n>\n  \"pid\": null,\n  \"step\": 2\n"
+        );
+    }
+
+    #[test]
+    fn normalise_replaces_whether_a_process_is_alive() {
+        let t =
+            "  \"alive\": true,\n  \"alive\": false\n  \"alive\": null,\n  \"is_alive\": true\n";
+        assert_eq!(
+            normalise(t, "/r"),
+            "  \"alive\": <alive>,\n  \"alive\": <alive>\n  \"alive\": null,\n  \"is_alive\": true\n"
         );
     }
 

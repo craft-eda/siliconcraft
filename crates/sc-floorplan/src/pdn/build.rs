@@ -22,7 +22,7 @@ use sc_api::live::Live;
 use sc_core::geom::{Dbu, Orient, Point, Rect, turn_rect};
 use sc_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
 use sc_core::names::NameLookup;
-use sc_db::library::{LayerKind, ViaParams, ViaRule};
+use sc_db::library::{LayerKind, ViaParams, ViaRule, enclosure_choices};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 use sc_drc::Tech;
 use sc_drc::rules::{Axis as GapAxis, SpacingPair};
@@ -245,8 +245,7 @@ fn cuts(avail: i64, cut: i64, pitch: i64) -> i64 {
 
 /// The parameters of a via of `rule` that fits the overlap `r` with the enclosures of the rule.
 /// Each enclosure pair may apply either way round; the choice with most cuts wins, the first
-/// in the order (bottom as written, top as written), (as written, turned), (turned, as written),
-/// (turned, turned) on a tie.
+/// in the order of [`enclosure_choices`] on a tie.
 ///
 /// # Errors
 /// The reason no via fits.
@@ -263,17 +262,14 @@ pub fn via_params(
     let et = t.enclosure.ok_or("its upper layer has no ENCLOSURE")?;
     let (cw, ch) = (cut.width(), cut.height());
     let (wv, hv) = (r.width() - r.width() % 2, r.height() - r.height() % 2);
-    let both = |e: (Dbu, Dbu)| [Point { x: e.0, y: e.1 }, Point { x: e.1, y: e.0 }];
     let mut best: Option<(i64, i64, Point, Point)> = None;
-    for pb in both(eb) {
-        for pt in both(et) {
-            let ex = i64::from(pb.x.max(pt.x));
-            let ey = i64::from(pb.y.max(pt.y));
-            let cols = cuts(wv - 2 * ex, cw, i64::from(spacing.x));
-            let rows = cuts(hv - 2 * ey, ch, i64::from(spacing.y));
-            if cols * rows > best.map_or(0, |(c, r, _, _)| c * r) {
-                best = Some((cols, rows, pb, pt));
-            }
+    for (pb, pt) in enclosure_choices(eb, et) {
+        let ex = i64::from(pb.x.max(pt.x));
+        let ey = i64::from(pb.y.max(pt.y));
+        let cols = cuts(wv - 2 * ex, cw, i64::from(spacing.x));
+        let rows = cuts(hv - 2 * ey, ch, i64::from(spacing.y));
+        if cols * rows > best.map_or(0, |(c, r, _, _)| c * r) {
+            best = Some((cols, rows, pb, pt));
         }
     }
     let (cols, rows, pb, pt) = best.ok_or_else(|| {

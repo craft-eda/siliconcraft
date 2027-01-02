@@ -49,15 +49,15 @@ module "top" {
 # CHECK-NEXT:   %18 = and %2, ~%17
 # CHECK-NEXT:   %19 = and ~%2, %7
 # CHECK-NEXT:   %20 = and ~%18, ~%19
-# CHECK-NEXT:   %21 = dff "q[0]" clk %1 d ~%26 en %27
-# CHECK-NEXT:   %22 = dff "q[1]" clk %1 d ~%30 en %27
+# CHECK-NEXT:   %21 = dff "q[0]" clk %1 d ~%27 en %24
+# CHECK-NEXT:   %22 = dff "q[1]" clk %1 d ~%30 en %24
 # CHECK-NEXT:   %23 = and %2, %3
-# CHECK-NEXT:   %24 = and %2, %4
+# CHECK-NEXT:   %24 = and %8, ~%23
 # CHECK-NEXT:   %25 = and ~%2, %6
-# CHECK-NEXT:   %26 = and ~%24, ~%25
-# CHECK-NEXT:   %27 = and %8, ~%23
-# CHECK-NEXT:   %28 = and %2, %5
-# CHECK-NEXT:   %29 = and ~%2, %7
+# CHECK-NEXT:   %26 = and %2, %4
+# CHECK-NEXT:   %27 = and ~%25, ~%26
+# CHECK-NEXT:   %28 = and ~%2, %7
+# CHECK-NEXT:   %29 = and %2, %5
 # CHECK-NEXT:   %30 = and ~%28, ~%29
 # CHECK-NEXT:   output "q" 0 %21
 # CHECK-NEXT:   output "q" 1 %22
