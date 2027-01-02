@@ -44,6 +44,7 @@ impl Line {
 
 /// A neighbour that ends half way through a pattern: its gap, half the length, and the total of the wire with it, with
 /// neighbours that do not end, and alone.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Gone {
     pub(crate) gap: f64,
     pub(crate) half: f64,
@@ -60,10 +61,18 @@ pub(crate) struct Past {
     near: Option<Line>,
 }
 
-/// The reach by the gap. A gap at which neighbours add nothing has none.
+/// Neighbours that add no more than this part of the total add nothing. It is below what the far ones of any known kit add,
+/// and below the error of any solve.
+const ADDS: f64 = 1e-4;
+
+/// The reach by the gap. A gap at which neighbours add nothing has none. None is longer than the neighbour in the pattern, to
+/// either side of its end: with that the total is the one without neighbours, or that with neighbours that do not end.
 fn line(ends: &[Gone]) -> Result<Line, Lack> {
-    let adds = ends.iter().filter(|e| e.full > e.lone);
-    let reach = |e: &Gone| e.half * (2.0 * (e.total - e.lone) / (e.full - e.lone) - 1.0);
+    let adds = ends.iter().filter(|e| e.full - e.lone > ADDS * e.full);
+    let reach = |e: &Gone| {
+        let part = (e.total - e.lone) / (e.full - e.lone);
+        e.half * (2.0 * part - 1.0).clamp(-1.0, 1.0)
+    };
     let found = Line::new(adds.map(|e| (1.0 / e.gap, reach(e))).collect());
     found.ok_or(absent("no patterns for a neighbour that ends"))
 }
@@ -125,6 +134,36 @@ mod tests {
         near(p.reach(0.1, 0.5, None), 0.08);
         // The same planes near and far.
         near(past(&[(0.1, 0.1)], &[]).reach(0.1, 1.0, None), 0.1);
+    }
+
+    /// Breaks when two totals that differ by no more than rounding give a reach, or when one is longer than the neighbour of
+    /// its pattern.
+    #[test]
+    fn a_small_difference_is_no_reach() {
+        let gone = |gap: f64, more: f64, total: f64| Gone {
+            gap,
+            half: 1.2,
+            total: 0.25 + total,
+            full: 0.25 + more,
+            lone: 0.25,
+        };
+        let known = gone(0.1, 0.05, 0.03);
+        let of = |far: Gone| {
+            Past::new(&[known, far], None).map(|p| [p.reach(0.6, 0.0, None), p.furthest()])
+        };
+        let usual = 1.2 * (2.0 * 0.03 / 0.05 - 1.0);
+        for more in [1e-5, 1e-6, 1e-300, 0.0, -1e-6] {
+            let [at, most] = of(gone(0.6, more, 1e-4)).unwrap();
+            assert!(
+                (at - usual).abs() < 1e-12 && (most - usual).abs() < 1e-12,
+                "{more}: {at} {most}"
+            );
+        }
+        // A difference that counts, with a total that is not between the other two.
+        assert_eq!(of(gone(0.6, 1e-3, 0.04)).unwrap(), [1.2, 1.2]);
+        assert_eq!(of(gone(0.6, 1e-3, -0.04)).unwrap()[0], -1.2);
+        let none = Past::new(&[gone(0.6, 1e-6, 1e-4)], None).unwrap_err();
+        assert_eq!(none.kind.word(), "absent");
     }
 
     /// Breaks when the reach goes past the middle between two ends, or is cut instead of bent.
