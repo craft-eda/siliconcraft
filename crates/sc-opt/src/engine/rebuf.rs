@@ -22,7 +22,7 @@ use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
 use sc_timing::stage::StageCalc;
-use sc_timing::types::{El, VertexId};
+use sc_timing::types::{El, Rf, VertexId};
 
 use super::buftree::{Asym, Drv, Env, LoadIn, MARGIN_PCT, Net, Size, check_tree, fd, from_tree};
 use super::cross::{Across, Left};
@@ -47,6 +47,8 @@ pub struct Sizes {
     pub cells: Vec<LibCellId>,
     /// The output pin of each size.
     pub out_pins: Vec<u16>,
+    /// The name of the cell of each size, for a message.
+    pub names: Vec<String>,
     /// The length in dbu of the wire from the place of a buffer of each size to its input pin
     /// (`BufferCell::in_off`): the edit puts the cell at the place the search chose, so its
     /// input pin is that far from it.
@@ -103,7 +105,8 @@ impl Sizes {
     /// wire model.
     ///
     /// # Errors
-    /// What the stage model reports.
+    /// What the stage model reports; `OPT0313` for a fast buffer with no delay for an output
+    /// edge.
     pub fn new(
         calc: &StageCalc<'_>,
         bufs: &[Buf],
@@ -130,12 +133,18 @@ impl Sizes {
             sizes: Vec::new(),
             cells: Vec::new(),
             out_pins: Vec::new(),
+            names: Vec::new(),
             stubs: Vec::new(),
             wire,
         };
         for i in order {
             let (b, buf) = (&cells[i], &bufs[i]);
             let op = buf.timing.out_pin;
+            // Every size has a delay for both output edges, or the list is refused here and
+            // not at the first net whose search asks for the missing one.
+            for edge in sc_timing::types::Rf::ALL {
+                size_delay(calc, &buf.name, (b.cell, op), edge, tgt, b.in_cap_ff)?;
+            }
             let drive = calc.drive_resistance_pin(b.cell, op, None);
             let max_cap =
                 margined(b.out_max_cap, MARGIN_PCT).min(slew_load_limit(calc, b, op, drive));
@@ -152,6 +161,7 @@ impl Sizes {
             });
             out.cells.push(b.cell);
             out.out_pins.push(op);
+            out.names.push(buf.name.clone());
             out.stubs
                 .push(i64::from(b.in_off.x.abs()) + i64::from(b.in_off.y.abs()));
         }
@@ -191,6 +201,36 @@ pub fn on_net(sizes: &[Size], stubs: &[i64], c: f64) -> Vec<Size> {
         .collect();
     out.sort_by(|a, b| a.cap.total_cmp(&b.cap).then(a.id.cmp(&b.id)));
     out
+}
+
+/// The delay in ps of the buffer `cell` into its output pin for the output edge `edge` at the
+/// load `load` fF, its input at the slews `tgt`.
+///
+/// # Errors
+/// `OPT0313` when the library has no delay of the buffer `name` for that edge: the search would
+/// rate every option with that buffer by a delay it does not have.
+fn size_delay(
+    calc: &StageCalc<'_>,
+    name: &str,
+    (cell, out_pin): (LibCellId, u16),
+    edge: sc_timing::types::Rf,
+    tgt: [f64; 2],
+    load: f64,
+) -> Result<f64, Diagnostic> {
+    calc.gate_delay_ps(cell, out_pin, Some(edge), tgt, load)
+        .ok_or_else(|| {
+            let edge = match edge {
+                sc_timing::types::Rf::Rise => "rising",
+                sc_timing::types::Rf::Fall => "falling",
+            };
+            Diagnostic::new(
+                crate::codes::BUFFER_MOVE_NO_DELAY,
+                format!(
+                    "the buffer `{name}` has no delay for a {edge} output edge, so the buffer \
+                     move cannot rate a buffer of this cell"
+                ),
+            )
+        })
 }
 
 /// The inputs of the search for the stage `t`.
@@ -370,16 +410,18 @@ pub fn generate(
         &sizes.stubs,
         if at_cell { 0.0 } else { wire.1 },
     );
+    // The first size and edge the library has no delay for (`Sizes::new` asked every size at
+    // its own input capacitance, so this is a delay that is missing at another load only).
+    // The search takes a number for every option and cannot stop, so the move fails after it
+    // and no result is read.
+    let no_delay = std::cell::RefCell::new(None);
     let buf_delay = |size: usize, rf: usize, load: f64| -> f64 {
         let k = on[size].id;
-        calc.gate_delay_ps(
-            sizes.cells[k],
-            sizes.out_pins[k],
-            Some(sc_timing::types::Rf::ALL[rf]),
-            env.tgt,
-            load,
-        )
-        .unwrap_or(0.0)
+        let (cell, edge) = ((sizes.cells[k], sizes.out_pins[k]), Rf::ALL[rf]);
+        size_delay(calc, &sizes.names[k], cell, edge, env.tgt, load).unwrap_or_else(|e| {
+            no_delay.borrow_mut().get_or_insert(e);
+            0.0
+        })
     };
     let slew_limit = driver_slew_limit(nl);
     let e = Env {
@@ -394,7 +436,11 @@ pub fn generate(
         drvr: &drvr,
     };
     let search = Net::new(&e);
-    let Some(best) = search.rebuffer(&root) else {
+    let best = search.rebuffer(&root);
+    if let Some(e) = no_delay.take() {
+        return Err(e);
+    }
+    let Some(best) = best else {
         return Ok(None);
     };
     let mut bufs = Vec::new();
@@ -672,6 +718,36 @@ mod tests {
         assert_eq!(e.code().as_str(), "TIM0001");
         let t = whole(tree(nodes, vec![(0, 1), (1, 2)]), 2);
         assert_eq!(t.ok().map(|t| t.edges), Some(vec![(0, 1), (1, 2)]));
+    }
+
+    /// The search rates a buffer by its delay for each output edge. A cell with no delay for an
+    /// edge is the error `OPT0313` that names the cell and the edge, never a delay of 0, which
+    /// would rate the cell as the fastest buffer of the list.
+    #[test]
+    fn a_buffer_with_no_delay_for_an_edge_is_an_error_and_not_a_delay_of_zero() {
+        use sc_timing::delay::{DelayMode, PackedLib};
+        use sc_timing::types::Rf;
+        let libs = crate::rewrite::fixtures::sky130();
+        let (packed, _) = PackedLib::build(libs).unwrap();
+        let calc = StageCalc::lumped(&packed, DelayMode::Correlate);
+        let tgt = [50.0, 50.0];
+        let buf = libs.cell("sky130_fd_sc_hd__buf_1").unwrap();
+        let out = calc.buffer_timing(buf).unwrap().out_pin;
+        for edge in Rf::ALL {
+            let d = size_delay(&calc, "buf_1", (buf, out), edge, tgt, 5.0).unwrap();
+            assert!(d.is_finite() && d > 0.0, "{d}");
+        }
+        // The tie cell has outputs and no arc into them: no delay for either edge.
+        let tie = libs.cell("sky130_fd_sc_hd__conb_1").unwrap();
+        for (edge, name) in [(Rf::Rise, "rising"), (Rf::Fall, "falling")] {
+            let e = size_delay(&calc, "conb_1", (tie, 0), edge, tgt, 5.0).unwrap_err();
+            assert_eq!(e.code().as_str(), "OPT0313");
+            assert!(
+                e.message.contains("`conb_1`") && e.message.contains(name),
+                "{}",
+                e.message
+            );
+        }
     }
 
     /// The sizes on a net are in the order of their capacitance with the wire to the pin, and
