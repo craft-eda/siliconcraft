@@ -216,5 +216,6 @@
 {"id": 215, "about": "a cut without patterns", "ask": "cut capacitance", "via": "v3", "size": [0.1, 0.2], "gaps": {"below": [null, null], "above": [null, null]}, "ahead": {"below": [null, null], "above": [null, null]}, "pin": null},
 {"id": 216, "about": "a capacitor between metals", "ask": "capacitor", "name": "mim", "overlap": [4, 2.5], "corner": "low"},
 {"id": 217, "about": "one that is too large", "ask": "capacitor", "name": "mim", "overlap": [4, 25]},
-{"id": 218, "about": "a corner that the file does not have", "ask": "cut capacitance", "via": "v3", "size": [0.1, 0.1], "gaps": {"below": [null, null], "above": [null, null]}, "ahead": {"below": [null, null], "above": [null, null]}, "pin": null, "corner": "slow"}
+{"id": 218, "about": "a corner that the file does not have", "ask": "cut capacitance", "via": "v3", "size": [0.1, 0.1], "gaps": {"below": [null, null], "above": [null, null]}, "ahead": {"below": [null, null], "above": [null, null]}, "pin": null, "corner": "slow"},
+{"id": 219, "about": "partly on a pin, with metal ahead of the pin and of the pad", "ask": "cut capacitance", "via": "v3", "size": [0.06, 0.08], "gaps": {"below": [0.1, null], "above": [0.3, 0.1]}, "ahead": {"below": [0.15, null], "above": [0.12, 0.2]}, "pin": {"side": "below", "covers": 0.6, "frame": 1, "width": 0.2, "past": [0.05, 0.2]}}
 ]}
