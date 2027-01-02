@@ -568,6 +568,11 @@ fn a_value_that_can_be_off_is_found_behind_what_moves_it() {
             "std_logic_vector(resize(signed(s(1 downto 0)), 4))".to_owned(),
         ),
         (
+            "",
+            String::new(),
+            "std_logic_vector(resize(unsigned(s(1 downto 0)), 4))".to_owned(),
+        ),
+        (
             "signal t : std_logic_vector(3 downto 0);",
             "t <= d0 when d1(0) else s;".to_owned(),
             "t".to_owned(),
