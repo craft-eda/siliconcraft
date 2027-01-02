@@ -1,8 +1,6 @@
 //! `elaborate` with the knob `frontend.sv_reader` at `astli`: the sources read by `sc-astli`
 //! and what it says of them as diagnostics.
 
-use std::collections::BTreeMap;
-
 use sc_api::diag::{Diagnostic, Location};
 use sc_astli::{DEFAULT, Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
 use sc_frontend::codes::{
@@ -13,6 +11,8 @@ use sc_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
 use sc_frontend::lower::{Lowered, Peaks};
 use sc_frontend::rtl::Rtl;
 use serde_json::json;
+
+use super::reader::{folded, span};
 
 /// The Word IR of `rtl` from its `tops`, each with the overrides `parameters`, with the cells of
 /// `library`.
@@ -111,44 +111,24 @@ fn settings(rtl: &Rtl, options: &SlangOptions, findings: &[Finding]) -> Vec<Diag
     notes
 }
 
-/// The findings as diagnostics, in their order. The skipped regions are left to [`settings`],
-/// and equal notes are one, at the first place and with the number of uses.
+/// The findings as diagnostics, in their order and [`folded`]. The skipped regions are left to
+/// [`settings`].
 fn diagnostics(findings: Vec<Finding>) -> Vec<Diagnostic> {
-    let mut uses: BTreeMap<(&'static str, String), usize> = BTreeMap::new();
-    for f in findings.iter().filter(|f| f.severity == Severity::Note) {
-        *uses.entry((f.code, f.message.clone())).or_default() += 1;
-    }
-    let mut diags = Vec::new();
-    for f in findings.into_iter().filter(|f| f.code != SKIPPED) {
-        // The note of slang's path for the same port.
-        let note = if f.code == DEFAULT {
-            RTL0284
-        } else {
-            ASTLI_NOTE
+    let diags = findings.into_iter().filter(|f| f.code != SKIPPED).map(|f| {
+        let code = match f.severity {
+            Severity::Error => ASTLI_ERROR,
+            Severity::Warning => ASTLI_WARNING,
+            // The note of slang's path for the same port.
+            Severity::Note if f.code == DEFAULT => RTL0284,
+            Severity::Note => ASTLI_NOTE,
         };
-        let (code, message) = match f.severity {
-            Severity::Error => (ASTLI_ERROR, f.message),
-            Severity::Warning => (ASTLI_WARNING, f.message),
-            Severity::Note => match uses.remove(&(f.code, f.message.clone())) {
-                Some(1) => (note, f.message),
-                Some(n) => (note, format!("{} ({n} uses)", f.message)),
-                // A later use of a message that is out.
-                None => continue,
-            },
-        };
-        diags.push(
-            Diagnostic::new(code, message)
-                .with_payload(json!({"astli": f.code}))
-                .at(location(f.place)),
-        );
-    }
-    diags
+        Diagnostic::new(code, f.message)
+            .with_payload(json!({"astli": f.code}))
+            .at(location(f.place))
+    });
+    folded(diags.collect())
 }
 
 fn location(place: Place) -> Location {
-    Location::Span {
-        file: place.path,
-        start: place.start.into(),
-        end: place.end.into(),
-    }
+    span(place.path, place.start as usize..place.end as usize)
 }

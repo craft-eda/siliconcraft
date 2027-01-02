@@ -9,7 +9,7 @@ Layer 2. It depends on `sc-frontend` of the same layer, whose exchange it writes
 
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `exchange` returns the whole design as the exchange that [sc-frontend](/crates/sc-frontend/) lowers to Word IR. It has the conventions of the GHDL worker ([sc-ghdl](/crates/sc-ghdl/)): types, names, encodings and the notes on them.
-- `word` returns the whole design as Word IR, without an exchange (`Elaborated`), with the findings of `downto` and the notes of the lowering.
+- `word` returns the whole design as Word IR, without an exchange (`Elaborated`), with the findings of `downto`, the notes of the lowering and the number of regions that `translate_off` skipped.
 
 All take `Options`:
 

@@ -47,6 +47,41 @@ pub struct ElaborateParams {
     pub black_boxes: Vec<BlackBoxParam>,
 }
 
+impl ElaborateParams {
+    /// The overrides and the black boxes, when the request is well formed.
+    ///
+    /// # Errors
+    /// `RTL0008`, `RTL0009`, `RTL0011` or `RTL0012`.
+    pub(super) fn checked(&self) -> Result<Checked, Diagnostic> {
+        if self.top.is_empty() || self.top.iter().any(String::is_empty) {
+            return Err(Diagnostic::new(
+                NO_TOP,
+                if self.top.is_empty() {
+                    "no top module is given: name at least one in `top`"
+                } else {
+                    "a top module name is empty"
+                },
+            ));
+        }
+        let overrides = name_values(&self.parameters, "parameter override", PARAM_OVERRIDE)?;
+        Ok((overrides, black_boxes(&self.black_boxes)?))
+    }
+}
+
+/// The overrides of the tops as `(name, value)`, and the black boxes.
+type Checked = (Vec<(String, String)>, Vec<BlackBox>);
+
+/// The RTL sources of `design`.
+///
+/// # Errors
+/// `RTL0010` when it has none.
+pub(super) fn sources(design: &sc_db::Design) -> Result<&Rtl, Diagnostic> {
+    design.ext::<Rtl>(&RTL).ok_or_else(|| {
+        let message = "the design holds no RTL sources: run `read` first";
+        Diagnostic::new(NO_RTL, message)
+    })
+}
+
 /// One entry of `black_boxes` of `elaborate`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -138,26 +173,10 @@ elaborate -top mac4 -label elaborate
     }
 
     fn run(&self, ctx: &mut Ctx, p: ElaborateParams) -> Result<Elaborated, Diagnostic> {
-        if p.top.is_empty() || p.top.iter().any(String::is_empty) {
-            return Err(Diagnostic::new(
-                NO_TOP,
-                if p.top.is_empty() {
-                    "no top module is given: name at least one in `top`"
-                } else {
-                    "a top module name is empty"
-                },
-            ));
-        }
-        let params = name_values(&p.parameters, "parameter override", PARAM_OVERRIDE)?;
-        let black_boxes = black_boxes(&p.black_boxes)?;
+        let (params, black_boxes) = p.checked()?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
-        let Some(rtl) = design.ext::<Rtl>(&RTL) else {
-            return Err(Diagnostic::new(
-                NO_RTL,
-                "the design holds no RTL sources: run `read` first",
-            ));
-        };
+        let rtl = sources(design)?;
         let job = ctx.env.job.clone();
         if rtl.has_sv() && SvReader::from_knobs(&ctx.env.knobs)? == SvReader::Astli {
             let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
@@ -168,10 +187,8 @@ elaborate -top mac4 -label elaborate
                 libs: design.libs.as_deref(),
                 black_boxes: &black_boxes,
             };
-            return match super::astli::read(rtl, &p.top, &params, &options, library) {
-                Ok(read) => finish_word(ctx, read, &bundle, &|| job.check()),
-                Err(d) => Err(fail(ctx, d, "elaborating")),
-            };
+            let read = super::astli::read(rtl, &p.top, &params, &options, library);
+            return super::reader::finish(ctx, read, &bundle, &job);
         }
         let wenv = WorkerEnv::of(&ctx.env)?;
         let (bundle, done) = if rtl.is_mixed() {
@@ -184,7 +201,7 @@ elaborate -top mac4 -label elaborate
                 &p.top,
                 &params,
                 &slang_opts,
-                &ghdl_opts,
+                &vhdl_opts,
             ) {
                 Ok((b, d)) => (b, Ok(d)),
                 Err(d) => (Vec::new(), Err(d)),
@@ -268,7 +285,7 @@ fn finish(
 /// extension. `check` is the cancellation of the job: it runs before the verifier, before the
 /// passes and before the commit, and a failed check returns its diagnostic and commits nothing.
 #[allow(clippy::too_many_lines, reason = "one command in phases")]
-fn finish_word(
+pub(super) fn finish_word(
     ctx: &mut Ctx,
     lowered: Lowered,
     bundle: &[u8],

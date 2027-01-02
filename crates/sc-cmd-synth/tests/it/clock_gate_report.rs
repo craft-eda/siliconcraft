@@ -8,8 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::command::{ErasedCommand, Registry};
-use sc_api::knob::{KnobDef, KnobValue};
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
 use sc_db::library::{
@@ -20,6 +18,8 @@ use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
 use sc_kernel::Ctx;
 use sc_synth::{ClassCount, ClockGateRecord, GateClass, GateReport};
 use serde_json::{Value, json};
+
+use crate::collect::Collect;
 
 fn pin(name: &str, dir: PinDirection, use_: PinUse, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -299,26 +299,6 @@ impl World {
     }
 }
 
-#[derive(Default)]
-struct Collect {
-    commands: BTreeMap<&'static str, Box<dyn ErasedCommand<Ctx>>>,
-    knobs: Vec<KnobDef>,
-}
-
-impl Registry<Ctx> for Collect {
-    fn enter(&mut self, _: &'static str) {}
-
-    fn add(&mut self, cmd: Box<dyn ErasedCommand<Ctx>>) {
-        self.commands.insert(cmd.meta().id, cmd);
-    }
-
-    fn add_knobs(&mut self, defs: Vec<KnobDef>) {
-        self.knobs.extend(defs);
-    }
-
-    fn add_codes(&mut self, _: &[sc_api::diag::CodeInfo]) {}
-}
-
 /// The record of a run of the stage: `no_enable` bits and `falling_edge` bits in module `top`.
 fn record(no_enable: u64, falling_edge: u64) -> ClockGateRecord {
     let count = |bits| ClassCount {
@@ -354,17 +334,8 @@ fn run(
 
 /// Runs `synth.report_clock_gating` on `db`.
 fn run_db(db: Db) -> (Ctx, Result<Value, sc_api::diag::Diagnostic>) {
-    use sc_api::knob::Knobs as _;
-    let mut reg = Collect::default();
-    sc_cmd_synth::register(&mut reg);
-    reg.knobs.extend(sc_sat::SatKnobs::defs());
-    let mut ctx = Ctx::new(db);
-    for d in &reg.knobs {
-        ctx.env.knobs.insert(d.name.clone(), d.default.clone());
-    }
-    ctx.env
-        .knobs
-        .insert("run.self_check".to_owned(), KnobValue::Bool(true));
+    let reg = Collect::standard();
+    let mut ctx = reg.ctx(db);
     let out = reg.commands["synth.report_clock_gating"].run_json(&mut ctx, json!({}));
     (ctx, out)
 }

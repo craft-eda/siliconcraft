@@ -127,6 +127,8 @@ pub struct Elaborated {
     /// A note for each port of mode `in` or `out` that is on a pad wire and so is an `inout` port
     /// of its module.
     pub pads: Vec<WordFault>,
+    /// The regions that [`Options::translate_off`] skipped.
+    pub skipped: usize,
 }
 
 /// A remark on how a construct is lowered.
@@ -223,7 +225,7 @@ pub fn elaborate(
     entity: &str,
     options: Options<'_>,
 ) -> Result<Top, Failure> {
-    read(sources, options, |sources| {
+    read(sources, options, |sources, _| {
         let (design, findings) = design(sources, library, entity, options)?;
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
@@ -277,7 +279,7 @@ pub fn exchange(
     entity: &str,
     options: Options<'_>,
 ) -> Result<Exchange, Failure> {
-    read(sources, options, |sources| {
+    read(sources, options, |sources, _| {
         let (design, findings) = design(sources, library, entity, options)?;
         adapter::adapt(&design, sources, &findings)
     })
@@ -298,7 +300,7 @@ pub fn word(
     entity: &str,
     options: Options<'_>,
 ) -> Result<Elaborated, Failure> {
-    read(sources, options, |sources| {
+    read(sources, options, |sources, skipped| {
         for source in sources {
             adapter::offset(source.text.len())
                 .map_err(|e| Failure::Request(format!("{}: {e}", source.path)))?;
@@ -324,15 +326,17 @@ pub fn word(
             notes: lowered.notes,
             unused: lowered.unused,
             pads: lowered.pads,
+            skipped,
         })
     })
 }
 
-/// Runs `work` in [`guard::run`] on the sources as `options` says to read them.
+/// Runs `work` in [`guard::run`] on the sources as `options` says to read them, and on the number
+/// of the regions that are skipped.
 fn read<T: Send>(
     sources: &[Source<'_>],
     options: Options<'_>,
-    work: impl FnOnce(&[Source<'_>]) -> Result<T, Failure> + Send,
+    work: impl FnOnce(&[Source<'_>], usize) -> Result<T, Failure> + Send,
 ) -> Result<T, Failure> {
     let year = match options.std {
         VhdlStd::Vhdl2008 => None,
@@ -346,14 +350,17 @@ fn read<T: Send>(
         )));
     }
     if !options.translate_off {
-        return guard::run(|| work(sources));
+        return guard::run(|| work(sources, 0));
     }
     guard::run(|| {
         let mut texts = Vec::with_capacity(sources.len());
-        let mut unbalanced = Vec::new();
+        let (mut unbalanced, mut skipped) = (Vec::new(), 0);
         for source in sources {
             match regions::skip(source) {
-                Ok(text) => texts.push(text),
+                Ok((text, regions)) => {
+                    texts.push(text);
+                    skipped += regions;
+                }
                 Err(errors) => unbalanced.extend(errors),
             }
         }
@@ -365,7 +372,7 @@ fn read<T: Send>(
             .zip(&texts)
             .map(|(source, text)| Source { text, ..*source })
             .collect();
-        work(&read)
+        work(&read, skipped)
     })
 }
 
