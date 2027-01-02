@@ -285,7 +285,11 @@ impl Body<'_, '_> {
             _ => return Ok(None),
         };
         if name == "\"abs\"" || arithmetic.contains(&name) {
-            return self.summed(args, val, at).map(Some);
+            let val = self.summed(args, val, at)?;
+            return match args {
+                [a, b] if name == "\"/\"" => self.unless_too_long([a, b], val, at).map(Some),
+                _ => Ok(Some(val)),
+            };
         }
         Ok(Some(val))
     }
@@ -449,6 +453,32 @@ impl Body<'_, '_> {
         let zero = self.ops.number(0, length, at)?;
         let word = self.ops.mux(is_odd, [zero, word], at)?;
         Ok(self.val(word, shape))
+    }
+
+    /// The quotient `val` of `a / b`, where `b` is an integer that `a` may not hold and `a` can have
+    /// a metavalue that the hardware chooses. The body gives zeros for such an integer before it
+    /// looks at the elements of `a`, so the result has a metavalue only for an integer that fits.
+    fn unless_too_long(&mut self, [a, b]: [&Val; 2], val: Val, at: Place<'_>) -> R<Val> {
+        let Some((length, signed)) = vector(a).filter(|_| vector(b).is_none()) else {
+            return Ok(val);
+        };
+        let width = b.shape.width() + u32::from(signed && !b.shape.is_signed());
+        if width <= length || length > 62 || !self.has_choice(a) {
+            return Ok(val);
+        }
+        let (least, end) = if signed {
+            (-(1i64 << (length - 1)), 1i64 << (length - 1))
+        } else {
+            (0, 1i64 << length)
+        };
+        let mut fits = self.compare(Relation::Lt, b, &Val::integer(end), at)?;
+        if signed {
+            let is_least = self.compare(Relation::Ge, b, &Val::integer(least), at)?;
+            fits = self.ops.nary(OpKind::And, &[fits, is_least], at)?;
+        }
+        let (word, zero) = (self.word_of(&val, at)?, self.ops.number(0, length, at)?);
+        let word = self.ops.mux(fits, [word, zero], at)?;
+        Ok(self.val(word, Rc::clone(&val.shape)))
     }
 
     /// The relations compare numbers, whatever the lengths. A matching one of `numeric_std`

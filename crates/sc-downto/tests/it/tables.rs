@@ -123,6 +123,9 @@ fn change(gen_: &mut Gen) -> String {
         "v := std_ulogic_vector(abs signed(v));",
         "v := std_ulogic_vector(signed(v) mod signed(a or \"0001\"));",
         "v := std_ulogic_vector(unsigned(v) / (m + 1));",
+        "v := std_ulogic_vector(unsigned(v) / (m + 14));",
+        "v := std_ulogic_vector(signed(v) / (m + 6));",
+        "v := std_ulogic_vector(signed(v) / (-7 - m));",
         "v := std_ulogic_vector(resize(unsigned(v) * unsigned(b), 4));",
         "v(1 downto 0) := std_ulogic_vector(unsigned(v(1 downto 0)) + 1);",
         "v := std_ulogic_vector(shift_left(unsigned(v), m));",
@@ -492,6 +495,37 @@ fn a_comparison_looks_at_the_metavalue_of_a_table() {
         ("is_x(shift_left(unsigned(k(n)), 1 - n)(1))", "11110000"),
         ("is_x(shift_right(unsigned(y(n)), n)(0))", "00001111"),
         ("is_x(shift_left(unsigned(k(n)), 1 - n)(0))", "00000000"),
+    ] {
+        assert_eq!(truth(condition), want, "{condition}");
+    }
+}
+
+/// The body of `/` gives zeros for an integer that the vector cannot hold, before it looks at the
+/// vector: 4 for an unsigned one of 2 bits, 2 and -3 for a signed one.
+#[test]
+fn a_quotient_by_an_integer_that_does_not_fit_is_zero() {
+    for (condition, want) in [
+        ("unsigned(k(n)) / 3 = 0", "00001111"),
+        ("unsigned(k(n)) / 4 = 0", "11111111"),
+        ("is_x(std_ulogic_vector(unsigned(k(n)) / 3))", "11110000"),
+        ("is_x(std_ulogic_vector(unsigned(k(n)) / 4))", "00000000"),
+        ("is_x(std_ulogic_vector(signed(k(n)) / 1))", "11110000"),
+        ("is_x(std_ulogic_vector(signed(k(n)) / 2))", "00000000"),
+        ("is_x(std_ulogic_vector(signed(k(n)) / (-2)))", "11110000"),
+        ("is_x(std_ulogic_vector(signed(k(n)) / (-3)))", "00000000"),
+        // The same for an integer that the hardware gives.
+        (
+            "is_x(std_ulogic_vector(unsigned(k(n)) / (to_integer(unsigned(a)) + 2)))",
+            "11000000",
+        ),
+        (
+            "unsigned(k(n)) / (to_integer(unsigned(a)) + 2) = 0",
+            "00111111",
+        ),
+        (
+            "is_x(std_ulogic_vector(signed(k(n)) / (to_integer(signed(a)) * 2 + 1)))",
+            "10010000",
+        ),
     ] {
         assert_eq!(truth(condition), want, "{condition}");
     }
