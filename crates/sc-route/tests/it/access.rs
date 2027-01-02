@@ -159,6 +159,7 @@ fn pin(name: &str, layer: u16, rects: &[Rect]) -> AccessPin {
         name: name.to_owned(),
         signal: true,
         pieces: rects.iter().map(|&rect| Piece { layer, rect }).collect(),
+        port: None,
     }
 }
 

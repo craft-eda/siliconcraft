@@ -24,7 +24,7 @@ use sc_format::IO0002;
 use sc_io::def::{DEF_USE, DefUse, UseClass};
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
-use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, PORT_NO_ACCESS, WIRED_ALREADY};
 use sc_route::codes::{REPAIR_CANCELLED, REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
@@ -246,6 +246,9 @@ pub(super) fn net_row_name(d: &Design, row: u32) -> String {
 pub(super) struct Missing {
     pub count: u64,
     first: Vec<String>,
+    /// Those of them that are ports of a pin that must be joined, and the names of the first.
+    ports: u64,
+    first_ports: Vec<String>,
 }
 
 /// How many names of open nets or pins the note of `RTE0023` gives.
@@ -258,6 +261,29 @@ impl Missing {
         if self.first.len() < OPEN_FIRST {
             self.first.push(name());
         }
+    }
+
+    /// Counts one port of a pin that must be joined.
+    fn add_port(&mut self, name: impl Fn() -> String) {
+        self.add(&name);
+        self.ports += 1;
+        if self.first_ports.len() < OPEN_FIRST {
+            self.first_ports.push(name());
+        }
+    }
+
+    /// The warning `RTE0089` of the ports without access.
+    fn ports_note(&self) -> Option<Diagnostic> {
+        (self.ports > 0).then(|| {
+            Diagnostic::new(
+                PORT_NO_ACCESS,
+                format!(
+                    "{} ports of pins that must be joined have no access and get no wire; first: {}",
+                    self.ports,
+                    self.first_ports.join(", ")
+                ),
+            )
+        })
     }
 }
 
@@ -574,10 +600,21 @@ fn input_of(
             if matches!(master.pins[pin].use_, PinUse::Power | PinUse::Ground) {
                 continue;
             }
-            real += 1;
-            match terminal(k, u16::try_from(pin).unwrap_or(u16::MAX)) {
-                Some(t) => terminals.push(t),
-                None => missing.add(pin_name),
+            // A pin that must be joined is one terminal per port: the tree of the net
+            // reaches each on its own.
+            let cell = &built.input.cells[built.input.insts[k as usize].cell as usize];
+            let pin16 = u16::try_from(pin).unwrap_or(u16::MAX);
+            for p in cell.ports_of(pin16, master.pins.len()) {
+                real += 1;
+                match terminal(k, p) {
+                    Some(t) => terminals.push(t),
+                    None => match cell.pins.get(usize::from(p)).and_then(|a| a.port) {
+                        Some(port) => missing.add_port(|| {
+                            format!("{} (port {} of {})", pin_name(), port.index + 1, port.count)
+                        }),
+                        None => missing.add(pin_name),
+                    },
+                }
             }
         }
         for &k in io_of_net.get(&row).map_or(&[][..], Vec::as_slice) {
@@ -597,8 +634,12 @@ fn input_of(
             continue;
         }
         // A net with one pin in all, a cell pin, is not routed: its access via would be a lone
-        // pad under the minimum area of its layer. An I/O pin keeps its via and its metal.
-        if net_pins.row(row as usize).len() == 1 && !io_of_net.contains_key(&row) {
+        // pad under the minimum area of its layer. An I/O pin keeps its via and its metal. A
+        // lone pin that must be joined has a terminal per port, so its ports are routed.
+        if net_pins.row(row as usize).len() == 1
+            && !io_of_net.contains_key(&row)
+            && terminals.len() < 2
+        {
             continue;
         }
         terminals.sort_by_key(|t| (t.0.layer, t.0.at.x, t.0.at.y));
@@ -1122,6 +1163,9 @@ pub(super) fn prepare(
         );
     }
     let masked = super::masks::masked_tracks(d, libs)?;
+    if let Some(n) = missing.ports_note() {
+        ctx.env.emit(n);
+    }
     for n in super::masks::unmasked_layers(libs, &input, &masked) {
         ctx.env.emit(n);
     }
@@ -1225,7 +1269,7 @@ route.detailed -label detailed
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "RTE0086", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "RTE0086", "RTE0089", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106", "DRC0022", "DRC0108", "DRC0023", "DRC0109", "DRC0024",
         ])
         .with_summary(&[
