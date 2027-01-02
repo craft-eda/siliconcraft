@@ -9,21 +9,63 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-use sc_sat::Lit;
+use sc_sat::{Lit, Var};
 
 use crate::litvec::LitOrdVec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PoId(u32);
 
+/// The values of the inputs of the cone in one cycle, one bit each, in the order of
+/// `Ctx::inputs`. An input that is not given is false.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InputBits {
+    words: Box<[u64]>,
+}
+
+impl InputBits {
+    /// The bits of the literals `lits` over the variables `inputs` (sorted). The lifter gives
+    /// one literal per input in that order; any other list is looked up.
+    pub(crate) fn from_lits(inputs: &[Var], lits: &[Lit]) -> Self {
+        let mut words = vec![0u64; inputs.len().div_ceil(64)];
+        for (i, &l) in lits.iter().enumerate() {
+            if l.is_neg() {
+                continue;
+            }
+            let pos = if inputs.get(i) == Some(&l.var()) {
+                Some(i)
+            } else {
+                inputs.binary_search(&l.var()).ok()
+            };
+            if let Some(p) = pos {
+                words[p / 64] |= 1 << (p % 64);
+            }
+        }
+        Self {
+            words: words.into_boxed_slice(),
+        }
+    }
+
+    /// The value of the input at position `pos` of `Ctx::inputs`.
+    pub(crate) fn get(&self, pos: usize) -> bool {
+        self.words
+            .get(pos / 64)
+            .is_some_and(|w| w >> (pos % 64) & 1 == 1)
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.words.len() * std::mem::size_of::<u64>()
+    }
+}
+
 pub(crate) struct ProofObligation {
     pub(crate) frame: usize,
     /// The inputs of the cycle that takes the state to the next obligation (or makes the
     /// property bad).
-    pub(crate) input: Vec<Lit>,
+    pub(crate) input: InputBits,
     /// The inputs of the cycles after the first one, when the obligation is a bad state found
     /// with an unrolling (the predicate property): its bad cycle is the last of them.
-    pub(crate) tail: Vec<Vec<Lit>>,
+    pub(crate) tail: Vec<InputBits>,
     pub(crate) state: LitOrdVec,
     pub(crate) depth: usize,
     pub(crate) next: Option<PoId>,
@@ -34,7 +76,7 @@ impl ProofObligation {
     pub(crate) fn new(
         frame: usize,
         state: LitOrdVec,
-        input: Vec<Lit>,
+        input: InputBits,
         depth: usize,
         next: Option<PoId>,
     ) -> Self {
@@ -53,12 +95,9 @@ impl ProofObligation {
     pub(crate) fn words(&self) -> usize {
         use std::mem::size_of;
         let heap = self.state.len() * size_of::<Lit>()
-            + self.input.len() * size_of::<Lit>()
-            + self
-                .tail
-                .iter()
-                .map(|t| size_of::<Vec<Lit>>() + t.len() * size_of::<Lit>())
-                .sum::<usize>();
+            + self.input.heap_bytes()
+            + self.tail.len() * size_of::<InputBits>()
+            + self.tail.iter().map(InputBits::heap_bytes).sum::<usize>();
         (size_of::<Self>() + heap).div_ceil(8)
     }
 
@@ -193,5 +232,39 @@ impl ProofObligationQueue {
     /// Removes the obligation, whose fields must be those it was added with.
     pub(crate) fn remove(&mut self, arena: &PoArena, id: PoId) -> bool {
         self.obligations.remove(&arena.key(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_bits_read_back_what_the_literals_say() {
+        let inputs: Vec<Var> = (0..130).map(|i| Var(3 + 2 * i)).collect();
+        // One literal per input, in order: every third one is true.
+        let full: Vec<Lit> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Lit::new(v, i % 3 == 0))
+            .collect();
+        let bits = InputBits::from_lits(&inputs, &full);
+        for i in 0..130 {
+            assert_eq!(bits.get(i), i % 3 == 0, "input {i}");
+        }
+        // A list out of order and without some inputs is looked up; the others are false.
+        let some = vec![
+            Lit::new(inputs[100], true),
+            Lit::new(inputs[1], false),
+            Lit::new(inputs[64], true),
+        ];
+        let bits = InputBits::from_lits(&inputs, &some);
+        let ones: Vec<usize> = (0..130).filter(|&i| bits.get(i)).collect();
+        assert_eq!(ones, vec![64, 100]);
+        // A variable that is no input is dropped, an empty list is all false.
+        let other = InputBits::from_lits(&inputs, &[Lit::new(Var(4), true)]);
+        assert!((0..130).all(|i| !other.get(i)));
+        assert!((0..130).all(|i| !InputBits::from_lits(&inputs, &[]).get(i)));
+        assert_eq!(bits.heap_bytes(), 3 * 8);
     }
 }

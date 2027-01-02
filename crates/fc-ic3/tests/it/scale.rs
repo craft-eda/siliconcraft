@@ -79,8 +79,9 @@ fn wide_counter(bits: u32, sat: u32, bad: u32, width: u32) -> fc_ts::Ts {
 }
 
 #[test]
-fn the_obligations_of_a_run_are_counted() {
-    let ts = wide_counter(10, 600, 700, 64);
+fn an_obligation_keeps_the_inputs_as_bits() {
+    // 2048 inputs are 32 words as bits, 1024 words as literals of four bytes.
+    let ts = wide_counter(10, 600, 700, 2048);
     let c = Config {
         self_check: false,
         limits: Limits::default(),
@@ -92,7 +93,6 @@ fn the_obligations_of_a_run_are_counted() {
     let st = ic3.po_stats();
     assert!(st.allocated >= 100, "{st:?}");
     assert!(st.live >= 1 && st.live <= st.peak_live, "{st:?}");
-    // Each obligation holds the values of the 64 inputs, at least 64 bits.
-    assert!(st.words >= st.live * 8, "{st:?}");
     assert!(st.peak_words >= st.words, "{st:?}");
+    assert!(st.peak_words <= st.allocated * 100, "{st:?}");
 }

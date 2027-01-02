@@ -19,7 +19,7 @@ use crate::ctx::Ctx;
 use crate::ic3::Ic3;
 use crate::lift::Lifter;
 use crate::litvec::LitOrdVec;
-use crate::proofoblig::{PoId, ProofObligation};
+use crate::proofoblig::{InputBits, PoId, ProofObligation};
 use crate::solver::{Base, FrameSolver, R, Shared};
 use crate::unroll::Unroll;
 
@@ -110,12 +110,15 @@ impl<S: SatSolver + 'static> Ic3<S> {
                     .iter()
                     .map(|&v| Lit::new(v, model.value(v)))
                     .collect();
-                let input = self
-                    .ctx
-                    .inputs
-                    .iter()
-                    .map(|&v| Lit::new(v, model.value(v)))
-                    .collect();
+                let input = InputBits::from_lits(
+                    &self.ctx.inputs,
+                    &self
+                        .ctx
+                        .inputs
+                        .iter()
+                        .map(|&v| Lit::new(v, model.value(v)))
+                        .collect::<Vec<_>>(),
+                );
                 let po = ProofObligation::new(0, LitOrdVec::new(state), input, 0, None);
                 return Ok(Some(self.pos.alloc(po)));
             }

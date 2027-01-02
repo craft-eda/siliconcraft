@@ -13,7 +13,7 @@ use crate::ic3::Ic3;
 use crate::litvec::LitOrdVec;
 use crate::mic::{DropVarParameter, MicType};
 use crate::predprop::BadState;
-use crate::proofoblig::{PoId, ProofObligation};
+use crate::proofoblig::{InputBits, PoId, ProofObligation};
 use crate::solver::{Base, FrameSolver, R};
 
 pub(crate) enum BlockResult {
@@ -227,7 +227,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 let po = ProofObligation::new(
                     po_frame - 1,
                     LitOrdVec::new(model),
-                    inputs,
+                    InputBits::from_lits(&self.ctx.inputs, &inputs),
                     depth,
                     Some(id),
                 );

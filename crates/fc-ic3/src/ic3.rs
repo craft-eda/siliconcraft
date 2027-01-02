@@ -21,7 +21,7 @@ use crate::frame::Frames;
 use crate::lift::Lifter;
 use crate::localabs::LocalAbs;
 use crate::predprop::PredProp;
-use crate::proofoblig::{PoArena, PoId, PoStats, ProofObligation, ProofObligationQueue};
+use crate::proofoblig::{InputBits, PoArena, PoId, PoStats, ProofObligation, ProofObligationQueue};
 use crate::solver::{Base, FrameSolver, R, Shared, Stop};
 use crate::unroll::Unroll;
 use crate::utils::{Rng, Statistic};
@@ -353,9 +353,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 let state = crate::litvec::LitOrdVec::new(bad);
                 let depth = inputs.len().saturating_sub(1);
                 let tail = inputs.split_off(1.min(inputs.len()));
-                let input = inputs.pop().unwrap_or_default();
+                let bits = |lits: &[Lit]| InputBits::from_lits(&self.ctx.inputs, lits);
+                let input = bits(&inputs.pop().unwrap_or_default());
                 let mut po = ProofObligation::new(self.level(), state, input, depth, None);
-                po.tail = tail;
+                po.tail = tail.iter().map(|t| bits(t)).collect();
                 let id = self.pos.alloc(po);
                 self.add_obligation(id);
             }
@@ -374,7 +375,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
         if let Some(cex) = self.localabs.as_ref().and_then(LocalAbs::cex) {
             // The path of the abstraction is not a counterexample; the unrolling gave one.
             let first = cex.state.into_iter().next().unwrap_or_default();
-            return self.trace_of(&first, &cex.input);
+            let inputs: Vec<InputBits> = cex
+                .input
+                .iter()
+                .map(|c| InputBits::from_lits(&self.ctx.inputs, c))
+                .collect();
+            return self.trace_of(&first, &inputs);
         }
         let mut inputs_seq = Vec::new();
         let mut cur = Some(start);
@@ -390,7 +396,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
 
     /// The trace that starts in a state of `cube` (with an initial state in it) and has the
     /// inputs of each cycle.
-    fn trace_of(&mut self, cube: &[Lit], inputs_seq: &[Vec<Lit>]) -> R<Trace> {
+    fn trace_of(&mut self, cube: &[Lit], inputs_seq: &[InputBits]) -> R<Trace> {
         let mut init = vec![false; self.ts.num_regs() as usize];
         if self.ctx.has_lit_init {
             assert!(
@@ -428,26 +434,21 @@ impl<S: SatSolver + 'static> Ic3<S> {
             .filter_map(|&r| self.ctx.system_reg(r))
             .collect();
         let init = reg_ids.iter().map(|&r| init[r as usize]).collect();
-        let input_ids: Vec<u32> = self
+        // The system input and the position in `Ctx::inputs` of each input that the trace lists.
+        let cols: Vec<(u32, usize)> = self
             .ctx
             .inputs
             .iter()
-            .filter_map(|&v| match self.ts.kind(v.0) {
-                Some(NodeKind::Input(i)) => Some(i),
+            .enumerate()
+            .filter_map(|(pos, &v)| match self.ts.kind(v.0) {
+                Some(NodeKind::Input(i)) => Some((i, pos)),
                 _ => None,
             })
             .collect();
+        let input_ids: Vec<u32> = cols.iter().map(|&(i, _)| i).collect();
         let inputs = inputs_seq
             .iter()
-            .map(|lits| {
-                input_ids
-                    .iter()
-                    .map(|&i| {
-                        let node = self.ts.input_node(i);
-                        lits.iter().any(|l| l.var().0 == node && !l.is_neg())
-                    })
-                    .collect()
-            })
+            .map(|bits| cols.iter().map(|&(_, pos)| bits.get(pos)).collect())
             .collect();
         Ok(Trace {
             reg_ids,
