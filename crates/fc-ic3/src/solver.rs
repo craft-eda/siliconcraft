@@ -20,7 +20,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{Budget, Lit, Model, SatResult, SatSolver, Var};
 
-use crate::config::Limits;
+use crate::config::{Config, Fault, Limits};
 use crate::ctx::Ctx;
 
 /// Why a run stops before it knows.
@@ -30,31 +30,65 @@ pub(crate) enum Stop {
     Limit,
     /// The job is cancelled or over its budget.
     Job(Box<Diagnostic>),
+    /// The factory gave a solver that cannot be used for a run of its own.
+    Solver,
 }
 
 pub(crate) type R<T> = Result<T, Stop>;
 
 /// What the solvers of one run share: the factory, the limits and the counters.
 pub(crate) struct Shared<S> {
-    pub(crate) make: Box<dyn Fn() -> S>,
+    make: Rc<dyn Fn() -> S>,
+    /// A solver with one variable and no use. When a later solver of the factory is the same
+    /// object, its reset takes the variable away.
+    probe: S,
     pub(crate) job: Job,
     pub(crate) limits: Limits,
+    /// The planted mistake `Fault::ExhaustedIsUnsat`.
+    exhausted_is_unsat: bool,
     pub(crate) queries: Cell<u64>,
     pub(crate) conflicts: Cell<u64>,
     pub(crate) renewed: Cell<u64>,
     pub(crate) lifted: Cell<u64>,
 }
 
-impl<S> Shared<S> {
-    pub(crate) fn new(make: Box<dyn Fn() -> S>, job: Job, limits: Limits) -> Self {
-        Self {
+/// A solver of `make` without variables and clauses: a clause left from another use would take
+/// states away from every query.
+fn empty<S: SatSolver>(make: &dyn Fn() -> S) -> R<S> {
+    let mut sat = make();
+    sat.reset();
+    if sat.num_vars() == 0 {
+        Ok(sat)
+    } else {
+        Err(Stop::Solver)
+    }
+}
+
+impl<S: SatSolver> Shared<S> {
+    pub(crate) fn new(make: Rc<dyn Fn() -> S>, job: Job, cfg: &Config) -> R<Self> {
+        let mut probe = empty(&*make)?;
+        probe.new_var();
+        Ok(Self {
             make,
+            probe,
             job,
-            limits,
+            limits: cfg.limits,
+            exhausted_is_unsat: cfg.fault == Some(Fault::ExhaustedIsUnsat),
             queries: Cell::new(0),
             conflicts: Cell::new(0),
             renewed: Cell::new(0),
             lifted: Cell::new(0),
+        })
+    }
+
+    /// An empty solver, of which no other part of the run has a handle. Every solver of the
+    /// engine comes from here.
+    pub(crate) fn solver(&self) -> R<S> {
+        let sat = empty(&*self.make)?;
+        if self.probe.num_vars() == 1 {
+            Ok(sat)
+        } else {
+            Err(Stop::Solver)
         }
     }
 
@@ -89,10 +123,7 @@ impl<S> Shared<S> {
     }
 
     /// One call on `sat`, counted and limited.
-    pub(crate) fn solve(&self, sat: &mut S, assumps: &[Lit]) -> R<SatResult>
-    where
-        S: SatSolver,
-    {
+    pub(crate) fn solve(&self, sat: &mut S, assumps: &[Lit]) -> R<SatResult> {
         self.charge()?;
         let before = sat.stats().conflicts;
         let res = sat
@@ -101,6 +132,11 @@ impl<S> Shared<S> {
         self.conflicts
             .set(self.conflicts.get() + (sat.stats().conflicts - before));
         match res {
+            SatResult::Exhausted if self.exhausted_is_unsat => {
+                let mut core = assumps.to_vec();
+                core.sort_unstable();
+                Ok(SatResult::Unsat(core))
+            }
             SatResult::Exhausted => Err(Stop::Limit),
             r => Ok(r),
         }
@@ -137,7 +173,12 @@ pub(crate) struct FrameSolver<S: SatSolver> {
 }
 
 impl<S: SatSolver> FrameSolver<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, base: Base, clauses: Vec<Vec<Lit>>) -> Self {
+    pub(crate) fn new(
+        ctx: &Rc<Ctx>,
+        sh: &Rc<Shared<S>>,
+        base: Base,
+        clauses: Vec<Vec<Lit>>,
+    ) -> R<Self> {
         Self::with_assumptions(ctx, sh, base, clauses, true)
     }
 
@@ -148,10 +189,10 @@ impl<S: SatSolver> FrameSolver<S> {
         base: Base,
         clauses: Vec<Vec<Lit>>,
         assume: bool,
-    ) -> Self {
+    ) -> R<Self> {
         let mut s = Self {
             assume,
-            sat: (sh.make)(),
+            sat: sh.solver()?,
             ctx: ctx.clone(),
             sh: sh.clone(),
             base,
@@ -164,7 +205,7 @@ impl<S: SatSolver> FrameSolver<S> {
             domain: None,
         };
         s.load();
-        s
+        Ok(s)
     }
 
     fn load(&mut self) {
@@ -337,5 +378,4 @@ impl<S: SatSolver> FrameSolver<S> {
         self.sat.lift_decisions();
         self.domain = None;
     }
-
 }

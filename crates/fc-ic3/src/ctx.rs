@@ -8,7 +8,6 @@
 use fc_ts::{Cone, Init, NodeKind, Roots, Ts};
 use sc_sat::{Lit, SatSolver, Var, gates};
 
-
 /// The solver literal of a literal of the system.
 pub(crate) fn sat_lit(l: fc_ts::Lit) -> Lit {
     Lit::new(Var(l.node()), !l.is_compl())
@@ -126,6 +125,13 @@ impl Ctx {
         }
         ctx.assume_cone = ctx.cone_of(ctx.assumptions.iter().map(|l| l.var()));
         Some(ctx)
+    }
+
+    /// A planted mistake: every third gate reads the complement of its second operand.
+    pub(crate) fn spoil_gates(&mut self) {
+        for (_, _, b) in self.gates.iter_mut().step_by(3) {
+            *b = !*b;
+        }
     }
 
     /// The local index of a register variable.
@@ -277,5 +283,8 @@ impl Ctx {
 }
 
 fn not_a_register(l: Lit) -> ! {
-    panic!("literal over variable {} is not a register of the cone", l.var().0)
+    panic!(
+        "literal over variable {} is not a register of the cone",
+        l.var().0
+    )
 }

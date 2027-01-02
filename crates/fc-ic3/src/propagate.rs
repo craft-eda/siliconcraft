@@ -88,29 +88,6 @@ impl<S: SatSolver + 'static> Ic3<S> {
         Ok(false)
     }
 
-    /// The lemmas of the last frame that are inductive by themselves with the infinite frame
-    /// (the counterexample to propagation is lifted to find the lemma that it needs).
-    fn propagate_to_inf_rec(&mut self, lastf: &mut Vec<FrameLemma>, ctp: &[Lit]) -> R<bool> {
-        let ctp = LitOrdVec::new(ctp.to_vec());
-        let Some(lidx) = lastf.iter().position(|l| l.lemma.subsume(&ctp)) else {
-            return Ok(false);
-        };
-        let lemma = lastf.swap_remove(lidx);
-        loop {
-            if self.inf_solver.inductive(lemma.lemma.as_lits(), true)? {
-                if let Some(po) = lemma.po {
-                    self.obligations.remove(&self.pos, po);
-                }
-                self.add_inf_lemma(lemma.lemma.to_vec());
-                return Ok(true);
-            }
-            let ctp = self.inf_ctp(lemma.lemma.as_lits())?;
-            if !self.propagate_to_inf_rec(lastf, &ctp)? {
-                return Ok(false);
-            }
-        }
-    }
-
     /// The lifted state of the last model of the infinite solver, that goes into `lemma`.
     fn inf_ctp(&mut self, lemma: &[Lit]) -> R<Vec<Lit>> {
         let mut target = self.ctx.lits_next(lemma);
@@ -121,21 +98,29 @@ impl<S: SatSolver + 'static> Ic3<S> {
         Ok(ctp)
     }
 
+    /// Moves lemmas of the last frame that are inductive with the infinite frame alone to it. A
+    /// lemma that is not may need another one: the counterexample is lifted, a lemma that
+    /// excludes it is tried first, and so on. The lemmas that wait for the one under trial are on
+    /// a stack of their own, since a chain can be as long as the frame.
     pub(crate) fn propagate_to_inf(&mut self) -> R<()> {
         let mut lastf: Vec<FrameLemma> = self.frame.last().to_vec();
         self.rng.shuffle(&mut lastf);
         while let Some(lemma) = lastf.pop() {
-            loop {
+            let mut waiting = vec![lemma];
+            while let Some(lemma) = waiting.last() {
                 if self.inf_solver.inductive(lemma.lemma.as_lits(), true)? {
                     if let Some(po) = lemma.po {
                         self.obligations.remove(&self.pos, po);
                     }
                     self.add_inf_lemma(lemma.lemma.to_vec());
-                    break;
+                    waiting.pop();
+                    continue;
                 }
-                let ctp = self.inf_ctp(lemma.lemma.as_lits())?;
-                if !self.propagate_to_inf_rec(&mut lastf, &ctp)? {
-                    break;
+                let ctp = LitOrdVec::new(self.inf_ctp(lemma.lemma.as_lits())?);
+                match lastf.iter().position(|l| l.lemma.subsume(&ctp)) {
+                    Some(needed) => waiting.push(lastf.swap_remove(needed)),
+                    // Nothing excludes the state: no lemma that waits can move.
+                    None => waiting.clear(),
                 }
             }
         }
@@ -161,7 +146,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 .map(|i| negated(i.lemma.as_lits()))
                 .collect();
             clauses.extend(cand.iter().map(|c| negated(c)));
-            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Plain, clauses);
+            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Plain, clauses)?;
             let mut new_cand = Vec::new();
             for c in &cand {
                 if slv.inductive(c, false)? {

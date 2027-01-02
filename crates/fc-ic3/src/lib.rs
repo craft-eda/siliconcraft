@@ -3,7 +3,7 @@
 //! A port of the bit-level IC3 of rIC3 (Yuheng Su, BSD-3-Clause, commit 2c23284, see
 //! `LICENSE-RIC3`) on `sc_sat::SatSolver`. Its SAT solver is not ported. Each file names its
 //! source. The answer is a `fc_ts::Outcome`: a trace that `fc_ts::replay` accepted, or an
-//! inductive invariant that three queries on a fresh solver accepted, or `Unknown` at a limit
+//! inductive invariant that three queries on fresh solvers accepted, or `Unknown` at a limit
 //! of [`Limits`] (counts of work, never time).
 
 #![allow(

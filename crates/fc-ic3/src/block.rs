@@ -34,7 +34,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
         constraint: Vec<Vec<Lit>>,
     ) -> R<bool> {
         let mut ordered = cube.to_vec();
-        self.activity.sort_by_activity(&self.ctx, &mut ordered, false);
+        self.activity
+            .sort_by_activity(&self.ctx, &mut ordered, false);
         self.solvers[frame - 1].inductive_with_constrain(&ordered, strengthen, constraint)
     }
 
@@ -85,7 +86,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         };
         let (state, input) = self.lift.lift(solver.model(), &target, order)?;
         if self.cfg.self_check {
-            self.check_lift(&state, &input, &assump, &assumptions);
+            self.check_lift(&state, &input, &assump, &assumptions)?;
         }
         Ok((state, input))
     }
@@ -93,8 +94,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// The self-check of a lift, on a fresh solver with the gates only: every state of the
     /// cube, with the inputs, has the assumptions of the system true and goes into the target
     /// `assump`. The target is built here, not taken from the lift.
-    fn check_lift(&self, state: &[Lit], input: &[Lit], assump: &[Lit], assumptions: &[Lit]) {
-        let mut sat = (self.sh.make)();
+    fn check_lift(
+        &self,
+        state: &[Lit],
+        input: &[Lit],
+        assump: &[Lit],
+        assumptions: &[Lit],
+    ) -> R<()> {
+        let mut sat = self.sh.solver()?;
         self.ctx.load_trans(&mut sat);
         let mut target = assump.to_vec();
         target.extend_from_slice(assumptions);
@@ -103,9 +110,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
         given.extend_from_slice(state);
         let res = sat.solve(&given, sc_sat::Budget::UNLIMITED, &self.sh.job);
         assert!(
-            matches!(res, Ok(sc_sat::SatResult::Unsat(_)) | Err(_)),
+            !matches!(res, Ok(sc_sat::SatResult::Sat(_))),
             "a lifted state has a completion that is not allowed or misses the target"
         );
+        Ok(())
     }
 
     /// A state of the last frame where the property is bad, and the inputs of each cycle
@@ -139,7 +147,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
         }
         let base = if last == 0 { Base::Init } else { Base::Plain };
-        let mut s = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, false);
+        let mut s = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, false)?;
         if !s.solve(&[bad])? {
             return Ok(None);
         }
@@ -149,7 +157,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
 
     /// The first frame above `frame` where `cube` is not inductive (or the level plus one),
     /// and the smaller cube that the last inductive call gave.
-    fn push_lemma(&mut self, frame: usize, mut cube: Vec<Lit>) -> R<(usize, Vec<Lit>)> {
+    pub(crate) fn push_lemma(&mut self, frame: usize, mut cube: Vec<Lit>) -> R<(usize, Vec<Lit>)> {
         for i in frame + 1..=self.level() {
             if self.solvers[i - 1].inductive(&cube, true)? {
                 cube = self.solvers[i - 1].inductive_core();
@@ -171,10 +179,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     pub(crate) fn block(&mut self) -> R<BlockResult> {
-        loop {
-            let Some(id) = self.obligations.pop(self.level()) else {
-                return Ok(BlockResult::Success);
-            };
+        while let Some(id) = self.obligations.pop(self.level()) {
             let state = self.pos.get(id).state.to_vec();
             if self.intersects_init(&state)? {
                 if self.localabs.is_none() || self.fault(Fault::LocalAbsTrustsCex) {
@@ -189,7 +194,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 continue;
             }
             let po_frame = self.pos.get(id).frame;
-            assert!(po_frame > 0, "an obligation at frame 0 has no initial state");
+            assert!(
+                po_frame > 0,
+                "an obligation at frame 0 has no initial state"
+            );
             if let Some(bf) = self
                 .frame
                 .trivial_contained(Some(po_frame), &self.pos.get(id).state.clone())
@@ -228,6 +236,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 self.add_obligation(id);
             }
         }
+        Ok(BlockResult::Success)
     }
 
     /// The generalisation of dynamic IC3: how hard to look for counterexamples to

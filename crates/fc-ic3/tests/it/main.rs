@@ -13,13 +13,19 @@
 )]
 
 mod aiger;
+mod big;
 mod common;
+mod factory;
 mod faults;
 mod hand;
 mod inn;
 mod localabs;
+mod invariant;
+mod option_faults;
 mod options;
 mod predprop;
 mod random;
 mod rule;
 mod sweep;
+mod scale;
+mod session;

@@ -192,6 +192,35 @@ fn a_check_of_an_abstract_path_that_refines_nothing() {
     planted_with(&base, Fault::LocalAbsNoRefine, true, 0..300);
 }
 
+#[test]
+fn a_call_without_an_answer_that_counts_as_unsatisfiable() {
+    // One conflict for each call, so calls end without an answer.
+    let mut c = 0;
+    for seed in SEEDS {
+        let ts = generate(seed).ts;
+        let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+        for (k, want) in rep.safety.iter().enumerate() {
+            let mut conf = Config {
+                property: k as u32,
+                fault: Some(Fault::ExhaustedIsUnsat),
+                self_check: false,
+                ..cfg()
+            };
+            conf.limits.conflicts_per_query = Some(0);
+            c += match (run(&ts, &conf), want) {
+                (Err(Ic3Error::InvariantRejected(_) | Ic3Error::TraceRejected(_)), _) => 1,
+                (Ok((Outcome::Unknown { bound: Some(b) }, _)), Verdict::Fails { depth, .. }) => {
+                    u32::from(*depth <= b)
+                }
+                (Ok(_), _) => 0,
+                (Err(e), _) => panic!("{e}"),
+            };
+        }
+    }
+    println!("caught {c}");
+    assert!(c > 0);
+}
+
 /// The wide range of seeds, for the numbers of a report: `cargo nextest run --run-ignored all`.
 #[test]
 #[ignore = "slow: numbers for a report"]
@@ -207,7 +236,10 @@ fn the_engine_without_a_fault_is_never_caught() {
     for seed in 0..300 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() {
-            let conf = Config { property: k as u32, ..cfg() };
+            let conf = Config {
+                property: k as u32,
+                ..cfg()
+            };
             if let Err(e) = run(&g.ts, &conf) {
                 panic!("seed {seed} property {k}: {e}");
             }

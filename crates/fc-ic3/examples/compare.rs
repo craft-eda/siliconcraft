@@ -52,7 +52,11 @@ fn main() {
     );
     if let Ok(ric3) = std::env::var("SC_RIC3") {
         let bin = PathBuf::from(&ric3);
-        let bin = if bin.is_dir() { bin.join("bin/ric3") } else { bin };
+        let bin = if bin.is_dir() {
+            bin.join("bin/ric3")
+        } else {
+            bin
+        };
         match Command::new(bin).args(["check", path, "ic3"]).output() {
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stdout);

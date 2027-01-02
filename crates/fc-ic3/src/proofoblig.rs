@@ -138,7 +138,11 @@ impl ProofObligationQueue {
 
     /// The obligation of the lowest frame, when its frame is at most `depth`.
     pub(crate) fn pop(&mut self, depth: usize) -> Option<PoId> {
-        let last = self.obligations.last().filter(|k| k.frame <= depth)?.clone();
+        let last = self
+            .obligations
+            .last()
+            .filter(|k| k.frame <= depth)?
+            .clone();
         self.obligations.remove(&last);
         Some(last.id)
     }

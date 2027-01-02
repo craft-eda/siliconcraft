@@ -4,7 +4,10 @@
 //! (BSD-3-Clause, see `LICENSE-RIC3`). The limits are ours: they count work, never time.
 
 /// The options of the engine. `Default` has the defaults of rIC3.
-#[allow(clippy::struct_excessive_bools, reason = "one switch for each option of rIC3")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each option of rIC3"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Dynamic generalisation: the depth of the counterexample to generalisation search follows
@@ -94,6 +97,11 @@ pub enum Fault {
     /// The initial value of an internal signal that the initial values of the registers fix is
     /// the opposite one.
     InnInitFlipped,
+    /// The clauses of some gates have the second operand complemented, in every solver of the
+    /// engine.
+    WrongGate,
+    /// A call that ends without an answer counts as unsatisfiable.
+    ExhaustedIsUnsat,
 }
 
 impl Default for Config {
@@ -131,7 +139,9 @@ impl Config {
     }
 }
 
-/// What the run may spend. The run stops with `Unknown` at a limit. No limit reads a clock.
+/// What the run may spend. The run stops with `Unknown` at a limit. No limit reads a clock. The
+/// three queries of the final check of an invariant are not under these limits: only the job
+/// bounds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most SAT calls.

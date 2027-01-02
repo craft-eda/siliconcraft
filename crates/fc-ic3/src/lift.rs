@@ -29,25 +29,25 @@ pub(crate) struct Lifter<S: SatSolver> {
 }
 
 impl<S: SatSolver> Lifter<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>) -> Self {
+    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>) -> R<Self> {
         Self::build(ctx, sh, None)
     }
 
     /// A lifter over every cycle of `unroll` (of the same system).
-    pub(crate) fn with_unroll(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Unroll) -> Self {
+    pub(crate) fn with_unroll(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Unroll) -> R<Self> {
         Self::build(ctx, sh, Some(unroll))
     }
 
-    fn build(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Option<Unroll>) -> Self {
+    fn build(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Option<Unroll>) -> R<Self> {
         let mut s = Self {
-            sat: (sh.make)(),
+            sat: sh.solver()?,
             ctx: ctx.clone(),
             sh: sh.clone(),
             acts: 0,
             unroll,
         };
         s.load();
-        s
+        Ok(s)
     }
 
     fn load(&mut self) {

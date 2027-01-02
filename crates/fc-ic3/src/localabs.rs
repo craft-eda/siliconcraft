@@ -38,7 +38,7 @@ pub(crate) struct LocalAbs<S: SatSolver> {
 }
 
 impl<S: SatSolver> LocalAbs<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, cfg: &Config, sh: &Shared<S>) -> Self {
+    pub(crate) fn new(ctx: &Rc<Ctx>, cfg: &Config, sh: &Shared<S>) -> R<Self> {
         let mut refine = BTreeSet::new();
         refine.insert(Var(0));
         refine.insert(ctx.bad.var());
@@ -55,7 +55,7 @@ impl<S: SatSolver> LocalAbs<S> {
         if cfg.abs_cst {
             uts.enable_optional_constraint();
         }
-        let mut solver = (sh.make)();
+        let mut solver = sh.solver()?;
         uts.load_trans(&mut solver, 0, !cfg.abs_cst);
         uts.load_init(&mut solver);
         let opt_rev: BTreeMap<Var, Var> = uts.opt.iter().map(|(k, v)| (*v, *k)).collect();
@@ -64,7 +64,7 @@ impl<S: SatSolver> LocalAbs<S> {
                 solver.add_clause(&[Lit::pos(*o)]);
             }
         }
-        Self {
+        Ok(Self {
             refine,
             uts,
             solver,
@@ -72,7 +72,7 @@ impl<S: SatSolver> LocalAbs<S> {
             opt_rev,
             abs_cst: cfg.abs_cst,
             found: None,
-        }
+        })
     }
 
     /// The counterexample that the check found: the inputs and the registers of each cycle.

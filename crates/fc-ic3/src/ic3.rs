@@ -31,11 +31,13 @@ use crate::utils::{Rng, Statistic};
 #[derive(Debug)]
 pub enum Ic3Error {
     /// The job was cancelled or used its budget.
-    Job(Diagnostic),
+    Job(Box<Diagnostic>),
     /// The property does not exist or the system is not one the engine reads.
     BadInput(&'static str),
     /// The trace of a failure is not a counterexample: an error of the engine.
     TraceRejected(fc_ts::ReplayError),
+    /// The factory gave a solver that is not empty after a reset, or the same solver twice.
+    SolverNotEmpty,
     /// The invariant failed one of the three queries: an error of the engine.
     InvariantRejected(InvariantError),
 }
@@ -45,6 +47,12 @@ impl std::fmt::Display for Ic3Error {
         match self {
             Ic3Error::Job(d) => write!(f, "job stopped: {}", d.message),
             Ic3Error::BadInput(s) => write!(f, "bad input: {s}"),
+            Ic3Error::SolverNotEmpty => {
+                write!(
+                    f,
+                    "the factory gave a solver that is not empty or is in use"
+                )
+            }
             Ic3Error::TraceRejected(e) => write!(f, "the trace is not a counterexample: {e}"),
             Ic3Error::InvariantRejected(e) => write!(f, "the invariant is refused: {e:?}"),
         }
@@ -60,7 +68,7 @@ pub struct Report {
     pub queries: u64,
     /// Conflicts of those calls.
     pub conflicts: u64,
-    /// The highest frame.
+    /// How many frames there are, frame 0 too.
     pub frames: usize,
     /// The counters of the generalisation.
     pub statistic: Statistic,
@@ -84,8 +92,11 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) activity: Activity,
     pub(crate) statistic: Statistic,
     pub(crate) rng: Rng,
-    completed_depth: Option<usize>,
-    cex_po: Option<PoId>,
+    /// How many frames, from 0 on, have no bad state left. Frame `i` holds every state that an
+    /// allowed path of `i` steps reaches, so no failure is at a depth below this count.
+    clear_frames: usize,
+    /// Whether the base query of the predicate property is done.
+    base_done: bool,
     make: Rc<dyn Fn() -> S>,
 }
 
@@ -124,6 +135,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         let mut ctx =
             Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?;
+        if cfg.fault == Some(Fault::WrongGate) {
+            ctx.spoil_gates();
+        }
         if cfg.inn {
             let mut u = Unroll::new(&Rc::new(ctx));
             u.unroll();
@@ -131,20 +145,22 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         let ctx = Rc::new(ctx);
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
-        let factory = make.clone();
-        let sh = Rc::new(Shared::new(
-            Box::new(move || factory()),
-            job.clone(),
-            cfg.limits,
-        ));
+        let sh = Rc::new(Shared::new(make.clone(), job.clone(), cfg).map_err(set_up)?);
         let assume = cfg.fault != Some(Fault::TransitionWithoutAssumptions);
-        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume);
-        let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new());
-        let lift = Lifter::new(&ctx, &sh);
-        let predprop = cfg
-            .pred_prop
-            .then(|| PredProp::new(&ctx, &sh, cfg.fault));
-        let localabs = (cfg.abs_cst || cfg.abs_trans).then(|| LocalAbs::new(&ctx, cfg, &sh));
+        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume)
+            .map_err(set_up)?;
+        let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new()).map_err(set_up)?;
+        let lift = Lifter::new(&ctx, &sh).map_err(set_up)?;
+        let predprop = if cfg.pred_prop {
+            Some(PredProp::new(&ctx, &sh, cfg.fault).map_err(set_up)?)
+        } else {
+            None
+        };
+        let localabs = if cfg.abs_cst || cfg.abs_trans {
+            Some(LocalAbs::new(&ctx, cfg, &sh).map_err(set_up)?)
+        } else {
+            None
+        };
         Ok(Self {
             frame: Frames::new(&ctx),
             activity: Activity::new(&ctx),
@@ -163,8 +179,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
             pos: PoArena::default(),
             obligations: ProofObligationQueue::new(),
             statistic: Statistic::default(),
-            completed_depth: None,
-            cex_po: None,
+            clear_frames: 0,
+            base_done: false,
             make,
         })
     }
@@ -192,22 +208,23 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     /// Adds the solver of the next frame.
-    fn extend(&mut self) {
+    fn extend(&mut self) -> R<()> {
         let nl = self.solvers.len();
         let base = if nl == 0 { Base::Init } else { Base::Plain };
         let clauses = self.inf_clauses.clone();
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
-        self.solvers
-            .push(FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume));
+        let solver = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume)?;
+        self.solvers.push(solver);
         self.frame.extend();
         if let Some(pp) = self.predprop.as_mut() {
-            pp.extend(nl == 0, &self.inf_clauses);
+            pp.extend(nl == 0, &self.inf_clauses)?;
         }
         if self.level() == 0 {
             for c in self.ctx.init_cubes() {
                 self.add_lemma(0, vec![c], false, None);
             }
         }
+        Ok(())
     }
 
     /// Whether the cube has an initial state in it: the test of every place that keeps a
@@ -222,96 +239,111 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.init_check.solve(cube)
     }
 
-    /// Runs to an answer.
+    /// Runs to an answer. A call after `Unknown` goes on with the frames there are; when the run
+    /// stopped at `max_frames`, it opens the next one. The counts of work go on as well.
     ///
     /// # Errors
     ///
     /// See [`check`].
     pub fn check(&mut self) -> Result<Outcome, Ic3Error> {
-        match self.run() {
-            Ok(Done::Fails(po)) => {
-                self.cex_po = Some(po);
-                let trace = match self.build_trace(po) {
-                    Ok(t) => t,
-                    Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(*d)),
-                };
+        match self.run().and_then(|done| self.evidence(done)) {
+            Ok(answer) => answer,
+            Err(stop) => self.stopped(stop),
+        }
+    }
+
+    /// The outcome of a run with its evidence, checked. The outer error is a stop of the run.
+    fn evidence(&mut self, done: Done) -> R<Result<Outcome, Ic3Error>> {
+        Ok(match done {
+            Done::Fails(po) => {
+                let trace = self.build_trace(po)?;
                 replay(&self.ts, fc_ts::Target::Safety(self.cfg.property), &trace)
-                    .map_err(Ic3Error::TraceRejected)?;
-                Ok(Outcome::Fails(trace))
+                    .map_err(Ic3Error::TraceRejected)
+                    .map(|()| Outcome::Fails(trace))
             }
-            Ok(Done::Holds) => {
-                let cubes = match self.inner_invariant() {
-                    Ok(c) => c,
-                    Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(*d)),
-                };
-                let mut inv = clauses_of_cubes(&cubes);
+            Done::Holds => {
+                let mut inv = clauses_of_cubes(&self.inner_invariant()?);
                 if self.predprop.is_some() {
                     // The frames hold states where the bad literal is false: it is part of
                     // the invariant.
                     inv.clauses.push(vec![ts_lit(!self.ctx.bad)]);
                 }
                 let make = self.make.clone();
-                check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job)
-                    .map_err(Ic3Error::InvariantRejected)?;
-                Ok(Outcome::Holds(Proof::Invariant(inv)))
+                match check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job) {
+                    Ok(()) => Ok(Outcome::Holds(Proof::Invariant(inv))),
+                    Err(InvariantError::NoAnswer) => return Err(Stop::Limit),
+                    Err(InvariantError::Job(d)) => return Err(Stop::Job(d)),
+                    Err(InvariantError::SolverNotEmpty) => return Err(Stop::Solver),
+                    Err(e) => Err(Ic3Error::InvariantRejected(e)),
+                }
             }
-            Ok(Done::Bound(d)) => Ok(Outcome::Unknown { bound: Some(d) }),
-            Err(Stop::Limit) => Ok(self.unknown()),
-            Err(Stop::Job(d)) => Err(Ic3Error::Job(*d)),
+            Done::Bound => Ok(self.unknown()),
+        })
+    }
+
+    /// What a run that stopped before it knew gives.
+    fn stopped(&self, stop: Stop) -> Result<Outcome, Ic3Error> {
+        match stop {
+            Stop::Limit => Ok(self.unknown()),
+            Stop::Job(d) => Err(Ic3Error::Job(d)),
+            Stop::Solver => Err(Ic3Error::SolverNotEmpty),
         }
     }
 
     fn unknown(&self) -> Outcome {
         Outcome::Unknown {
-            bound: self.completed_depth,
+            // With the predicate property a cleared frame has no bad state one step ahead either.
+            bound: if self.predprop.is_none() {
+                self.clear_frames.checked_sub(1)
+            } else {
+                self.base_done.then_some(self.clear_frames)
+            },
         }
     }
 
+    /// Blocks and propagates until an answer. It goes on from the frames of an earlier call, if
+    /// any.
     fn run(&mut self) -> R<Done> {
-        if self.predprop.is_some() {
+        if self.predprop.is_some() && !self.base_done {
             if let Some(po) = self.prep_prop_base()? {
                 return Ok(Done::Fails(po));
             }
-            self.completed_depth = Some(0);
-            if self.cfg.limits.max_frames.is_some_and(|m| m == 0) {
-                return Ok(Done::Bound(0));
-            }
+            self.base_done = true;
         }
-        // With the predicate property a frame also has no state with a bad successor.
-        let ahead = usize::from(self.predprop.is_some());
-        self.extend();
         loop {
+            if self.clear_frames == self.solvers.len() {
+                self.extend()?;
+                if self.level() > 0 {
+                    if self.propagate(None)? {
+                        return Ok(Done::Holds);
+                    }
+                    self.propagate_to_inf()?;
+                }
+            }
             loop {
                 match self.block()? {
                     BlockResult::Failure(po) => return Ok(Done::Fails(po)),
                     BlockResult::Proved => return Ok(Done::Holds),
                     BlockResult::Success => {}
                 }
-                if let Some((bad, mut inputs)) = self.get_bad()? {
-                    let state = crate::litvec::LitOrdVec::new(bad);
-                    let depth = inputs.len().saturating_sub(1);
-                    let tail = inputs.split_off(1.min(inputs.len()));
-                    let input = inputs.pop().unwrap_or_default();
-                    let mut po = ProofObligation::new(self.level(), state, input, depth, None);
-                    po.tail = tail;
-                    let id = self.pos.alloc(po);
-                    self.add_obligation(id);
-                } else {
+                let Some((bad, mut inputs)) = self.get_bad()? else {
                     break;
-                }
+                };
+                let state = crate::litvec::LitOrdVec::new(bad);
+                let depth = inputs.len().saturating_sub(1);
+                let tail = inputs.split_off(1.min(inputs.len()));
+                let input = inputs.pop().unwrap_or_default();
+                let mut po = ProofObligation::new(self.level(), state, input, depth, None);
+                po.tail = tail;
+                let id = self.pos.alloc(po);
+                self.add_obligation(id);
             }
-            let depth = self.level() + ahead;
-            self.completed_depth = Some(depth);
-            if self.cfg.limits.max_frames.is_some_and(|m| depth >= m) {
-                return Ok(Done::Bound(depth));
+            self.clear_frames = self.solvers.len();
+            if let Some(highest) = self.cfg.limits.max_frames
+                && highest < self.clear_frames
+            {
+                return Ok(Done::Bound);
             }
-            self.extend();
-            if self.propagate(None)? {
-                return Ok(Done::Holds);
-            }
-            self.propagate_to_inf()?;
         }
     }
 
@@ -416,8 +448,18 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Done {
     Fails(PoId),
     Holds,
-    Bound(usize),
+    /// The blocking phase of the highest frame that the limits allow is done.
+    Bound,
+}
+
+/// The error of a stop while the solvers of a run are made.
+fn set_up(stop: Stop) -> Ic3Error {
+    match stop {
+        Stop::Job(d) => Ic3Error::Job(d),
+        Stop::Solver | Stop::Limit => Ic3Error::SolverNotEmpty,
+    }
 }

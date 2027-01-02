@@ -38,20 +38,20 @@ pub(crate) struct PredProp<S: SatSolver> {
 }
 
 impl<S: SatSolver> PredProp<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, fault: Option<Fault>) -> Self {
+    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, fault: Option<Fault>) -> R<Self> {
         let mut unroll = Unroll::new(ctx);
         unroll.unroll();
         let free_second_cycle = fault == Some(Fault::PredPropSecondCycleFree);
         let mut s = Self {
             ctx: ctx.clone(),
-            lift: Lifter::with_unroll(ctx, sh, unroll.clone()),
+            lift: Lifter::with_unroll(ctx, sh, unroll.clone())?,
             unroll,
-            sat: (sh.make)(),
+            sat: sh.solver()?,
             sh: sh.clone(),
             free_second_cycle,
         };
         s.load(true, &[]);
-        s
+        Ok(s)
     }
 
     /// The two cycles, the assumptions of both and the bad literal false in the first, the
@@ -69,9 +69,10 @@ impl<S: SatSolver> PredProp<S> {
     }
 
     /// A new solver for the next frame: the clauses of the infinite frame.
-    pub(crate) fn extend(&mut self, frame0: bool, clauses: &[Vec<Lit>]) {
-        self.sat = (self.sh.make)();
+    pub(crate) fn extend(&mut self, frame0: bool, clauses: &[Vec<Lit>]) -> R<()> {
+        self.sat = self.sh.solver()?;
         self.load(frame0, clauses);
+        Ok(())
     }
 
     pub(crate) fn add_lemma(&mut self, clause: &[Lit]) {
@@ -99,7 +100,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     pub(crate) fn prep_prop_base(&mut self) -> R<Option<PoId>> {
         assert!(self.solvers.is_empty());
         if !self.fault(Fault::PredPropNoBase) {
-            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Init, Vec::new());
+            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Init, Vec::new())?;
             if slv.solve(&[self.ctx.bad])? {
                 let model = slv.model();
                 let state = self
@@ -123,8 +124,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.ctx = Rc::new(ctx);
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
         self.inf_solver =
-            FrameSolver::with_assumptions(&self.ctx, &self.sh, Base::Plain, Vec::new(), assume);
-        self.lift = Lifter::new(&self.ctx, &self.sh);
+            FrameSolver::with_assumptions(&self.ctx, &self.sh, Base::Plain, Vec::new(), assume)?;
+        self.lift = Lifter::new(&self.ctx, &self.sh)?;
         Ok(None)
     }
 
@@ -164,7 +165,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let (state, inputs) = pp.lift.lift_cycles(&model, &target, order)?;
         self.statistic.pred_bad += 1;
         if self.cfg.self_check {
-            pp.check_lift(&state, &inputs, &target);
+            pp.check_lift(&state, &inputs, &target)?;
         }
         Ok(Some((state, inputs)))
     }
@@ -173,8 +174,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
 impl<S: SatSolver> PredProp<S> {
     /// The self-check of a lift over both cycles, on a fresh solver with the gates only: every
     /// state of the cube, with the inputs of both cycles, is in the target.
-    fn check_lift(&self, state: &[Lit], inputs: &[Vec<Lit>], target: &[Lit]) {
-        let mut sat = (self.sh.make)();
+    fn check_lift(&self, state: &[Lit], inputs: &[Vec<Lit>], target: &[Lit]) -> R<()> {
+        let mut sat = self.sh.solver()?;
         for k in 0..=self.unroll.num_unroll {
             self.unroll.load_trans(&mut sat, k, false);
         }
@@ -188,8 +189,9 @@ impl<S: SatSolver> PredProp<S> {
         }
         let res = sat.solve(&given, sc_sat::Budget::UNLIMITED, &self.sh.job);
         assert!(
-            matches!(res, Ok(SatResult::Unsat(_)) | Err(_)),
+            !matches!(res, Ok(SatResult::Sat(_))),
             "a lifted state has a completion that is not allowed or misses the target"
         );
+        Ok(())
     }
 }
