@@ -32,6 +32,7 @@ fn lost(name: &str, solver: Solver, limit: f64, why: String) -> Rec {
         wall: 0.0,
         failure: Some(why),
         cpus: Vec::new(),
+        runs: None,
     }
 }
 

@@ -27,6 +27,8 @@ pub(crate) struct Rec {
     pub(crate) failure: Option<String>,
     /// The CPU seconds of each repeat.
     pub(crate) cpus: Vec<f64>,
+    /// The calls of the SAT solver of sc-bv, when the run ended with its line of counts.
+    pub(crate) runs: Option<u64>,
 }
 
 impl Rec {
@@ -48,7 +50,7 @@ impl Rec {
             "name": self.name, "family": self.family, "solver": self.solver,
             "answer": self.answer, "cpu": self.cpu, "check_cpu": self.check_cpu,
             "checked": self.checked, "timeout_s": self.timeout_s, "status": self.status,
-            "wall": self.wall, "failure": self.failure, "cpus": self.cpus,
+            "wall": self.wall, "failure": self.failure, "cpus": self.cpus, "runs": self.runs,
         })
     }
 
@@ -72,6 +74,7 @@ impl Rec {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_f64).collect())
                 .unwrap_or_default(),
+            runs: v.get("runs").and_then(Value::as_u64),
         })
     }
 }
@@ -210,6 +213,7 @@ pub(crate) fn compare(ra: &[Rec], rb: &[Rec]) -> (String, bool) {
             0.0
         }
     );
+    s.push_str(&intervals(&pairs));
     let gained: Vec<&str> = pairs
         .iter()
         .filter(|(x, y)| !x.decided() && y.decided())
@@ -267,9 +271,64 @@ pub(crate) fn compare(ra: &[Rec], rb: &[Rec]) -> (String, bool) {
     (s, ok)
 }
 
+/// The mean PAR-2 difference B - A with its interval, over all files and over the files that
+/// reach the SAT solver.
+fn intervals(pairs: &[(&Rec, &Rec)]) -> String {
+    let mut s = String::new();
+    let diff = |sel: &dyn Fn(&Rec, &Rec) -> bool| -> Vec<f64> {
+        pairs
+            .iter()
+            .filter(|(x, y)| sel(x, y))
+            .map(|(x, y)| y.score() - x.score())
+            .collect()
+    };
+    // A file reaches the SAT solver when a run called it; a file that neither run decided is
+    // counted as reaching it, its difference is 0 unless one run decided it.
+    let reach = |x: &Rec, y: &Rec| {
+        x.runs.is_some_and(|n| n > 0)
+            || y.runs.is_some_and(|n| n > 0)
+            || (!x.decided() && !y.decided())
+    };
+    for (tag, d) in [
+        ("all files", diff(&|_, _| true)),
+        ("files that reach the SAT solver", diff(&reach)),
+    ] {
+        let (m, lo, hi) = bootstrap(&d);
+        let _ = writeln!(
+            s,
+            "mean PAR-2 difference B - A, {tag} ({}): {m:+.4}  95 % interval [{lo:+.4}, {hi:+.4}]",
+            d.len()
+        );
+    }
+    s
+}
+
+/// The mean of `d` and the 95 % interval of the mean by the percentile bootstrap: 10,000
+/// resamples with a fixed seed.
+pub(crate) fn bootstrap(d: &[f64]) -> (f64, f64, f64) {
+    if d.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let n = d.len();
+    let mean = d.iter().sum::<f64>() / n as f64;
+    let mut rng = crate::families::Rng::new(1, "bootstrap");
+    let mut means: Vec<f64> = (0..10_000)
+        .map(|_| (0..n).map(|_| d[rng.below(n as u64) as usize]).sum::<f64>() / n as f64)
+        .collect();
+    means.sort_by(f64::total_cmp);
+    (mean, means[249], means[9_749])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interval_of_equal_differences_is_a_point_and_of_mixed_ones_has_the_mean_inside() {
+        assert_eq!(bootstrap(&[2.0; 7]), (2.0, 2.0, 2.0));
+        let (m, lo, hi) = bootstrap(&[-1.0, 0.0, 3.0, 1.0, -2.0, 0.5]);
+        assert!(lo < m && m < hi && lo > -2.0 && hi < 3.0);
+    }
 
     fn rec(name: &str, answer: &str, cpu: f64) -> Rec {
         Rec {
@@ -285,6 +344,7 @@ mod tests {
             wall: cpu,
             failure: None,
             cpus: vec![cpu],
+            runs: None,
         }
     }
 

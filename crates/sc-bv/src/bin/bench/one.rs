@@ -105,6 +105,8 @@ pub(crate) struct Parsed {
     pub(crate) answer: Option<&'static str>,
     pub(crate) checked: Option<bool>,
     pub(crate) check_cpu: f64,
+    /// The calls of the SAT solver, from the line of counts of sc-bv.
+    pub(crate) runs: Option<u64>,
 }
 
 /// Reads the output of a solver.
@@ -116,6 +118,7 @@ pub(crate) fn parse_output(s: Solver, out: &str) -> Parsed {
         answer: None,
         checked: None,
         check_cpu: 0.0,
+        runs: None,
     };
     if s == Solver::ScBv {
         // `sat-unchecked` and `unsat` come before the check of the model and of the proof.
@@ -135,6 +138,13 @@ pub(crate) fn parse_output(s: Solver, out: &str) -> Parsed {
                 rest.split_ascii_whitespace().next()?.parse().ok()
             })
             .unwrap_or(0.0);
+        p.runs = lines.iter().find_map(|l| {
+            let rest = l.split(" runs: ").nth(1)?;
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        });
     } else {
         p.answer = match first {
             Some("sat") => Some("sat"),
@@ -222,6 +232,7 @@ pub(crate) fn run_one(
         wall,
         failure: None,
         cpus: vec![cpu],
+        runs: p.runs,
     };
     let first_err = |m: &str| {
         err.lines()
@@ -313,5 +324,15 @@ mod tests {
         );
         assert_eq!(parse_output(Solver::Z3, "sat\n").answer, Some("sat"));
         assert_eq!(parse_output(Solver::Z3, "(error \"x\")\n").answer, None);
+    }
+
+    #[test]
+    fn the_calls_of_the_sat_solver_are_read_from_the_counts() {
+        let line = "; Stats { nodes: 9, vars: 4, runs: 13, refined: R } solver 0.1 s checker 0.2 s";
+        assert_eq!(
+            parse_output(Solver::ScBv, &format!("sat\n{line}\n")).runs,
+            Some(13)
+        );
+        assert_eq!(parse_output(Solver::ScBv, "sat\n").runs, None);
     }
 }
