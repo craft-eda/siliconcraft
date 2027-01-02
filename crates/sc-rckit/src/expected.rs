@@ -84,6 +84,7 @@ fn drawn(metal: &Metal, t: Tracks, pair: [usize; 2]) -> Wire {
     let side = |k: usize| {
         (k < TRACKS).then(|| Beside {
             spacing: (k + 1) as f64 * t.pitch - t.width,
+            width: t.width,
             mask: None,
         })
     };

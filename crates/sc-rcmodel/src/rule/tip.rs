@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::curve::Curve;
-use super::lack::{Lack, Marks, absent, unsolved};
+use super::lack::{Lack, Marks, absent, at_least, at_most, unsolved};
 use super::load::{Layer, NO_TIPS, Reaches};
 use super::next::Shape;
 use super::prepared::{Over, Prepared, State};
@@ -285,10 +285,10 @@ impl Targets {
     pub(crate) fn more(&self, width: f64, narrow: f64) -> Result<f64, Lack> {
         let all = |width: f64| self.alone(width).map(|[a, b]| a + b);
         let (here, narrow) = (all(width)?, all(narrow)?);
-        Ok(if narrow > 0.0 {
-            here.max(0.0) / narrow
-        } else {
+        Ok(if narrow <= 0.0 {
             1.0
+        } else {
+            at_least(here, 0.0) / narrow
         })
     }
 
@@ -317,10 +317,10 @@ impl Targets {
         let (below, above) = (both(1), both(2));
         let total = |v: &[f64; 3]| 2.0 * v[0] + v[1] + v[2];
         let all = a[0] + b[0];
-        let each = if all.abs() > 0.0 {
-            (f64::midpoint(total(&a), total(&b)) - below - above) / all
-        } else {
+        let each = if all.abs() <= 0.0 {
             0.0
+        } else {
+            (f64::midpoint(total(&a), total(&b)) - below - above) / all
         };
         Ok([each * a[0], each * b[0], below, above])
     }
@@ -365,7 +365,7 @@ fn run(
     let mut marks = Marks::default();
     let each = taken(p, l, (t.up, false), placed, (t.length, 1.0), &mut marks)?;
     let sum = |k: usize| each.iter().map(|e| e[k]).sum::<f64>();
-    let f: [f64; 4] = std::array::from_fn(|k| (sum(k) / t.length).min(1.0));
+    let f: [f64; 4] = std::array::from_fn(|k| at_most(sum(k) / t.length, 1.0));
     let pair = |plane: Plane| {
         let mut planes = t.planes;
         planes[here] = plane;
@@ -375,7 +375,7 @@ fn run(
     let near = p.between(l, pair(Some(t.next)))?.each;
     let far = p.between(l, t.planes)?.each;
     let all = sum(0);
-    let share = |e: &[f64; 4]| if all > 0.0 { e[0] / all } else { 0.0 };
+    let share = |e: &[f64; 4]| if all <= 0.0 { 0.0 } else { e[0] / all };
     let wires = each
         .iter()
         .map(|e| t.length * f[0] * near[2 + here] * share(e));

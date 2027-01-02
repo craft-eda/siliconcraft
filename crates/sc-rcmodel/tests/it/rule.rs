@@ -1,10 +1,11 @@
 //! The rule against the answers of a program that was written beside its page.
 
 use sc_rcmodel::rule::{
-    Ahead, Around, AroundCut, At, Beside, Covers, First, Lack, LayerId, Marks, NeighbourEnd, PerUm,
-    Pin, Plane, Prepared, Rect, Rule, Scratch, Second, Shape, Side, Stop, Third, Where, Wire, Word,
+    Ahead, Around, AroundCut, At, Beside, Covers, First, Kind, Lack, LayerId, Marks, NeighbourEnd,
+    PerUm, Pin, Plane, Prepared, Rect, Rule, Scratch, Second, Shape, Side, Stop, Third, Where,
+    Wire, Word,
 };
-use sc_rcmodel::{Kit, Limits};
+use sc_rcmodel::{Kit, Limits, solved_for};
 use serde_json::Value;
 
 const MADE_UP: &str = include_str!("../data/made-up.json");
@@ -37,15 +38,17 @@ fn layer(rule: &Rule, v: &Value) -> LayerId {
 }
 
 fn wire(rule: &Rule, q: &Value) -> Wire {
+    let width = number(&q["width"]);
     let side = |v: &Value| {
         (!v.is_null()).then(|| Beside {
             spacing: number(&v["spacing"]),
+            width: v.get("width").map_or(width, number),
             mask: mask(&v["mask"]),
         })
     };
     Wire {
         layer: layer(rule, &q["layer"]),
-        width: number(&q["width"]),
+        width,
         mask: mask(&q["mask"]),
         sides: [side(&q["left"]), side(&q["right"])],
     }
@@ -498,6 +501,7 @@ fn metal_far_away_has_no_say() {
     let beside = |spacing| {
         Some(Beside {
             spacing,
+            width: 0.2,
             mask: Some(2),
         })
     };
@@ -590,6 +594,7 @@ fn an_even_row_is_the_mean() {
         mask: Some(1),
         sides: [Some(Beside {
             spacing: 0.2,
+            width: 0.2,
             mask: Some(2),
         }); 2],
     };
@@ -686,6 +691,7 @@ fn rounding_is_no_lack() {
     let mut ask = |spacing: f64| {
         let side = Some(Beside {
             spacing,
+            width: 0.2,
             mask: Some(1),
         });
         let sides = [side, side];
@@ -809,6 +815,7 @@ fn a_window_is_its_pieces() {
         for (from, length, spacing) in pieces {
             let beside = spacing.map(|spacing| Beside {
                 spacing,
+                width: 0.1,
                 mask: Some(2),
             });
             let wire = Wire {
@@ -1363,5 +1370,129 @@ fn metal_is_needed_by_its_places_and_not_by_their_sum() {
         };
         assert_eq!(ask(&[a, b, c, far], begin), Ok(plain), "{begin}");
         assert!(ask(&none, begin).is_ok(), "{begin}");
+    }
+}
+
+/// Breaks when a neighbour counts as wide as our wire, or when its width makes a lack.
+#[test]
+fn a_neighbour_has_its_own_width() {
+    // Tables of etch that are an error outside their points, the last of which is 0.4 for the width.
+    let strict = MADE_UP.replace("\"outside\": \"hold\"", "\"outside\": \"error\"");
+    assert_ne!(strict, MADE_UP);
+    let read = |text: &str| Kit::read(text.as_bytes(), &Limits::default()).unwrap();
+    // Its patterns are for the geometry with such tables.
+    let [old, new] = [&kit(), &read(&strict)].map(|k| solved_for(k.content(), "nominal").unwrap());
+    let strict = read(&strict.replace(&old, &new));
+    let ask = |kit: &Kit, name: &str, ours: f64, other: f64| {
+        let rule = Rule::new(kit, Some("typical")).unwrap();
+        let wire = Wire {
+            layer: rule.layer(name).unwrap(),
+            width: ours,
+            mask: Some(1),
+            sides: [
+                Some(Beside {
+                    spacing: 0.2,
+                    width: other,
+                    mask: Some(2),
+                }),
+                None,
+            ],
+        };
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p)?;
+        let around = Around {
+            first: [First::Nothing; 2],
+            second: [Second::Share(1.0), Second::Share(1.0)],
+            third: [Third::Share(1.0), Third::Share(1.0)],
+        };
+        let around = if name == "m3" {
+            Around {
+                third: [Third::NoLayer; 2],
+                ..around
+            }
+        } else {
+            Around {
+                second: [Second::Share(1.0), Second::NoLayer],
+                third: [Third::Share(1.0), Third::NoLayer],
+                ..around
+            }
+        };
+        rule.per_um(&mut p, &around, 1.0, &mut scratch)
+            .map(|c| c.beside[0])
+    };
+    let usual = kit();
+    // Wider metal grows more here, so the gap is smaller and the coupling larger.
+    let [narrow, same, wide] = [0.1, 0.2, 0.4].map(|w| ask(&usual, "m3", 0.2, w).unwrap());
+    assert!(
+        1.005 * narrow < same && 1.005 * same < wide,
+        "{narrow} {same} {wide}"
+    );
+    // The layer has no largest width: the last point of the table, for the neighbour only.
+    let widest = ask(&strict, "m3", 0.2, 0.4).unwrap();
+    assert_eq!(ask(&strict, "m3", 0.2, 50.0), Ok(widest));
+    assert_eq!(ask(&strict, "m3", 0.5, 0.2).unwrap_err().kind, Kind::Range);
+    // Between the smallest and the largest width of the layer, or up to ours where that is larger.
+    let [least, most] = [0.1, 0.6].map(|w| ask(&usual, "m4", 0.2, w).unwrap());
+    assert_ne!(least, most);
+    assert_eq!(ask(&usual, "m4", 0.2, 0.01), Ok(least));
+    assert_eq!(ask(&usual, "m4", 0.2, 50.0), Ok(most));
+    assert_ne!(ask(&usual, "m4", 0.7, 0.6), ask(&usual, "m4", 0.7, 0.7));
+    assert_eq!(ask(&usual, "m4", 0.7, 50.0), ask(&usual, "m4", 0.7, 0.7));
+    for none in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(ask(&usual, "m3", 0.2, none).unwrap_err().kind, Kind::Size);
+    }
+}
+
+/// Breaks when a layer is said to go by the width of a neighbour and does not, or the other way round.
+#[test]
+fn a_layer_says_whether_the_width_of_a_neighbour_counts() {
+    let says = |kit: &Kit| {
+        let rule = Rule::new(kit, Some("typical")).unwrap();
+        ["m1", "m2", "m3", "m4", "m5"].map(|n| rule.neighbour_width(rule.layer(n).unwrap()))
+    };
+    // `m2` by its bottom only, `m3` and `m4` by their etch too.
+    assert_eq!(says(&kit()), [false, true, true, true, false]);
+    let mut c = kit().content().clone();
+    let set = c.geometry.iter_mut().find(|(n, _)| n == "nominal").unwrap();
+    let metal = set.1.metals.iter_mut().find(|(n, _)| n == "m3").unwrap();
+    metal.1.bias.clear();
+    metal.1.bottom_move = None;
+    let new = solved_for(&c, "nominal").unwrap();
+    let solved = c.capacitance.iter_mut().filter(|(n, _)| n == "nominal");
+    solved.for_each(|(_, set)| set.solved_for.clone_from(&new));
+    // The etch for its resistance still does.
+    assert!(says(&Kit::new(c.clone()).unwrap())[2]);
+    let wires = c.resistance.iter_mut().flat_map(|(_, r)| &mut r.wires);
+    wires.for_each(|(_, w)| w.bias = None);
+    let plain = Kit::new(c).unwrap();
+    assert_eq!(says(&plain), [false, true, false, true, false]);
+    for (kit, same) in [(&plain, true), (&kit(), false)] {
+        let rule = Rule::new(kit, Some("typical")).unwrap();
+        let ask = |other: f64| {
+            let beside = Some(Beside {
+                spacing: 0.17,
+                width: other,
+                mask: Some(2),
+            });
+            let wire = Wire {
+                layer: rule.layer("m3").unwrap(),
+                width: 0.2,
+                mask: Some(1),
+                sides: [beside, None],
+            };
+            let around = Around {
+                first: [First::Nothing; 2],
+                second: [Second::Share(1.0); 2],
+                third: [Third::NoLayer; 2],
+            };
+            let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+            rule.prepare(&wire, &mut p).unwrap();
+            let found = rule.per_um(&mut p, &around, 1.0, &mut scratch).unwrap();
+            let ohm = rule.ohm_per_um(&wire, 25.0, None).unwrap().0;
+            (found, ohm)
+        };
+        for other in [0.1, 0.33, 7.0] {
+            assert_eq!(ask(other) == ask(0.2), same, "{other}");
+        }
     }
 }

@@ -8,8 +8,8 @@
 //! **Next layers.** The file takes all metal there as the rectangles that it is, by their places. One without a
 //! mask on a layer with several gets the mask that the next one along the wire does not have.
 //!
-//! **Neighbours.** The file takes a neighbour as wide as the wire, so [`crate::Neighbour::width_um`] has no
-//! effect.
+//! **Neighbours.** The width of a neighbour counts for what is made of it: its etch and its bottom. The charge is that of the
+//! patterns of the file, where a neighbour is as wide as the wire.
 //!
 //! **Prepared wires.** What depends on a wire and its neighbours only is made once and kept in the
 //! [`Scratch`] of a thread, up to [`KEPT`] of them. So the memory is at most that for each thread.
@@ -43,9 +43,9 @@ const ROUNDING: f64 = 1e-9;
 /// The prepared wires that a [`Scratch`] keeps.
 const KEPT: usize = 512;
 
-/// A wire with its neighbours, as a key: the metal, the width, the mask, and for each side the spacing and
+/// A wire with its neighbours, as a key: the metal, the width, the mask, and for each side the spacing, the width and
 /// the mask.
-type Key = (u8, u64, u8, [Option<(u64, u8)>; 2]);
+type Key = (u8, u64, u8, [Option<(u64, u64, u8)>; 2]);
 
 /// What one thread asks a [`WireModel`] with again and again. It belongs to one model, and no answer depends
 /// on what it holds.
@@ -216,6 +216,7 @@ impl FileModel {
         let side = |n: Option<Neighbour>| {
             n.map(|n| Beside {
                 spacing: n.gap_um,
+                width: n.width_um,
                 mask: mask(n.mask),
             })
         };
@@ -364,7 +365,8 @@ impl FileModel {
         line: &Line,
         kept: &'s mut BTreeMap<Key, Result<Prepared, NoAnswer>>,
     ) -> Result<&'s mut Prepared, NoAnswer> {
-        let side = |n: Option<Neighbour>| n.map(|n| (n.gap_um.to_bits(), n.mask));
+        let side =
+            |n: Option<Neighbour>| n.map(|n| (n.gap_um.to_bits(), n.width_um.to_bits(), n.mask));
         let sides = [side(line.left), side(line.right)];
         let key = (line.metal, line.width_um.to_bits(), line.mask, sides);
         if kept.len() >= KEPT && !kept.contains_key(&key) {
@@ -553,8 +555,9 @@ impl WireModel for FileModel {
         })
     }
 
-    fn neighbour_width(&self, _: u8) -> bool {
-        false
+    fn neighbour_width(&self, metal: u8) -> bool {
+        let layer = self.metal(metal).map(|m| m.layer);
+        layer.is_ok_and(|l| self.corner.rule().neighbour_width(l))
     }
 
     fn moves_ends(&self, metal: u8) -> bool {

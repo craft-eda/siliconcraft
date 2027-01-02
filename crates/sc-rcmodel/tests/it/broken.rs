@@ -38,6 +38,7 @@ fn ask(rule: &Rule, layer: sc_rcmodel::rule::LayerId) {
     let beside = |spacing| {
         Some(Beside {
             spacing,
+            width: 0.2,
             mask: Some(2),
         })
     };

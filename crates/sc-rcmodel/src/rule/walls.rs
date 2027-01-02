@@ -19,8 +19,8 @@ pub struct AroundCut {
     /// For the metal below and above the gaps to the nearest metal of other nets on its layer, drawn, to both sides across the
     /// way that the wires of the layer run, from the widest place of the metal at the cut. Infinite for none.
     pub gaps: [[f64; 2]; 2],
-    /// The same along that way, to the next metal ahead of each end of the metal at the cut. Infinite where it goes on, and for
-    /// none.
+    /// Along that way, from each end of the metal at the cut to the next metal straight ahead of the drawn cut, however little of
+    /// it that covers. Infinite where our metal goes on, and for none.
     pub ahead: [[f64; 2]; 2],
     /// A pin of a cell that the cut stands on, or that stands on the cut. Its charge is not that of the net.
     pub pin: Option<Pin>,

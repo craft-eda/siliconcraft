@@ -2,11 +2,11 @@
 
 use std::f64::consts::PI;
 
-use super::lack::{Lack, Marks, absent};
+use super::lack::{Lack, Marks, absent, at_least};
 use super::load::Layer;
 use super::metal::Rect;
 use super::prepared::{Over, Prepared, State};
-use super::silicon::{Mask, wire};
+use super::silicon::{Mask, Neighbour, wire};
 use super::strips::{self, Edge, Law, Mine, Row, Rows, Strip, Strips, TERMS, Walk, Worth};
 use super::{LayerInfo, Rule, tip};
 use crate::content::Metal;
@@ -274,7 +274,11 @@ impl Question<'_> {
         let own = Rule::mask(self.info, own)?;
         let size = [length.max(self.least[0]), gap.max(self.least[1])];
         let beside = if gap.is_finite() {
-            Some((size[1], Rule::mask(self.info, other)?))
+            Some(Neighbour {
+                spacing: size[1],
+                width: size[0],
+                mask: Rule::mask(self.info, other)?,
+            })
         } else {
             None
         };
@@ -648,11 +652,10 @@ impl Memory {
         let [near, far] = &self.mine.ends;
         let all = self.mine.drawn.iter().zip(near).zip(far);
         out.clear();
-        out.extend(
-            all.map(|((drawn, a), b)| {
-                (weights[0] * (drawn + a) + weights[1] * (drawn + b)).max(0.0)
-            }),
-        );
+        out.extend(all.map(|((drawn, a), b)| {
+            let found = weights[0] * (drawn + a) + weights[1] * (drawn + b);
+            at_least(found, 0.0)
+        }));
     }
 
     /// Counts the metal for an end of the last piece, each place by what it is worth for the first term.

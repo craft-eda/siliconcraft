@@ -18,12 +18,22 @@ pub type Mask = Option<u32>;
 pub(crate) struct Both {
     pub(crate) drawn: f64,
     pub(crate) silicon: f64,
+    /// A table that is an error outside its points is read at the nearest one all the same.
+    pub(crate) held: bool,
 }
 
 impl Both {
     pub(crate) fn drawn(x: f64) -> Self {
-        let (drawn, silicon) = (x, x);
-        Self { drawn, silicon }
+        Self::new(x, x)
+    }
+
+    pub(crate) fn new(drawn: f64, silicon: f64) -> Self {
+        let held = false;
+        Self {
+            drawn,
+            silicon,
+            held,
+        }
     }
 }
 
@@ -45,7 +55,7 @@ pub(crate) fn table(t: &Table, of: impl Fn(Quantity) -> Option<Both>) -> Result<
         let (Some(first), Some(last)) = (a.points.first(), a.points.last()) else {
             return Err(absent("a table without points"));
         };
-        if g.strict && x.is_finite() && !(*first..=*last).contains(&x) {
+        if g.strict && !both.held && x.is_finite() && !(*first..=*last).contains(&x) {
             return Err(range("a size is outside a table"));
         }
         let x = x.clamp(*first, *last);
@@ -109,10 +119,13 @@ pub(crate) fn by_masks(all: &[ByMasks], own: Mask, other: Mask) -> Result<&Table
         .ok_or(absent("no table for this pair of masks"))
 }
 
-/// Up to three wires in a row, as wide as each other.
+/// Up to three wires in a row.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Row {
-    pub(crate) width: f64,
+    /// Their drawn widths.
+    pub(crate) widths: [f64; 3],
+    /// The place of our own wire. For the others a width outside a table reads the nearest point.
+    pub(crate) own: usize,
     pub(crate) masks: [Mask; 3],
     /// The spacings between them.
     pub(crate) spacings: [f64; 2],
@@ -121,7 +134,7 @@ pub(crate) struct Row {
 
 /// The widths and the gaps in silicon.
 pub(crate) fn etch(bias: &Bias, row: &Row) -> Result<([f64; 3], [f64; 2]), Lack> {
-    let mut widths = [row.width; 3];
+    let mut widths = row.widths;
     let mut gaps = row.spacings;
     for step in bias {
         let mut moves = [[0.0; 2]; 3];
@@ -137,10 +150,11 @@ pub(crate) fn etch(bias: &Bias, row: &Row) -> Result<([f64; 3], [f64; 2]), Lack>
                 let t = by_masks(step, row.masks[i], other)?;
                 *out = table(t, |q| match q {
                     Quantity::Width => Some(Both {
-                        drawn: row.width,
+                        drawn: row.widths[i],
                         silicon: widths[i],
+                        held: i != row.own,
                     }),
-                    Quantity::Spacing => Some(Both { drawn, silicon }),
+                    Quantity::Spacing => Some(Both::new(drawn, silicon)),
                     _ => None,
                 })?;
             }
@@ -177,26 +191,37 @@ pub(crate) struct Silicon {
     pub(crate) gaps: [f64; 2],
 }
 
-/// The spacing and the mask of the neighbours.
-pub(crate) type Sides = [Option<(f64, Mask)>; 2];
+/// A neighbour as it is drawn.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Neighbour {
+    pub(crate) spacing: f64,
+    pub(crate) width: f64,
+    pub(crate) mask: Mask,
+}
 
-/// A wire between two neighbours, or none, that are as wide as it is.
+/// What is on the left and on the right.
+pub(crate) type Sides = [Option<Neighbour>; 2];
+
+/// A wire between two neighbours, or none.
 pub(crate) fn wire(bias: &Bias, width: f64, mask: Mask, beside: Sides) -> Result<Silicon, Lack> {
     let mut row = Row {
-        width,
+        widths: [width; 3],
+        own: usize::from(beside[0].is_some()),
         masks: [mask; 3],
         spacings: [0.0; 2],
         count: 1,
     };
-    let own = usize::from(beside[0].is_some());
-    if let Some((spacing, other)) = beside[0] {
-        row.masks[0] = other;
-        row.spacings[0] = spacing;
+    let own = row.own;
+    if let Some(near) = beside[0] {
+        row.widths[0] = near.width;
+        row.masks[0] = near.mask;
+        row.spacings[0] = near.spacing;
         row.count += 1;
     }
-    if let Some((spacing, other)) = beside[1] {
-        row.masks[own + 1] = other;
-        row.spacings[own] = spacing;
+    if let Some(near) = beside[1] {
+        row.widths[own + 1] = near.width;
+        row.masks[own + 1] = near.mask;
+        row.spacings[own] = near.spacing;
         row.count += 1;
     }
     let (widths, gaps) = etch(bias, &row)?;
@@ -213,6 +238,18 @@ pub(crate) fn drawn(t: &Table, width: f64, spacing: f64) -> Result<f64, Lack> {
     table(t, |q| match q {
         Quantity::Width => Some(Both::drawn(width)),
         Quantity::Spacing => Some(Both::drawn(spacing)),
+        _ => None,
+    })
+}
+
+/// A table over drawn width and spacing, for a neighbour: outside its widths it is read at the nearest one.
+pub(crate) fn beside(t: &Table, near: &Neighbour) -> Result<f64, Lack> {
+    table(t, |q| match q {
+        Quantity::Width => Some(Both {
+            held: true,
+            ..Both::drawn(near.width)
+        }),
+        Quantity::Spacing => Some(Both::drawn(near.spacing)),
         _ => None,
     })
 }

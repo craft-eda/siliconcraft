@@ -61,6 +61,7 @@ fn ask(rule: &Rule, metal: &[Steps], beside: bool) -> Vec<Result<(Vec<f64>, Mark
     let layer = rule.layer("m3").unwrap();
     let side = beside.then_some(Beside {
         spacing: 0.2,
+        width: 0.2,
         mask: Some(2),
     });
     let wire = Wire {

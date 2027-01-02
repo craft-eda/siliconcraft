@@ -463,6 +463,60 @@ fn with_front() -> Corner {
     Corner::read("made-up.json", text.as_bytes(), "typical", &[]).unwrap()
 }
 
+/// Breaks when the width of a neighbour does not get to the file, or a wire has the answer of one whose neighbour is of
+/// another width.
+#[test]
+fn a_neighbour_has_its_own_width() {
+    use sc_extract::{Around as Asked, Line, Neighbour, WireModel as _};
+    let (m, _) = FileModel::new(with_front(), &["m1", "m2", "m3", "m4", "m5"]).unwrap();
+    let around = Asked {
+        length_um: 2.0,
+        from_um: 0.0,
+        next: [&[], &[]],
+        second: [None; 2],
+        third: [None; 2],
+    };
+    let mut kept = sc_extract::Scratch::default();
+    let mut ask = |width_um: f64| {
+        let line = Line {
+            metal: 3,
+            width_um: 0.1,
+            mask: 1,
+            left: None,
+            right: Some(Neighbour {
+                gap_um: 0.15,
+                width_um,
+                mask: 2,
+            }),
+        };
+        let got = m.capacitance(&line, &around, &mut kept).unwrap();
+        // The same question for the file itself, with nothing kept.
+        let corner = m.corner();
+        let rule = corner.rule();
+        let wire = Wire {
+            layer: rule.layer("m3").unwrap(),
+            width: 0.1,
+            mask: Some(1),
+            sides: [
+                None,
+                Some(sc_rcmodel::rule::Beside {
+                    spacing: 0.15,
+                    width: width_um,
+                    mask: Some(2),
+                }),
+            ],
+        };
+        let (mut ready, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut ready).unwrap();
+        let on = planes(rule, wire.layer, [First::Nothing; 2]);
+        let want = rule.per_um(&mut ready, &on, 2.0, &mut scratch).unwrap();
+        close(got.right, want.beside[1]);
+        got.right
+    };
+    let (narrow, wide) = (ask(0.1), ask(0.4));
+    assert!((wide / narrow - 1.0).abs() > 1e-3, "{narrow} {wide}");
+}
+
 /// Breaks when the metal ahead of an end does not get to the file, or a charge goes to another rectangle.
 #[test]
 fn metal_ahead_of_an_end_has_its_charge() {
@@ -603,6 +657,19 @@ fn a_width_that_does_not_count_changes_no_bit() {
     // In the middle, and over the end of the wire, where the last piece would be a short one.
     assert_eq!(net(&[2_110]), alone);
     assert_eq!(net(&[7_510]), alone);
+}
+
+/// Breaks when a wire is not cut where the width of a neighbour changes and the file goes by it: each part of the wire has
+/// the coupling to the metal that is beside it.
+#[test]
+fn a_width_that_counts_cuts_the_wire() {
+    let to_b = |pins: &[i32]| {
+        let (e, [a, b]) = beside_a_strap(with_front(), &["m3"], 1, pins);
+        to(&e, a, b)
+    };
+    let (alone, one, two) = (to_b(&[]), to_b(&[2_000]), to_b(&[2_000, 4_500]));
+    assert!(one > alone * 1.000_1, "{alone} {one}");
+    close(two - alone, 2.0 * (one - alone));
 }
 
 /// Breaks when an end loses its own capacitance because the file does not know what metal ahead of it does, or when that

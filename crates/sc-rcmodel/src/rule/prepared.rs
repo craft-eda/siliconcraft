@@ -6,7 +6,9 @@
 )]
 
 use super::curve::{Curve, Surface, blend, parabola};
-use super::lack::{Lack, Marks, Where, Word, absent, number, numbers, range, unsolved};
+use super::lack::{
+    Lack, Marks, Where, Word, absent, at_least, at_most, number, numbers, range, unsolved,
+};
 use super::load::{Layer, Pair, Reaches, SMALL};
 use super::next::{Known, Near};
 use super::sort::{Plane, Span};
@@ -179,11 +181,11 @@ impl State {
         match two {
             [Ok(near), Ok(open)] => {
                 let d = open.value - near.value;
-                let q = if d.abs() > 0.0 {
+                let q = if d.abs() <= 0.0 {
+                    0.5
+                } else {
                     let q = ((here - near.value) / d).clamp(0.0, 1.0);
                     blend(0.5, q, d.abs() / (SMALL * near.total))
-                } else {
-                    0.5
                 };
                 Ok((near.factor + q * (open.factor - near.factor), false))
             }
@@ -274,10 +276,10 @@ impl State {
 
 /// The geometric mean of two numbers of one sign; 0 when they have not the same.
 fn mean(a: f64, b: f64) -> f64 {
-    if a * b > 0.0 {
-        (a * b).sqrt().copysign(a)
-    } else {
+    if a * b <= 0.0 {
         0.0
+    } else {
+        (a * b).sqrt().copysign(a)
     }
 }
 
@@ -287,12 +289,12 @@ fn join(terms: &[[[f64; 3]; 3]; 2], gaps: [f64; 2]) -> [f64; 4] {
     let plane = |t: usize| {
         let extra = |s: &[[f64; 3]; 3]| s[2][t] - 2.0 * s[1][t] + s[0][t];
         let sum = l[1][t] + r[1][t] - f64::midpoint(l[0][t], r[0][t]);
-        (sum + mean(extra(l), extra(r))).max(0.0)
+        at_least(sum + mean(extra(l), extra(r)), 0.0)
     };
-    let less = mean(l[2][2] - l[1][2], r[2][2] - r[1][2]).min(0.0);
+    let less = at_most(mean(l[2][2] - l[1][2], r[2][2] - r[1][2]), 0.0);
     let side = |s: &[[f64; 3]; 3], gap: f64| {
         if gap.is_finite() {
-            (s[1][2] + less).max(0.0)
+            at_least(s[1][2] + less, 0.0)
         } else {
             0.0
         }

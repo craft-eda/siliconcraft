@@ -32,6 +32,7 @@ fn wire(c: &Corner, layer: &str, width: f64, gaps: [Option<f64>; 2]) -> Wire {
         sides: gaps.map(|g| {
             g.map(|spacing| Beside {
                 spacing,
+                width,
                 mask: None,
             })
         }),

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::curve::{Curve, Lone, Surface, blend};
-use super::lack::{Lack, absent, range, unsolved};
+use super::lack::{Lack, absent, at_least, range, unsolved};
 use super::past::{Gone, Past};
 use super::solid::same;
 use super::sort::{Change, Entry, Plane, Role, Sorted, Sorter, Stops, Tip};
@@ -99,7 +99,8 @@ impl Acts {
     pub(crate) fn behind(&self, part: f64) -> [f64; 3] {
         let line = |[a, b]: [f64; 2]| a + (b - a) * part;
         let spread = line(self.spread).clamp(SPREAD[0], SPREAD[1]);
-        [line(self.reach).max(0.0), spread, line(self.power).max(0.0)]
+        let [reach, power] = [self.reach, self.power].map(|ends| at_least(line(ends), 0.0));
+        [reach, spread, power]
     }
 }
 
