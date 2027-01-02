@@ -67,6 +67,8 @@ pub enum Fault {
     /// The clauses of some gates have the second operand complemented, in every solver of the
     /// engine.
     WrongGate,
+    /// A call that ends without an answer counts as unsatisfiable.
+    ExhaustedIsUnsat,
 }
 
 impl Default for Config {

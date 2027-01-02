@@ -20,7 +20,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{Budget, Lit, Model, SatResult, SatSolver, Var};
 
-use crate::config::Limits;
+use crate::config::{Config, Fault, Limits};
 use crate::ctx::Ctx;
 
 /// Why a run stops before it knows.
@@ -44,6 +44,8 @@ pub(crate) struct Shared<S> {
     probe: S,
     pub(crate) job: Job,
     pub(crate) limits: Limits,
+    /// The planted mistake `Fault::ExhaustedIsUnsat`.
+    exhausted_is_unsat: bool,
     pub(crate) queries: Cell<u64>,
     pub(crate) conflicts: Cell<u64>,
     pub(crate) renewed: Cell<u64>,
@@ -63,14 +65,15 @@ fn empty<S: SatSolver>(make: &dyn Fn() -> S) -> R<S> {
 }
 
 impl<S: SatSolver> Shared<S> {
-    pub(crate) fn new(make: Rc<dyn Fn() -> S>, job: Job, limits: Limits) -> R<Self> {
+    pub(crate) fn new(make: Rc<dyn Fn() -> S>, job: Job, cfg: &Config) -> R<Self> {
         let mut probe = empty(&*make)?;
         probe.new_var();
         Ok(Self {
             make,
             probe,
             job,
-            limits,
+            limits: cfg.limits,
+            exhausted_is_unsat: cfg.fault == Some(Fault::ExhaustedIsUnsat),
             queries: Cell::new(0),
             conflicts: Cell::new(0),
             renewed: Cell::new(0),
@@ -129,6 +132,11 @@ impl<S: SatSolver> Shared<S> {
         self.conflicts
             .set(self.conflicts.get() + (sat.stats().conflicts - before));
         match res {
+            SatResult::Exhausted if self.exhausted_is_unsat => {
+                let mut core = assumps.to_vec();
+                core.sort_unstable();
+                Ok(SatResult::Unsat(core))
+            }
             SatResult::Exhausted => Err(Stop::Limit),
             r => Ok(r),
         }

@@ -4,14 +4,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use fc_ic3::{Config, Ic3Error, InvariantError, check, check_invariant};
-use fc_oracle::generate;
+use fc_ic3::{Config, Ic3Error, InvariantError, Limits, check, check_invariant};
+use fc_oracle::{Limits as OracleLimits, Rng, Verdict, generate};
 use fc_ts::{Init, Invariant, Lit as TsLit, Outcome, Ts, TsBuilder};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, SatStats, Var};
 
-use crate::common::cfg;
+use crate::common::{bounds, cfg, run};
 
 /// A solver behind a handle, whose call number `stop_at` of the run ends without an answer.
 struct Handle {
@@ -150,6 +150,81 @@ fn the_check_of_an_invariant_may_use_one_solver_again() {
     }
 }
 
+/// The answer is right as far as it goes: no wrong verdict, and no failure at the bound or below.
+fn sound(out: &Outcome, want: &Verdict, what: &str) {
+    match (out, want) {
+        (Outcome::Holds(_) | Outcome::Unknown { .. }, Verdict::Holds)
+        | (Outcome::Fails(_), Verdict::Fails { .. })
+        | (Outcome::Unknown { bound: None }, _) => {}
+        (Outcome::Unknown { bound: Some(b) }, Verdict::Fails { depth, .. }) if depth > b => {}
+        _ => panic!("{what}: {out:?} but {want:?}"),
+    }
+}
+
+#[test]
+fn a_call_without_an_answer_at_any_place_of_the_run_gives_unknown() {
+    // Call n of the run is exhausted, for every n: a blocking query, a generalisation, a push, a
+    // lift, its self-check, the query for the initial states, a call after a renewal, and each
+    // query of the final check come in turn.
+    let base = cfg();
+    let variants = [
+        base.clone(),
+        Config {
+            ctp: true,
+            self_check: false,
+            ..base.clone()
+        },
+        Config {
+            self_check: false,
+            limits: Limits {
+                renew_after: 1,
+                ..bounds()
+            },
+            ..Config::dynamic()
+        },
+    ];
+    let (mut runs, mut unknown) = (0u32, 0u32);
+    for seed in 0..14 * 4 {
+        let ts = generate(seed).ts;
+        let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+        for (k, want) in rep.safety.iter().enumerate() {
+            let conf = Config {
+                property: k as u32,
+                ..variants[seed as usize % 3].clone()
+            };
+            for stop_at in 1.. {
+                let calls = Rc::new(Cell::new(0));
+                let seen = calls.clone();
+                let make = move || Handle {
+                    calls: seen.clone(),
+                    stop_at,
+                    ..Handle::new(BatSolver::new())
+                };
+                let what = format!("seed {seed} property {k} call {stop_at}");
+                let (out, _) = check(&ts, &conf, make, &Job::default())
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&out, want, &what);
+                runs += 1;
+                unknown += u32::from(matches!(out, Outcome::Unknown { .. }));
+                if calls.get() < stop_at {
+                    assert!(!matches!(out, Outcome::Unknown { .. }), "{what}");
+                    break;
+                }
+                // Only the self-check of a lift may go on: it decides nothing.
+                assert!(
+                    conf.self_check || matches!(out, Outcome::Unknown { .. }),
+                    "{what}"
+                );
+                if stop_at > 200 {
+                    break;
+                }
+            }
+        }
+    }
+    println!("{runs} runs, {unknown} unknown");
+    assert!(unknown > 1000, "{unknown}");
+}
+
 #[test]
 fn an_exhausted_query_of_the_check_is_not_a_pass() {
     // Every query of the check has no answer: nothing is proved.
@@ -162,6 +237,50 @@ fn an_exhausted_query_of_the_check_is_not_a_pass() {
         check_invariant(&ts, 0, &Invariant::default(), &make, &Job::default()),
         Err(InvariantError::NoAnswer)
     );
+}
+
+#[test]
+fn the_smallest_limits_give_no_wrong_answer() {
+    let mut unknown = 0u32;
+    for seed in 0..280 {
+        let ts = generate(seed).ts;
+        let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+        for (k, want) in rep.safety.iter().enumerate() {
+            for n in 0..7u64 {
+                let limits = [
+                    Limits {
+                        max_queries: Some(n * n),
+                        ..bounds()
+                    },
+                    Limits {
+                        max_conflicts: Some(n),
+                        ..bounds()
+                    },
+                    Limits {
+                        conflicts_per_query: Some(n),
+                        ..bounds()
+                    },
+                    Limits {
+                        max_frames: Some(n as usize),
+                        ..bounds()
+                    },
+                ];
+                for l in limits {
+                    let c = Config {
+                        property: k as u32,
+                        limits: l,
+                        ..cfg()
+                    };
+                    let what = format!("seed {seed} property {k} {l:?}");
+                    let (out, r) = run(&ts, &c).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    sound(&out, want, &what);
+                    assert!(l.max_queries.is_none_or(|m| r.queries <= m), "{what}");
+                    unknown += u32::from(matches!(out, Outcome::Unknown { .. }));
+                }
+            }
+        }
+    }
+    assert!(unknown > 1000, "{unknown}");
 }
 
 #[test]
@@ -186,4 +305,148 @@ fn a_job_that_ends_in_the_final_check_is_a_stop_of_the_job() {
         }
     }
     assert!(stopped > 50, "{stopped}");
+}
+
+/// A solver that checks the contract of `restrict_decisions`: a model of a restricted search,
+/// read at the registers and at the variables of the set, is part of a model of all clauses.
+struct Contract {
+    sat: BatSolver,
+    /// The same clauses, never restricted.
+    twin: BatSolver,
+    set: Option<Vec<Var>>,
+    regs: std::ops::Range<u32>,
+    checked: Rc<Cell<u32>>,
+}
+
+impl SatSolver for Contract {
+    fn name(&self) -> &'static str {
+        "contract"
+    }
+    fn new_var(&mut self) -> Var {
+        self.twin.new_var();
+        self.sat.new_var()
+    }
+    fn num_vars(&self) -> u32 {
+        self.sat.num_vars()
+    }
+    fn add_clause(&mut self, lits: &[Lit]) {
+        self.twin.add_clause(lits);
+        self.sat.add_clause(lits);
+    }
+    fn solve(&mut self, a: &[Lit], b: Budget, job: &Job) -> Result<SatResult, Diagnostic> {
+        let res = self.sat.solve(a, b, job)?;
+        if let (SatResult::Sat(m), Some(set)) = (&res, &self.set) {
+            let mut given = a.to_vec();
+            let read = set.iter().copied().chain(self.regs.clone().map(Var));
+            given.extend(read.map(|v| Lit::new(v, m.value(v))));
+            let full = self
+                .twin
+                .solve(&given, Budget::UNLIMITED, &Job::default())?;
+            assert!(
+                matches!(full, SatResult::Sat(_)),
+                "a restricted model is no model"
+            );
+            self.checked.set(self.checked.get() + 1);
+        }
+        Ok(res)
+    }
+    fn reset(&mut self) {
+        self.sat.reset();
+        self.twin.reset();
+        self.set = None;
+    }
+    fn restrict_decisions(&mut self, vars: &[Var]) {
+        self.sat.restrict_decisions(vars);
+        self.set = Some(vars.to_vec());
+    }
+    fn lift_decisions(&mut self) {
+        self.sat.lift_decisions();
+        self.set = None;
+    }
+    fn stats(&self) -> SatStats {
+        self.sat.stats()
+    }
+}
+
+/// Next-state functions and assumptions that are products of clauses over inputs and registers,
+/// three inputs for the assumption and three others for the registers. Whether the inputs have a solution takes decisions, not only propagation, so a
+/// set without the gates of a cone, or without its inputs, shows.
+fn products_of_clauses(seed: u64) -> Ts {
+    let mut rng = Rng::new(seed);
+    let mut b = TsBuilder::new(6, 4);
+    let inputs: Vec<TsLit> = (0..6).map(|i| b.input(i)).collect();
+    let regs: Vec<TsLit> = (0..4).map(|r| b.reg(r)).collect();
+    let mut product = |b: &mut TsBuilder, of: &[TsLit], clauses: u32| {
+        (0..clauses).fold(TsLit::TRUE, |all, _| {
+            let [x, y, z] = [0; 3].map(|_| {
+                let from = if rng.chance(80) { of } else { &regs };
+                from[rng.below(from.len() as u32) as usize].not_if(rng.chance(50))
+            });
+            let or = b.or(x, y);
+            let or = b.or(or, z);
+            b.and(all, or)
+        })
+    };
+    for r in 0..4 {
+        let next = product(&mut b, &inputs[3..], 5);
+        b.set_next(r, next);
+    }
+    let allowed = product(&mut b, &inputs[..3], 9);
+    b.assume(allowed);
+    let bad = regs.iter().fold(TsLit::TRUE, |all, &r| b.and(all, r));
+    b.safety(bad);
+    b.build().unwrap()
+}
+
+#[test]
+fn a_model_of_a_restricted_search_is_a_model() {
+    let checked = Rc::new(Cell::new(0));
+    let variants = [
+        Config {
+            ctg: false,
+            ..cfg()
+        },
+        Config { ctp: true, ..cfg() },
+        Config {
+            limits: Limits {
+                renew_after: 1,
+                ..bounds()
+            },
+            ..Config::dynamic()
+        },
+    ];
+    for seed in 0..1800 {
+        let ts = if seed % 2 == 0 {
+            generate(seed / 2).ts
+        } else {
+            products_of_clauses(seed)
+        };
+        // The registers of the cone: the others are no variable of the query.
+        for k in 0..ts.safety().len() as u32 {
+            let roots = fc_ts::Roots {
+                safety: vec![k],
+                justice: vec![],
+            };
+            let cone = fc_ts::Cone::of(&ts, &roots).unwrap();
+            if cone.reg_nodes().len() != ts.num_regs() as usize {
+                continue;
+            }
+            let regs = ts.reg_node(0)..ts.reg_node(0) + ts.num_regs();
+            let conf = Config {
+                property: k,
+                ..variants[seed as usize % 3].clone()
+            };
+            let count = checked.clone();
+            let make = move || Contract {
+                sat: BatSolver::new(),
+                twin: BatSolver::new(),
+                set: None,
+                regs: regs.clone(),
+                checked: count.clone(),
+            };
+            check(&ts, &conf, make, &Job::default()).unwrap();
+        }
+    }
+    println!("{} models", checked.get());
+    assert!(checked.get() > 500, "{}", checked.get());
 }

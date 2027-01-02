@@ -128,7 +128,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         let ctx = Rc::new(ctx);
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
-        let sh = Rc::new(Shared::new(make.clone(), job.clone(), cfg.limits).map_err(set_up)?);
+        let sh = Rc::new(Shared::new(make.clone(), job.clone(), cfg).map_err(set_up)?);
         let assume = cfg.fault != Some(Fault::TransitionWithoutAssumptions);
         let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume)
             .map_err(set_up)?;
