@@ -25,11 +25,11 @@ pub(crate) const LOGIC_ANY: u8 = 8;
 /// The class of a scalar type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// `std_ulogic` and its subtypes, one four-state bit.
+    /// `std_ulogic` and its subtypes: nine values, in one bit.
     Logic,
-    /// `bit`, one two-state bit.
+    /// `bit`, in one bit.
     Bit,
-    /// `boolean`, one two-state bit.
+    /// `boolean`, in one bit.
     Boolean,
     /// Any other enumeration, by position number.
     Enum,

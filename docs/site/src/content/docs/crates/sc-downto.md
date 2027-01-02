@@ -167,7 +167,8 @@ Two things stand for a library cell, by the rules and the code of the other read
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
 - slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
 - `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
-- signals of a physical, floating-point, access, file or protected type, and values wider than 16777216 bits
+- functions of the packages of the library `ieee` that have no mapping: `find_leftmost` and `find_rightmost`, and those of any package but `std_logic_1164`, `numeric_std` and `numeric_bit`, such as `numeric_std_unsigned` and `fixed_pkg`
+- signals of a physical or floating-point type, arrays with an index of type `std_ulogic`, and values wider than 16777216 bits
 - a comment that switches the text after it off, when the option `translate_off` is off, because `downto` reads that text
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
