@@ -55,6 +55,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0020` | Right way on grid | `LEF58_RIGHTWAYONGRIDONLY`: a regular wire in the preferred direction whose centre line is not on a track | The wire |
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
 | `DRC0025` | No mask | A shape without a mask on a layer with several masks ([Masks](#masks)) | The shape |
+| `DRC0112` | Open port | A port of a pin that must be joined with no connection by routed metal ([Ports that must be joined](#ports-that-must-be-joined)) | The shapes of the port |
 | `DRC0026` | Mask of the track | `LEF58_RIGHTWAYONGRIDONLY CHECKMASK`: a wire of another mask than its track | The wire |
 
 `DRC0018` takes its rules from the widest metal rectangle of the owner that holds the cut (the rules of the largest `WIDTH` at most its width; none, no rule) and holds when any rectangle that holds the cut meets one of them, as the reference checker does [@openroad-drt-gc].
@@ -78,6 +79,10 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 **Scope.** A shape outside the scope is fixed: a pair of two fixed shapes is not checked, and a shape rule needs a part of the polygon in the scope. `routed` is regular wiring, the scope of the reference checker; `wiring` adds special wiring, so the power grid is checked against itself and against the pins; `all` adds the shapes of cells and I/O pins. For minimum area one shape of the polygon in the scope is that part, also when fixed shapes cover it; a polygon of fixed shapes alone is not checked. The reference checker skips the minimum area of a polygon that has a fixed edge [@openroad-drt-gc], so `routed` reports small polygons of a pin with routed metal that the reference does not.
 
 **Decision: the scope is a required parameter.** Evidence: on a sky130 design the pairs of two cell shapes are the library's matter and the reference checker leaves out every fixed pair, while a check of the power grid needs them in. Neither is a safe default. Revisit when: a flow always asks for the same value.
+
+## Ports that must be joined
+
+`route.check` reports a port of a pin with `LEF58_MUSTJOINALLPORTS` that no routed metal joins to the rest of its net (`DRC0112`) [@lefdef58nov24]. It is the one rule of connectivity of the checker, and it reads which pin a shape belongs to (`sc_drc::ports`). For each net with such a pin, the regular and special wires and vias that touch are one piece; a cut joins the routing layer below and above it. Each port of such a pin, and each other pin and I/O pin as a whole, joins the pieces that meet its shapes. The shapes of two ports are never a connection. A port is open when no routed metal joins it to the piece that holds the most ports and pins. It is reported under every scope. A pin without a net is not reported. A net with an open load and joined ports gives no violation: open nets are the router's count (`RTE0023`).
 
 ## Masks
 
