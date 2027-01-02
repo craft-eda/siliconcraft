@@ -583,7 +583,7 @@ need = "Merge the write ports of one memory that use the same address, with enab
 reference = "Yosys memory_share"
 status = "in-progress"
 issues = [1698]
-note = "The pass `memory_share` (stage `lower`, before `memory_map`) merges write ports next to each other in the priority order that have the same address value, by cost; the frontend does not emit memory ops, so only IR text reaches it."
+note = "The pass `memory_share` (stage `lower`, before `memory_map`) merges write ports next to each other in the priority order that have the same address value, by cost; the frontend emits the write ports of an array that clocked processes write element by element."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"
@@ -592,7 +592,7 @@ need = "Make each memory with its write and read ports a register array of one r
 reference = "Yosys memory_map"
 status = "in-progress"
 issues = [1689]
-note = "The pass `memory_map` (stage `lower`) makes each memory op of the Word IR a register of array type, `sroa` splits it into one register per row, and each memory is checked row by row; the frontend does not emit memory ops."
+note = "The pass `memory_map` (stage `lower`) makes each memory op of the Word IR a register of array type, `sroa` splits it into one register per row, and each memory is checked row by row; the frontend emits a memory for each unpacked array that only clocked processes write element by element, and an array register for every other."
 
 [[capability]]
 guide = "synthesis/elaboration#decoders-and-array-reads"

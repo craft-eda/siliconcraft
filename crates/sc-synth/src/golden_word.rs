@@ -369,12 +369,27 @@ fn by_module(records: &UndefRecords) -> BTreeMap<String, Rows> {
 }
 
 /// The record of `a`, following aliases to the representative: its anchor and value. `None` when
-/// the chain ends at no record (or loops).
+/// the chain ends at no record (or loops). The alias of a source op (`gvn` merged the op into
+/// another) is the alias of its padding too: a padding of the merged op, with no row of its own,
+/// is the padding of the same place of the representative.
 fn resolve(rows: &Rows, mut a: Anchor) -> Option<(Anchor, &Value)> {
     for _ in 0..=rows.len() {
-        match rows.get(&a)? {
-            Value::Alias(next) => a = *next,
-            v => return Some((a, v)),
+        match rows.get(&a) {
+            Some(Value::Alias(next)) => a = *next,
+            Some(v) => return Some((a, v)),
+            None => {
+                let leaf = a.leaf?;
+                match rows.get(&Anchor::source(a.base))? {
+                    // Only the alias of a source op is the alias of its paddings.
+                    Value::Alias(next) if next.leaf.is_none() => {
+                        a = Anchor {
+                            base: next.base,
+                            leaf: Some(leaf),
+                        };
+                    }
+                    _ => return None,
+                }
+            }
         }
     }
     None

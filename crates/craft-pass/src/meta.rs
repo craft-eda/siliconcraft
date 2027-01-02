@@ -122,6 +122,9 @@ pub struct PassMeta {
     /// The boolean knob that switches the pass on, if the command has one: the pass runs when
     /// the knob is on. A pipeline names the pass if and only if the knob is on for the step.
     pub gate: Option<&'static str>,
+    /// Whether the knob `gate` is off by default: the default pipeline leaves the pass out then.
+    /// `Registry::finish` checks it against the default of the knob.
+    pub gate_off_by_default: bool,
     /// The check of the result.
     pub check: CheckKind,
     /// Whether the pass works on the whole subject or per unit.
@@ -161,6 +164,7 @@ impl PassMeta {
             facts: FrameFacts::NONE,
             after: &[],
             gate: None,
+            gate_off_by_default: false,
             check: CheckKind::Exempt { reason: "" },
             units: Units::Whole,
             charges_own_work: false,
@@ -251,6 +255,13 @@ impl PassMeta {
     #[must_use]
     pub const fn with_gate(mut self, knob: &'static str) -> Self {
         self.gate = Some(knob);
+        self
+    }
+
+    /// Says that the knob of [`PassMeta::with_gate`] is off by default.
+    #[must_use]
+    pub const fn with_gate_off_by_default(mut self) -> Self {
+        self.gate_off_by_default = true;
         self
     }
 
@@ -399,6 +410,25 @@ impl HostedPipeline {
             .collect();
         out.sort_by(|a, b| a.0.cmp(b.0));
         out
+    }
+
+    /// The default plan of the command with the entries left out whose enable knob is off in
+    /// `knobs`: the one place that says which entries a default run has.
+    #[must_use]
+    pub fn default_plan_for(
+        &self,
+        knobs: &craft_api::knob::KnobValues,
+    ) -> craft_api::pipeline::PipelinePlan {
+        let mut plan = self.default_plan();
+        let mut at = 0;
+        plan.passes.retain(|_| {
+            let keep = self.passes[at].gate.is_none_or(|g| {
+                matches!(knobs.get(g), Some(craft_api::knob::KnobValue::Bool(true)))
+            });
+            at += 1;
+            keep
+        });
+        plan
     }
 
     /// The default pipeline as a plan: the passes in order, each with its default options as

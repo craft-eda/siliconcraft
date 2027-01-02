@@ -1,0 +1,26 @@
+sc.word 1
+module "mem_ranges" {
+  %0 = input "clk" : i1 loc "mem_ranges.sv" 232..235
+  %1 = input "we" : i1 loc "mem_ranges.sv" 260..262
+  %2 = input "wa" : i3 loc "mem_ranges.sv" 287..289
+  %3 = input "ra" : i3 loc "mem_ranges.sv" 314..316
+  %4 = input "wd" : i8 loc "mem_ranges.sv" 341..343
+  %5 = memory "m2[0:5][7:0]" : !array<6 x i8> loc "mem_ranges.sv" 417..425
+  %6 = memory "m4[0:5][7:0]" : !array<6 x i8> loc "mem_ranges.sv" 441..449
+  %7 = zext %3 : i34 loc "mem_ranges.sv" 573..579
+  %8 = read_port %5, %7 : i8 loc "mem_ranges.sv" 573..579
+  %9 = const 0x6 : i34 loc "mem_ranges.sv" 573..579
+  %10 = icmp ult %7, %9 : i1 loc "mem_ranges.sv" 573..579
+  %11 = const 0x0 : i8 loc "mem_ranges.sv" 573..579
+  %12 = mux %10, %8, %11 : i8 loc "mem_ranges.sv" 573..579
+  %13 = zext %3 : i34 loc "mem_ranges.sv" 596..602
+  %14 = read_port %6, %13 : i8 loc "mem_ranges.sv" 596..602
+  %15 = zext %2 : i34 loc "mem_ranges.sv" 509..515
+  %16 = zext %2 : i34 loc "mem_ranges.sv" 529..535
+  %17 = const 0xff : i8 loc "mem_ranges.sv" 454..556
+  write_port %5, %0, %15, %1, %4, %17 prio 0 loc "mem_ranges.sv" 454..556
+  %18 = const 0xff : i8 loc "mem_ranges.sv" 454..556
+  write_port %6, %0, %16, %1, %4, %18 prio 0 loc "mem_ranges.sv" 454..556
+  output "rd2" %12 loc "mem_ranges.sv" 368..371
+  output "rd4" %14 loc "mem_ranges.sv" 396..399
+}

@@ -1,0 +1,25 @@
+sc.word 1
+module "mem_own_address" {
+  %0 = input "clk" : i1 loc "mem_own_address.sv" 214..217
+  %1 = input "we_a" : i1 loc "mem_own_address.sv" 242..246
+  %2 = input "we_b" : i1 loc "mem_own_address.sv" 271..275
+  %3 = input "addr_a" : i2 loc "mem_own_address.sv" 300..306
+  %4 = input "addr_b" : i3 loc "mem_own_address.sv" 331..337
+  %5 = input "raddr" : i2 loc "mem_own_address.sv" 362..367
+  %6 = input "wdata" : i8 loc "mem_own_address.sv" 392..397
+  %7 = memory "mem_a[0:3][7:0]" : !array<4 x i8> loc "mem_own_address.sv" 479..490
+  %8 = memory "mem_b[0:7][3:0]" : !array<8 x i4> loc "mem_own_address.sv" 506..517
+  %9 = zext %5 : i34 loc "mem_own_address.sv" 660..672
+  %10 = read_port %7, %9 : i8 loc "mem_own_address.sv" 660..672
+  %11 = zext %5 : i34 loc "mem_own_address.sv" 693..710
+  %12 = read_port %8, %11 : i4 loc "mem_own_address.sv" 693..710
+  %13 = zext %3 : i34 loc "mem_own_address.sv" 567..580
+  %14 = extract %6, 0 : i4 loc "mem_own_address.sv" 622..632
+  %15 = zext %4 : i34 loc "mem_own_address.sv" 605..618
+  %16 = const 0xff : i8 loc "mem_own_address.sv" 522..639
+  write_port %7, %0, %13, %1, %6, %16 prio 0 loc "mem_own_address.sv" 522..639
+  %17 = const 0xf : i4 loc "mem_own_address.sv" 522..639
+  write_port %8, %0, %15, %2, %14, %17 prio 0 loc "mem_own_address.sv" 522..639
+  output "rdata_a" %10 loc "mem_own_address.sv" 422..429
+  output "rdata_b" %12 loc "mem_own_address.sv" 454..461
+}

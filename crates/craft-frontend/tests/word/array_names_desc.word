@@ -5,20 +5,21 @@ module "array_names_desc" {
   %2 = input "waddr" : i3 loc "array_names_desc.sv" 294..299
   %3 = input "raddr" : i3 loc "array_names_desc.sv" 324..329
   %4 = input "wdata" : i2 loc "array_names_desc.sv" 354..359
-  %5 = zext %3 : i34 loc "array_names_desc.sv" 568..578
-  %6 = const 0x3 : i34 loc "array_names_desc.sv" 568..578
-  %7 = sub %6, %5 : i34 loc "array_names_desc.sv" 568..578
-  %8 = array_get %14, %7 : i2 loc "array_names_desc.sv" 568..578
-  %9 = zext %2 : i34 loc "array_names_desc.sv" 523..533
-  %10 = const 0x3 : i34 loc "array_names_desc.sv" 523..533
-  %11 = sub %10, %9 : i34 loc "array_names_desc.sv" 523..533
-  %12 = array_inject %14, %11, %4 : !array<4 x i2> loc "array_names_desc.sv" 523..542
-  %13 = mux %1, %12, %14 : !array<4 x i2> loc "array_names_desc.sv" 480..549
-  %14 = reg "mem[3:0][1:0]" %0, %13 : !array<4 x i2> loc "array_names_desc.sv" 480..549
-  %15 = bitcast %14 : i8 loc "array_names_desc.sv" 480..549
-  %16 = extract %15, 0 : i2 loc "array_names_desc.sv" 480..549
-  %17 = extract %15, 6 : i2 loc "array_names_desc.sv" 480..549
-  output "rdata" %8 loc "array_names_desc.sv" 384..389
-  output "first" %16 loc "array_names_desc.sv" 414..419
-  output "last" %17 loc "array_names_desc.sv" 444..448
+  %5 = memory "mem[3:0][1:0]" : !array<4 x i2> loc "array_names_desc.sv" 466..475
+  %6 = zext %3 : i34 loc "array_names_desc.sv" 568..578
+  %7 = const 0x3 : i34 loc "array_names_desc.sv" 568..578
+  %8 = sub %7, %6 : i34 loc "array_names_desc.sv" 568..578
+  %9 = read_port %5, %8 : i2 loc "array_names_desc.sv" 568..578
+  %10 = const 0x0 : i32 loc "array_names_desc.sv" 597..603
+  %11 = read_port %5, %10 : i2 loc "array_names_desc.sv" 597..603
+  %12 = const 0x3 : i32 loc "array_names_desc.sv" 622..628
+  %13 = read_port %5, %12 : i2 loc "array_names_desc.sv" 622..628
+  %14 = zext %2 : i34 loc "array_names_desc.sv" 523..533
+  %15 = const 0x3 : i34 loc "array_names_desc.sv" 523..533
+  %16 = sub %15, %14 : i34 loc "array_names_desc.sv" 523..533
+  %17 = const 0x3 : i2 loc "array_names_desc.sv" 480..549
+  write_port %5, %0, %16, %1, %4, %17 prio 0 loc "array_names_desc.sv" 480..549
+  output "rdata" %9 loc "array_names_desc.sv" 384..389
+  output "first" %11 loc "array_names_desc.sv" 414..419
+  output "last" %13 loc "array_names_desc.sv" 444..448
 }

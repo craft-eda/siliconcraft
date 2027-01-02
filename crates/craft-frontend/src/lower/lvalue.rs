@@ -89,6 +89,19 @@ pub(crate) enum Target {
     },
 }
 
+impl Target {
+    /// The variable that the target writes.
+    pub(crate) fn var(&self) -> u32 {
+        match self {
+            Target::Fixed { var, .. }
+            | Target::Dynamic { var, .. }
+            | Target::Elem { var, .. }
+            | Target::Outside { var }
+            | Target::Clipped { var, .. } => *var,
+        }
+    }
+}
+
 /// The leaves of a left side, first item of a concatenation first: the expressions that are
 /// not concatenations.
 fn leaves(cx: &Cx<'_>, lhs: u32) -> Result<Vec<u32>, Diagnostic> {
@@ -375,6 +388,7 @@ mod tests {
             kept: std::collections::BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: crate::lower::memory::Mems::default(),
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
         for (k, (t, _)) in parts.iter().enumerate() {

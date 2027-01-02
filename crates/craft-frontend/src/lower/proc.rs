@@ -107,7 +107,7 @@ fn err(
     Diagnostic::new(code, msg).at(super::location(cx.ex, span))
 }
 
-fn var_name(cx: &Cx<'_>, var: u32) -> String {
+pub(super) fn var_name(cx: &Cx<'_>, var: u32) -> String {
     cx.md
         .vars
         .get(var as usize)
@@ -460,6 +460,18 @@ pub(crate) fn unit(cx: &mut Cx<'_>, p: &Proc) -> ProcUnit {
         merged_bodies: Vec::new(),
         skipped: false,
     }
+}
+
+/// The clock edge of a procedure with exactly one clock event: the edge and the signal bit.
+pub(super) fn single_clock(cx: &Cx<'_>, p: &Proc) -> Option<(Edge, (u32, u32))> {
+    let Ok(Mode::Ff { events }) = classify(cx, p) else {
+        return None;
+    };
+    let [ev] = events.as_slice() else {
+        return None;
+    };
+    let sig = bit_target(cx, ev.expr).ok().flatten()?;
+    Some((ev.edge, sig))
 }
 
 /// Merges two or more plain `always` synchronous procedures that share the exact same single
@@ -1001,7 +1013,7 @@ fn op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
 /// Gives the register or latch that makes `q` the keep flag when the variable `var` is declared
 /// with `(* keep *)`. `q` is the result of the `reg` or `latch` op that the caller has just built
 /// (`op` never returns another value for them), so the flag cannot be refused (`WRD0103`).
-fn mark_keep(cx: &mut Cx<'_>, var: u32, q: ValueId) -> R<()> {
+pub(super) fn mark_keep(cx: &mut Cx<'_>, var: u32, q: ValueId) -> R<()> {
     if cx.md.vars.get(var as usize).is_some_and(|v| v.keep) {
         let o = cx.ir.value_op(q);
         cx.ir.set_op_keep(o, true)?;
@@ -1831,6 +1843,7 @@ fn ff(
         }
         reset_state = Some(done.st.cur);
     }
+    let mut port_log = super::state::PortLog::default();
     let next_state = match other {
         Some(o) => {
             let mut ex = Exec::new(&mut *d, layouts, limit, false);
@@ -1840,6 +1853,7 @@ fn ff(
             cx.fold.peak_run(done.iters, done.calls);
             undefined_reads(cx, &done.undef);
             outside_writes(cx, &done.outside_writes, &done.partial_writes);
+            port_log = done.st.ports;
             done.st.cur
         }
         None => VarMap::new(),
@@ -1874,9 +1888,15 @@ fn ff(
         Some(a) => Some(one_bit(cx, d, a, "asynchronous control")?),
         None => None,
     };
+    // The writes to memories are write ports, in source order.
+    super::memory::emit_ports(cx, clk, &port_log, &span)?;
     let empty = VarMap::new();
     let reset_map = reset_state.as_ref().unwrap_or(&empty);
     for &(var, lo, hi) in ivs {
+        // A memory is no register: its writes are the ports above.
+        if cx.mems.has(var) {
+            continue;
+        }
         // The ends of every range of the reset and of the next state cut the variable.
         let mut bs: Vec<u32> = vec![lo, hi];
         for m in [reset_map, &next_state] {

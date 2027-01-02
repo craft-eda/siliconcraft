@@ -330,10 +330,10 @@ fn self_check_off_is_syn0005() {
         .iter()
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
-    // One note for each pass that ran: `retype_array_reg` and `flatten_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
-    // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
+    // One note for each pass that ran: `retype_array_reg` and `flatten_array_reg` (the design has a register), the second `width_reduce`, `gvn` and `canonicalize`,
+    // `refine_undef` (the design has a free value), `lower`, `port_constants` and `inline`. The second `ff_extract` takes only the registers that
     // `sroa` made, and the design has none.
-    assert_eq!(off.len(), 6, "{notes:?}");
+    assert_eq!(off.len(), 9, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),
         "{}",
@@ -344,12 +344,19 @@ fn self_check_off_is_syn0005() {
         "{}",
         off[1].message
     );
+    for (at, pass) in [(2, "width_reduce"), (3, "gvn"), (4, "canonicalize")] {
+        assert!(
+            off[at].message.contains(&format!("pass {pass} ")),
+            "{}",
+            off[at].message
+        );
+    }
     assert!(
-        off[2].message.contains("pass refine_undef "),
+        off[5].message.contains("pass refine_undef "),
         "{}",
-        off[2].message
+        off[5].message
     );
-    assert!(off[3].message.contains("pass lower "), "{}", off[3].message);
+    assert!(off[6].message.contains("pass lower "), "{}", off[6].message);
 }
 
 #[test]
@@ -1033,4 +1040,41 @@ fn a_pipeline_without_inline_records_no_copy() {
         "port_constants"
     ])));
     assert!(copied_after(Some(&["refine_undef", "lower", "inline"])));
+}
+
+/// A repeatable pass named twice in the pipeline of the stage records its counts under names
+/// with its occurrence (`lower.gvn.merged`, `lower.gvn.1.merged`), so the two entries never
+/// record one name.
+#[test]
+fn a_pass_named_twice_records_its_counts_by_occurrence() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    c.env.pipeline = Some(Arc::new(craft_api::pipeline::PipelinePlan {
+        passes: ["width_reduce", "gvn", "gvn", "refine_undef", "lower"]
+            .iter()
+            .map(|n| craft_api::pipeline::PassPlan {
+                name: (*n).to_owned(),
+                options: Vec::new(),
+                defaults: Vec::new(),
+            })
+            .collect(),
+    }));
+    call(&reg, &mut c, json!({})).unwrap();
+    let names: Vec<String> = c
+        .env
+        .events
+        .take_sorted()
+        .1
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    for want in [
+        "lower.width_reduce.visited",
+        "lower.gvn.merged",
+        "lower.gvn.1.merged",
+    ] {
+        assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+    }
+    let count = |n: &str| names.iter().filter(|m| m.as_str() == n).count();
+    assert_eq!(count("lower.gvn.merged"), 1, "{names:?}");
 }

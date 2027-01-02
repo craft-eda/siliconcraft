@@ -36,6 +36,8 @@ use std::rc::Rc;
 use craft_api::diag::Diagnostic;
 use craft_word::{Bits, OpKind, OpSpec, ValueId};
 
+mod mem;
+
 use super::Cx;
 use super::Reads;
 use super::expr::expr;
@@ -50,7 +52,7 @@ use super::lvalue::{Target, assigned_constant, targets};
 use super::name::Layouts;
 use super::order::{Early, Order, Path, Picks};
 use super::state::{
-    Cond, Ctl, Seg, State, exclusive, implied, meet_opt, merge2, onehot, write_map,
+    Cond, Ctl, Seg, State, exclusive, implied, join_ports, meet_opt, merge2, onehot, write_map,
 };
 use crate::codes::{
     JUMP_OUTSIDE, RTL0209, RTL0210, RTL0211, RTL0223, RTL0234, RTL0236, RTL0237, RTL0238, RTL0239,
@@ -338,6 +340,9 @@ fn disjoint_keys(
 /// One selection that runs: its entries with their match conditions and bodies.
 struct SelFrame {
     base: State,
+    /// The paths of the procedure where no earlier entry hit (the path condition of `base` at the
+    /// start), for the path condition of the next entry of a chain.
+    rest: Cond,
     /// The match condition and the body of each entry. A body of `None` leaves the state as
     /// it was.
     entries: Vec<(Cond, Option<u32>)>,
@@ -1315,6 +1320,10 @@ impl<'e> Exec<'e> {
         span: &Span,
     ) -> R<()> {
         let guard = self.st.live;
+        let named = t.var();
+        if self.clocked && cx.mems.has(named) && !matches!(t, Target::Outside { .. }) {
+            return self.write_memory(cx, t, part, nonblocking, span);
+        }
         match t {
             Target::Outside { var } => {
                 self.check_writable(cx, var, span)?;
@@ -1760,43 +1769,15 @@ impl<'e> Exec<'e> {
             return splice(cx, old, (at, width), value, span);
         };
         let total = b.region;
-        let ow = value_width(cx, b.offset);
-        let abs = if at == 0 {
-            b.offset
-        } else {
-            let c = const_value(cx, ow, u128::from(at), span)?;
-            emit_op(
-                cx,
-                OpSpec::Nary {
-                    kind: OpKind::Add,
-                    args: &[b.offset, c],
-                },
-                span,
-            )?
-        };
-        let (rlo, rhi) = (at, at + total);
-        let first_p = i128::from(rlo) + 1 - i128::from(width);
-        let n_pos = total + width - 1;
-        let rows = reachable(cx, abs, (first_p, i128::from(rhi) - 1), n_pos);
-        let cands_per_bit = rows.as_ref().map_or(u64::from(width), |r| {
-            u64::try_from(r.len())
-                .unwrap_or(u64::MAX)
-                .min(u64::from(width))
-        });
-        let ops = u64::from(total) * cands_per_bit;
-        if ops > MAX_DYNAMIC_OPS {
-            return Err(error(
-                cx,
-                RTL0237,
-                span,
-                format!(
-                    "a write to `{}` with a computed index needs {ops} ops, above the limit of {MAX_DYNAMIC_OPS}",
-                    var_at(cx, var)?.name
-                ),
-            ));
-        }
-        let eq = candidates(cx, (abs, ow), rows.as_deref(), (first_p, n_pos), span)?;
-        let plan = bit_plan(cx, &eq, (width, total), &b.extents, value, span)?;
+        let abs = offset_plus(cx, b.offset, i128::from(at), span)?;
+        let plan = window_plan(
+            cx,
+            var,
+            (at, at + total),
+            (abs, width, &b.extents),
+            value,
+            span,
+        )?;
         let mut parts: Vec<ValueId> = Vec::with_capacity(plan.len());
         for (k, (val, hit)) in (0u32..).zip(&plan) {
             let o = extract_value(cx, old, at + k, 1, span)?;
@@ -1971,6 +1952,24 @@ impl<'e> Exec<'e> {
                 f.next += 1;
                 let body = f.entries[k].1;
                 self.st = f.base.fork();
+                // The path condition of the entry: the paths that hit it. A chain takes the first
+                // entry that hits and the last one as the else; a one-hot selection has a hit
+                // for each entry. The running condition keeps the work linear in the entries.
+                let hit = f.entries[k].0;
+                let last = k + 1 == f.entries.len();
+                if f.merge == Merge::OneHot {
+                    self.st.pc = f.base.pc.and(hit, cx, &f.span)?;
+                } else {
+                    self.st.pc = if last {
+                        f.rest
+                    } else {
+                        f.rest.and(hit, cx, &f.span)?
+                    };
+                    if !last {
+                        let miss = hit.not(cx, &f.span)?;
+                        f.rest = f.rest.and(miss, cx, &f.span)?;
+                    }
+                }
                 if let (Some(o), Some(at)) = (&mut self.order, &f.at) {
                     let hit = f.entries[k].0;
                     let before = if hit == Cond::Always { k } else { 0 };
@@ -2665,8 +2664,10 @@ impl<'e> Exec<'e> {
     }
 
     fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, merge: Merge, span: Span) {
+        let base = std::mem::replace(&mut self.st, State::new());
         self.sels.push(SelFrame {
-            base: std::mem::replace(&mut self.st, State::new()),
+            rest: base.pc,
+            base,
             entries,
             results: Vec::new(),
             next: 0,
@@ -2713,11 +2714,15 @@ impl<'e> Exec<'e> {
                 onehot(cx, &hits, &results, &span)?
             }
             Merge::Chain => {
+                let from = results.first().map_or(0, |s| s.ports_from);
+                let ports = join_ports(&results);
                 let mut acc = results.pop().unwrap_or_else(State::new);
                 while let Some(st) = results.pop() {
                     let c = entries[results.len()].0;
                     acc = merge2(cx, c, st, acc, &span)?;
                 }
+                acc.ports = ports;
+                acc.ports_from = from;
                 acc
             }
             Merge::Exclusive => {
@@ -3063,6 +3068,68 @@ fn chain(cx: &Cx<'_>, s: u32) -> R<Chain> {
         }
     }
     Ok((conds, bodies, tail, *check, *span))
+}
+
+/// The signed offset `offset` plus the constant `k`, in the width of `offset`.
+fn offset_plus(cx: &mut Cx<'_>, offset: ValueId, k: i128, span: &Span) -> R<ValueId> {
+    if k == 0 {
+        return Ok(offset);
+    }
+    let ow = value_width(cx, offset);
+    let mask = if ow >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << ow) - 1
+    };
+    let c = const_value(cx, ow, k.cast_unsigned() & mask, span)?;
+    emit_op(
+        cx,
+        OpSpec::Nary {
+            kind: OpKind::Add,
+            args: &[offset, c],
+        },
+        span,
+    )
+}
+
+/// A write of the `width` bits of `value` at the computed offset `offset` (signed, from the
+/// start of the value that the bits `[rlo, rhi)` are of) into those bits: for each bit of the
+/// region the bit of the value that it takes and the paths on which it is written. The cost is
+/// the bits of the region times the offsets that can reach one of them; above
+/// `MAX_DYNAMIC_OPS` it is `RTL0237`. The one plan of `Exec::modified` and of the write of a part
+/// of a memory row.
+fn window_plan(
+    cx: &mut Cx<'_>,
+    var: u32,
+    (rlo, rhi): (u32, u32),
+    (offset, width, extents): (ValueId, u32, &[Extent]),
+    value: ValueId,
+    span: &Span,
+) -> R<Vec<(ValueId, Cond)>> {
+    let total = rhi - rlo;
+    let ow = value_width(cx, offset);
+    let first_p = i128::from(rlo) + 1 - i128::from(width);
+    let n_pos = total + width - 1;
+    let rows = reachable(cx, offset, (first_p, i128::from(rhi) - 1), n_pos);
+    let cands_per_bit = rows.as_ref().map_or(u64::from(width), |r| {
+        u64::try_from(r.len())
+            .unwrap_or(u64::MAX)
+            .min(u64::from(width))
+    });
+    let ops = u64::from(total) * cands_per_bit;
+    if ops > MAX_DYNAMIC_OPS {
+        return Err(error(
+            cx,
+            RTL0237,
+            span,
+            format!(
+                "a write to `{}` with a computed index needs {ops} ops, above the limit of {MAX_DYNAMIC_OPS}",
+                var_at(cx, var)?.name
+            ),
+        ));
+    }
+    let eq = candidates(cx, (offset, ow), rows.as_deref(), (first_p, n_pos), span)?;
+    bit_plan(cx, &eq, (width, total), extents, value, span)
 }
 
 /// Writes bit by bit: bit `b` of `var` takes `bits[b].0` on the paths where `base` and

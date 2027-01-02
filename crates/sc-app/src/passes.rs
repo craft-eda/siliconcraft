@@ -131,6 +131,11 @@ pub(crate) fn label(p: &HostedPipeline) -> String {
     }
 }
 
+/// Knobs under a replayed namespace that no command that replays a pass reads: `elaborate` and
+/// the stage `lower` read `synth.word.canonicalize_undef`, and the golden side runs no
+/// `canonicalize`, so a pass option may set it for one entry.
+const REPLAY_FREE: &[&str] = &["synth.word.canonicalize_undef"];
+
 /// The knobs that `synth.check` and the other commands that replay a pass read, by namespace
 /// or full name. A pass option cannot set one of them: the two commands must read one value.
 const REPLAYED: &[&str] = &[
@@ -291,11 +296,29 @@ pub(crate) fn check_pipeline(
                 .is_some_and(|d| matches!(d.ty, craft_api::knob::KnobType::Bool));
             let declared = pass.knobs.iter().any(|ns| under(ns, gate));
             let replayed = REPLAYED.iter().any(|ns| under(ns, gate));
+            let default_on = matches!(
+                knobs.get(gate).map(|d| &d.default),
+                Some(craft_api::knob::KnobValue::Bool(true))
+            );
             if !boolean || !declared || !replayed {
                 return err(
                     codes::PASS_GATE,
                     format!(
                         "the enable knob `{gate}` of pass `{name}` of command `{id}` is unknown, not boolean, not declared by the pass or not replayed"
+                    ),
+                );
+            }
+            if default_on == pass.gate_off_by_default {
+                return err(
+                    codes::PASS_GATE_DEFAULT,
+                    format!(
+                        "the enable knob `{gate}` of pass `{name}` of command `{id}` is {} by default, and the pass says it is {}",
+                        if default_on { "on" } else { "off" },
+                        if pass.gate_off_by_default {
+                            "off"
+                        } else {
+                            "on"
+                        },
                     ),
                 );
             }
@@ -409,7 +432,7 @@ fn check_options(
                 ),
             );
         }
-        if REPLAYED.iter().any(|ns| under(ns, knob)) {
+        if REPLAYED.iter().any(|ns| under(ns, knob)) && !REPLAY_FREE.contains(knob) {
             return err(
                 codes::PASS_OPTION_REPLAYED,
                 format!(
@@ -748,6 +771,30 @@ mod tests {
         }
         assert_eq!(
             clock_gate(|m| m.with_gate("synth.clock_gating.enable")).as_deref(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_enable_knob_with_the_other_default_than_the_pass_says_is_app0128() {
+        // On by default, and the pass says off.
+        assert_eq!(
+            clock_gate(|m| m
+                .with_gate("synth.clock_gating.enable")
+                .with_gate_off_by_default())
+            .as_deref(),
+            Some("APP0128")
+        );
+        // Off by default (`synth.word.resource_share`), and the pass says on.
+        assert_eq!(
+            clock_gate(|m| m.with_gate("synth.word.resource_share")).as_deref(),
+            Some("APP0128")
+        );
+        assert_eq!(
+            clock_gate(|m| m
+                .with_gate("synth.word.resource_share")
+                .with_gate_off_by_default())
+            .as_deref(),
             None
         );
     }

@@ -1195,6 +1195,19 @@ pub(crate) fn emit_op(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<Value
     emit(cx, spec, span)
 }
 
+/// `w` bits that are all 0 or all 1.
+///
+/// # Errors
+/// The errors of the op.
+pub(crate) fn fill(cx: &mut Cx<'_>, w: u32, one: bool, span: &Span) -> R<ValueId> {
+    if w <= 128 {
+        let v = if one { u128::MAX >> (128 - w) } else { 0 };
+        return const_value(cx, w, v, span);
+    }
+    let bit = const_value(cx, 1, u128::from(one), span)?;
+    emit_op(cx, OpSpec::Replicate { a: bit, count: w }, span)
+}
+
 /// The truth value of `v` as one bit.
 ///
 /// # Errors
@@ -1248,6 +1261,12 @@ pub(crate) fn expr_span(e: &Expr) -> Span {
 /// A conditional with a constant condition without x or z bits has only the operand it takes
 /// (see [`taken_arm`]); the dead operand is no read.
 pub(crate) fn expr_kids(cx: &Cx<'_>, e: &Expr) -> Vec<u32> {
+    operands(cx, e, true)
+}
+
+/// Every operand of an expression node, also the operand of a conditional that is not taken when
+/// `taken_only` is false: the scans that must see every name the module has.
+pub(crate) fn operands(cx: &Cx<'_>, e: &Expr, taken_only: bool) -> Vec<u32> {
     match e {
         Expr::Const { .. } | Expr::Ref { .. } | Expr::Unsupported { .. } => Vec::new(),
         Expr::Unary { a, .. }
@@ -1265,7 +1284,7 @@ pub(crate) fn expr_kids(cx: &Cx<'_>, e: &Expr) -> Vec<u32> {
             base: a, start: b, ..
         }
         | Expr::Assign { lhs: a, rhs: b, .. } => vec![*a, *b],
-        Expr::Cond { c, a, b, .. } => match taken_arm(cx, *c, *a, *b) {
+        Expr::Cond { c, a, b, .. } => match taken_arm(cx, *c, *a, *b).filter(|_| taken_only) {
             Some(arm) => vec![arm],
             None => vec![*c, *a, *b],
         },

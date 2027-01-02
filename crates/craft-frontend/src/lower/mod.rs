@@ -39,6 +39,7 @@ mod eval;
 pub(crate) mod expr;
 
 mod lvalue;
+mod memory;
 mod module;
 mod name;
 mod order;
@@ -132,6 +133,9 @@ pub(crate) struct Cx<'a> {
     /// element, a write of an element). Once the registers are known, those whose operand is
     /// the flat form of an array of that type are the array itself (`array::cancel_casts`).
     pub array_casts: Vec<ValueId>,
+    /// The memories of the module: the arrays that only clocked processes write element by
+    /// element (`memory`).
+    pub mems: memory::Mems,
 }
 
 /// How the lowering of an expression reads a variable.
@@ -477,7 +481,7 @@ pub fn lower_counted(
 }
 
 /// Gives every op that makes a free value an anchor: an `undef`, an `array_get` (an index past the
-/// end) and a `shiftx` (bits past the end). The anchor is the number of the op among these ops of
+/// end), a `read_port` (an address past the last row) and a `shiftx` (bits past the end). The anchor is the number of the op among these ops of
 /// its module, in creation order, so the number is unique in the module and does not depend on a thread count. The
 /// command `elaborate` calls it on the result of the lowering before the passes and the frozen
 /// copy of the Word IR, so the working and the frozen value hold equal anchors. The lowering
@@ -489,7 +493,7 @@ pub fn anchor_undefs(ir: &mut WordIr) {
         for op in ir.ops_of(m) {
             if matches!(
                 ir.op_kind(op),
-                OpKind::Undef | OpKind::ArrayGet | OpKind::Shiftx
+                OpKind::Undef | OpKind::ArrayGet | OpKind::ReadPort | OpKind::Shiftx
             ) && ir.set_op_anchor(op, Some(Anchor::source(next))).is_ok()
             {
                 next += 1;

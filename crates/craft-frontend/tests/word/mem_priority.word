@@ -1,0 +1,21 @@
+sc.word 1
+module "mem_priority" {
+  %0 = input "clk" : i1 loc "mem_priority.sv" 167..170
+  %1 = input "we0" : i1 loc "mem_priority.sv" 195..198
+  %2 = input "we1" : i1 loc "mem_priority.sv" 223..226
+  %3 = input "a0" : i2 loc "mem_priority.sv" 251..253
+  %4 = input "a1" : i2 loc "mem_priority.sv" 278..280
+  %5 = input "d0" : i8 loc "mem_priority.sv" 305..307
+  %6 = input "d1" : i8 loc "mem_priority.sv" 332..334
+  %7 = input "raddr" : i2 loc "mem_priority.sv" 359..364
+  %8 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "mem_priority.sv" 412..421
+  %9 = zext %7 : i34 loc "mem_priority.sv" 537..547
+  %10 = read_port %8, %9 : i8 loc "mem_priority.sv" 537..547
+  %11 = zext %3 : i34 loc "mem_priority.sv" 470..477
+  %12 = zext %4 : i34 loc "mem_priority.sv" 498..505
+  %13 = const 0xff : i8 loc "mem_priority.sv" 426..518
+  write_port %8, %0, %11, %1, %5, %13 prio 0 loc "mem_priority.sv" 426..518
+  %14 = const 0xff : i8 loc "mem_priority.sv" 426..518
+  write_port %8, %0, %12, %2, %6, %14 prio 1 loc "mem_priority.sv" 426..518
+  output "rdata" %10 loc "mem_priority.sv" 389..394
+}

@@ -118,3 +118,33 @@ fn array_get_and_shiftx_ops_share_the_numbering_of_the_undef_ops() {
         .count();
     assert_eq!(anchored, 3);
 }
+
+#[test]
+fn a_read_port_gets_an_anchor_in_creation_order_with_the_other_free_values() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("m").unwrap();
+    let op = |ir: &mut WordIr, spec: OpSpec<'_>| {
+        let o = ir.add_op(m, spec, None, None).unwrap();
+        (o, craft_word::ValueId::new(ir.op_results(o).start))
+    };
+    let (_, addr) = op(
+        &mut ir,
+        OpSpec::Input {
+            name: "a",
+            width: 2,
+        },
+    );
+    let (_, mem) = op(
+        &mut ir,
+        OpSpec::Memory {
+            name: "mem[0:3][7:0]",
+            rows: 4,
+            width: 8,
+        },
+    );
+    let (u, _) = op(&mut ir, OpSpec::Undef { width: 2 });
+    let (r, _) = op(&mut ir, OpSpec::ReadPort { mem, addr });
+    anchor_undefs(&mut ir);
+    assert_eq!(ir.op_anchor(u), Some(Anchor::source(0)));
+    assert_eq!(ir.op_anchor(r), Some(Anchor::source(1)));
+}

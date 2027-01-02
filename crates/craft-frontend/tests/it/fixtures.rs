@@ -14,7 +14,7 @@ use craft_frontend::exchange::read;
 use craft_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 234] = [
+const CASES: [&str; 246] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -139,6 +139,18 @@ const CASES: [&str; 234] = [
     "loop_struct_fields",
     "loop_unbounded",
     "loops",
+    "mem_bit_write",
+    "mem_byte_loop",
+    "mem_case",
+    "mem_chain",
+    "mem_ineligible",
+    "mem_own_address",
+    "mem_priority",
+    "mem_ranges",
+    "mem_twin",
+    "mem_two_edges",
+    "mem_unique",
+    "mem_write_forms",
     "open_input",
     "ops_arith",
     "ops_compare",

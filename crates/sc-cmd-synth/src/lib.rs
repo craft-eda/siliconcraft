@@ -31,6 +31,7 @@ mod stage_contracts;
 mod synthesize;
 pub mod tie;
 mod uniquify;
+mod word_counts;
 
 pub use codes::CODES;
 pub use pipelines::PIPELINES;

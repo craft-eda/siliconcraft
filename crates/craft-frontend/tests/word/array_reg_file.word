@@ -5,11 +5,11 @@ module "array_reg_file" {
   %2 = input "waddr" : i2 loc "array_reg_file.sv" 246..251
   %3 = input "raddr" : i2 loc "array_reg_file.sv" 276..281
   %4 = input "wdata" : i8 loc "array_reg_file.sv" 306..311
-  %5 = zext %3 : i34 loc "array_reg_file.sv" 461..471
-  %6 = array_get %10, %5 : i8 loc "array_reg_file.sv" 461..471
-  %7 = zext %2 : i34 loc "array_reg_file.sv" 416..426
-  %8 = array_inject %10, %7, %4 : !array<4 x i8> loc "array_reg_file.sv" 416..435
-  %9 = mux %1, %8, %10 : !array<4 x i8> loc "array_reg_file.sv" 373..442
-  %10 = reg "mem[0:3][7:0]" %0, %9 : !array<4 x i8> loc "array_reg_file.sv" 373..442
-  output "rdata" %6 loc "array_reg_file.sv" 336..341
+  %5 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "array_reg_file.sv" 359..368
+  %6 = zext %3 : i34 loc "array_reg_file.sv" 461..471
+  %7 = read_port %5, %6 : i8 loc "array_reg_file.sv" 461..471
+  %8 = zext %2 : i34 loc "array_reg_file.sv" 416..426
+  %9 = const 0xff : i8 loc "array_reg_file.sv" 373..442
+  write_port %5, %0, %8, %1, %4, %9 prio 0 loc "array_reg_file.sv" 373..442
+  output "rdata" %7 loc "array_reg_file.sv" 336..341
 }

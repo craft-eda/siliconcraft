@@ -1103,6 +1103,7 @@ mod tests {
             kept: BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: crate::lower::memory::Mems::default(),
         };
         super::split_cycles(&mut cx).unwrap();
         let report = verify(
@@ -1228,6 +1229,7 @@ mod tests {
             kept: BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: crate::lower::memory::Mems::default(),
         };
         super::split_cycles(&mut cx).unwrap();
         assert!(diags.is_empty(), "{diags:?}");

@@ -261,6 +261,8 @@ impl Canonicalize {
     .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["gvn"])
     .with_gate("synth.word.canonicalize")
+    .with_options(&[("undef", "synth.word.canonicalize_undef")])
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

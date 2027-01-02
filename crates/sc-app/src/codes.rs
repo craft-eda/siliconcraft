@@ -169,6 +169,8 @@ pub(crate) const PASS_ID_TWICE: Code = Code::error("APP0051");
 pub(crate) const PASS_AFTER: Code = Code::error("APP0052");
 /// The enable knob of a pass is unknown, not boolean, or not declared by the pass.
 pub(crate) const PASS_GATE: Code = Code::error("APP0054");
+/// The enable knob of a pass has another default than the pass says.
+pub(crate) const PASS_GATE_DEFAULT: Code = Code::error("APP0128");
 /// A command stamped `sc-app` is not one of the commands `sc-app` may register.
 pub(crate) const COMMAND_OWNER: Code = Code::error("APP0055");
 /// A pass declares an input kind that is no op kind of its IR.
@@ -910,6 +912,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`PassMeta::gate` names the knob that switches a pass on, and a pipeline names the pass if and only if the knob is on. The knob must exist, be boolean, be declared among the knobs of the pass and be one that other commands replay. The message names the command, the pass and the knob. Severity: error.",
     },
     CodeInfo {
+        code: PASS_GATE_DEFAULT,
+        summary: "the default of the enable knob of a pass is not the one the pass declares",
+        explanation: "A pass with an enable knob (`PassMeta::gate`) says whether the knob is off by default (`PassMeta::gate_off_by_default`), and the default pipeline of its command names the pass only when the knob is on by default. The knob has the other default, so the text of the default pipeline and the plan that runs would differ. The message names the command, the pass, the knob and both defaults. Severity: error.",
+    },
+    CodeInfo {
         code: PASS_INPUT_KIND,
         summary: "a pass declares an input kind that is no op kind of its IR",
         explanation: "`PassMeta::input_kinds` lists the op kinds that a pass needs in its subject, and the runner skips the pass when the subject holds none of them. A name that is no op kind of the IR of the pass would never match, so the pass would be skipped or run by accident; only the Word IR has op kinds to name, so a pass on another IR declares none. The message names the command, the pass and the kind. Severity: error.",
@@ -1572,7 +1579,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PASS_OPTION_REPLAYED,
         summary: "a pass option sets a knob that another command replays",
-        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
+        explanation: "The option table of a pass gives an option the name of a knob that `synth.check` reads to replay what the pass did (`equiv.*`, `synth.seq_constprop`, `synth.scorr`, `synth.clock_gating.enable`, and the knobs of `synth.word` but `synth.word.canonicalize_undef`, which no command that replays a pass reads). The two commands must read one value, so the knob stays a flow or step knob. The message names the pass, the option and the knob. Severity: error.",
     },
     CodeInfo {
         code: PASS_FACTS,

@@ -1986,6 +1986,7 @@ fn resize_and_truth_carry_the_span_of_their_operand() {
         kept: std::collections::BTreeSet::new(),
         x_reads: 0,
         array_casts: Vec::new(),
+        mems: crate::lower::memory::Mems::default(),
     };
     let wide = resize(&mut cx, a, 8, true);
     let narrow = resize(&mut cx, a, 2, false);
@@ -2041,6 +2042,7 @@ fn const_slice_reads_bits_of_a_constant_through_slices_extensions_and_concats() 
         kept: std::collections::BTreeSet::new(),
         x_reads: 0,
         array_casts: Vec::new(),
+        mems: crate::lower::memory::Mems::default(),
     };
     let add = |cx: &mut Cx<'_>, spec: OpSpec<'_>| -> ValueId {
         let op = cx.ir.add_op(cx.m, spec, None, None).unwrap();
@@ -2459,6 +2461,7 @@ fn a_reorder_of_a_known_value_is_a_known_value() {
             kept: std::collections::BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: crate::lower::memory::Mems::default(),
         };
         let k = super::super::expr::support::kval(&cx, idx.get())
             .unwrap()
@@ -2525,6 +2528,7 @@ fn composed_offsets_do_not_wrap_at_the_widest_terms() {
             kept: std::collections::BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: crate::lower::memory::Mems::default(),
         };
         let step = |off| Step { off, len: 8 };
         let steps = [

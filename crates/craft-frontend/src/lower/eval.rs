@@ -168,6 +168,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             kept: std::collections::BTreeSet::new(),
             x_reads: 0,
             array_casts: Vec::new(),
+            mems: super::memory::Mems::default(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(

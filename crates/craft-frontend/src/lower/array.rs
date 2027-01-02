@@ -287,32 +287,85 @@ pub(super) fn read_element(
     idx: Index,
     span: &Span,
 ) -> R<ValueId> {
+    read_from(cx, g, Source::Value(base), idx, span)
+}
+
+/// Where the elements of an array are read from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// The integer form of the array.
+    Value(ValueId),
+    /// A memory: each read is a `read_port`.
+    Memory(ValueId),
+}
+
+/// `a[i]` of the memory `mem` (the value of its `memory` op): the read of [`read_element`], with
+/// a `read_port` for each read.
+///
+/// # Errors
+/// The errors of the ops.
+pub(super) fn read_memory(
+    cx: &mut Cx<'_>,
+    g: &Geom,
+    mem: ValueId,
+    idx: Index,
+    span: &Span,
+) -> R<ValueId> {
+    read_from(cx, g, Source::Memory(mem), idx, span)
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the index is v, the count n and the position p, as in the rules above"
+)]
+fn read_from(cx: &mut Cx<'_>, g: &Geom, source: Source, idx: Index, span: &Span) -> R<ValueId> {
     let ew = g.ew;
     let (v, signed) = match idx {
         Index::Const(None) => return default_value(cx, g.elem_ty, span),
         Index::Const(Some(k)) => {
             return match g.position_of(k) {
                 None => default_value(cx, g.elem_ty, span),
-                Some(p) => {
-                    let low = u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
-                    extract(cx, base, low, ew, span)
-                }
+                Some(p) => match source {
+                    Source::Value(base) => {
+                        let low =
+                            u32::try_from(p * u64::from(ew)).map_err(|_| too_big(cx, span))?;
+                        extract(cx, base, low, ew, span)
+                    }
+                    Source::Memory(mem) => {
+                        let addr = int_const(cx, 32, i128::from(p), span)?;
+                        super::expr::emit(cx, OpSpec::ReadPort { mem, addr }, span)
+                    }
+                },
             };
         }
         Index::Dyn(v, s) => (v, s),
     };
     let n = g.count();
-    // The elements are slices of `base`, so their number is bounded by its width.
-    if n.saturating_mul(u64::from(ew)) != u64::from(value_width(cx, base)) {
-        return Err(too_big(cx, span));
-    }
-    let count = u32::try_from(n).map_err(|_| too_big(cx, span))?;
-    let ty = craft_word::Ty::array(count, ew).ok_or_else(|| too_big(cx, span))?;
-    let arr = super::expr::array_of(cx, base, ty, span)?;
-    let pos = position(cx, g, (v, signed), span)?;
-    // An index at or above the number of elements, or a negative one (a huge unsigned
-    // position), reads `undef`: the op says so. A four-state element has no other value there.
-    let got = super::expr::emit(cx, OpSpec::ArrayGet { a: arr, i: pos }, span)?;
+    let got_of = |cx: &mut Cx<'_>| -> R<(ValueId, ValueId)> {
+        match source {
+            Source::Value(base) => {
+                // The elements are slices of `base`, so their number is bounded by its width.
+                if n.saturating_mul(u64::from(ew)) != u64::from(value_width(cx, base)) {
+                    return Err(too_big(cx, span));
+                }
+                let count = u32::try_from(n).map_err(|_| too_big(cx, span))?;
+                let ty = craft_word::Ty::array(count, ew).ok_or_else(|| too_big(cx, span))?;
+                let arr = super::expr::array_of(cx, base, ty, span)?;
+                let pos = position(cx, g, (v, signed), span)?;
+                // An index at or above the number of elements, or a negative one (a huge
+                // unsigned position), reads `undef`: the op says so. A four-state element has
+                // no other value there.
+                let got = super::expr::emit(cx, OpSpec::ArrayGet { a: arr, i: pos }, span)?;
+                Ok((got, pos))
+            }
+            Source::Memory(mem) => {
+                let pos = position(cx, g, (v, signed), span)?;
+                let got = super::expr::emit(cx, OpSpec::ReadPort { mem, addr: pos }, span)?;
+                Ok((got, pos))
+            }
+        }
+    };
+    let (got, pos) = got_of(cx)?;
     // The index may be outside the dimension unless its type cannot hold such a value and the
     // number of elements is a power of two.
     let levels = level_count(n);

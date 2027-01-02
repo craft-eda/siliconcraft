@@ -347,6 +347,7 @@ fn new_cx<'a>(
         kept: std::collections::BTreeSet::new(),
         x_reads: 0,
         array_casts: Vec::new(),
+        mems: super::memory::Mems::default(),
     }
 }
 
@@ -564,6 +565,12 @@ impl Run<'_, '_> {
             }
         }
         input_ports(&mut cx, &mut drivers, &leaves, self.const_inputs, &mut errs);
+        // The arrays that only clocked processes write element by element are memories: they
+        // exist before the first read.
+        match super::memory::plan(&cx).and_then(|p| super::memory::declare(&mut cx, &p)) {
+            Ok(()) => {}
+            Err(e) => errs.push(e),
+        }
         for (k, (var, init)) in declaration_assigns(md).into_iter().enumerate() {
             drivers.at_declaration(k);
             if let Err(e) = declaration(&mut cx, &mut drivers, self.layouts, var, init) {

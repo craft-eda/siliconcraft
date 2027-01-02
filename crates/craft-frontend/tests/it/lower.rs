@@ -22,7 +22,7 @@ use craft_frontend::lower::{LowerOptions, lower};
 use craft_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 234] = [
+const RECORDED: [&str; 246] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -147,6 +147,18 @@ const RECORDED: [&str; 234] = [
     "loop_struct_fields",
     "loop_unbounded",
     "loops",
+    "mem_bit_write",
+    "mem_byte_loop",
+    "mem_case",
+    "mem_chain",
+    "mem_ineligible",
+    "mem_own_address",
+    "mem_priority",
+    "mem_ranges",
+    "mem_twin",
+    "mem_two_edges",
+    "mem_unique",
+    "mem_write_forms",
     "open_input",
     "ops_arith",
     "ops_compare",
@@ -485,6 +497,8 @@ fn keep_on_a_signal_that_no_register_holds_is_a_note() {
 const VERIFIER_DIAGS: &[(&str, &str)] = &[
     ("unique_case_no_match", "WRD0110"),
     ("unique_if_overlap", "WRD0110"),
+    ("mem_twin", "WRD0110"),
+    ("mem_unique", "WRD0110"),
 ];
 
 /// The Word IR text of a lowering that must verify clean, except for the verifier diagnostics
@@ -640,47 +654,60 @@ fn assert_no_casts(text: &str) {
     );
 }
 
-/// An unpacked array that a clocked block writes by a computed index is one register of array
-/// type that holds through its own output (`mux(we, array_inject(q, i, d), q)`), and the read
-/// is `array_get` of the register.
+/// An unpacked array that a clocked block writes by a computed index is a memory: one write
+/// port with the enable and the data of the write, and the read is a `read_port`.
 #[test]
-fn a_register_file_is_one_register_of_array_type_that_holds_as_itself() {
-    let (text, q, data) = the_array_register("array_reg_file", "!array<4 x i8>");
-    assert!(text.contains("reg \"mem[0:3][7:0]\" "), "{text}");
-    assert_hold_of_a_write(&text, &q, &data);
-    assert!(
-        text.lines()
-            .any(|l| l.contains(&format!("= array_get {q}, "))),
-        "the read does not go to the register\n{text}"
+fn a_register_file_is_a_memory_with_one_write_port() {
+    let text = lowered_text(&recorded("array_reg_file"), &[]);
+    assert_eq!(
+        ops_of(&text, "memory "),
+        ["memory \"mem[0:3][7:0]\" : !array<4 x i8>"],
+        "{text}"
     );
+    assert!(ops_of(&text, "reg ").is_empty(), "{text}");
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 1, "{text}");
+    let (args, prio) = &ports[0];
+    assert_eq!(*prio, 0);
+    assert_eq!(args[3], input_id(&text, "we"), "{text}");
+    assert_eq!(args[4], input_id(&text, "wdata"), "{text}");
+    assert_eq!(
+        defn(&text, &args[2]),
+        format!("zext {}", input_id(&text, "waddr"))
+    );
+    let reads = ops_of(&text, "read_port ");
+    assert_eq!(reads.len(), 1, "{text}");
     assert_no_casts(&text);
 }
 
 /// Two `always` procedures that write one memory at the same edge: the second reads the memory
-/// from before the edge, not the nonblocking write of the first, and its write is the outer one,
-/// so it wins where both write one element.
+/// from before the edge, and its write port has the higher priority, so it wins where both
+/// write one element.
 #[test]
-fn merged_memory_procedures_read_the_register_and_the_later_one_wins() {
-    let (text, q, data) = the_array_register("array_reg_ports", "!array<4 x i8>");
-    let inject = |id: &str| -> Vec<String> {
-        let d = defn(&text, id);
-        let args = d
-            .strip_prefix("array_inject ")
-            .unwrap_or_else(|| panic!("{id} is `{d}`, not an array_inject\n{text}"));
-        args.split(", ").map(str::to_owned).collect()
-    };
-    let later = inject(&data);
-    let read = defn(&text, &later[2]);
-    assert!(
-        read.starts_with(&format!("array_get {q}, ")),
-        "the second procedure reads `{read}`, not the register\n{text}"
+fn merged_memory_procedures_are_two_ports_and_the_later_one_wins() {
+    let text = lowered_text(&recorded("array_reg_ports"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 2, "{text}");
+    assert_eq!((ports[0].1, ports[1].1), (0, 1), "{text}");
+    assert_eq!(ports[0].0[4], input_id(&text, "x"), "{text}");
+    assert_eq!(
+        defn(&text, &ports[0].0[2]),
+        format!("zext {}", input_id(&text, "a"))
     );
-    let first = inject(&later[0]);
-    assert_eq!(first[0], q, "{text}");
-    assert!(
-        text.contains(&format!("{} = input \"x\" ", first[2])),
-        "the inner write is not the one of the first procedure\n{text}"
+    assert_eq!(
+        defn(&text, &ports[1].0[2]),
+        format!("zext {}", input_id(&text, "b"))
     );
+    // The data of the second is the read of the memory before the edge.
+    let read = defn(&text, &ports[1].0[4]);
+    assert!(
+        read.starts_with(&format!("read_port {}, ", ports[1].0[0])),
+        "{read}\n{text}"
+    );
+    // Both writes are unconditional.
+    for (args, _) in &ports {
+        assert_eq!(const_of(&text, &args[3]), "0x1", "{text}");
+    }
 }
 
 /// An asynchronous reset of the whole array is an array constant, and the hold is the register.
@@ -726,42 +753,36 @@ fn a_sync_reset_of_an_array_register_keeps_the_array_type_and_the_hold() {
     );
 }
 
-/// A `case` with two write arms and a default that holds: both writes are injects into the
-/// register, and the paths of no arm keep the register.
+/// A `case` with two write arms and a default that holds: each arm is one write port under the
+/// hit of its item, and the paths of no arm write nothing.
 #[test]
-fn a_case_with_two_writes_and_a_default_hold_writes_into_the_register() {
-    let (text, q, data) = the_array_register("array_reg_case", "!array<4 x i8>");
-    let (_, picked, held) = mux_of(&text, &data);
-    assert_eq!(held, q, "{text}");
-    // The arms are merged in one `onehot_mux` of the integer forms of the arrays.
-    let merged = defn(&text, &picked);
-    let src = merged
-        .strip_prefix("bitcast ")
-        .unwrap_or_else(|| panic!("{merged}"));
-    assert!(defn(&text, src).starts_with("onehot_mux "), "{text}");
-    let injects = text
-        .lines()
-        .filter(|l| l.contains(&format!("= array_inject {q}, ")))
-        .count();
-    assert_eq!(injects, 2, "{text}");
+fn a_case_with_two_writes_and_a_default_that_holds_is_two_ports() {
+    let text = lowered_text(&recorded("array_reg_case"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 2, "{text}");
+    for (k, (args, prio)) in ports.iter().enumerate() {
+        assert_eq!(*prio as usize, k, "{text}");
+        // The first item hits by its own compare, the second by its compare and no earlier hit.
+        let want = if k == 0 {
+            format!("icmp eq {}, ", input_id(&text, "sel"))
+        } else {
+            "and ".to_owned()
+        };
+        assert!(defn(&text, &args[3]).starts_with(&want), "{text}");
+    }
+    assert_eq!(ports[0].0[4], input_id(&text, "data_a"), "{text}");
+    assert_eq!(ports[1].0[4], input_id(&text, "data_b"), "{text}");
+    assert!(ops_of(&text, "reg ").is_empty(), "{text}");
 }
 
-/// An array that is also read as one flat vector stays an array register: the flat reader reads
-/// a cast of the register, and the hold is still the register.
+/// An array that the RTL reads element by element in a concatenation is a memory with one read
+/// port for each element: a constant address is a `read_port` too.
 #[test]
-fn an_array_that_is_also_read_flat_is_still_an_array_register() {
-    let (text, q, data) = the_array_register("array_reg_flat_read", "!array<4 x i8>");
-    assert_hold_of_a_write(&text, &q, &data);
-    assert!(
-        text.lines()
-            .any(|l| l.contains(&format!("= bitcast {q} : i32"))),
-        "the flat reader does not read the cast of the register\n{text}"
-    );
-    assert!(
-        text.lines()
-            .any(|l| l.contains(&format!("= array_get {q}, "))),
-        "{text}"
-    );
+fn the_elements_of_a_memory_read_in_a_concatenation_are_read_ports() {
+    let text = lowered_text(&recorded("array_reg_flat_read"), &[]);
+    assert_eq!(ops_of(&text, "read_port ").len(), 5, "{text}");
+    assert_eq!(ports_of(&text).len(), 1, "{text}");
+    assert_no_casts(&text);
 }
 
 /// A two-dimensional array is one register of the rows; a write reads the row, replaces the
@@ -778,21 +799,18 @@ fn a_two_dimensional_array_is_one_register_of_rows() {
     );
 }
 
-/// A write of some bits of one element reads the element, replaces the bits and injects the
-/// element; the hold is the register.
+/// A write of some bits of one element is one port with the mask of those bits, and the data
+/// holds the bits in place.
 #[test]
-fn a_write_of_some_bits_of_an_element_is_an_inject_of_the_element() {
-    let (text, q, data) = the_array_register("array_reg_part", "!array<4 x i8>");
-    let written = assert_hold_of_a_write(&text, &q, &data);
-    assert!(
-        text.lines()
-            .any(|l| l.contains(&format!("= array_get {q}, "))),
-        "the old element is not read from the register\n{text}"
-    );
-    // The new element is the written bits and the old upper bits.
-    let inject = defn(&text, &written);
-    let v = inject.rsplit(", ").next().unwrap_or("");
-    assert!(defn(&text, v).starts_with("concat "), "{inject}\n{text}");
+fn a_write_of_some_bits_of_an_element_is_a_masked_port() {
+    let text = lowered_text(&recorded("array_reg_part"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 1, "{text}");
+    let args = &ports[0].0;
+    assert_eq!(const_of(&text, &args[5]), "0xf", "{text}");
+    let data = defn(&text, &args[4]);
+    assert!(data.starts_with("concat "), "{data}\n{text}");
+    assert!(data.ends_with(&input_id(&text, "wdata")), "{data}\n{text}");
 }
 
 #[test]
@@ -1581,4 +1599,375 @@ fn partial_comb_write_of_packed_array_with_dynamic_index_lowers() {
     );
     let text = print(&lowered.ir, &Design::new());
     assert!(!text.contains("= latch "), "{text}");
+}
+
+// ----- memories -----
+
+/// The ops of `text` that start with `head` (`memory`, `read_port`, `write_port`, `reg`), the
+/// text after ` = ` for a value and the whole line for an op with no result.
+fn ops_of(text: &str, head: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| {
+            let l = l.trim();
+            l.split_once(" = ").map_or(l, |(_, r)| r)
+        })
+        .filter(|r| r.starts_with(head))
+        .map(|r| r.split(" loc ").next().unwrap_or(r).to_owned())
+        .collect()
+}
+
+/// The write ports of a text: the operand list and the priority of each, in order.
+fn ports_of(text: &str) -> Vec<(Vec<String>, u32)> {
+    ops_of(text, "write_port ")
+        .iter()
+        .map(|p| {
+            let rest = p.strip_prefix("write_port ").unwrap();
+            let (args, prio) = rest.rsplit_once(" prio ").unwrap();
+            (
+                args.split(", ").map(str::to_owned).collect(),
+                prio.parse().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The constant that id `id` is, as printed (`0xff`), from its definition.
+fn const_of(text: &str, id: &str) -> String {
+    let d = defn(text, id);
+    d.strip_prefix("const ")
+        .unwrap_or_else(|| panic!("{id} is no constant: {d}"))
+        .split(" : ")
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// Two arrays that a clocked process writes at their own addresses are two memories named like
+/// the registers of those arrays, each with one write port and one read port, and no register.
+#[test]
+fn an_array_that_a_clocked_process_writes_by_element_is_a_memory() {
+    let text = lowered_text(&recorded("mem_own_address"), &[]);
+    assert_eq!(
+        ops_of(&text, "memory "),
+        [
+            "memory \"mem_a[0:3][7:0]\" : !array<4 x i8>",
+            "memory \"mem_b[0:7][3:0]\" : !array<8 x i4>"
+        ],
+        "{text}"
+    );
+    assert!(ops_of(&text, "reg ").is_empty(), "{text}");
+    assert_eq!(ops_of(&text, "read_port ").len(), 2, "{text}");
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 2, "{text}");
+    for (args, prio) in &ports {
+        assert_eq!(*prio, 0, "{text}");
+        // memory, clock, address, enable, data, mask
+        assert_eq!(args.len(), 6, "{text}");
+        assert_eq!(args[1], "%0", "the clock: {text}");
+    }
+    // Each port has the address and the enable of its own write.
+    assert_ne!(ports[0].0[0], ports[1].0[0], "{text}");
+    assert_eq!(ports[0].0[3], "%1", "{text}");
+    assert_eq!(ports[1].0[3], "%2", "{text}");
+}
+
+/// The write ports of a plain `case` have the priority of their item and the hit of the item as
+/// their enable; the row of each is a constant address.
+#[test]
+fn each_item_of_a_case_is_a_write_port_under_its_hit() {
+    let text = lowered_text(&recorded("mem_case"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 3, "{text}");
+    for (k, (args, prio)) in ports.iter().enumerate() {
+        assert_eq!(*prio as usize, k, "{text}");
+        assert_eq!(const_of(&text, &args[2]), format!("0x{k:x}"), "{text}");
+        // The first item hits by its own compare; the others by their compare and no earlier hit.
+        let en = defn(&text, &args[3]);
+        let want = if k == 0 { "icmp eq %1, " } else { "and " };
+        assert!(en.starts_with(want), "{en}\n{text}");
+    }
+    // The last item writes the complement.
+    assert!(defn(&text, &ports[2].0[4]).starts_with("not %2"), "{text}");
+}
+
+/// A word written by byte lanes in a loop is one port for each lane, with the mask of the lane,
+/// and the enable of a lane is the lane enable and the enable of the `if` around the loop.
+#[test]
+fn a_byte_loop_is_masked_write_ports() {
+    let text = lowered_text(&recorded("mem_byte_loop"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 4, "{text}");
+    for (i, (args, prio)) in ports.iter().enumerate() {
+        assert_eq!(*prio as usize, i, "{text}");
+        // The mask is the run of ones of the lane, as a constant or a concatenation of one.
+        // The lane: a run of ones of 8 bits at the byte.
+        assert_eq!(
+            const_of(&text, &args[5]),
+            format!("0x{:x}", 0xffu32 << (8 * i)),
+            "{text}"
+        );
+        let en = defn(&text, &args[3]);
+        assert!(
+            en.starts_with("and ") && en.split([' ', ',']).any(|t| t == "%1"),
+            "{en}"
+        );
+    }
+    assert!(ops_of(&text, "reg ").is_empty(), "{text}");
+}
+
+/// Two writes of one process to the addresses `a0` and `a1` are two ports in source order: the
+/// second has the higher priority.
+#[test]
+fn of_two_writes_of_one_process_the_later_has_the_higher_priority() {
+    let text = lowered_text(&recorded("mem_priority"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 2, "{text}");
+    assert_eq!(ports[0].1, 0, "{text}");
+    assert_eq!(ports[1].1, 1, "{text}");
+    // we0, d0 first; we1, d1 second.
+    assert_eq!(
+        (ports[0].0[3].as_str(), ports[0].0[4].as_str()),
+        ("%1", "%5"),
+        "{text}"
+    );
+    assert_eq!(
+        (ports[1].0[3].as_str(), ports[1].0[4].as_str()),
+        ("%2", "%6"),
+        "{text}"
+    );
+}
+
+/// An array with an asynchronous reset, one written whole and one written by a blocking
+/// assignment stay registers of array type; one written element by element next to them is a
+/// memory.
+#[test]
+fn an_array_that_is_no_memory_stays_an_array_register() {
+    let text = lowered_text(&recorded("mem_ineligible"), &[]);
+    assert_eq!(
+        ops_of(&text, "memory "),
+        ["memory \"m_flat[0:3][7:0]\" : !array<4 x i8>"],
+        "{text}"
+    );
+    let regs = ops_of(&text, "reg ");
+    for name in ["m_async", "m_whole", "m_block"] {
+        assert!(
+            regs.iter()
+                .any(|r| r.starts_with(&format!("reg \"{name}[0:3][7:0]\""))
+                    && r.ends_with(": !array<4 x i8>")),
+            "{name}: {regs:?}\n{text}"
+        );
+    }
+    assert_eq!(ports_of(&text).len(), 1, "{text}");
+}
+
+/// Writers on two clock edges cannot share the one clock of the ports of a memory: the array is
+/// no memory.
+#[test]
+fn writers_on_two_clock_edges_keep_the_array_a_register() {
+    let text = lowered_text(&recorded("mem_two_edges"), &[]);
+    assert!(ops_of(&text, "memory ").is_empty(), "{text}");
+    assert!(ports_of(&text).is_empty(), "{text}");
+    assert!(!ops_of(&text, "reg ").is_empty(), "{text}");
+}
+
+/// A bit of an element written at a computed place is one port: the data and the mask are rows
+/// built from the bit and the paths that reach it. A combinational process reads the memory
+/// through a `read_port` like a continuous assignment does.
+#[test]
+fn a_bit_at_a_computed_place_is_a_port_with_a_computed_mask_and_reads_come_from_any_process() {
+    let text = lowered_text(&recorded("mem_bit_write"), &[]);
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 1, "{text}");
+    let args = &ports[0].0;
+    // The mask is no constant: a bit of it is a compare of the index.
+    assert!(defn(&text, &args[5]).starts_with("concat "), "{text}");
+    assert!(defn(&text, &args[4]).starts_with("concat "), "{text}");
+    assert_eq!(args[3], input_id(&text, "we"), "{text}");
+    assert_eq!(ops_of(&text, "read_port ").len(), 2, "{text}");
+    assert!(ops_of(&text, "reg ").is_empty(), "{text}");
+}
+
+/// Six rows and a 3-bit index: a two-state element reads 0 for the addresses 6 and 7, so its
+/// read port is guarded; a four-state element reads the free value of the read port itself.
+#[test]
+fn a_read_past_the_last_row_is_guarded_for_two_state_elements_and_free_for_four_state() {
+    let text = lowered_text(&recorded("mem_ranges"), &[]);
+    let two = defn(&text, &driver(&text, "rd2"));
+    assert!(two.starts_with("mux "), "{two}\n{text}");
+    let four = defn(&text, &driver(&text, "rd4"));
+    assert!(four.starts_with("read_port "), "{four}\n{text}");
+    // A write past the last row is the port's own rule: one port for each array, no guard.
+    assert_eq!(ports_of(&text).len(), 2, "{text}");
+    assert_eq!(ops_of(&text, "memory ").len(), 2, "{text}");
+}
+
+/// Two items of a `unique` case that hit together give x, for the memory as for the register:
+/// the data of each write is a free value where they do.
+#[test]
+fn a_unique_overlap_makes_the_data_of_a_memory_write_free_as_it_does_for_a_register() {
+    let text = lowered_text(&recorded("mem_unique"), &["WRD0110"]);
+    // `mem` is written by one item only, `mem2` by both: the overlap of the items makes every
+    // write free, also the one of `mem` next to the item that writes a register.
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 3, "{text}");
+    for (args, _) in &ports {
+        let data = defn(&text, &args[4]);
+        let arms: Vec<&str> = data
+            .strip_prefix("mux ")
+            .unwrap_or_else(|| panic!("{data}\n{text}"))
+            .split(", ")
+            .collect();
+        assert!(defn(&text, arms[1]).starts_with("undef"), "{data}\n{text}");
+    }
+    // The register `r` takes the same rule through its `onehot_mux`.
+    assert!(text.contains("onehot_mux"), "{text}");
+}
+
+/// A chain of 32 `else if` writes makes the enable of each one with one running condition: the
+/// number of `and` ops is linear in the chain (a count, not a time).
+#[test]
+fn a_long_chain_of_writes_makes_a_linear_number_of_enable_ops() {
+    let text = lowered_text(&recorded("mem_chain"), &[]);
+    assert_eq!(ports_of(&text).len(), 33, "{text}");
+    let ands = text.lines().filter(|l| l.contains(" = and ")).count();
+    assert!(ands <= 3 * 33, "{ands} and ops\n{text}");
+}
+
+/// Forms of write that an array register took: a computed bit of a constant row and a constant
+/// select that sticks out of its row are one port of a memory with a mask; a computed element of
+/// a row of packed elements has a second row level that no port has, so that array stays an array
+/// register. None of them is an error.
+#[test]
+fn every_form_of_element_write_elaborates_as_a_masked_port_or_an_array_register() {
+    let text = lowered_text(&recorded("mem_write_forms"), &[]);
+    assert_eq!(
+        ops_of(&text, "memory "),
+        [
+            "memory \"m_dyn[0:3][7:0]\" : !array<4 x i8>",
+            "memory \"m_clip[0:3][7:0]\" : !array<4 x i8>"
+        ],
+        "{text}"
+    );
+    let ports = ports_of(&text);
+    assert_eq!(ports.len(), 2, "{text}");
+    // A computed bit: the mask is a row made of the compares of the index.
+    assert!(defn(&text, &ports[0].0[5]).starts_with("concat "), "{text}");
+    // The bits 7 to 4 of the row are inside; the others of `[9:4]` are not written.
+    assert_eq!(const_of(&text, &ports[1].0[5]), "0xf0", "{text}");
+    let regs = ops_of(&text, "reg ");
+    assert!(
+        regs.iter()
+            .any(|r| r.starts_with("reg \"m_pack[0:15][3:0][7:0]\"")
+                && r.ends_with(": !array<16 x i32>")),
+        "{regs:?}"
+    );
+}
+
+/// Runs the lowered module for `cycles` clock edges on the inputs that `drive` gives, and
+/// returns what each output showed before each edge. State (registers and memories) starts at
+/// 0, a free value (x) reads as 0 in the next state; an output that is not known is `None`.
+fn simulate(
+    ex: &Exchange,
+    cycles: usize,
+    mut drive: impl FnMut(usize, &str, u32) -> u64,
+) -> std::collections::BTreeMap<String, Vec<Option<u64>>> {
+    use craft_word::{Bits, Evaluator, OpKind, StrId, ValueId, memory_next, reg_next, write_ports};
+    let l = lower(ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+    let ir = &l.ir;
+    let m = ir.modules()[0];
+    let val = |op: craft_word::OpId| ValueId::new(ir.op_results(op).start);
+    let name = |op: craft_word::OpId| ir.str(StrId::new(ir.op_attr(op)[0])).to_owned();
+    let ops = ir.ops_of(m);
+    let of = |k: OpKind| ops.iter().copied().filter(move |o| ir.op_kind(*o) == k);
+    let ev = Evaluator::new(ir, m).unwrap();
+    let mems = write_ports(ir, m);
+    let mut state: Vec<(ValueId, Bits)> = of(OpKind::Reg)
+        .map(val)
+        .chain(mems.iter().map(|(op, _)| val(*op)))
+        .map(|v| (v, Bits::zero(ir.value_width(v))))
+        .collect();
+    let mut seen: std::collections::BTreeMap<String, Vec<Option<u64>>> =
+        std::collections::BTreeMap::new();
+    for cycle in 0..cycles {
+        let mut free = state.clone();
+        for op in of(OpKind::Input) {
+            let w = ir.value_width(val(op));
+            let v = drive(cycle, &name(op), w) & (u64::MAX >> (64 - w.min(64)));
+            free.push((val(op), Bits::from_u64(w, v).unwrap()));
+        }
+        let vals = ev.eval(&free).unwrap();
+        let get = |v: ValueId| vals.iter().find(|(x, _)| *x == v).unwrap().1.clone();
+        for op in of(OpKind::Output) {
+            let v = get(ir.op_args(op)[0]);
+            let known = v.is_known().then(|| u64::from(v.bits.words()[0]));
+            seen.entry(name(op)).or_default().push(known);
+        }
+        let mut next = Vec::new();
+        for op in of(OpKind::Reg) {
+            next.push((val(op), reg_next(ir, op, &vals).unwrap().bits));
+        }
+        for (op, ports) in &mems {
+            next.push((val(*op), memory_next(ir, *op, ports, &vals).unwrap().bits));
+        }
+        state = next;
+    }
+    seen
+}
+
+/// The memory form and the array register form of the same writes read the same values, for a
+/// chain of `else if` writes with a later write that wins, for a `unique case` whose items hit
+/// together (where both read x, nothing is compared) and for two processes on one clock. A wrong
+/// enable or a swapped priority of a port makes a twin differ.
+#[test]
+fn a_memory_reads_what_the_array_register_of_the_same_writes_reads() {
+    let ex = recorded("mem_twin");
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let mut table: Vec<std::collections::BTreeMap<String, u64>> = Vec::new();
+    let seen = simulate(&ex, 4000, |cycle, name, _| {
+        if table.len() <= cycle {
+            table.push(std::collections::BTreeMap::new());
+        }
+        // `a` and `b` never hit together: where they do, both forms read x and no value is
+        // compared.
+        let key = if matches!(name, "a" | "b") {
+            "ab"
+        } else {
+            name
+        };
+        let v = *table[cycle]
+            .entry(key.to_owned())
+            .or_insert_with(|| if name == "clk" { 0 } else { draw() });
+        match name {
+            "a" => v & 1,
+            "b" => (v >> 1) & 1 & !v,
+            _ => v,
+        }
+    });
+    let mut compared = 0;
+    for (m, a) in [
+        ("m_chain", "a_chain"),
+        ("m_uniq", "a_uniq"),
+        ("m_two", "a_two"),
+        ("m_wr", "a_wr"),
+        ("m_xr", "a_xr"),
+    ] {
+        let (ms, a_s) = (&seen[m], &seen[a]);
+        let mut distinct = std::collections::BTreeSet::new();
+        for (cycle, (x, y)) in ms.iter().zip(a_s).enumerate() {
+            if let (Some(x), Some(y)) = (x, y) {
+                assert_eq!(x, y, "{m} at cycle {cycle}");
+                distinct.insert(*x);
+                compared += 1;
+            }
+        }
+        // The stimulus reaches many values, so a stuck read cannot pass.
+        assert!(distinct.len() > 50, "{m}: {} values", distinct.len());
+    }
+    assert!(compared > 6000, "{compared}");
 }

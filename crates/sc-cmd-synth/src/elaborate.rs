@@ -324,21 +324,9 @@ pub(super) fn finish_word(
     // The passes run in the order of the step's pipeline, or of the default one.
     // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
-    let mut default = vec![
-        MarkArrayReads::META.name,
-        FfExtract::META.name,
-        WidthReduce::META.name,
-    ];
-    if switches.gvn {
-        default.push(Gvn::META.name);
-    }
-    if switches.canonicalize {
-        default.push(Canonicalize::META.name);
-    }
-    if switches.resource_share {
-        default.push(ResourceShare::META.name);
-    }
-    let plan = ctx.env.pipeline_plan(&default);
+    let plan = ctx
+        .env
+        .pipeline_plan_or(crate::pipelines::ELABORATE.default_plan_for(&ctx.env.knobs));
     for (at, named) in plan.passes.iter().enumerate() {
         match named.name.as_str() {
             n if n == MarkArrayReads::META.name => {
@@ -402,34 +390,7 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "narrowing the ops"));
                 }
-                let c = &narrow.counts;
-                for (name, v) in [
-                    ("divisions", f64::from(c.stats.divisions)),
-                    (
-                        "dividend_bits",
-                        f64::from(u32::try_from(c.stats.dividend_bits).unwrap_or(u32::MAX)),
-                    ),
-                    (
-                        "bits",
-                        f64::from(u32::try_from(c.stats.bits).unwrap_or(u32::MAX)),
-                    ),
-                    ("visited", f64::from(c.visited)),
-                    ("cyclic", f64::from(c.cyclic)),
-                    ("added", f64::from(c.added)),
-                    ("killed", f64::from(c.killed)),
-                    ("arith_removed", f64::from(c.arith_removed())),
-                ] {
-                    ctx.env
-                        .events
-                        .metric(None, &format!("elaborate.width_reduce.{name}"), v);
-                }
-                for rule in craft_word::NarrowRule::ALL {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.width_reduce.rule.{}", rule.name()),
-                        f64::from(c.stats.count(*rule)),
-                    );
-                }
+                crate::word_counts::width_reduce(&mut ctx.env, ("elaborate", 0), &narrow);
             }
             n if n == Gvn::META.name => {
                 // Equal values of a module become one value, checked by the runner like the passes before.
@@ -440,62 +401,17 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "numbering the values"));
                 }
-                for (name, v) in [
-                    ("numbered", numbering.counts.numbered),
-                    ("merged", numbering.counts.merged),
-                    ("cyclic", numbering.counts.cyclic),
-                    ("tree_cuts", numbering.counts.tree_cuts),
-                ] {
-                    ctx.env
-                        .events
-                        .metric(None, &format!("elaborate.gvn.{name}"), f64::from(v));
-                }
+                crate::word_counts::gvn(&mut ctx.env, ("elaborate", 0), &numbering);
             }
             n if n == Canonicalize::META.name => {
                 // Constants fold and every op takes its canonical form, checked by the runner like the
                 // passes before.
-                let rules = switches.compare_rules;
-                let mut canon = Canonicalize::with(
-                    craft_word::FoldOpts::default()
-                        .with(craft_word::FoldFlag::Arms, switches.arm_specialise)
-                        .with(craft_word::FoldFlag::Decoders, rules)
-                        .with(craft_word::FoldFlag::MinMax, rules)
-                        .with(craft_word::FoldFlag::SubCompare, rules)
-                        .with(craft_word::FoldFlag::AddEq, rules)
-                        .with(craft_word::FoldFlag::AddEqShared, switches.add_eq_shared)
-                        .with(craft_word::FoldFlag::AddUlt, rules)
-                        .with(
-                            craft_word::FoldFlag::NoUndefArm,
-                            !switches.canonicalize_undef,
-                        ),
-                );
+                let mut canon = canonicalize_of(&switches);
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "canonicalizing the ops"));
                 }
-                let c = &canon.counts;
-                for (name, v) in [
-                    ("arm_over_budget", c.stats.arm_over_budget),
-                    ("visited", c.stats.visited),
-                    ("cyclic", c.stats.cyclic),
-                    ("added", c.added),
-                    ("killed", c.killed),
-                    ("arith_removed", c.arith_removed()),
-                    ("over_budget", u32::from(c.stats.over_budget)),
-                ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.canonicalize.{name}"),
-                        f64::from(v),
-                    );
-                }
-                for rule in craft_word::Rule::ALL {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.canonicalize.rule.{}", rule.name()),
-                        f64::from(c.stats.count(*rule)),
-                    );
-                }
+                crate::word_counts::canonicalize(&mut ctx.env, ("elaborate", 0), &canon);
             }
             n if n == ResourceShare::META.name => {
                 // Operators that are never observed together become one, each exclusion proved
@@ -505,31 +421,7 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "sharing the exclusive operators"));
                 }
-                let c = &share.counts;
-                for (name, v) in [
-                    ("candidates", c.candidates),
-                    ("shared", c.shared),
-                    ("clusters", c.clusters),
-                    ("muxes", c.muxes),
-                    ("proofs", c.proofs),
-                    ("overlapping", c.overlapping),
-                    ("open", c.open),
-                    ("loops", c.loops),
-                    ("no_gain", c.no_gain),
-                    ("signed", c.signed),
-                    ("over_budget", c.over_budget),
-                ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.resource_share.{name}"),
-                        f64::from(v),
-                    );
-                }
-                ctx.env.events.metric(
-                    None,
-                    "elaborate.resource_share.saved",
-                    f64::from(u32::try_from(c.saved.max(0)).unwrap_or(u32::MAX)),
-                );
+                crate::word_counts::resource_share(&mut ctx.env, ("elaborate", 0), &share);
             }
             _ => {}
         }
@@ -698,6 +590,26 @@ pub(super) fn is_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+/// The pass `canonicalize` with the rules that the switches of `synth.word` choose: the one
+/// place that makes it, for `elaborate` and for the second instance in the stage `lower`.
+pub(crate) fn canonicalize_of(switches: &WordPassKnobs) -> Canonicalize {
+    let rules = switches.compare_rules;
+    Canonicalize::with(
+        craft_word::FoldOpts::default()
+            .with(craft_word::FoldFlag::Arms, switches.arm_specialise)
+            .with(craft_word::FoldFlag::Decoders, rules)
+            .with(craft_word::FoldFlag::MinMax, rules)
+            .with(craft_word::FoldFlag::SubCompare, rules)
+            .with(craft_word::FoldFlag::AddEq, rules)
+            .with(craft_word::FoldFlag::AddEqShared, switches.add_eq_shared)
+            .with(craft_word::FoldFlag::AddUlt, rules)
+            .with(
+                craft_word::FoldFlag::NoUndefArm,
+                !switches.canonicalize_undef,
+            ),
+    )
 }
 
 #[cfg(test)]

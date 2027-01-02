@@ -762,6 +762,8 @@ fn register_file_in(iw: u32, bounds: (i32, i32)) -> Exchange {
     let ra = m.input("ra", ti);
     let q = m.output("q", t8);
     let mem = m.var("mem", VarKind::Variable, at);
+    // A bare name that nothing reads: the array is no memory, it is an array register.
+    m.refv(mem);
     let (rwa, rwd) = (m.refv(wa), m.refv(wd));
     let target = elem(&mut m, mem, rwa, bounds, 8, t8);
     let write = m.stmt_assign(target, rwd, true);
@@ -952,6 +954,7 @@ fn a_signed_write_index_with_a_negative_value_writes_nothing() {
     let wa = m.input("wa", ti);
     let wd = m.input("wd", t8);
     let mem = m.var("mem", VarKind::Variable, at);
+    m.refv(mem);
     let (rwa, rwd) = (m.refv(wa), m.refv(wd));
     let target = elem(&mut m, mem, rwa, (0, 5), 8, t8);
     let write = m.stmt_assign(target, rwd, true);
@@ -985,6 +988,7 @@ fn array_constant_write_outside_is_a_note() {
     let wd = m.input("wd", t8);
     let q = m.output("q", t8);
     let mem = m.var("mem", VarKind::Variable, at);
+    m.refv(mem);
     let mut items = Vec::new();
     for k in [1, 7] {
         let (i, v) = (kidx(&mut m, k), m.refv(wd));
@@ -1853,6 +1857,7 @@ fn bit_with_a_computed_index_inside_an_element_with_a_computed_index() {
         let (i, j) = (m.input("i", t1), m.input("j", t3));
         let d = m.input("d", t2);
         let mem = m.var("mem", VarKind::Variable, at);
+        m.refv(mem);
         let ri = m.refv(i);
         let element = elem(&mut m, mem, ri, (0, 1), 4, t4);
         let (rj, rd) = (m.refv(j), m.refv(d));
@@ -2103,6 +2108,7 @@ fn computed_bit_of_a_constant_prefix_is_clipped_to_its_element() {
         let (j, d) = (m.input("j", t4), m.input("d", t1));
         let (y0, y2) = (m.input("y0", t8), m.input("y2", t8));
         let var = m.var("v", VarKind::Variable, if in_struct { st } else { at });
+        m.refv(var);
         // The byte that the bit write lands in, and the bytes next to it.
         let byte = |m: &mut ModBuilder<'_>, which: i32| {
             if in_struct {
@@ -2486,6 +2492,8 @@ fn ff_target(
     let d = m.input("d", td);
     let mem = m.var("mem", VarKind::Variable, at);
     let x = m.var("x", VarKind::Variable, t8);
+    // A bare name that nothing reads: the array is no memory, it is an array register.
+    m.refv(mem);
     let target = lhs(&mut m, (mem, x), (i, j));
     let rd = m.refv(d);
     let body = m.stmt_assign(target, rd, true);

@@ -171,6 +171,7 @@ impl Gvn {
     .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["width_reduce"])
     .with_gate("synth.word.gvn")
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

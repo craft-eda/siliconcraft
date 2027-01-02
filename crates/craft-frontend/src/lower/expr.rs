@@ -1533,6 +1533,23 @@ struct Window {
     lo: u64,
 }
 
+/// Whether the chain of selects `i` ends at the name of a memory: its reads are ports, and no
+/// window of a value.
+fn reads_memory(cx: &Cx<'_>, mut at: u32) -> bool {
+    while let Ok(e) = node(cx, at) {
+        match e {
+            Expr::Ref { var, .. } => return cx.mems.has(*var),
+            Expr::Index { base, .. }
+            | Expr::Range { base, .. }
+            | Expr::Part { base, .. }
+            | Expr::Member { base, .. }
+            | Expr::Field { base, .. } => at = *base,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The variable, lowest bit, width and signedness of a select that follows member, field and
 /// constant selects down to a variable.
 pub(crate) fn static_window(cx: &Cx<'_>, i: u32) -> R<Option<(u32, u32, u32, bool)>> {
@@ -2376,7 +2393,21 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
 
 fn select_plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32, e: &Expr) -> R<Plan> {
     let span = span_of(e);
-    if let Some(w) = window(cx, i)? {
+    // The read of an element of a memory is a `read_port`: only the index is lowered first.
+    if let Expr::Index { base, .. } = e
+        && super::memory::of_ref(cx, *base).is_some()
+    {
+        let Some(s) = sel_of(cx, e)? else {
+            return Err(range_err(cx, span));
+        };
+        return Ok(Plan::Kids(match s.start {
+            Start::Dyn(x) => vec![x],
+            Start::Const(_) => Vec::new(),
+        }));
+    }
+    if !reads_memory(cx, i)
+        && let Some(w) = window(cx, i)?
+    {
         let t = flat_info(cx, expr_ty(e), span)?;
         let lo = u32::try_from(w.lo).map_err(|_| range_err(cx, span))?;
         let var_w = cx
@@ -2607,6 +2638,16 @@ fn build(
             let Some(s) = sel_of(cx, e)? else {
                 return Err(range_err(cx, span));
             };
+            if let (Expr::Index { base, .. }, Some(g)) = (e, s.arr)
+                && let Some((_, mem)) = super::memory::of_ref(cx, *base)
+            {
+                let handle = mem.handle;
+                let idx = match s.start {
+                    Start::Const(k) => Index::Const(k),
+                    Start::Dyn(x) => Index::Dyn(args[0], ty_of(cx, x)?.signed),
+                };
+                return array::read_memory(cx, &g, handle, idx, span);
+            }
             match s.arr {
                 Some(g) if matches!(e, Expr::Range { .. }) => {
                     let Start::Const(Some(first)) = s.start else {

@@ -523,6 +523,8 @@ impl ResourceShare {
     .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["canonicalize"])
     .with_gate("synth.word.resource_share")
+    .with_gate_off_by_default()
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

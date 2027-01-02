@@ -78,7 +78,7 @@ pub(crate) fn default_text(command: &str, params: &serde_json::Value) -> Option<
                 (m, options)
             })
         })
-        .filter(|(m, _)| !left_out_by_default(command, m.name, params))
+        .filter(|(m, _)| !m.gate_off_by_default && !left_out_by_default(command, m.name, params))
         .collect();
     let spec = |p: &PassMeta, options: &[(String, KnobValue)]| {
         Item::Pass(craft_pass::PassSpec {

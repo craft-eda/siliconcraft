@@ -16,13 +16,14 @@ use craft_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
-    ArrayRecord, BoothRecord, BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs,
-    DontUse, ExpandArrayGet, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg,
-    FlattenRefinement, Inline, InlineRefinement, LegalizeBooth, Lower, LowerOpts, LowerRefinement,
-    MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants, Predecode,
-    PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, SplitHoldRuns,
-    SplitRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
-    applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
+    ArrayRecord, BoothRecord, BoundaryPins, Canonicalize, CsaMerge, CsaRecord, CsaRefinement,
+    DatapathKnobs, DontUse, ExpandArrayGet, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract,
+    FlattenArrayReg, FlattenRefinement, Gvn, Inline, InlineRefinement, LegalizeBooth, Lower,
+    LowerOpts, LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare,
+    PortConstants, Predecode, PropagationRefinement, RefineUndef, ResourceShare, RetypeArrayReg,
+    RetypeRefinement, SplitHoldRuns, SplitRefinement, Sroa, SroaRefinement, TOPS, Tops,
+    WidthReduce, WordPassKnobs, WordRefinement, WordSubject, applied_in, blocks_in, has_unknown,
+    pin_rows, registers_of, tops_in, word_ids_of,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -326,7 +327,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "split_hold_runs", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "legalize_booth", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "split_hold_runs", "ff_extract", "width_reduce", "gvn", "canonicalize", "resource_share", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "legalize_booth", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -376,13 +377,9 @@ impl Command<Ctx> for LowerCmd {
         // holds no value of array type, `expand_array_get` when it holds neither a value of array
         // type nor an `array_get`), and the records of the expansion go to the extension with the
         // Bit IR.
-        let mut plan = ctx
+        let plan = ctx
             .env
-            .pipeline_plan_or(crate::pipelines::LOWER.default_plan());
-        // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
-        if !WordPassKnobs::from_values(&ctx.env.knobs)?.retype_array_reg {
-            plan.passes.retain(|p| p.name != RetypeArrayReg::META.name);
-        }
+            .pipeline_plan_or(crate::pipelines::LOWER.default_plan_for(&ctx.env.knobs));
         let mut records: Vec<UndefRecord> = Vec::new();
         let mut expanded: Option<WordIr> = None;
         if plan.has(MemoryShare::META.name) {
@@ -545,6 +542,88 @@ impl Command<Ctx> for LowerCmd {
                 expanded = Some(subject.ir);
             }
         }
+        // The second instances of the passes of `elaborate`, on the Word IR that `sroa` made:
+        // `width_reduce`, `gvn`, `canonicalize` (its default entry is `canonicalize{undef=false}`,
+        // which keeps the free values for `refine_undef`) and `resource_share`, each at its own
+        // occurrence in the order of the plan. The merges of anchored ops that `gvn` makes are
+        // records of the golden side (`Alias`).
+        for i in 0..plan.passes.len() {
+            let name = plan.passes[i].name.as_str();
+            if ![
+                WidthReduce::META.name,
+                Gvn::META.name,
+                Canonicalize::META.name,
+                ResourceShare::META.name,
+            ]
+            .contains(&name)
+            {
+                continue;
+            }
+            let (knobs, occurrence) = ctx.env.pass_knobs_at(&plan, i);
+            let switches = WordPassKnobs::from_values(&knobs)?;
+            let mut subject = WordSubject {
+                ir: expanded.as_ref().unwrap_or(word).clone(),
+                regions: design.dp_regions.clone(),
+                onehot_conflicts: 0,
+            };
+            let ran = match name {
+                n if n == WidthReduce::META.name => {
+                    let mut pass = WidthReduce {
+                        facts: switches.width_reduce,
+                        ..WidthReduce::default()
+                    };
+                    let ran = run_pass_at(
+                        &mut ctx.env,
+                        occurrence,
+                        &mut pass,
+                        &mut subject,
+                        &WordRefinement,
+                    )?;
+                    crate::word_counts::width_reduce(&mut ctx.env, ("lower", occurrence), &pass);
+                    ran
+                }
+                n if n == Gvn::META.name => {
+                    let mut pass = Gvn::default();
+                    let ran = run_pass_at(
+                        &mut ctx.env,
+                        occurrence,
+                        &mut pass,
+                        &mut subject,
+                        &WordRefinement,
+                    )?;
+                    crate::word_counts::gvn(&mut ctx.env, ("lower", occurrence), &pass);
+                    records.append(&mut pass.records);
+                    ran
+                }
+                n if n == Canonicalize::META.name => {
+                    let mut pass = crate::elaborate::canonicalize_of(&switches);
+                    let ran = run_pass_at(
+                        &mut ctx.env,
+                        occurrence,
+                        &mut pass,
+                        &mut subject,
+                        &WordRefinement,
+                    )?;
+                    crate::word_counts::canonicalize(&mut ctx.env, ("lower", occurrence), &pass);
+                    ran
+                }
+                _ => {
+                    let mut pass = ResourceShare::default();
+                    let ran = run_pass_at(
+                        &mut ctx.env,
+                        occurrence,
+                        &mut pass,
+                        &mut subject,
+                        &WordRefinement,
+                    )?;
+                    crate::word_counts::resource_share(&mut ctx.env, ("lower", occurrence), &pass);
+                    ran
+                }
+            };
+            if !ran.skipped {
+                expanded = Some(subject.ir);
+            }
+        }
         if plan.has(ExpandArrayGet::META.name) {
             let knobs = ctx.env.pass_knobs_of(&plan, ExpandArrayGet::META.name);
             let mut expand = ExpandArrayGet::from_knobs(&knobs)?;
@@ -559,7 +638,7 @@ impl Command<Ctx> for LowerCmd {
                 ctx.env.emit(d);
             }
             if !ran?.skipped {
-                records = std::mem::take(&mut expand.records);
+                records.append(&mut expand.records);
                 expanded = Some(subject.ir);
             }
         }
@@ -819,5 +898,71 @@ impl Command<Ctx> for LowerCmd {
                 .metric(None, &format!("synth.lower.inline.{name}"), v);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod word_entries_tests {
+    use craft_api::knob::KnobValues;
+
+    use super::*;
+
+    /// The values of every knob of `synth.word` at its default.
+    fn defaults() -> KnobValues {
+        let mut v = KnobValues::new();
+        for k in WordPassKnobs::defs() {
+            v.insert(k.name.clone(), k.default.clone());
+        }
+        v
+    }
+
+    fn lower_plan() -> craft_api::pipeline::PipelinePlan {
+        crate::pipelines::LOWER.default_plan()
+    }
+
+    /// The second `canonicalize` keeps the free values of the reads that `sroa` made (`undef`
+    /// off), where the one of `elaborate` has the rule on.
+    #[test]
+    fn the_second_canonicalize_of_the_stage_lower_keeps_free_values() {
+        let plan = lower_plan();
+        let at = plan
+            .passes
+            .iter()
+            .position(|p| p.name == Canonicalize::META.name)
+            .unwrap();
+        let knobs = plan.values_at(at, &defaults());
+        assert!(
+            !WordPassKnobs::from_values(&knobs)
+                .unwrap()
+                .canonicalize_undef
+        );
+        assert!(
+            WordPassKnobs::from_values(&defaults())
+                .unwrap()
+                .canonicalize_undef
+        );
+    }
+
+    /// The entries that a switch turns off leave the default plan, and only those.
+    #[test]
+    fn a_switch_that_is_off_takes_its_entry_out_of_the_plan() {
+        let names = |p: &craft_api::pipeline::PipelinePlan| -> Vec<String> {
+            p.passes.iter().map(|e| e.name.clone()).collect()
+        };
+        let mut knobs = defaults();
+        let all = names(&crate::pipelines::LOWER.default_plan_for(&knobs));
+        for n in ["width_reduce", "gvn", "canonicalize", "ff_extract"] {
+            assert!(all.iter().any(|e| e == n), "{n}: {all:?}");
+        }
+        // `resource_share` is off by default.
+        assert!(!all.iter().any(|e| e == "resource_share"), "{all:?}");
+        knobs.insert(
+            "synth.word.gvn".to_owned(),
+            craft_api::knob::KnobValue::Bool(false),
+        );
+        let left = names(&crate::pipelines::LOWER.default_plan_for(&knobs));
+        assert!(!left.iter().any(|e| e == "gvn"), "{left:?}");
+        assert!(left.iter().any(|e| e == "canonicalize"), "{left:?}");
+        assert_eq!(left.len() + 1, all.len());
     }
 }

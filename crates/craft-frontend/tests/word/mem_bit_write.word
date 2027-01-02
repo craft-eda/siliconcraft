@@ -1,0 +1,41 @@
+sc.word 1
+module "mem_bit_write" {
+  %0 = input "clk" : i1 loc "mem_bit_write.sv" 219..222
+  %1 = input "we" : i1 loc "mem_bit_write.sv" 247..249
+  %2 = input "a" : i2 loc "mem_bit_write.sv" 274..275
+  %3 = input "j" : i3 loc "mem_bit_write.sv" 300..301
+  %4 = input "b" : i1 loc "mem_bit_write.sv" 326..327
+  %5 = input "raddr" : i2 loc "mem_bit_write.sv" 352..357
+  %6 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "mem_bit_write.sv" 440..449
+  %7 = zext %5 : i34 loc "mem_bit_write.sv" 521..531
+  %8 = read_port %6, %7 : i8 loc "mem_bit_write.sv" 521..531
+  %9 = zext %2 : i34 loc "mem_bit_write.sv" 487..493
+  %10 = zext %3 : i58 loc "mem_bit_write.sv" 487..496
+  %11 = const 0x0 : i58 loc "mem_bit_write.sv" 487..496
+  %12 = add %10, %11 : i58 loc "mem_bit_write.sv" 487..496
+  %13 = const 0x0 : i58 loc "mem_bit_write.sv" 487..501
+  %14 = icmp eq %12, %13 : i1 loc "mem_bit_write.sv" 487..501
+  %15 = const 0x1 : i58 loc "mem_bit_write.sv" 487..501
+  %16 = icmp eq %12, %15 : i1 loc "mem_bit_write.sv" 487..501
+  %17 = const 0x2 : i58 loc "mem_bit_write.sv" 487..501
+  %18 = icmp eq %12, %17 : i1 loc "mem_bit_write.sv" 487..501
+  %19 = const 0x3 : i58 loc "mem_bit_write.sv" 487..501
+  %20 = icmp eq %12, %19 : i1 loc "mem_bit_write.sv" 487..501
+  %21 = const 0x4 : i58 loc "mem_bit_write.sv" 487..501
+  %22 = icmp eq %12, %21 : i1 loc "mem_bit_write.sv" 487..501
+  %23 = const 0x5 : i58 loc "mem_bit_write.sv" 487..501
+  %24 = icmp eq %12, %23 : i1 loc "mem_bit_write.sv" 487..501
+  %25 = const 0x6 : i58 loc "mem_bit_write.sv" 487..501
+  %26 = icmp eq %12, %25 : i1 loc "mem_bit_write.sv" 487..501
+  %27 = const 0x7 : i58 loc "mem_bit_write.sv" 487..501
+  %28 = icmp eq %12, %27 : i1 loc "mem_bit_write.sv" 487..501
+  %29 = concat %4, %4, %4, %4, %4, %4, %4, %4 : i8 loc "mem_bit_write.sv" 487..501
+  %30 = concat %28, %26, %24, %22, %20, %18, %16, %14 : i8 loc "mem_bit_write.sv" 487..501
+  write_port %6, %0, %9, %1, %29, %30 prio 0 loc "mem_bit_write.sv" 454..502
+  %31 = zext %5 : i34 loc "mem_bit_write.sv" 571..581
+  %32 = read_port %6, %31 : i8 loc "mem_bit_write.sv" 571..581
+  %33 = const 0x55 : i8 loc "mem_bit_write.sv" 584..589
+  %34 = xor %32, %33 : i8 loc "mem_bit_write.sv" 571..589
+  output "rdata" %8 loc "mem_bit_write.sv" 382..387
+  output "rdata_comb" %34 loc "mem_bit_write.sv" 412..422
+}

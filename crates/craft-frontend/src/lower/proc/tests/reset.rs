@@ -796,6 +796,8 @@ fn dual_write_port_sync_unpacked_array_merges_plain_always_blocks() {
         let ra = m.input("ra", t2);
         let q = m.output("q", t4);
         let mem = m.var("mem", VarKind::Variable, tarr);
+        // A bare name that nothing reads: the array is no memory, it is an array register.
+        rd(&mut m, mem);
         let mk_write = |m: &mut ModBuilder<'_>, en: u32, addr: u32, data: u32| -> u32 {
             let b_mem = rd(m, mem);
             let idx = rd(m, addr);

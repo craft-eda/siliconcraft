@@ -320,6 +320,168 @@ pub(crate) fn meet_opt(a: Option<Ctl>, b: Option<Ctl>) -> Option<Ctl> {
     }
 }
 
+/// One write of an element of a memory (`memory::Mems`) that the execution met: the write
+/// port that the procedure makes for it at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PortWrite {
+    /// The variable that is the memory.
+    pub var: u32,
+    /// The address: the position of the row, an integer of any width.
+    pub addr: ValueId,
+    /// The paths on which the write happens, from the entry of the branch it is in.
+    pub en: Cond,
+    /// The data, one row wide.
+    pub data: ValueId,
+    /// The bits of the row that the write takes, one row wide; `None` for every bit.
+    pub mask: Option<ValueId>,
+}
+
+impl PortWrite {
+    /// A write of the row at `addr` on the paths where `en` holds.
+    pub(crate) fn new(
+        var: u32,
+        addr: ValueId,
+        en: Cond,
+        data: ValueId,
+        mask: Option<ValueId>,
+    ) -> PortWrite {
+        PortWrite {
+            var,
+            addr,
+            en,
+            data,
+            mask,
+        }
+    }
+}
+
+/// A link of the log of the writes to memories.
+#[derive(Debug)]
+struct PortNode {
+    prev: Option<std::rc::Rc<PortNode>>,
+    write: PortWrite,
+    /// The number of writes in the log up to and including this one.
+    len: usize,
+}
+
+/// The writes to memories that the execution met, in source order: a list that branches share
+/// (a fork costs one pointer), and that a merge of branches rebuilds from the writes of each
+/// branch since the fork, each under the condition of its branch. Later entries win, so the
+/// order of the list is the priority of the write ports.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PortLog {
+    head: Option<std::rc::Rc<PortNode>>,
+}
+
+impl PortLog {
+    /// The number of writes.
+    pub(crate) fn len(&self) -> usize {
+        self.head.as_ref().map_or(0, |h| h.len)
+    }
+
+    /// The log with one more write at its end.
+    pub(crate) fn push(&mut self, write: PortWrite) {
+        let len = self.len() + 1;
+        self.head = Some(std::rc::Rc::new(PortNode {
+            prev: self.head.take(),
+            write,
+            len,
+        }));
+    }
+
+    /// The writes after the first `from`, oldest first.
+    pub(crate) fn since(&self, from: usize) -> Vec<PortWrite> {
+        let mut out = Vec::new();
+        let mut at = self.head.as_deref();
+        while let Some(n) = at {
+            if n.len <= from {
+                break;
+            }
+            out.push(n.write);
+            at = n.prev.as_deref();
+        }
+        out.reverse();
+        out
+    }
+
+    /// The first `len` writes.
+    fn prefix(&self, len: usize) -> PortLog {
+        let mut at = self.head.clone();
+        while let Some(n) = at.clone() {
+            if n.len <= len {
+                break;
+            }
+            at.clone_from(&n.prev);
+        }
+        PortLog { head: at }
+    }
+}
+
+/// The log of the writes to memories of a selection whose branches `states` have the conditions
+/// `hits`. The hits of `exclusive` are exclusive by construction. The hits of a `unique`
+/// selection are exclusive unless the selection is violated, and then the selection gives x
+/// (the owner rule for a register too, one `onehot_mux` off one-hot): where two hits hold, the
+/// data of every write of the selection is a free value, each in its own enabled port.
+fn unique_ports(
+    cx: &mut Cx<'_>,
+    states: &[State],
+    hits: &[ValueId],
+    exclusive: bool,
+    span: &Span,
+) -> R<PortLog> {
+    // Any overlap gives x, also where only one of the items writes a memory.
+    let writes = states.iter().any(|s| s.ports.len() > s.ports_from);
+    let mut overlap = Cond::Never;
+    if !exclusive && writes {
+        let mut seen = Cond::Never;
+        for h in hits {
+            let c = Cond::Val(*h);
+            overlap = overlap.or(c.and(seen, cx, span)?, cx, span)?;
+            seen = seen.or(c, cx, span)?;
+        }
+    }
+    let Cond::Val(ov) = overlap else {
+        return Ok(join_ports(states));
+    };
+    let mut freed: Vec<State> = Vec::with_capacity(states.len());
+    for s in states {
+        let mut copy = s.clone();
+        copy.ports = s.ports.prefix(s.ports_from);
+        for mut w in s.ports.since(s.ports_from) {
+            let width = value_width(cx, w.data);
+            let x = emit_op(cx, OpSpec::Undef { width }, span)?;
+            w.data = emit_op(
+                cx,
+                OpSpec::Mux {
+                    sel: ov,
+                    t: x,
+                    f: w.data,
+                },
+                span,
+            )?;
+            copy.ports.push(w);
+        }
+        freed.push(copy);
+    }
+    Ok(join_ports(&freed))
+}
+
+/// The log of the branches of a merge: what they share from the fork, then the writes of each
+/// branch since the fork. The enable of a write holds the path condition of its statement
+/// (`State::pc`), so the branches join as they are, in the order of the branches.
+pub(crate) fn join_ports(states: &[State]) -> PortLog {
+    let Some(first) = states.first() else {
+        return PortLog::default();
+    };
+    let mut log = first.ports.prefix(first.ports_from);
+    for s in states {
+        for w in s.ports.since(s.ports_from) {
+            log.push(w);
+        }
+    }
+    log
+}
+
 /// The state of the execution at one point.
 #[derive(Clone, Debug)]
 pub(crate) struct State {
@@ -341,6 +503,15 @@ pub(crate) struct State {
     pub cont_ctl: Option<Ctl>,
     /// What was known where a path returned from the subroutine that is running.
     pub ret_ctl: Option<Ctl>,
+    /// The paths of the procedure that reach this point: the conditions of the enclosing branches
+    /// (each branch of a selection sets it from the paths that hit it), so the enable of a write
+    /// to a memory is `pc` and `live`, made once for the write and not again at each merge.
+    pub pc: Cond,
+    /// The writes to memories.
+    pub ports: PortLog,
+    /// The length of `ports` where this state was forked from its enclosing branch: the writes
+    /// after it are those of this branch.
+    pub ports_from: usize,
 }
 
 impl State {
@@ -356,6 +527,9 @@ impl State {
             brk_ctl: None,
             cont_ctl: None,
             ret_ctl: None,
+            pc: Cond::Always,
+            ports: PortLog::default(),
+            ports_from: 0,
         }
     }
 }
@@ -373,6 +547,9 @@ impl State {
             brk_ctl: self.brk_ctl.clone(),
             cont_ctl: self.cont_ctl.clone(),
             ret_ctl: self.ret_ctl.clone(),
+            pc: self.pc,
+            ports: self.ports.clone(),
+            ports_from: self.ports.len(),
         }
     }
 
@@ -382,6 +559,8 @@ impl State {
         self.cur = self.cur.rebase(base.cur);
         self.nba = self.nba.rebase(base.nba);
         self.ctl = self.ctl.rebase(base.ctl);
+        self.ports_from = base.ports_from;
+        self.pc = base.pc;
         self
     }
 }
@@ -554,7 +733,9 @@ fn merge_maps(cx: &mut Cx<'_>, sel: ValueId, t: &VarMap, f: &VarMap, span: &Span
     })
 }
 
-/// The state after `if c then t else f`: the state of the branch that the paths take.
+/// The state after `if c then t else f`: the state of the branch that the paths take, without the
+/// log of the writes to memories (the result has an empty one): the caller of a chain of
+/// selections joins the logs of all its branches once ([`join_ports`]).
 ///
 /// # Errors
 /// The errors of the ops.
@@ -564,6 +745,7 @@ pub(crate) fn merge2(cx: &mut Cx<'_>, c: Cond, t: State, f: State, span: &Span) 
         Cond::Never => return Ok(f),
         Cond::Val(v) => v,
     };
+    let ports_from = t.ports_from;
     Ok(State {
         live: Cond::mux(sel, t.live, f.live, cx, span)?,
         brk: Cond::mux(sel, t.brk, f.brk, cx, span)?,
@@ -574,6 +756,9 @@ pub(crate) fn merge2(cx: &mut Cx<'_>, c: Cond, t: State, f: State, span: &Span) 
         brk_ctl: meet_opt(t.brk_ctl, f.brk_ctl),
         cont_ctl: meet_opt(t.cont_ctl, f.cont_ctl),
         ret_ctl: meet_opt(t.ret_ctl, f.ret_ctl),
+        pc: Cond::Always,
+        ports: PortLog::default(),
+        ports_from,
     })
 }
 
@@ -649,7 +834,7 @@ fn onehot_maps(
 /// The errors of the ops.
 pub(crate) fn onehot(cx: &mut Cx<'_>, hits: &[ValueId], states: &[State], span: &Span) -> R<State> {
     let sels = select_of(cx, hits, span)?;
-    merge_states(cx, (sels, None), states, span)
+    merge_states(cx, (sels, None), hits, states, span)
 }
 
 /// The state after a selection whose `hits` are exclusive and exhaustive by construction (the
@@ -667,7 +852,7 @@ pub(crate) fn exclusive(
     span: &Span,
 ) -> R<State> {
     let sels = select_of(cx, hits, span)?;
-    merge_states(cx, (sels, Some(hits)), states, span)
+    merge_states(cx, (sels, Some(hits)), hits, states, span)
 }
 
 /// The select of a `onehot_mux` over `hits`: the first hit is bit 0, and `concat` takes its
@@ -687,6 +872,7 @@ fn select_of(cx: &mut Cx<'_>, hits: &[ValueId], span: &Span) -> R<ValueId> {
 fn merge_states(
     cx: &mut Cx<'_>,
     pick: (ValueId, Option<&[ValueId]>),
+    hits: &[ValueId],
     states: &[State],
     span: &Span,
 ) -> R<State> {
@@ -713,6 +899,9 @@ fn merge_states(
         brk_ctl: opt(|s| &s.brk_ctl),
         cont_ctl: opt(|s| &s.cont_ctl),
         ret_ctl: opt(|s| &s.ret_ctl),
+        pc: Cond::Always,
+        ports: unique_ports(cx, states, hits, pick.1.is_some(), span)?,
+        ports_from: states.first().map_or(0, |s| s.ports_from),
     })
 }
 
