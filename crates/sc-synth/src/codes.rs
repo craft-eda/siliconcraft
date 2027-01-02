@@ -767,12 +767,13 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0003,
         summary: "the self-check cannot pair the result with its input",
         explanation: "The self-check pairs modules by name, inputs and outputs by port name, and \
-                      registers, latches, clock gates and instances by kind and position in \
-                      their module. After the pass a module, a port or one of these ops is \
-                      missing, was added, or has another width. A pass that adds or removes \
-                      such an op cannot be compared by value and must not use this check. The \
-                      message names the module and the unpaired object. The IR is as it was \
-                      before the pass. Severity: error.",
+                      registers, latches, clock gates and memories by kind and name, and \
+                      instances by their position in the module and the module they are of. \
+                      After the pass a module, a port or one of these ops is missing, was \
+                      added, or has another width. A pass that adds or removes such an op \
+                      cannot be compared by value and must not use this check. The message \
+                      names the module and the unpaired object. The IR is as it was before \
+                      the pass. Severity: error.",
     },
     CodeInfo {
         code: SYN0004,

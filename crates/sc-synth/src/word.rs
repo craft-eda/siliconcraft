@@ -9,7 +9,8 @@
 //!
 //! - the value driving each output, keyed by the output name;
 //! - each operand of each `latch`, `clock_gate` and `inst`, keyed by the kind, its name (the
-//!   position among the instances for an `inst`), and the operand index;
+//!   position among the instances and the name of its module for an `inst`), and the operand
+//!   index;
 //! - each `reg` by what it does, not by its operands, so a pass may move logic between the data
 //!   and the controls of a register: its clock, its next state (`craft_word::reg_next`) and, for
 //!   an asynchronous reset, the reset signal and value, keyed by its name;
@@ -243,11 +244,12 @@ fn side(ir: &WordIr, m: WModuleId, rename: &BTreeMap<String, String>) -> Side {
                 let name = k.name();
                 // A register, latch or clock gate is paired by its name, which the verifier
                 // keeps unique in the module; an instance, which has no such rule, by its
-                // place among the instances.
+                // place among the instances and the module it is of.
                 let at = if k == OpKind::Inst {
                     let o = ordinal.entry(name).or_insert(0);
                     *o += 1;
-                    format!("#{}", *o - 1)
+                    let callee = WModuleId::new(ir.op_attr(op)[0]);
+                    format!("#{} of {}", *o - 1, ir.module_name(callee))
                 } else {
                     let n = ir.str(StrId::new(ir.op_attr(op)[1]));
                     rename.get(n).map_or_else(|| n.to_owned(), Clone::clone)

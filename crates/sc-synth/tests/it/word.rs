@@ -364,6 +364,74 @@ fn an_added_register_cannot_be_paired() {
     assert!(err.message.contains("is new"), "{}", err.message);
 }
 
+/// Breaks when an instance is paired by its position alone: another module with the same ports
+/// would then pass.
+#[test]
+fn an_instance_of_another_module_cannot_be_paired() {
+    let mut d = design();
+    let m = d.m;
+    let ir = &mut d.s.ir;
+    let [one, other] = ["one", "other"].map(|name| {
+        let c = ir.add_module(name).unwrap();
+        let x = put(
+            ir,
+            c,
+            OpSpec::Input {
+                name: "x",
+                width: 8,
+            },
+        );
+        put(
+            ir,
+            c,
+            OpSpec::Output {
+                name: "z",
+                value: x,
+            },
+        );
+        c
+    });
+    let a = val(ir, ir.ops_of(m)[0]);
+    let inst = OpSpec::Inst {
+        callee: one,
+        name: "u",
+        args: &[a],
+    };
+    let z = put(ir, m, inst);
+    put(
+        ir,
+        m,
+        OpSpec::Output {
+            name: "z",
+            value: z,
+        },
+    );
+    let swap = |callee| {
+        move |ir: &mut WordIr| {
+            let old = find(ir, m, OpKind::Inst);
+            let args = ir.op_args(old);
+            let spec = OpSpec::Inst {
+                callee,
+                name: "u",
+                args: &args,
+            };
+            let new = ir.add_op(m, spec, None, None).unwrap();
+            ir.replace_uses(val(ir, old), val(ir, new)).unwrap();
+            ir.kill_op(old).unwrap();
+        }
+    };
+    // The same module again is no change.
+    run(&mut d, swap(one)).unwrap();
+    let err = run(&mut d, swap(other)).unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0003.as_str());
+    assert!(
+        err.message
+            .contains("result 0 of word.inst \"#0 of one\" is missing"),
+        "{}",
+        err.message
+    );
+}
+
 #[test]
 fn a_new_module_cannot_be_paired() {
     let mut d = design();
