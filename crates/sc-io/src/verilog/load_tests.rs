@@ -50,22 +50,8 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
     }
 }
 
-/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
-/// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
-/// significant bit. `OBUS(A, Q[0], Q[1])` and `SPARSE(D[0], D[2], Q)` have no Liberty and
-/// `LIBBIT(A[0], A[1], Y)` has Liberty and no bus group.
-pub(crate) fn libset() -> LibSet {
-    let cells: [(&str, &[&str]); 8] = [
-        ("BUS2", &["D[0]", "D[1]", "Q"]),
-        ("INV", &["A", "Y"]),
-        ("LIBBIT", &["A[0]", "A[1]", "Y"]),
-        ("NAND2", &["A", "B", "Y"]),
-        ("OBUS", &["A", "Q[0]", "Q[1]"]),
-        ("SPARSE", &["D[0]", "D[2]", "Q"]),
-        ("TIEH", &["Y"]),
-        ("XBUS", &["D[0]", "D[1]", "Q"]),
-    ];
-    let masters: Vec<Master> = cells
+fn masters_of(cells: &[(&str, &[&str])]) -> Vec<Master> {
+    cells
         .iter()
         .map(|(n, pins)| Master {
             fixed_mask: false,
@@ -114,8 +100,11 @@ pub(crate) fn libset() -> LibSet {
             leakage_states: Vec::new(),
             low_power: craft_db::library::MasterLowPower::default(),
         })
-        .collect();
-    let lib = Library {
+        .collect()
+}
+
+fn library(masters: Vec<Master>) -> Library {
+    Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
@@ -147,7 +136,25 @@ pub(crate) fn libset() -> LibSet {
         footprints: vec![Footprint {
             members: (0..8).map(LibCellId::new).collect(),
         }],
-    };
+    }
+}
+
+/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
+/// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
+/// significant bit. `OBUS(A, Q[0], Q[1])` and `SPARSE(D[0], D[2], Q)` have no Liberty and
+/// `LIBBIT(A[0], A[1], Y)` has Liberty and no bus group.
+pub(crate) fn libset() -> LibSet {
+    let cells: [(&str, &[&str]); 8] = [
+        ("BUS2", &["D[0]", "D[1]", "Q"]),
+        ("INV", &["A", "Y"]),
+        ("LIBBIT", &["A[0]", "A[1]", "Y"]),
+        ("NAND2", &["A", "B", "Y"]),
+        ("OBUS", &["A", "Q[0]", "Q[1]"]),
+        ("SPARSE", &["D[0]", "D[2]", "Q"]),
+        ("TIEH", &["Y"]),
+        ("XBUS", &["D[0]", "D[1]", "Q"]),
+    ];
+    let lib = library(masters_of(&cells));
     LibSet::from_libraries(
         "tt",
         vec![LoadedLib {

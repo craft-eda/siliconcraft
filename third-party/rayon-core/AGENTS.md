@@ -6,6 +6,6 @@ complete local delta. Do not apply SiliconCraft's package license or lint table.
 
 - Limit production changes to eager worker sleep condition-variable initialization.
 - No new public API, feature or scheduler instrumentation.
-- The private constructor regression uses sc-alloc-probe only as a dev-dependency.
+- The private constructor regression uses craft-alloc-probe only as a dev-dependency.
 - Run it in an isolated test process with the repository target directory.
 - Keep original upstream files unless UPSTREAM.md names the change.

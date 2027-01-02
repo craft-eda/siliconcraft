@@ -18,7 +18,7 @@ This directory is rayon-core 1.13.0 from the crates.io release archive:
 - The same file has an isolated private constructor allocation regression.
   It constructs actual sleep states at 1, 2 and 8 workers, then notifies their
   exact condition variables under Dispatch. No workers or timing assumptions
-  are involved. `sc-alloc-probe` is a test-only path dependency.
+  are involved. `craft-alloc-probe` is a test-only path dependency.
 - `Cargo.toml` adds that dev-dependency and an empty standalone workspace;
   repository TOML formatting places its existing keywords on one line.
   `Cargo.lock` adds that package and updates only crossbeam-epoch 0.9.18 to

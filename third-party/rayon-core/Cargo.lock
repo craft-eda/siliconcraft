@@ -165,13 +165,13 @@ dependencies = [
  "libc",
  "rand",
  "rand_xorshift",
- "sc-alloc-probe",
+ "craft-alloc-probe",
  "scoped-tls",
  "wasm_sync",
 ]
 
 [[package]]
-name = "sc-alloc-probe"
+name = "craft-alloc-probe"
 version = "0.0.0"
 
 [[package]]

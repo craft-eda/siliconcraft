@@ -1,5 +1,5 @@
 # Lean 4.38.0-rc2 with Lake, the version that the Lean library of Aeneas and its Mathlib are built
-# with (`crates/craft-lrat/lean/lean-toolchain`); nixpkgs has another one. The release of
+# with (`crates/sc-lrat/lean/lean-toolchain`); nixpkgs has another one. The release of
 # leanprover/lean4 (Apache-2.0), unpacked. Linux on x86-64 only.
 {
   lib,
@@ -41,7 +41,7 @@ stdenv.mkDerivation rec {
   '';
 
   meta = {
-    description = "The Lean toolchain of the proof of craft-lrat";
+    description = "The Lean toolchain of the proof of sc-lrat";
     homepage = "https://lean-lang.org";
     license = lib.licenses.asl20;
     platforms = [ "x86_64-linux" ];
