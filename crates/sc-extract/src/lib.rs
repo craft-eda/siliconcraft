@@ -76,8 +76,8 @@ pub use coupled::{
 };
 pub use file_model::FileModel;
 pub use model::{
-    Ahead, Around, AtCut, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer,
-    Pad, Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
+    Ahead, Around, AtCut, Beyond, CutCap, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd,
+    NoAnswer, Pad, Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 pub use terms::{Group, Terms};
 
@@ -277,6 +277,8 @@ pub(crate) enum IssueKind {
     ModelNoFront,
     /// The model has no capacitance for the cuts of a via.
     ModelNoCut,
+    /// The model has the cuts of a via for a pin of another length only.
+    ModelOtherPin,
     ModelPlateBelow,
     ModelPlateAbove,
 }
@@ -992,8 +994,10 @@ pub fn extract_model(
             no_cap_um: tech.um(c.no_cap),
             no_res_um: tech.um(c.no_res),
             least_gap_um: tech.um(c.least_gap),
+            nearest_um: c.nearest.map(|len| tech.um(len)),
         });
     }
+    diags.extend(nearest_note(&coverage));
     for (slot, n) in &cells.left_out {
         diags.push(Diagnostic::new(
             codes::EXT0128,
@@ -1008,6 +1012,21 @@ pub fn extract_model(
         coverage,
         lacks,
         diags,
+    })
+}
+
+/// One note for the run about metal of a size that the model does not have.
+fn nearest_note(coverage: &[Coverage]) -> Option<Diagnostic> {
+    let sum = |f: fn(&Coverage) -> f64| coverage.iter().map(f).sum::<f64>();
+    let [below, above] = [sum(|c| c.nearest_um[0]), sum(|c| c.nearest_um[1])];
+    (below + above > 0.0).then(|| {
+        Diagnostic::new(
+            codes::EXT0135,
+            format!(
+                "of {:.3} um of wire {below:.3} um have metal on the next layer below, and {above:.3} um above, of a width or spacing that the model does not have; the nearest one counts",
+                sum(|c| c.length_um)
+            ),
+        )
     })
 }
 
@@ -1196,6 +1215,13 @@ fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
                 issue.length
             ),
         ),
+        IssueKind::ModelOtherPin => (
+            codes::EXT0134,
+            format!(
+                "{who}: {what}; the cuts of {} vias on a pin have the capacitance that the model has for the one length of pin it knows",
+                issue.length
+            ),
+        ),
         IssueKind::ModelNoFront => (
             codes::EXT0133,
             format!(
@@ -1310,6 +1336,7 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         | IssueKind::ModelNoPast
         | IssueKind::ModelNoFront
         | IssueKind::ModelNoCut
+        | IssueKind::ModelOtherPin
         | IssueKind::ModelPlateBelow
         | IssueKind::ModelPlateAbove => of_model(issue, &who, dbu),
     };

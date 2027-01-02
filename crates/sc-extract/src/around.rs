@@ -77,8 +77,8 @@ use crate::cells::{Cells, EITHER, GROUND};
 use crate::coupled::{Coupling, LEAST};
 use crate::cut_site::around_cut;
 use crate::model::{
-    Around, AtCut, BAD_VALUE, Beyond, LayerCap, Line, MASKS, Mean, ModelRun, Near, Neighbour,
-    NeighbourEnd, Scratch, Shape, Tip, WireCap, WireEnd, usable,
+    Around, AtCut, BAD_VALUE, Beyond, CutCap, LayerCap, Line, MASKS, Mean, ModelRun, Near,
+    Neighbour, NeighbourEnd, Scratch, Shape, Tip, WireCap, WireEnd, usable,
 };
 use crate::network::{CutUse, Graph, Piece, Wire};
 use crate::strips::{Own, Strip, Strips, ahead, other_mask, own};
@@ -107,6 +107,8 @@ pub(crate) struct Cover {
     pub close: i64,
     /// With a shape of a cell around it whose mask is not known.
     pub either: i64,
+    /// With metal below and above of a size that the model does not have.
+    pub nearest: [i64; 2],
 }
 
 impl Cover {
@@ -117,6 +119,9 @@ impl Cover {
         self.least_gap += other.least_gap;
         self.close += other.close;
         self.either += other.either;
+        for (sum, more) in self.nearest.iter_mut().zip(other.nearest) {
+            *sum += more;
+        }
     }
 }
 
@@ -677,6 +682,8 @@ struct Shared {
     all: Vec<(NetId, f64)>,
     /// What of it goes to the neighbour on the left and on the right.
     beside: [(NetId, f64); 2],
+    /// See [`WireCap::nearest`].
+    nearest: [bool; 2],
 }
 
 /// Gives `all` to nets by their weights, and to ground without any.
@@ -1354,6 +1361,7 @@ impl Net<'_> {
             same
         });
         Shared {
+            nearest: c.nearest,
             all: out,
             beside: beside.map(|(net, v)| (net, if net == self.id { 0.0 } else { v })),
         }
@@ -1483,6 +1491,10 @@ impl Net<'_> {
                     continue;
                 }
             };
+            let nearest = &mut self.cover.entry(slot).or_default().nearest;
+            for (sum, _) in nearest.iter_mut().zip(per_um.nearest).filter(|n| n.1) {
+                *sum += len;
+            }
             self.plates(sides, slot, len, q);
             let here = |b: &&(Dbu, Dbu, Free)| b.0 < t1 && b.1 > t0 && b.2.width > 0.0;
             for &(b0, b1, free) in outside.stretches.iter().filter(here) {
@@ -1778,8 +1790,12 @@ fn cut_walls(
             .and_then(|around| run.model.cut_cap(&c.cut, &around).map_err(|e| e.reason));
         let why = match answer {
             Ok(None) => continue,
-            Ok(Some(ff)) if usable(ff) => {
+            Ok(Some(CutCap { ff, other_pin })) if usable(ff) => {
                 out.extend(c.nodes.map(|n| (n, ff / 2.0)));
+                if other_pin {
+                    let what = format!("via {}", c.via);
+                    issues.push(Issue::new(IssueKind::ModelOtherPin, what).with_length(1));
+                }
                 continue;
             }
             Ok(Some(_)) => BAD_VALUE,

@@ -26,14 +26,16 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_rckit::Corner;
 use sc_rckit::metals::{Metal, metals};
-use sc_rcmodel::rule::{self, At, Beside, First, PerUm, Prepared, Second, Side, Stop, Third, Wire};
+use sc_rcmodel::rule::{
+    self, At, Beside, First, Marks, PerUm, Prepared, Second, Side, Stop, Third, Where, Wire, Word,
+};
 
 use crate::CC_MODEL;
 use crate::cells::EITHER;
 use crate::codes::{EXT0004, EXT0122, EXT0130};
 use crate::model::{
-    Ahead, Around, AtCut, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer,
-    Past, Tip, ViaCut, WireCap, WireEnd, WireModel,
+    Ahead, Around, AtCut, Beyond, CutCap, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd,
+    NoAnswer, Past, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 
 /// Drawn sizes in um that differ by less are the same.
@@ -97,6 +99,11 @@ fn ahead(a: Ahead) -> rule::Ahead {
         width: a.width_um,
         mask: mask(a.mask),
     }
+}
+
+/// Whether the rule has put a word below and above.
+fn has(marks: Marks, word: Word) -> [bool; 2] {
+    [Where::Below, Where::Above].map(|side| marks.has(word, side))
 }
 
 fn mask(m: u8) -> rule::Mask {
@@ -500,6 +507,7 @@ impl WireModel for FileModel {
             right: found.beside[1],
             below,
             above,
+            nearest: has(found.marks, Word::Beyond),
         })
     }
 
@@ -541,6 +549,7 @@ impl WireModel for FileModel {
             right: end.beside[1],
             below,
             above,
+            nearest: [false; 2],
         })
     }
 
@@ -669,7 +678,7 @@ impl WireModel for FileModel {
         reach.unwrap_or_default()
     }
 
-    fn cut_cap(&self, cut: &ViaCut, around: &[AtCut; 2]) -> Result<Option<f64>, NoAnswer> {
+    fn cut_cap(&self, cut: &ViaCut, around: &[AtCut; 2]) -> Result<Option<CutCap>, NoAnswer> {
         let (via, size) = self.cut(cut)?;
         // The rule has a pin on one side only: the one that has more of the cut.
         let [below, above] = around;
@@ -688,7 +697,11 @@ impl WireModel for FileModel {
             }),
         };
         let found = self.corner.rule().cut(via, size, &around);
-        found.map(|(ff, _)| Some(ff)).map_err(no)
+        let cap = |(ff, marks)| CutCap {
+            ff,
+            other_pin: has(marks, Word::Replaced).contains(&true),
+        };
+        found.map(|c| Some(cap(c))).map_err(no)
     }
 
     fn via_res(&self, cut: &ViaCut, temp_c: f64) -> Result<f64, NoAnswer> {

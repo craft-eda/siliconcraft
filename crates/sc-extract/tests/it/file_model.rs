@@ -249,7 +249,12 @@ fn a_cut_has_the_value_of_what_is_around_it() {
     };
     let reach = m.cut_reach(&cut);
     assert!(reach.iter().all(|r| *r > LEAST), "{reach:?}");
-    let value = |around: [AtCut; 2]| m.cut_cap(&cut, &around).unwrap().unwrap();
+    // The file has pins of one length, and says so for each cut on one.
+    let value = |around: [AtCut; 2]| {
+        let found = m.cut_cap(&cut, &around).unwrap().unwrap();
+        assert_eq!(found.other_pin, around.iter().any(|a| a.on_pin > 0.0));
+        found.ff
+    };
     let beside = |gaps_um| AtCut {
         gaps_um,
         ..AtCut::default()

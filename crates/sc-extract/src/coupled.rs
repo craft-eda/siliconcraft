@@ -134,10 +134,13 @@ pub struct Coverage {
     /// The length beside a neighbour that acts past its end and is taken at the least gap there,
     /// because it lies closer to the line of the wire (`EXT0125`).
     pub least_gap_um: f64,
+    /// The length under or over which the metal of the next layer, below and above, has a size that the model does not
+    /// have, so that the nearest one counts (`EXT0135`).
+    pub nearest_um: [f64; 2],
 }
 
-/// The places of the extracted nets where the model had no answer, beside the lengths of [`Coverage`]. Each makes the
-/// capacitance of its net too low, and has a warning.
+/// The places of the extracted nets where the model had no answer, beside the lengths of [`Coverage`]. Each but
+/// the last makes the capacitance of its net too low, and all have a warning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lacks {
     /// The ends of wires that add no capacitance (`EXT0124`).
@@ -148,6 +151,8 @@ pub struct Lacks {
     pub neighbours: u64,
     /// The vias whose cuts add no capacitance (`EXT0131`).
     pub cuts: u64,
+    /// The vias whose cuts have the value for a pin of another length (`EXT0134`), which can also be too high.
+    pub other_pins: u64,
 }
 
 impl Lacks {
@@ -162,6 +167,7 @@ impl Lacks {
             ahead: sum(IssueKind::ModelNoFront),
             neighbours: sum(IssueKind::ModelNoPast),
             cuts: sum(IssueKind::ModelNoCut),
+            other_pins: sum(IssueKind::ModelOtherPin),
         }
     }
 
@@ -170,6 +176,7 @@ impl Lacks {
         self.ahead += of.ahead;
         self.neighbours += of.neighbours;
         self.cuts += of.cuts;
+        self.other_pins += of.other_pins;
     }
 }
 

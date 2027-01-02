@@ -34,6 +34,8 @@ const THIRD: f64 = 0.08;
 /// its coupling to the left whatever is there, `reach_um` its reach (1 um).
 #[derive(Default)]
 pub(crate) struct Closed {
+    /// Whether the metal below and above has a size that it does not have.
+    pub nearest: [bool; 2],
     pub(crate) refuse_um: Option<f64>,
     pub(crate) reach_um: Option<f64>,
     /// The capacitance and the reach of the end of a wire, both 0 without it.
@@ -156,6 +158,7 @@ impl WireModel for Closed {
                 third: around.third[1].map_or(0.0, |m| THIRD * m.width_um / m.space_um),
                 ..LayerCap::default()
             },
+            nearest: self.nearest,
         })
     }
 
@@ -270,9 +273,10 @@ impl WireModel for Closed {
         &self,
         _: &ViaCut,
         around: &[sc_extract::AtCut; 2],
-    ) -> Result<Option<f64>, NoAnswer> {
+    ) -> Result<Option<sc_extract::CutCap>, NoAnswer> {
         self.cuts.lock().unwrap().push(*around);
-        Ok(self.cut)
+        let other_pin = around.iter().any(|a| a.on_pin > 0.0);
+        Ok(self.cut.map(|ff| sc_extract::CutCap { ff, other_pin }))
     }
 
     fn via_res(&self, cut: &ViaCut, temp_c: f64) -> Result<f64, NoAnswer> {
@@ -633,6 +637,35 @@ fn a_partly_covered_wire_counts_the_covered_area() {
     let e = go(&w, &Closed::default());
     close(to(&e, a, along), 1.2 * UP * 0.5);
     close(to(&e, a, end), UP * 0.1);
+}
+
+/// Breaks when metal of a size that the model does not have is not counted for the side that it is on, or told for each net
+/// or layer alone.
+#[test]
+fn metal_of_another_size_is_counted_by_side_and_told_once() {
+    let mut w = World::new();
+    w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(70, 0), pt(1_130, 0), 140))
+            .unwrap();
+        t.add_seg(wire(b, M3, pt(70, 9_000), pt(2_130, 9_000), 140))
+            .unwrap();
+    });
+    let m = Closed {
+        nearest: [false, true],
+        ..Closed::default()
+    };
+    let e = go(&w, &m);
+    assert_eq!(codes(&e), ["EXT0135"]);
+    assert!(
+        e.diags[0].message.starts_with(
+            "of 3.400 um of wire 0.000 um have metal on the next layer below, and 3.400 um above"
+        ),
+        "{}",
+        e.diags[0].message
+    );
+    let lengths: Vec<[f64; 2]> = e.coverage.iter().map(|c| c.nearest_um).collect();
+    assert_eq!(lengths, [[0.0, 1.2], [0.0, 2.2]]);
+    assert_eq!(codes(&go(&w, &Closed::default())), [""; 0]);
 }
 
 /// A wire of the next layer that ends beside the wire or over it is in the question: what it does is for the

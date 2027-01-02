@@ -103,6 +103,22 @@ pub struct ModelSums {
     pub no_past_ends: u64,
     /// The number of vias whose cuts add no capacitance.
     pub no_cap_cuts: u64,
+    /// The number of vias whose cuts have the capacitance for a pin of another length.
+    pub other_pin_cuts: u64,
+    /// The layers with wires whose next layer has metal of a size that the model does not have, so that the nearest one
+    /// counts.
+    pub nearest_size: Vec<NearestSize>,
+}
+
+/// The length of the wires of a layer with metal of a size on the next layer that the model does not have.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NearestSize {
+    /// The layer of the wires.
+    pub layer: String,
+    /// The length with such metal below in um.
+    pub below_um: f64,
+    /// The length with such metal above in um.
+    pub above_um: f64,
 }
 
 /// The networks to store, the diagnostics and the sums of a model.
@@ -385,10 +401,27 @@ fn from_model(
         no_ahead_ends: made.lacks.ahead,
         no_past_ends: made.lacks.neighbours,
         no_cap_cuts: made.lacks.cuts,
+        other_pin_cuts: made.lacks.other_pins,
+        nearest_size: nearest_sizes(d, &made.coverage),
     };
     diags.extend(made.diags.iter().cloned());
     diags.extend(model.plates_note());
     Ok((made.folded(), diags, Some(sums)))
+}
+
+/// The layers with metal of a size that the model does not have.
+fn nearest_sizes(d: &sc_db::Design, coverage: &[sc_extract::Coverage]) -> Vec<NearestSize> {
+    let layers = d.libs.as_deref().map_or(&[][..], sc_db::LibSet::layers);
+    let name = |id: sc_core::id::LayerId| layers.get(id.index()).map_or("", |l| l.name.as_str());
+    let some = coverage
+        .iter()
+        .filter(|c| c.nearest_um.iter().any(|um| *um > 0.0));
+    some.map(|c| NearestSize {
+        layer: name(c.layer).to_owned(),
+        below_um: c.nearest_um[0],
+        above_um: c.nearest_um[1],
+    })
+    .collect()
 }
 
 /// One line per net: ground, coupling, both and resistance.
@@ -611,7 +644,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
             "EXT0113", "EXT0114", "EXT0115", "EXT0116", "EXT0003", "EXT0004", "EXT0118", "EXT0119",
-            "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "APP1434", "APP1481", "APP1489", "APP1490",
+            "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "EXT0134", "EXT0135", "APP1434", "APP1481", "APP1489", "APP1490",
             "APP1491", "APP1492", "APP1493", "APP1494", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107",
             "RCM0108", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0303", "RCM0304", "DB0221", "DB0222", "IO0002",
         ])

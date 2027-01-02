@@ -1247,6 +1247,7 @@ impl sc_extract::WireModel for Flat {
     ) -> Result<sc_extract::WireCap, sc_extract::NoAnswer> {
         let side = |n: Option<sc_extract::Neighbour>| n.map_or(0.0, |n| 0.01 / n.gap_um);
         Ok(sc_extract::WireCap {
+            nearest: [false; 2],
             left: side(line.left),
             right: side(line.right),
             below: sc_extract::LayerCap {

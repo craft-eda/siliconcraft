@@ -64,6 +64,10 @@ pub const EXT0131: Code = Code::warning("EXT0131");
 pub const EXT0132: Code = Code::error("EXT0132");
 /// A wire model does not know metal ahead of the end of a wire.
 pub const EXT0133: Code = Code::warning("EXT0133");
+/// A wire model has the cuts of a via for a pin of another length only.
+pub const EXT0134: Code = Code::warning("EXT0134");
+/// The metal next to wires has sizes that a wire model does not have.
+pub const EXT0135: Code = Code::note("EXT0135");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -263,5 +267,15 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0133,
         summary: "metal ahead of an end of a wire not in the model",
         explanation: "The end of a wire has a coupling to metal of its own layer ahead of it. The model file has no patterns for that, or one of them has no result, so the end is taken as if nothing were ahead of it. It keeps its other capacitance. What is missing is the coupling of an end close to other metal, which counts most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. The output `model.no_ahead_ends` of `route.extract` has the number for all. Use a model file with these patterns. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0134,
+        summary: "cuts of a via on a pin of a length that the model does not have",
+        explanation: "What the cuts of a via add where they stand on a pin of a cell depends on how far the pin goes past the cut. The wire model has pins of one length for this via, and the value for them is taken, so it can be too high or too low. The value is small for each via and counts most for short nets. The message names the net (the first one and how many more), the via and the number of vias. The output `model.other_pin_cuts` of `route.extract` has the number for all. Use a model file with a pin that ends and one that goes on. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0135,
+        summary: "metal next to a wire with a size that the model does not have",
+        explanation: "The metal on the next layer below or above a wire is wider or narrower than what the model file was made with, or closer together. A corner or a part of a pad that sticks out counts as narrow metal too. The model takes the nearest size that it has, so there is a value, but nobody has checked it at that size. The message gives the length of such wire of the whole run, with metal below and with metal above. The output `model.nearest_size` of `route.extract` has it by layer. Severity: note.",
     },
 ];

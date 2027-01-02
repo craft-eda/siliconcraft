@@ -166,6 +166,9 @@ pub struct WireCap {
     pub below: LayerCap,
     /// Upwards.
     pub above: LayerCap,
+    /// Downwards and upwards: the metal on the next layer has a size that the model does not have, and the nearest one that
+    /// it has counts.
+    pub nearest: [bool; 2],
 }
 
 impl WireCap {
@@ -239,6 +242,15 @@ pub struct AtCut {
     pub pin_width_um: f64,
     /// How far these pins go past the cut in um, to both sides along the way that the wires run.
     pub past_um: [f64; 2],
+}
+
+/// What the cuts of a via add.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CutCap {
+    /// In fF, for both pads.
+    pub ff: f64,
+    /// The cut is on a pin, and the model knows pins of one length only, so this is the value for a pin of that length.
+    pub other_pin: bool,
 }
 
 /// How a wire acts on the ones beside it past its end.
@@ -378,7 +390,7 @@ pub trait WireModel: Sync {
     ///
     /// # Errors
     /// [`NoAnswer`] when the model has numbers for cuts, and none for this one.
-    fn cut_cap(&self, _cut: &ViaCut, _around: &[AtCut; 2]) -> Result<Option<f64>, NoAnswer> {
+    fn cut_cap(&self, _cut: &ViaCut, _around: &[AtCut; 2]) -> Result<Option<CutCap>, NoAnswer> {
         Ok(None)
     }
 
