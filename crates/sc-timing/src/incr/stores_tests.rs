@@ -562,6 +562,7 @@ fn estimator_entries_are_compared_by_bits() {
     let ctx = WireCtx {
         unit: u,
         clock_unit: Ok(u),
+        clock_note: None,
         dbu_per_um: 1000.0,
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
         c_table: None,

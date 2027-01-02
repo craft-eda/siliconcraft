@@ -44,7 +44,7 @@ impl WireIn<'_> {
     /// (A net of the clock network that carries no data is ideal and has no wire model; the
     /// members that launch data, such as the register outputs behind a generated clock, have
     /// one.)
-    fn uses_clock_unit(&self, driver: u32) -> bool {
+    pub(crate) fn uses_clock_unit(&self, driver: u32) -> bool {
         self.clk.is_member(VertexId(driver))
     }
 

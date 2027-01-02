@@ -72,16 +72,23 @@ impl Setup {
 
 /// The unit RC of the clock nets per database unit, as the timer resolves it
 /// (`sc_timing::para::wire_ctx`, the one rule): the explicit `wire.clock_*` pair, else the mean
-/// over `wire.clock_layer_range`, else the rates per um of the signal estimate, with no via.
-fn clock_rc(libs: &LibSet, tk: &TimingKnobs, wire: &WireKnobs) -> Result<WireRc, Diagnostic> {
-    let unit = sc_timing::para::wire_ctx(libs, tk, wire)?.clock_unit?;
+/// over `wire.clock_layer_range`, else the clock row of the kit with the resistance of the layers,
+/// else the rates per um of the signal estimate, with no via. The second value is the note
+/// (`TIM0463`) of a rate that is the signal estimate's.
+fn clock_rc(
+    libs: &LibSet,
+    tk: &TimingKnobs,
+    wire: &WireKnobs,
+) -> Result<(WireRc, Option<Diagnostic>), Diagnostic> {
+    let ctx = sc_timing::para::wire_ctx(libs, tk, wire)?;
+    let unit = ctx.clock_unit?;
     let dbu = f64::from(libs.dbu_per_micron());
     let rc = WireRc {
         r: f64::midpoint(unit.h.0, unit.v.0) / dbu,
         c: f64::midpoint(unit.h.1, unit.v.1) / dbu,
     };
     if rc.r > 0.0 && rc.c > 0.0 {
-        Ok(rc)
+        Ok((rc, ctx.clock_note))
     } else {
         Err(Diagnostic::new(
             NO_WIRE,
@@ -526,7 +533,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
     let libs = snap.design.libs.clone().ok_or_else(|| {
         Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
     })?;
-    let rc = clock_rc(&libs, &tk, &wire)?;
+    let (rc, clock_note) = clock_rc(&libs, &tk, &wire)?;
     // The stage wire of the builders is the tree of the two Prim-Dijkstra knobs, whatever
     // `timing.estimate_tree` says: the build is a decision, not an estimate. The tables of
     // FLUTE load once.
@@ -658,6 +665,11 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
             None
         }
     };
+    // The timer of the checks has no wires, so it does not give this note. With nothing to build
+    // no clock net gets a wire.
+    if !nothing {
+        findings.extend(clock_note);
+    }
     let (cells, max_slew) = match cells {
         Some((c, s)) => (Some(c), s),
         None => (None, 0.0),

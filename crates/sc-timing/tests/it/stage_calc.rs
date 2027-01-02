@@ -266,6 +266,7 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
             sink_c: 0.0,
         },
         clock_unit,
+        clock_note: None,
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
         knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
         c_table: None,

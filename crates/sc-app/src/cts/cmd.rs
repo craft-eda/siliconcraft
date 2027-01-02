@@ -156,7 +156,7 @@ impl Command<Ctx> for CheckCmd {
         )
         .with_description(
             "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), a clock without a source (note `CTR0005`) or on an output port (note `CTR0009`), which has no tree, inverters that stay for the clock sense of their sinks (note `CTS0019`), buffers marked keep, which stay as gates (note `CTS0032`), no sink (`CTS0012`), a design with no register and no clock with a sink, which has no tree to build (note `CTS0018`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
-            The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the signal estimate. The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
+            The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the clock row of the kit with the resistance of the layers, else the signal estimate (note `TIM0463`). The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
         )
         .with_examples(const { &[Example::script("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
         .with_see_also(&["cts.build", "cts.adopt"])
@@ -165,7 +165,7 @@ impl Command<Ctx> for CheckCmd {
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018",
             "CTS0019", "CTS0032", "CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006",
-            "CTR0007", "CTR0008", "CTR0009", "CTR0010",
+            "CTR0007", "CTR0008", "CTR0009", "CTR0010", "TIM0463",
         ])
         .with_summary(&["cts.check.errors", "cts.check.sinks"])
         .with_facts(
@@ -614,7 +614,7 @@ impl Command<Ctx> for BuildCmd {
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
             "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0025",
             "CTS0028", "CTS0029", "CTS0030", "CTS0032", "CTS0033", "CTS0101", "PLC0605", "PLC0608", "CTR0001", "CTR0002", "CTR0003",
-            "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010",
+            "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010", "TIM0463",
         ])
         .with_undoable(true)
         .with_cancellable(true)

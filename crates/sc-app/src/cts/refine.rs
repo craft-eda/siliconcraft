@@ -921,7 +921,7 @@ impl Command<Ctx> for RefineCmd {
         .with_diagnostics(&[
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
-            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTS0025", "CTR0201", "OPT0090",
+            "CTS0010", "CTS0014", "CTS0016", "CTS0017", "CTS0025", "CTR0201", "TIM0463", "OPT0090",
             "OPT0091", "PLC0605", "PLC0608",
         ])
         .with_undoable(true)

@@ -358,7 +358,12 @@ fn the_sky130_kit_takes_the_resistance_of_its_lowest_layers_and_the_sink_stub() 
     assert!(cut("mcon") > 0.0 && cut("via") > 0.0);
     let clock = ctx.clock_unit.clone().unwrap();
     assert_eq!(clock.sink_c, 0.0);
-    assert_eq!(clock.h, ctx.unit.h);
+    // The clock row of the kit on the layers of the technology, no stub and no via.
+    let c = sc_timing::wire::c_table::clock_c_for_library(&set().libs[0].library.name)
+        .unwrap()
+        .unwrap();
+    assert_eq!((clock.h, clock.v), ((layer("met1"), c), (layer("met2"), c)));
+    assert_eq!(clock.via, sc_timing::wire::unit_rc::NO_VIA);
     let lut = sc_steiner::Lut::load().unwrap();
     let env = ctx.env(lut);
     // A net of one sink: the rate of the layer times the detour factor, the stub unchanged.
@@ -383,6 +388,74 @@ fn the_sky130_kit_takes_the_resistance_of_its_lowest_layers_and_the_sink_stub() 
         ctx.notes
     );
     assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (layer("met3"), layer("met2")));
+}
+
+/// The unit RC of the clock nets by precedence: the explicit pair, else the mean of the layer
+/// range, else the clock row of the kit with the resistance of met1 and met2. No signal knob
+/// changes it, and none of these takes a signal rate, so there is no note.
+#[test]
+fn the_sky130_clock_nets_take_the_clock_row_whatever_the_signal_knobs_say() {
+    use sc_timing::para::wire_ctx;
+    use sc_timing::{TimingKnobs, WireKnobs};
+    let tk = TimingKnobs::default();
+    let clock = |wk: &WireKnobs| {
+        let ctx = wire_ctx(set(), &tk, wk).unwrap();
+        assert_eq!(ctx.clock_note, None);
+        let signal = (ctx.unit, ctx.c_table.is_some());
+        (ctx.clock_unit.unwrap(), signal)
+    };
+    let (row, signal) = clock(&WireKnobs::default());
+    let c = sc_timing::wire::c_table::clock_c_for_library(&set().libs[0].library.name)
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.h, row.v), ((signal.0.h.0, c), (signal.0.v.0, c)));
+    // Routed clock nets have 0.20 to 0.22 fF per um; the layer mean is below 0.09.
+    assert!(c > 0.19 && c < 0.23 && signal.0.h.1 < 0.1, "{c} {signal:?}");
+    let base = WireKnobs::default;
+    let range = || vec!["met2".to_owned(), "met3".to_owned()];
+    for wk in [
+        WireKnobs {
+            signal_c_table: "none".to_owned(),
+            ..base()
+        },
+        WireKnobs {
+            signal_c_ff_per_um: 0.3,
+            ..base()
+        },
+        WireKnobs {
+            signal_r_kohm_per_um: 0.0123,
+            ..base()
+        },
+        WireKnobs {
+            signal_r_kohm_per_um: 0.0123,
+            signal_c_ff_per_um: 0.3,
+            ..base()
+        },
+        WireKnobs {
+            signal_layer_range: range(),
+            ..base()
+        },
+        WireKnobs {
+            signal_c_sink_ff: 0.03,
+            ..base()
+        },
+    ] {
+        let (u, s) = clock(&wk);
+        assert_eq!(u, row, "{wk:?}");
+        assert_ne!(s, signal, "{wk:?} changes the signal wires");
+    }
+    let (ranged, _) = clock(&WireKnobs {
+        clock_layer_range: range(),
+        ..base()
+    });
+    assert!(ranged.h.1 < 0.1, "{ranged:?}");
+    assert_ne!(ranged.h, row.h);
+    let (pair, _) = clock(&WireKnobs {
+        clock_r_kohm_per_um: 0.01,
+        clock_c_ff_per_um: 0.4,
+        ..base()
+    });
+    assert_eq!((pair.h, pair.v), ((0.01, 0.4), (0.01, 0.4)));
 }
 
 /// The only note of a wire context of this kit is `TIM0452`: no slope of the capacitance over

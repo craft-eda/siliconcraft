@@ -1406,6 +1406,11 @@ impl Timer {
             if stored.is_some() {
                 diags.push(parasitics_note(&rc_summary(&graph, &clk, &nets, &built)));
             }
+            if let Some(note) = &ctx.clock_note
+                && clock_net_estimated(&w, &nets, &built)
+            {
+                diags.push(note.clone());
+            }
             let mut model = WireModel {
                 nets: vec![None; nn],
                 ..WireModel::default()
@@ -3289,6 +3294,23 @@ fn rc_summary(
         }
     }
     s
+}
+
+/// Whether a net of the clock network has a wire model made with the clock unit RC: one that is
+/// not its stored network, in a timer whose tables do not serve the clock nets.
+fn clock_net_estimated(
+    w: &WireIn<'_>,
+    nets: &[u32],
+    built: &[Option<(Arc<NetWire>, Vec<Fallback>)>],
+) -> bool {
+    if w.ctx.table.as_deref().is_some_and(|t| t.applies(true)) {
+        return false;
+    }
+    nets.iter().zip(built).any(|(&n, b)| {
+        b.as_ref()
+            .is_some_and(|(nw, _)| nw.rc != crate::para::RcState::Stored)
+            && w.uses_clock_unit(w.graph.nets.driver[n as usize])
+    })
 }
 
 /// The note of the nets the buffered-net model times: the count and the ten with the most sinks,

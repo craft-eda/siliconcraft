@@ -134,6 +134,14 @@ pub(super) fn flow_util(
 
 pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n";
 
+/// [`CELLS`] with the clock wire given, for a test whose numbers hold on one tree: the tree then
+/// does not follow a new fit of the clock row of the kit.
+fn cells_on_a_given_wire() -> String {
+    format!(
+        "{CELLS}\"wire.clock_r_kohm_per_um\" = 0.000892857\n\"wire.clock_c_ff_per_um\" = 0.0832827\n"
+    )
+}
+
 /// Runs the flow; the session, whether it passed and the sink.
 pub(super) fn run(text: &str) -> (Session, bool, Memory) {
     let (s, r, sink) = run_report(text);
@@ -391,7 +399,7 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let before = places(&before);
     let dir = tempfile::tempdir().unwrap();
     let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let (after, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    let (after, ok, sink) = run(&flow_text(dir.path(), &cells_on_a_given_wire(), &tail));
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = after.db().snapshot();
     let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
@@ -656,15 +664,16 @@ fn no_target() -> String {
 /// (#1791). On the tree of this design: with no target or one of 5 % the tree keeps its area
 /// (with 5 % the passes for area are tried and none is kept), with one of 10 % it gets smaller,
 /// the error stays below the target and the skew within the bound. The result is the same at 1
-/// and 8 threads. The design is one of the generated ones whose tree behaves so (seeds 3, 4 and
-/// 6 of the first 16); on the tree of seed 7 no pass for area is proposed with a target of 5 %,
-/// so the test would not see one refused.
+/// and 8 threads. The design is one of the generated ones whose tree behaves so on the given
+/// clock wire (seeds 4 and 6 of the first 16); on the tree of most others no pass for area is
+/// proposed with a target of 5 %, so the test would not see one refused.
 #[test]
 fn refine_saves_area_below_the_tracking_target() {
     let refine = |pct: f64, threads: u32| {
         let dir = tempfile::tempdir().unwrap();
         let knobs = format!(
-            "{CELLS}\"cts.refine.track_target_pct\" = {pct:?}\n\"run.threads\" = {threads}\n"
+            "{}\"cts.refine.track_target_pct\" = {pct:?}\n\"run.threads\" = {threads}\n",
+            cells_on_a_given_wire()
         );
         let tail = [
             step("cts", "cts.build", &serde_json::json!({})),
@@ -679,7 +688,7 @@ fn refine_saves_area_below_the_tracking_target() {
         .concat();
         let text = flow_on(
             dir.path(),
-            &generated::verilog(5000, 3),
+            &generated::verilog(5000, 6),
             &generated::sdc(2000),
             &knobs,
             &tail,
@@ -985,6 +994,132 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     assert!(
         drv.iter().zip(&sdrv).all(|(a, b)| a.delay_ps > b.delay_ps),
         "{drv:?} {sdrv:?}"
+    );
+}
+
+/// With no `wire.*` value set a net of a built clock tree has one capacitance everywhere: the
+/// clock row of the kit times its Steiner length in the trees of the timer, in the file of
+/// `io.write_spef` and in the stage of the clock wire that `cts.build` and `cts.refine` plan
+/// with, and `cts.build` states the same rate for its model (`CTS0010`).
+#[test]
+fn a_built_clock_net_has_the_clock_row_in_the_timer_the_spef_and_the_stage_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let spef = dir.path().join("out.spef");
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("spef", "io.write_spef", &serde_json::json!({"path": spef})),
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let row = sc_timing::wire::c_table::clock_c_for_library("sky130_fd_sc_hd__tt_025C_1v80")
+        .unwrap()
+        .unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs();
+
+    let snap = s.db().snapshot();
+    let tk = sc_timing::TimingKnobs {
+        wire: "steiner".to_owned(),
+        clocks: "propagated".to_owned(),
+        ..sc_timing::TimingKnobs::default()
+    };
+    let wk = sc_timing::WireKnobs::default();
+    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = sc_kernel::Job::new(None);
+    let (t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+
+    // The stage model on the clock wire.
+    let (_, c) = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)
+        .unwrap()
+        .wire_rc_per_dbu()
+        .unwrap();
+    assert!(close(c * t.dbu_per_um().unwrap(), row), "{c}");
+
+    // The model of the builder, as its note states it.
+    let said: f64 = sink
+        .0
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0010" => {
+                let m = &diagnostic.message;
+                let (head, _) = m.split_once(" fF per um")?;
+                head.rsplit(' ').next()?.parse().ok()
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(close(said, row), "{said}");
+
+    // The timer and the file, net by net.
+    let text = std::fs::read(&spef).unwrap();
+    let (file, _) = sc_spef::read(&text, "out.spef").unwrap();
+    let written: std::collections::BTreeMap<String, f64> = file
+        .nets
+        .iter()
+        .map(|n| (n.name.replace('\\', ""), n.caps.iter().map(|c| c.ff).sum()))
+        .collect();
+    let p = t.net_parasitics(&place).unwrap().unwrap();
+    let mut nets = 0;
+    for n in &p.nets {
+        if !t.clock_net().is_member(n.pins[0]) || n.tree.length() == 0 {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+        let want = row * n.tree.length() as f64 / p.dbu_per_um;
+        let name = t.net_name(n.net);
+        let timed: f64 = n.rc.edge_c.iter().sum();
+        assert!(close(timed, want), "{name}: {timed} {want}");
+        assert!(
+            close(written[&name], want),
+            "{name}: {} {want}",
+            written[&name]
+        );
+        nets += 1;
+    }
+    assert!(nets > 3, "{nets} clock nets");
+    assert!(!codes(&sink).contains(&"TIM0463".to_owned()));
+}
+
+/// A kit without a clock row: the builder takes the rates of the signal wires for its clock
+/// wire and says so, once per command. The library is the one of the kit under another name.
+#[test]
+fn the_builder_says_that_the_clock_takes_the_signal_rates() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = "sky130_fd_sc_hd__tt_025C_1v80";
+    let text =
+        std::fs::read_to_string(sc_testdata::sky130_hd().join(format!("{lib}.lib"))).unwrap();
+    let other = dir.path().join("other.lib");
+    std::fs::write(&other, text.replacen(lib, "other_kit", 1)).unwrap();
+    let tail = step("check", "cts.check", &serde_json::json!({}));
+    let flow = flow_text(dir.path(), CELLS, &tail);
+    let path = sc_testdata::sky130_hd().join(format!("{lib}.lib"));
+    let flow = flow.replace(&path.display().to_string(), &other.display().to_string());
+    let (_, ok, sink) = run(&flow);
+    let g = sink.0.lock().unwrap();
+    assert!(ok, "{:#?}", g.events);
+    let notes: Vec<&str> = g
+        .events
+        .iter()
+        .filter_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "TIM0463" => {
+                Some(diagnostic.message.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with(
+            "library `other_kit` has no capacitance of clock nets and no `wire.clock_*` knob is \
+             set; clock nets take the rates per um of signal wires: "
+        ),
+        "{}",
+        notes[0]
     );
 }
 

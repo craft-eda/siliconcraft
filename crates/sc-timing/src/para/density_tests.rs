@@ -65,6 +65,7 @@ fn ctx(term: bool) -> WireCtx {
             via: crate::wire::unit_rc::NO_VIA,
             sink_c: 0.0,
         }),
+        clock_note: None,
         dbu_per_um: 1000.0,
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: None,

@@ -7,7 +7,7 @@
 use sc_timing::para::wire_ctx;
 use sc_timing::{TimingKnobs, WireKnobs};
 
-use crate::layer_rc::build_notes;
+use crate::layer_rc::{build_notes, clock_notes};
 
 /// The ASAP7 library set under a library name that no stored kit file matches.
 fn with_rc() -> &'static sc_db::LibSet {
@@ -112,6 +112,55 @@ fn the_timer_build_gives_the_note_of_a_kit_without_a_table_once() {
         notes
             .iter()
             .all(|n| *n.code() != sc_timing::codes::WIRE_C_NO_TABLE),
+        "{notes:?}"
+    );
+}
+
+/// A kit without a clock row gives its clock nets the rates of the signal wires, and the timer
+/// says so once, with the rates, when a clock net has a wire, which is with a propagated clock.
+/// No note for an ideal clock, when the timer has no wire model, when a clock knob decides or
+/// when the kit has a clock row.
+#[test]
+fn clock_nets_on_the_signal_rates_have_one_note_when_they_have_a_wire() {
+    let signal = WireKnobs {
+        signal_r_kohm_per_um: 0.001,
+        signal_c_ff_per_um: 0.2,
+        ..WireKnobs::default()
+    };
+    let ctx = wire_ctx(with_rc(), &TimingKnobs::default(), &signal).unwrap();
+    assert_eq!(ctx.clock_unit.clone().unwrap(), ctx.unit);
+    let want = "library `nokit_lib` has no capacitance of clock nets and no `wire.clock_*` knob \
+                is set; clock nets take the rates per um of signal wires: 0.001 kOhm horizontal \
+                and 0.001 vertical, 0.2000 fF horizontal and 0.2000 vertical";
+    assert_eq!(clock_notes(with_rc(), true, "propagated", &signal), [want]);
+    let none = Vec::<String>::new();
+    for clocks in ["sdc", "ideal"] {
+        assert_eq!(
+            clock_notes(with_rc(), true, clocks, &signal),
+            none,
+            "{clocks}"
+        );
+    }
+    let pair = WireKnobs {
+        clock_r_kohm_per_um: 0.002,
+        clock_c_ff_per_um: 0.3,
+        ..signal.clone()
+    };
+    assert_eq!(clock_notes(with_rc(), true, "propagated", &pair), none);
+    let range = WireKnobs {
+        clock_layer_range: vec!["M4".to_owned(), "M5".to_owned()],
+        ..signal.clone()
+    };
+    assert_eq!(clock_notes(with_rc(), true, "propagated", &range), none);
+    let kit = crate::layer_rc::with_rc();
+    assert_eq!(clock_notes(kit, true, "propagated", &signal), none);
+    let no_wire = TimingKnobs {
+        wire: "none".to_owned(),
+        ..TimingKnobs::default()
+    };
+    let notes = build_notes(with_rc(), &no_wire, &signal);
+    assert!(
+        notes.iter().all(|n| n.code().as_str() != "TIM0463"),
         "{notes:?}"
     );
 }
@@ -326,7 +375,9 @@ fn a_library_with_a_model_has_one_source() {
     }
     assert_ne!(ctx.unit.h, ctx.unit.v);
     let clock = ctx.clock_unit.unwrap();
+    // The kit has a clock row, which a library with a model does not read.
     assert_eq!((clock.h, clock.v), (ctx.unit.h, ctx.unit.v));
+    assert!(ctx.clock_note.is_none());
     // The table and the slope are not used.
     let codes: Vec<&str> = ctx.notes.iter().map(|n| n.code().as_str()).collect();
     assert!(

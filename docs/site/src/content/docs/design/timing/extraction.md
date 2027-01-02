@@ -148,7 +148,7 @@ A database that stores coupling capacitors would take the result of `coupled`.
 
 ### Decision
 
-A placed signal net takes its capacitance per um from a table of the kit by its own detoured Steiner length (the Steiner length times the detour factor of its sink count, below) (`sc_timing::wire::c_table`, data in `crates/sc-timing/data/wire_c_<kit>.json`). The rate is piecewise linear in the logarithm of the length between the anchors (the length-weighted mean Steiner length of each bin) and constant beyond the first and the last, so no decision flips at a bin edge. A lookup is one search over the five rows of the table: constant time per net. Every placed estimate reads it through `ParaEnv::unit_at` (the Steiner tree of the timer, the hypothetical net of a move or a stage, the strip bound, the trees of the SPEF writer), so the timer, the repair and the buffering see the same wire. A net split by a buffer is two nets and each part takes the rate of its own length. The table is for data nets: a net of the clock network never reads it and keeps the clock unit RC. The resistance has its own source, the layers of the library ("Resistance per segment" below).
+A placed signal net takes its capacitance per um from a table of the kit by its own detoured Steiner length (the Steiner length times the detour factor of its sink count, below) (`sc_timing::wire::c_table`, data in `crates/sc-timing/data/wire_c_<kit>.json`). The rate is piecewise linear in the logarithm of the length between the anchors (the length-weighted mean Steiner length of each bin) and constant beyond the first and the last, so no decision flips at a bin edge. A lookup is one search over the five rows of the table: constant time per net. Every placed estimate reads it through `ParaEnv::unit_at` (the Steiner tree of the timer, the hypothetical net of a move or a stage, the strip bound, the trees of the SPEF writer), so the timer, the repair and the buffering see the same wire. A net split by a buffer is two nets and each part takes the rate of its own length. The table is for data nets: a net of the clock network never reads it and keeps the clock unit RC ("Clock nets" below). The resistance has its own source, the layers of the library ("Resistance per segment" below).
 
 The knobs: `wire.signal_c_table` is `auto` (the table of the library when its name starts with the name of a stored table) or `none`. An explicit `wire.signal_c_ff_per_um` or a `wire.signal_layer_range` is the choice of the user and takes the place of the table for every length: the sources compose by precedence (an explicit value, else the layer mean of a range, else the kit table, else the layer mean), stated in the knob reference, and a value never scales the table. The resistance and the capacitance are independent: an explicit `wire.signal_r_kohm_per_um` replaces the resistance per segment and leaves the capacitance to its source, and an explicit capacitance leaves the resistance to the layers. A kit with no table and no explicit capacitance takes the layer mean and the timer says so (`TIM0442`). The corpus flow on sky130 sets the resistance only (`flow_wire_signal` of `bench/reference/synth.toml` has no capacitance), so it runs the table with one flat resistance, the platform value. The planning of the repair and the buffering reads the same rates as the timer for a net: `StageCalc::wire_rc_per_dbu_at` takes the Steiner length of the net, and the dynamic program of the buffering takes the length of its tree (`StageModel::wire_rc_at`); both go through `WireCtx::unit_at`, the one rule that applies the tables by length to a signal net and never to a clock net. The resistance of signal wires (0.00120565 kOhm per um) and both values of the clock estimate (0.000166281 kOhm per um, 0.214962 fF per um) are the platform values of [@orfs-sky130hd-setrc]; the platform rows `wire_signal` and `wire_clock` stay what the reference tools read.
 
@@ -170,7 +170,7 @@ A node on a straight run costs nothing, pin or not: the tree is cut at every pin
 
 **Missing data.** A layer of a direction without a resistance is `TIM0457`, and layers in use without a horizontal or a vertical layer are `TIM0458`; both are errors, because no wire has a resistance without them. A cut layer of a stack without a resistance counts 0 kOhm with the warning `TIM0456`, and two layers of a stack with no cut layer between them in the library count 0 kOhm with the warning `TIM0459`; each names the layers. These are warnings and not errors because a technology LEF can have the resistance of its routing layers and none on its cut layers: the wires then keep the resistance of their length, the estimate is low by the stacks, and the run says so.
 
-**Other sources.** `wire.signal_r_kohm_per_um` is the choice of the user in place of all of this: one rate per um for both directions and no via, which is what a comparison with a reference tool that reads one platform rate needs. The capacitance keeps its sources (above), and the stub capacitance of a sink (`wire.signal_c_sink_ff`, a leaf below the place of the pin that carries the pin capacitance) stays a knob of the site. The detour factor scales the rates per um and never a stack. Clock nets take the rates per um of the signal estimate, or their own knobs, with no via and no stub. The planning rates of a repair (`wire_rc_per_dbu_at`) are rates per um with no via; the stages they produce are timed with the stacks. The strip bound of a high-fanout net adds two pin stacks and two bends to its longest path. Every reader of a wire builds it through the one tree (`RcTree::build`): the timer, the hypothetical nets of a move, a buffer or a stage, and the trees of the SPEF writer, where the top of the driver stack and the place of each sink pin are internal nodes numbered after the Steiner points.
+**Other sources.** `wire.signal_r_kohm_per_um` is the choice of the user in place of all of this: one rate per um for both directions and no via, which is what a comparison with a reference tool that reads one platform rate needs. The capacitance keeps its sources (above), and the stub capacitance of a sink (`wire.signal_c_sink_ff`, a leaf below the place of the pin that carries the pin capacitance) stays a knob of the site. The detour factor scales the rates per um and never a stack. Clock nets have their own rates ("Clock nets" below), with no via and no stub. The planning rates of a repair (`wire_rc_per_dbu_at`) are rates per um with no via; the stages they produce are timed with the stacks. The strip bound of a high-fanout net adds two pin stacks and two bends to its longest path. Every reader of a wire builds it through the one tree (`RcTree::build`): the timer, the hypothetical nets of a move, a buffer or a stage, and the trees of the SPEF writer, where the top of the driver stack and the place of each sink pin are internal nodes numbered after the Steiner points.
 
 Work per net: one pass over the tree edges and one byte per tree node for the direction of arrival. Nets are built in parallel, each from its own tree, so the result is the same at any thread count.
 
@@ -250,7 +250,7 @@ The resistance per segment is the default: it needs no fit, and it puts the resi
 
 The table of a run is written by `cargo xtask wire-nets --checkpoint FILE --rules FILE --sc BINARY --work DIR --set KNOB=VALUE ... --out FILE` from the checkpoint of the routed design before its extraction (`cargo xtask bench corpus pnr --stop-after droute` keeps it). It runs `siliconcraft` twice on the checkpoint. The first run, at the timing knobs of the flow given with `--set`, writes the estimate (`io.write_spef`), the routed DEF (`io.write_def`) and, after `route.extract` with the rules, the extraction (`io.write_spef`). The second run writes the estimate with 1 fF and 1 kOhm per um, no table by length and the detour factor 1 (`wire.signal_detour_by_sinks = ["1:1"]`), so the capacitance of a net is the length of its minimum Steiner tree in um. A net is a row when the estimate gives it a driver, a sink and a wire and the extraction has it: the Steiner length from the second run, the routed length the segments of the net in the routed DEF, the capacitance the sum of the capacitors of the net in the extraction, ground and coupling. `clock` is `USE CLOCK` of the DEF. A net whose extraction was not usable (`TIM0423`) is written with its estimate, so its totals equal the estimate's, and has `fallback` 1. The numbers have six significant digits. With `--estimate`, `--lengths`, `--extracted` and `--routed` in place of `--checkpoint` the command reads the four files and runs nothing.
 
-`cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE` reads one table of nets per routed run (the columns `net`, `clock`, `port`, `sinks`, `steiner_um`, `routed_um`, `c_ext` and, if present, `fallback`), fits the detour factor of each sink class (classes from 1, 2, 4, 9 and 17 sinks by default), bins the data nets by detoured length (edges 10, 30, 100 and 300 um by default), and writes the factors and the rows with the runs they were pooled from. Refit when the table no longer describes the extraction of the routed nets:
+`cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE` reads one table of nets per routed run (the columns `net`, `clock`, `port`, `sinks`, `steiner_um`, `routed_um`, `c_ext` and, if present, `fallback`), fits the detour factor of each sink class (classes from 1, 2, 4, 9 and 17 sinks by default), bins the data nets by detoured length (edges 10, 30, 100 and 300 um by default), and writes the factors and the rows with the runs they were pooled from. The clock nets of the runs give the clock row; `--clock-only` fits that row alone and keeps the signal data of the file, so the clock nets can come from other runs, and the row names its own extraction and runs. Refit when the table no longer describes the extraction of the routed nets:
 
 - the router changes (detours change the routed length over the Steiner length),
 - the density or the placement style of the corpus changes (the length distribution and the layers used change),
@@ -392,6 +392,89 @@ Both callers read the rate of the net with no knob: no median of the slack or th
 - More runs on sky130 that show the worst slack lower with the rate of the net in the body of `rebuffer` beyond the run-to-run range: the model then gets the rate it plans best with, and the difference to the timer is stated here.
 - A change of the detour factors or of the tables (they are refitted together, above); the planning rate reads them through the one lookup and needs no change of its own.
 
+### Clock nets
+
+#### Decision
+
+A net of the clock network takes one rate per um for every length, the same in the timer, the SPEF writer, the builder and the refinement of the clock tree and their stage models (`sc_timing::para::wire_ctx`, the one place that decides it). The sources, by precedence:
+
+1. the pair `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um`,
+2. the mean of the layers of `wire.clock_layer_range`,
+3. the clock row of the kit for the capacitance and the technology for the resistance,
+4. for a kit with no clock row, the rates per um of the signal estimate, with the note `TIM0463`.
+
+A library with a model of its wires (`rc_model`) has no source 1 and no source 3: without `wire.clock_layer_range` a clock net takes the rates per um that the model gives signal wires, with no note, because the model is the one source of the wire data of its library ([Wire data from one file](/design/timing/rc-data/)).
+
+**Capacitance.** The clock row is the key `clock` of the file of the kit: the extracted capacitance of the routed clock nets over their Steiner length, pooled over the runs that the row lists. It is a rate per um of Steiner length, so the detour is in it and a clock net takes no detour factor. It is one value and not a table by length, because the clock tree builder plans its wires before they have a length and must read the rate that the timer reads.
+
+| kit | fF per um of Steiner length | nets | Steiner length, um | ibex.minimal | cv32e40p.default |
+|---|---|---|---|---|---|
+| sky130_fd_sc_hd | 0.2036 | 1612 | 114 067 | 0.2056 | 0.2014 |
+| asap7sc7p5t | 0.1809 | 484 | 13 504 | 0.1822 | 0.1796 |
+
+**Resistance.** The file has no resistance of clock nets. The rate is that of the lowest horizontal and the lowest vertical routing layer above the pin layer, as for the segments of a signal net, with no via. The extraction has about ten times the platform rate per um, but most of that is not a rate: it is the vias at the pins, a fixed resistance per sink. A rate per um that holds it is wrong for a long net and for a short one. What is left per um is the rate of the technology (evidence below).
+
+**Signal knobs.** No `wire.signal_` knob changes the two rates of source 3: an explicit value, a layer range and `wire.signal_c_table = none` are choices for signal wires, and the row was fitted to clock nets. Only when the layers give no resistance does a clock net take the resistance of the signal estimate, with the note `TIM0463` naming the resistance alone; the capacitance stays that of the row.
+
+**The note.** The timer gives `TIM0463` at its build when a clock net has a wire on the estimate: with a propagated clock, and not for a net on a stored network or on the tables of the global route. An ideal clock has no wire and gives no note. The checks of `cts.build` give it for the wire of the builder.
+
+The corpus flow sets the pair to the platform values (`wire_clock` of `bench/reference/synth.toml`), so that it plans with the values that the reference flow reads.
+
+#### Evidence
+
+Inputs of the row: the tables of `cargo xtask wire-nets` of ibex.minimal and cv32e40p.default on both kits, our flow to the routed design (commit 0aa9c7881 with the change of the resistance per segment), extracted by `route.extract`; clock nets without a port. The ASAP7 extraction is not checked against a reference extractor. Another set of sky130 runs gives 0.214, 0.205 and 0.209 (ibex.full, ibex.minimal, cv32e40p.default, "Fit" below), so the row is 5 percent below the largest design, which is not in it.
+
+The rate rises with the length on these nets (fF per um of Steiner length, ibex.minimal then cv32e40p.default):
+
+| Steiner length, um | sky130 | share of the length |
+|---|---|---|
+| below 10 | 0.140, 0.147 | under 1 percent |
+| 10 to 30 | 0.182, 0.178 | 5, 4 percent |
+| 30 to 100 | 0.195, 0.193 | 48, 58 percent |
+| 100 to 300 | 0.217, 0.209 | 34, 26 percent |
+| above 300 | 0.223, 0.236 | 14, 11 percent |
+
+Test of the row: ibex.minimal on sky130 at 13 ns (commit 2c5908f2a with the change, `bench corpus pnr --stop-after droute`, one run per tree), routed once with the tree planned at the platform values and once with the tree planned at the row (`--set wire.clock_r_kohm_per_um=-1 --set wire.clock_c_ff_per_um=-1`). The fit has the same design from another run, and neither of these two results. Estimate over extraction, sums over the clock nets and their sinks (`cargo xtask wire-sinks` with the data nets left out, 2.315 fF per sink):
+
+| Tree | Clock wires | wire C | total R | path R to a sink | Elmore of a sink |
+|---|---|---|---|---|---|
+| platform, 789 nets | signal rates | 0.405 | 0.463 | 0.496 | 0.341 |
+| | platform values | 1.046 | 0.086 | 0.092 | 0.103 |
+| | clock row | 0.990 | 0.463 | 0.496 | 0.537 |
+| clock row, 797 nets | signal rates | 0.409 | 0.461 | 0.493 | 0.354 |
+| | platform values | 1.054 | 0.086 | 0.092 | 0.108 |
+| | clock row | 0.999 | 0.461 | 0.493 | 0.560 |
+
+"Signal rates" is the layer mean, 0.0833 fF and 0.000893 kOhm per um. The row has the capacitance within 1 percent on both trees. The sum of each class of the sink count is within 11 percent.
+
+A straight line through the extracted resistance from the driver to each sink over the length of the path in the Steiner tree, least squares over the 2751 and 2759 sinks:
+
+| Tree | per um, kOhm | per sink, kOhm | the same resistance as a rate alone |
+|---|---|---|---|
+| platform | 0.00088 | 0.041 | 0.00180 |
+| clock row | 0.00087 | 0.041 | 0.00181 |
+
+met1 and met2 have 0.000893 kOhm per um in the technology LEF. So the slope is the rate of the layers within 3 percent, and the rest is 41 ohm per sink whatever the length. The platform value, 0.000166, is the rate of met3 and is a fifth of the slope. The mean path is 44 um long, where the 41 ohm are as much as the wire, which is why the estimate has half of the path resistance: it is low, by the vias, and nearer to the extraction than the platform value is. The same line on the ASAP7 run of ibex.minimal above gives 0.017 kOhm per um and 0.35 kOhm per sink; there the rate of M2 and M3 (0.030 and 0.031) is above the slope and below the extracted path resistance as a rate alone (0.041), so the estimate of a path is low there too. `cargo xtask wire-sinks` gives the sums; the line is a fit on the same SPEF files that no command of the repository makes.
+
+Latency of the rising edge at the registers, earliest to latest, and skew, in ps (`timing.clock_skew`, propagated clocks):
+
+| Tree | signal rates | platform values | clock row | extraction |
+|---|---|---|---|---|
+| platform | 1423.5 to 1803.8, 380.2 | 1795.2 to 1892.0, 96.8 | 1773.1 to 1874.3, 101.2 | 1779.2 to 1922.8, 143.6 |
+| clock row | 1421.7 to 1802.7, 381.1 | 1797.7 to 1893.4, 95.7 | 1782.8 to 1868.6, 85.8 | 1705.1 to 1888.1, 183.0 |
+
+At the signal rates the earliest register is 280 to 360 ps too early and the skew is two to three times the extracted one. At the row the latest register is 20 to 49 ps too early and the skew is 42 and 97 ps too small; the platform values do as well in latency. On the extraction the tree planned at the row has 39 ps more skew than the tree planned at the platform values. That is one run of each, so it does not rank the two, and the corpus flow keeps the platform pair.
+
+A scale of the platform resistance by 9.5, which puts the vias into the rate, does not move the hold slack toward the extraction on three designs ("Timing agreement" below). That is the second reason against a fitted resistance per um.
+
+#### What would change it
+
+- Via stacks on the clock nets of the estimate and of the model of the clock tree builder: the 41 ohm per sink then have their own term, as the signal nets have.
+- A larger routed design in the fit: the pool then follows its clock nets, which have 0.214 on ibex.full.
+- A builder that plans with the length of each net: a table by length then replaces the one value.
+- Several runs per arm that show a smaller skew on the extraction with the tree planned at the platform values or at the row: the corpus flow takes the better one.
+- A change of the router or of the clock routing rules (a wider wire, a shield or other layers): refit the row with `cargo xtask wire-fit --clock-only`.
+
 ### Published practice
 
 No published procedure for calibrating the unit RC of a placement-stage estimate to routed extraction was found, and no published pre-route estimate with a term per sink pin. What the decisions rest on:
@@ -423,7 +506,7 @@ Two criteria give the value. The total extracted capacitance over the total Stei
 
 The routed length is 4 percent above the Steiner length in the sum; the rest of the excess is the rate per um of the routed layers. A fit of the extracted capacitance on the routed length per layer (ibex.full, R2 0.997) gives met1 0.211, met2 0.173, met3 0.259, met4 0.204 and met5 0.272 fF per um; the platform value 0.172375 matches met2 only. The resistance of the estimate is right for met1 and met2 and too high on the upper layers; per net, the extracted resistance is 1.5 to 1.7 times the estimate in the sum and 3.9 times at the median, because of vias and pin stubs.
 
-Clock nets: the extracted capacitance per um of Steiner length is 0.214, 0.205 and 0.209 against 0.214962 of the estimate, so the clock capacitance stays. The extracted resistance per um is 0.00158, 0.00177 and 0.00148 kOhm, 8.9 to 10.7 times the estimate (vias of the tree).
+Clock nets: the extracted capacitance per um of Steiner length is 0.214, 0.205 and 0.209 against 0.214962 of the estimate, so the clock capacitance stays. The extracted resistance per um is 0.00158, 0.00177 and 0.00148 kOhm, 8.9 to 10.7 times the estimate (vias of the tree, "Clock nets" above).
 
 ### Timing agreement
 

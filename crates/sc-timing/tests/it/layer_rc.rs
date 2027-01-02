@@ -248,6 +248,27 @@ pub(crate) fn build_notes(
     crate::from_db(&d.db, k, w, &Job::new(None)).unwrap().1
 }
 
+/// The messages of the notes `TIM0463` of the build of a timer on [`toggle`] with the clock mode
+/// `clocks`.
+pub(crate) fn clock_notes(
+    libs: &LibSet,
+    generated: bool,
+    clocks: &str,
+    w: &WireKnobs,
+) -> Vec<String> {
+    let k = TimingKnobs {
+        clocks: clocks.to_owned(),
+        ..knobs()
+    };
+    let d = toggle(libs, generated);
+    let (_, notes) = crate::from_db(&d.db, &k, w, &Job::new(None)).unwrap();
+    notes
+        .into_iter()
+        .filter(|n| n.code().as_str() == "TIM0463")
+        .map(|n| n.message)
+        .collect()
+}
+
 /// The names of a layer range knob.
 fn range(names: &[&str]) -> Vec<String> {
     names.iter().map(|s| (*s).to_owned()).collect()
@@ -283,6 +304,13 @@ fn mean(n: usize, horizontal: bool) -> (f64, f64) {
     )
 }
 
+/// The clock row of the ASAP7 kit in fF per um.
+fn clock_row() -> f64 {
+    sc_timing::wire::c_table::clock_c_for_library(&with_rc().libs[0].library.name)
+        .unwrap()
+        .unwrap()
+}
+
 #[test]
 fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     let (t, snap) = timer(with_rc(), &["M1", "M4"], &[]).unwrap();
@@ -296,12 +324,16 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     assert_eq!(p.unit.h, (RC[1].0, mean(4, true).1));
     assert_eq!(p.unit.v, (RC[0].0, mean(4, false).1));
     assert_eq!((p.unit.via.pin, p.unit.via.bend), ([VIA[0], 0.0], VIA[0]));
-    // Without a clock estimate the clock nets use the rates of the signal wires, with no via.
+    // Without a clock knob the clock nets take the clock row of the kit and the resistance of
+    // the lowest layers above M1, M2 and M3, whatever the range of the signal wires.
+    let c = clock_row();
     assert_eq!(
         p.clock_unit,
         Some(sc_timing::wire::unit_rc::UnitRc {
+            h: (RC[1].0, c),
+            v: (RC[2].0, c),
             via: sc_timing::wire::unit_rc::NO_VIA,
-            ..p.unit
+            sink_c: 0.0,
         })
     );
     assert_ne!(p.nets.len(), 0);
@@ -543,7 +575,7 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
 }
 
 #[test]
-fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
+fn signal_rc_on_layers_without_rc_gives_the_clock_its_resistance_and_not_its_capacitance() {
     let w = WireKnobs {
         signal_r_kohm_per_um: SIGNAL.0,
         signal_c_ff_per_um: SIGNAL.1,
@@ -554,7 +586,27 @@ fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
         .net_parasitics(&sc_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
-    assert_eq!(p.clock_unit, Some(p.unit));
+    let clock = p.clock_unit.unwrap();
+    assert_eq!(
+        (clock.h, clock.v),
+        ((SIGNAL.0, clock_row()), (SIGNAL.0, clock_row()))
+    );
+    // The resistance is a signal rate, so the build says so; the capacitance is not.
+    let notes = clock_notes(without_rc(), true, "propagated", &w);
+    assert_eq!(
+        notes,
+        [format!(
+            "library `{}`: the routing layers give no resistance for clock nets and no \
+             `wire.clock_*` knob is set; clock nets take the resistance per um of signal wires: \
+             0.0265684 kOhm horizontal and 0.0265684 vertical",
+            without_rc().libs[0].library.name
+        )]
+    );
+    // With layers that have a resistance, the same knobs leave the clock on the technology.
+    assert_eq!(
+        clock_notes(with_rc(), true, "propagated", &w),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
