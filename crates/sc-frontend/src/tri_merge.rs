@@ -4,7 +4,8 @@
 //! A reader of RTL gives the nets of a module and their drivers by number, and the enable and
 //! the data of each driver as values of the Word IR. Like [`crate::pads`], this module reads
 //! neither the exchange nor anything else of slang: the lowering of the exchange
-//! (`lower::driver`, `lower::tristate`) uses it, and so can a reader that builds Word IR itself.
+//! (`lower::driver`, `lower::tristate`) uses it, and so does `sc-downto`, which builds Word IR
+//! itself.
 //!
 //! - [`groups`] takes the writes of the tri-state drivers and gives the drivers that share bits.
 //! - [`merge`] takes the enable and the data of each of them and gives the value of the net.
