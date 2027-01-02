@@ -78,10 +78,9 @@ fn a_shift_gives_what_its_operand_has() {
     ] {
         check_refused(&driven("", "", data), IS_WEAK);
     }
-    // The hardware chooses between two equal numbers.
-    let first = "process (all) variable m : natural range 0 to 3; begin
-        if e2 then m := 1; else m := 1; end if;
-        t <= std_logic_vector(shift_left(unsigned'(\"HHHH\"), m)); end process;";
+    // The hardware has the number, which is known.
+    let first = "k : block signal m : unsigned(1 downto 0) := \"01\"; begin
+        t <= std_logic_vector(shift_left(unsigned'(\"HHHH\"), to_integer(m))); end block;";
     check_refused(&driven("", first, "t"), IS_WEAK);
 }
 
