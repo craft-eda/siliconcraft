@@ -189,7 +189,7 @@ fn a_design_is_stored_with_its_request() {
     assert_eq!((out.modules, out.instances), (1, 0));
     assert_eq!(out.tops, ["reg"]);
     assert!(word(&c).contains("reg \"q[2:0]\""), "{}", word(&c));
-    assert!(shown_codes(&mut c).is_empty());
+    assert_eq!(shown_codes(&mut c), [""; 0]);
 
     let design = c.db.snapshot().design;
     let golden = design.ext::<WordIr>(&WORD_GOLDEN);
@@ -503,7 +503,7 @@ fn a_region_is_refused_without_the_knob() {
     let knob = "frontend.translate_off".to_owned();
     c.env.knobs.insert(knob, KnobValue::Bool(false));
     run(&mut c, json!({"top": ["reg"]})).unwrap();
-    assert!(shown_codes(&mut c).is_empty());
+    assert_eq!(shown_codes(&mut c), [""; 0]);
 }
 
 /// A top or a generic that is not there, and a value that does not fit.
@@ -702,7 +702,7 @@ architecture rtl of t is\nbegin\n  y <= nowhere;\nend architecture;\n";
     assert_eq!(error.code().as_str(), "RTL0001", "{error:?}");
 }
 
-/// A design with SystemVerilog beside its VHDL needs both readers.
+/// A design with `SystemVerilog` beside its VHDL needs both readers.
 #[test]
 fn a_design_with_systemverilog_is_refused() {
     let dir = tempfile::tempdir().unwrap();
