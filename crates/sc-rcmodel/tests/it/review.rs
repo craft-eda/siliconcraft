@@ -1,10 +1,10 @@
 //! Files that are accepted or refused for what they say, and questions with sizes that mean nothing.
 
 use sc_rcmodel::rule::{
-    Ahead, Around, AroundCut, At, Covers, First, Lack, Prepared, Rule, Scratch, Second, Shape,
+    Ahead, Around, AroundCut, At, Covers, First, Lack, Pin, Prepared, Rule, Scratch, Second, Shape,
     Side, Stop, Third, Wire,
 };
-use sc_rcmodel::{Code, Kit, Limits, RCM0106, RCM0107, RCM0108, RCM0201};
+use sc_rcmodel::{Code, Kit, Limits, RCM0106, RCM0107, RCM0108, RCM0109, RCM0201};
 use serde_json::{Value, json};
 
 const MADE_UP: &str = include_str!("../data/made-up.json");
@@ -288,6 +288,76 @@ fn a_shape_needs_the_metal_of_its_layer() {
         );
         assert!(fault.text.contains("no metal of `bare`"), "{fault}");
     }
+}
+
+/// A far pattern of a cut with neighbours as near as in the close one on a layer, or nearer, gives no line between the two: a
+/// number that is none, or a weight on the wrong side.
+#[test]
+fn far_neighbours_of_a_cut_are_further_away() {
+    // The neighbours of the upper metal, which are 0.1 away in the close pattern and 0.4 in the far one.
+    let moved = |gap: f64| {
+        let mut v = file();
+        for name in ["with", "without"] {
+            let name = format!("ends of m3 and m4 {name} v3, far from others");
+            let all = patterns(&mut v);
+            let r = all.iter_mut().find(|r| r["pattern"] == name.as_str());
+            for s in r.unwrap()["shapes"].as_array_mut().unwrap() {
+                if s["group"] != "side" || s["layer"] != "m4" {
+                    continue;
+                }
+                let low = s["y"][0]["um"].as_f64().unwrap();
+                let [near, far] = [0.05 + gap, 0.15 + gap];
+                s["y"] = if low > 0.0 {
+                    json!([{"um": near}, {"um": far}])
+                } else {
+                    json!([{"um": -far}, {"um": -near}])
+                };
+            }
+        }
+        Rule::new(&read(&v).unwrap(), Some("typical"))
+    };
+    for gap in [0.4, 0.11] {
+        let rule = moved(gap).unwrap();
+        let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.06, 0.08]);
+        let (adds, _) = rule
+            .cut(via.unwrap(), [0.06, 0.08], &AroundCut::NOTHING)
+            .unwrap();
+        assert!(adds.is_finite());
+    }
+    for gap in [0.1, 0.05] {
+        let fault = moved(gap).unwrap_err();
+        assert_eq!(fault.code, RCM0109, "{fault}");
+        for name in ["with v3`", "with v3, far from others`"] {
+            assert!(fault.text.contains(name), "{fault}");
+        }
+    }
+    // With close neighbours only, whose gaps differ a little by the width of the pin, nothing is wrong and nothing is known.
+    let mut v = file();
+    patterns(&mut v).retain(|r| !r["pattern"].as_str().unwrap().ends_with("far from others"));
+    let name = "ends of m3 and m4 with v3, a pin below 0.25 wide that ends";
+    let all = patterns(&mut v);
+    let wide = all.iter_mut().find(|r| r["pattern"] == name).unwrap();
+    for s in wide["shapes"].as_array_mut().unwrap() {
+        if s["group"] == "side" && s["layer"] == "m3" {
+            for x in s["x"].as_array_mut().unwrap() {
+                x["um"] = json!(x["um"].as_f64().unwrap() * 1.01);
+            }
+        }
+    }
+    let rule = Rule::new(&read(&v).unwrap(), Some("typical")).unwrap();
+    let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.06, 0.08]);
+    let around = AroundCut {
+        pin: Some(Pin {
+            above: false,
+            covers: 1.0,
+            frame: 0.5,
+            width: 0.2,
+            past: [0.05; 2],
+        }),
+        ..AroundCut::NOTHING
+    };
+    let lack = rule.cut(via.unwrap(), [0.06, 0.08], &around).unwrap_err();
+    assert_eq!(lack.kind.word(), "absent", "{lack}");
 }
 
 /// A cut fills the height between two metals.

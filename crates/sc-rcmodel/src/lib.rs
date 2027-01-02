@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 pub use crate::content::Content;
 pub use crate::fault::{
     CODES, Code, Fault, RCM0101, RCM0102, RCM0103, RCM0104, RCM0105, RCM0106, RCM0107, RCM0108,
-    RCM0201, RCM0202, RCM0203, Severity,
+    RCM0109, RCM0201, RCM0202, RCM0203, Severity,
 };
 pub use crate::json::{Json, Limits, Numbers};
 

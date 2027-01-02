@@ -2,6 +2,7 @@
 
 use super::lack::{Lack, Marks, Where, Word, absent, range, size};
 use super::solid::{Of, Solid, same};
+use crate::check::SAME;
 
 /// What counts of the metal that a cut joins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,6 +146,55 @@ pub(crate) struct Walls {
     pub(crate) size: [f64; 2],
     pub(crate) place: Place,
     pub(crate) adds: Result<f64, Lack>,
+    /// The place of its record among those that were sorted.
+    pub(crate) record: usize,
+}
+
+/// Patterns whose sums of gaps differ by less than this factor are all meant for one distance: what the process leaves of a gap
+/// goes by the width of a pin. Those of a cut are lacking then, and nothing in the file is wrong.
+const ONE_DISTANCE: f64 = 1.5;
+const NO_FAR: Lack = absent("no pattern for this cut with its neighbours further away");
+
+/// Two patterns of one cut that stand for close and for far neighbours, when the second one has neighbours on a layer that
+/// are no further away than those of the first. Nothing can be read between these. `all` are those of its size.
+pub(crate) fn not_apart<'a>(all: &[&'a Walls]) -> Option<[&'a Walls; 2]> {
+    let pairs = |counts: Counts| -> Result<Vec<[&'a Walls; 2]>, Lack> {
+        let here: Vec<&Walls> = all
+            .iter()
+            .copied()
+            .filter(|w| w.place.counts == counts)
+            .collect();
+        let sums = || here.iter().map(|w| w.place.gaps[0] + w.place.gaps[1]);
+        let [least, most] = [
+            sums().fold(f64::INFINITY, f64::min),
+            sums().fold(0.0, f64::max),
+        ];
+        if most < ONE_DISTANCE * least {
+            return Ok(Vec::new());
+        }
+        let [near, far] = parted(&here)?;
+        if counts == Counts::All {
+            return Ok(vec![[extremes(&near)?.0, extremes(&far)?.0]]);
+        }
+        let (near, far) = (Forms::new(&near)?, Forms::new(&far)?);
+        let wide = near.wide.as_ref().zip(far.wide.as_ref());
+        let each = [(&near.narrow, &far.narrow)].into_iter().chain(wide);
+        let both = each.flat_map(|(a, b)| {
+            let long = a.long.zip(b.long).map(|(a, b)| [a, b]);
+            [Some([a.short, b.short]), long]
+        });
+        Ok(both.flatten().collect())
+    };
+    // What has a lack has it in each answer too.
+    let all = [Counts::All, Counts::NotBelow, Counts::NotAbove].map(pairs);
+    let mut all = all.into_iter().flatten().flatten();
+    all.find(|[near, far]| !are_apart(near, far))
+}
+
+/// Whether the neighbours on both layers are further away in the second one.
+fn are_apart(near: &Walls, far: &Walls) -> bool {
+    let mut gaps = near.place.gaps.iter().zip(far.place.gaps);
+    gaps.all(|(a, b)| b > a + SAME)
 }
 
 /// Where the value of a pin that goes on is reached, past the cut, over the shorter side of the cut.
@@ -213,6 +263,9 @@ impl AskedCut<'_> {
 
     /// The parts of a pattern between close neighbours and of one between far ones, which make the value together.
     fn between(&self, near: &Walls, far: &Walls) -> Result<[f64; 2], Lack> {
+        if !are_apart(near, far) {
+            return Err(NO_FAR);
+        }
         let of = |gaps: &[[f64; 2]; 2], i: usize| -> f64 {
             let least = self.least[i];
             let wide = least + far.place.gaps[i] - near.place.gaps[i];
@@ -333,8 +386,7 @@ impl<'a> Forms<'a> {
 fn parted<'a>(found: &[&'a Walls]) -> Result<[Vec<&'a Walls>; 2], Lack> {
     let (near, far) = halves(found, |w| w.place.gaps[0] + w.place.gaps[1]);
     if far.is_empty() {
-        let why = "no pattern for this cut with its neighbours further away";
-        return Err(absent(why));
+        return Err(NO_FAR);
     }
     Ok([near, far])
 }
@@ -375,6 +427,7 @@ mod tests {
                 width,
             },
             adds: Ok(adds),
+            record: 0,
         }
     }
 

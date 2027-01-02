@@ -72,6 +72,12 @@ pub const RCM0108: Code = code(
     Severity::Error,
     "Two records have the same shapes at the same points.",
 );
+/// Patterns of a cut that cannot be compared.
+pub const RCM0109: Code = code(
+    "RCM0109",
+    Severity::Error,
+    "The neighbours of the far pattern of a cut are not further away than those of the close one.",
+);
 /// A record that cannot be used.
 pub const RCM0201: Code = code(
     "RCM0201",
@@ -93,8 +99,8 @@ pub const RCM0203: Code = code(
 
 /// All codes of this crate.
 pub const CODES: &[Code] = &[
-    RCM0101, RCM0102, RCM0103, RCM0104, RCM0105, RCM0106, RCM0107, RCM0108, RCM0201, RCM0202,
-    RCM0203,
+    RCM0101, RCM0102, RCM0103, RCM0104, RCM0105, RCM0106, RCM0107, RCM0108, RCM0109, RCM0201,
+    RCM0202, RCM0203,
 ];
 
 /// Something that is wrong with a file.

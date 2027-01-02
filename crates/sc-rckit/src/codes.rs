@@ -19,6 +19,8 @@ pub const RCM0106: Code = Code::error("RCM0106");
 pub const RCM0107: Code = Code::error("RCM0107");
 /// Two records for the same pattern.
 pub const RCM0108: Code = Code::error("RCM0108");
+/// A cut with a far pattern whose neighbours are as near as those of the close one.
+pub const RCM0109: Code = Code::error("RCM0109");
 /// A record that is not used.
 pub const RCM0201: Code = Code::warning("RCM0201");
 /// Patterns that were solved for another geometry.
@@ -35,9 +37,9 @@ pub const RCM0303: Code = Code::warning("RCM0303");
 pub const RCM0304: Code = Code::error("RCM0304");
 
 /// The codes of the faults of `sc_rcmodel`.
-const OF_FILE: [Code; 11] = [
-    RCM0101, RCM0102, RCM0103, RCM0104, RCM0105, RCM0106, RCM0107, RCM0108, RCM0201, RCM0202,
-    RCM0203,
+const OF_FILE: [Code; 12] = [
+    RCM0101, RCM0102, RCM0103, RCM0104, RCM0105, RCM0106, RCM0107, RCM0108, RCM0109, RCM0201,
+    RCM0202, RCM0203,
 ];
 
 /// The code of a fault. A test holds that each has one; any other would be a file that cannot be read.
@@ -87,6 +89,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RCM0108,
         summary: "two records of the interconnect model file for the same pattern",
         explanation: "Two records of one set have the same `per` and the same shapes at the same points, so the file has two values for one question and does not say which one holds. What the boxes are does not matter, but for one case: a wire that ends in a box twice as long as itself is another one than in a longer box. A record of a set that is `like` another one is not such a case: it replaces the record of the other set with the same shapes. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: RCM0109,
+        summary: "far pattern of a cut with neighbours as near as in the close one",
+        explanation: "What a cut adds is read between two patterns, one with close neighbours and one with far ones. In the far one the neighbours have to be further away on both layers that the cut joins, or there is nothing to read between them. Two patterns of one pin in the interconnect model file do not hold this. The message names both. Patterns that are all meant for one distance are no error: there the cut has no answer. Severity: error.",
     },
     CodeInfo {
         code: RCM0201,

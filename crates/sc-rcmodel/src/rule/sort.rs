@@ -110,9 +110,20 @@ pub(crate) struct Entry {
     pub(crate) charge: Option<[f64; 4]>,
     /// The tolerance that was asked for.
     pub(crate) asked: f64,
+    /// The place of its record among those that were sorted, for its name.
+    pub(crate) record: usize,
 }
 
 impl Entry {
+    fn new(at: [f64; 6], charge: Option<[f64; 4]>, asked: f64) -> Self {
+        Self {
+            at,
+            charge,
+            asked,
+            record: 0,
+        }
+    }
+
     /// Whether two of one use have the same shapes.
     pub(crate) fn is_at(&self, o: &Self) -> bool {
         self.at.iter().zip(&o.at).all(|(a, b)| same(*a, *b))
@@ -373,7 +384,7 @@ impl<'a> Sorter<'a> {
             let [_, below, above, side, _] = charge.each;
             let at = [sizes[0], gap, factor, 0.0, 0.0, 0.0];
             let charge = charge.there.then_some([below, above, side, 0.0]);
-            return Some((role, changes, Entry { at, charge, asked }));
+            return Some((role, changes, Entry::new(at, charge, asked)));
         }
         let plain = self.changes(layer, &parts, sizes, width)? & 1 != 0 && parts.zones.is_empty();
         if !plain || count == 1 {
@@ -401,7 +412,7 @@ impl<'a> Sorter<'a> {
                 count,
             };
             let charge = charge.there.then_some([crossed, behind, opposite, side]);
-            return Some((role, 1, Entry { at, charge, asked }));
+            return Some((role, 1, Entry::new(at, charge, asked)));
         };
         let on = layer_of(Some(wires))?;
         let up = self.side(layer, on)? == 1;
@@ -421,7 +432,7 @@ impl<'a> Sorter<'a> {
         let at = [sizes[0], gap, cw, cs, wires.again?.step, middle.abs()];
         let behind = if up { above } else { below };
         let charge = charge.there.then_some([row, behind, 0.0, 0.0]);
-        Some((role, 1, Entry { at, charge, asked }))
+        Some((role, 1, Entry::new(at, charge, asked)))
     }
 
     /// A wire that ends near crossing wires, or `None` for another record.
@@ -625,7 +636,7 @@ impl<'a> Sorter<'a> {
         };
         let charge = total.map(|t| [t, 0.0, 0.0, 0.0]);
         let asked = r.asked;
-        Some((role, vec![Entry { at, charge, asked }]))
+        Some((role, vec![Entry::new(at, charge, asked)]))
     }
 }
 
@@ -677,11 +688,8 @@ fn end(
         count: u8::try_from(parts.beside.len()).ok()?,
     };
     let [_, below, above, side, _] = charge.each;
-    let entry = Entry {
-        at: [w, gap, a, 0.0, 0.0, 0.0],
-        charge: charge.there.then_some([below, above, side, 0.0]),
-        asked: r.asked,
-    };
+    let charge = charge.there.then_some([below, above, side, 0.0]);
+    let entry = Entry::new([w, gap, a, 0.0, 0.0, 0.0], charge, r.asked);
     Some((role, 1, entry))
 }
 

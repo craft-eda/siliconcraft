@@ -103,6 +103,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "unknown key");
     Error("capacitance set", "two records with the same shapes at the same points (RCM0108)";
         "same pattern twice");
+    Error("capacitance set", "a cut with a far pattern whose neighbours are as near as those of the close one (RCM0109)";
+        "far pattern no further away");
 };
 
 /// The rows of [`CONSTRUCTS`] that the writer of the crate emits: every key that is read.

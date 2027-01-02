@@ -47,7 +47,7 @@ use crate::content::{
     self, Capacitor, Coefficients, Cover, CutBias, Direction, Metal, Quantity, Role, Table,
     ViaResistance, ViaValue, WireResistance, find,
 };
-use crate::fault::{Fault, RCM0102, RCM0107, RCM0108};
+use crate::fault::{Fault, RCM0102, RCM0107, RCM0108, RCM0109};
 use crate::write::Geometry;
 
 /// Drawn sizes that differ by less are the same.
@@ -385,6 +385,7 @@ impl Rule {
             tips,
             ahead,
             unused,
+            names,
         } = if fits {
             sort(c, chosen, &sorter)?
         } else {
@@ -434,13 +435,7 @@ impl Rule {
         };
         let temperature = set.nominal_temperature;
         let temperature = temperature.or_else(|| other?.nominal_temperature);
-        let vias = c.vias.iter().enumerate().map(|(i, (name, v))| Via {
-            layers: via_layers(c, i).unwrap_or_default(),
-            sizes: v.sizes.clone(),
-            resistance: of_via(name),
-            bias: geometry.cut(name).cloned(),
-            cuts: cuts(&records, i),
-        });
+        let vias = vias((c, chosen), &geometry, (&records, &names), of_via)?;
         let mut rule = Self {
             wires: layers.iter().map(|l| of_wire(&l.name)).collect(),
             metals: metals.iter().map(|m| m.cloned()).collect(),
@@ -450,7 +445,7 @@ impl Rule {
                 .map(|d| [d.top, d.permittivity])
                 .chain([[f64::INFINITY, geometry.above]])
                 .collect(),
-            vias: vias.collect(),
+            vias,
             fronts,
             capacitors: capacitors(c, chosen),
             temperature: temperature.unwrap_or(0.0),
@@ -1703,6 +1698,24 @@ impl Rule {
 }
 
 impl Via {
+    /// Whether far patterns of its cuts have further neighbours than close ones, for each size.
+    fn are_apart(&self, names: &[String], place: &str) -> Result<(), Fault> {
+        let mut left: Vec<&Walls> = self.cuts.iter().collect();
+        while !left.is_empty() {
+            let size = left.remove(0).size;
+            let here: Vec<&Walls> = self.cuts.iter().filter(|w| is_cut(w.size, size)).collect();
+            if let Some(both) = walls::not_apart(&here) {
+                let [near, far] = both.map(|w| names.get(w.record).map_or("", String::as_str));
+                let text = format!(
+                    "`{far}` stands for a cut with its neighbours far away, and on one layer they are no further than in `{near}`"
+                );
+                return Err(Fault::new(RCM0109, place, text));
+            }
+            left.retain(|w| !is_cut(w.size, size));
+        }
+        Ok(())
+    }
+
     fn has(&self, size: [f64; 2]) -> bool {
         let sizes = self.sizes.as_ref();
         sizes.is_none_or(|s| s.iter().any(|k| is_cut(*k, size)))
@@ -1951,6 +1964,8 @@ struct Found {
     ahead: Vec<ahead::Ahead>,
     /// The names of those without a use.
     unused: Vec<String>,
+    /// The names of all.
+    names: Vec<String>,
 }
 
 /// Things in order, and those for one use without going through all.
@@ -1990,7 +2005,7 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
     let other = set.and_then(|s| s.like.as_ref());
     let other = other.and_then(|l| find(&c.capacitance, l));
     let mut records = Sorted::new();
-    let mut unused = Vec::new();
+    let (mut unused, mut names) = (Vec::new(), Vec::new());
     let mut tips = ByUse::<_, Tip>::new();
     let mut ahead = ByUse::<_, ahead::Ahead>::new();
     let mut cuts = 0;
@@ -2018,7 +2033,11 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
                 continue;
             }
             match sorter.sort(r) {
-                Some((role, entries)) => {
+                Some((role, mut entries)) => {
+                    for e in &mut entries {
+                        e.record = names.len();
+                    }
+                    names.push(r.pattern.clone());
                     let is_cut = matches!(role, Use::Cut { .. });
                     if is_cut && sorter.compares_too_much() {
                         let text =
@@ -2080,6 +2099,7 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
         tips: tips.all,
         ahead: ahead.all,
         unused,
+        names,
     })
 }
 
@@ -2136,6 +2156,27 @@ fn twice<'a>(
     Fault::new(RCM0108, &place, text)
 }
 
+/// The kinds of vias, with what their cuts add.
+fn vias(
+    (c, corner): (&content::Content, &content::Corner),
+    geometry: &Geometry,
+    (records, names): (&Sorted, &[String]),
+    resistance: impl Fn(&str) -> Option<ViaResistance>,
+) -> Result<Vec<Via>, Fault> {
+    let place = format!("capacitance.{}", corner.capacitance);
+    let one = |(i, (name, v)): (usize, &(String, content::ViaKind))| {
+        let via = Via {
+            layers: via_layers(c, i).unwrap_or_default(),
+            sizes: v.sizes.clone(),
+            resistance: resistance(name),
+            bias: geometry.cut(name).cloned(),
+            cuts: cuts(records, i),
+        };
+        via.are_apart(names, &place).map(|()| via)
+    };
+    c.vias.iter().enumerate().map(one).collect()
+}
+
 /// What each cut of a via adds: the charge with the cut, less the same without it.
 fn cuts(sorted: &Sorted, via: usize) -> Vec<Walls> {
     let hole = unsolved("points without a result");
@@ -2175,6 +2216,7 @@ fn cuts(sorted: &Sorted, via: usize) -> Vec<Walls> {
                 size: [x, y],
                 place,
                 adds,
+                record: e.record,
             });
         }
     }

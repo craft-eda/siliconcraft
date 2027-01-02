@@ -179,3 +179,4 @@ beyond the limits	text	1	json.rs:parse	rule: more bytes, depth, axes, points, sh
 another version	file	1	read.rs:content	rule: another version has another meaning (RCM0103)
 unknown key	file	1	read.rs:content	rule: a key that the format does not have, outside `notes` and records (RCM0104)
 same pattern twice	capacitance set	1	rule/load.rs	rule: two records with the same shapes at the same points (RCM0108)
+far pattern no further away	capacitance set	1	rule/mod.rs	rule: a cut with a far pattern whose neighbours are as near as those of the close one (RCM0109)
