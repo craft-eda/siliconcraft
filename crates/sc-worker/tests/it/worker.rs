@@ -15,6 +15,10 @@ use sc_worker::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_sc-test-worker");
 
+/// The time limit of a worker that crashes, in ms. A crash ends only when the core dump handler
+/// of the host is done with it, which takes many seconds on a loaded host.
+const CRASH_MS: u64 = 300_000;
+
 fn digest_of(path: &Path) -> String {
     blake3::hash(&std::fs::read(path).unwrap())
         .to_hex()
@@ -276,7 +280,15 @@ fn cancelled_job_does_not_spawn() {
 fn crash_is_wrk0102() {
     let d = tempfile::tempdir().unwrap();
     let w = good_workers(d.path());
-    let err = go(&w, &Job::default(), d.path(), 10_000, req(&["crash"]), "t1").unwrap_err();
+    let err = go(
+        &w,
+        &Job::default(),
+        d.path(),
+        CRASH_MS,
+        req(&["crash"]),
+        "t1",
+    )
+    .unwrap_err();
     assert_eq!(err.code().as_str(), "WRK0102");
     let tail = err.payload["stderr_tail"].as_str().unwrap();
     assert!(tail.contains("about to crash"), "{tail}");
@@ -306,13 +318,13 @@ fn diagnostics_have_no_absolute_path() {
     };
 
     // WRK0102 keeps the job directory name and stays relative.
-    let err = go1(&w, 10_000, req(&["crash"]), "t1");
+    let err = go1(&w, CRASH_MS, req(&["crash"]), "t1");
     assert_eq!(err.code().as_str(), "WRK0102");
     assert_eq!(err.payload["job_dir"], "test-t1");
     assert_relative(&err, &prefixes, "WRK0102");
 
     // The stderr tail names paths under the scratch directory relative to it.
-    let err = go1(&w, 10_000, req(&["paths-crash"]), "t9");
+    let err = go1(&w, CRASH_MS, req(&["paths-crash"]), "t9");
     assert_eq!(err.code().as_str(), "WRK0102");
     let tail = err.payload["stderr_tail"].as_str().unwrap();
     assert!(tail.contains("cwd test-t9\n"), "{tail}");

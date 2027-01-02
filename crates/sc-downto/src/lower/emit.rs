@@ -504,6 +504,19 @@ impl<'b> Ops<'b> {
         self.value(OpSpec::ArrayGet { a, i: index }, at)
     }
 
+    /// `a`, a number without a sign, times `by`, with all its bits.
+    pub(super) fn times(&mut self, a: ValueId, by: u32, at: Place<'_>) -> R<ValueId> {
+        if by == 1 {
+            return Ok(a);
+        }
+        let width = self.width(a) + by.ilog2() + 1;
+        let (a, by) = (
+            self.resize(a, width, false, at)?,
+            self.number(by.into(), width, at)?,
+        );
+        self.nary(OpKind::Mul, &[a, by], at)
+    }
+
     /// The bits of a constant, and nothing for any other value.
     pub(super) fn known(&self, v: ValueId) -> Option<Bits> {
         let op = self.ir.value_op(v);

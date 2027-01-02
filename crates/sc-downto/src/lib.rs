@@ -290,8 +290,7 @@ pub fn exchange(
 /// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
 /// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
 /// that stands for a library cell does not fit it, [`Failure::Pads`] when logic is on a pad wire,
-/// and [`Failure::Word`] when the Word IR refuses an
-/// op.
+/// and [`Failure::Word`] when the Word IR refuses an op.
 pub fn word(
     sources: &[Source<'_>],
     library: &str,

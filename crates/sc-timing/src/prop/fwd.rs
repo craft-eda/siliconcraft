@@ -13,7 +13,8 @@
 //! do not depend on the thread count.
 //!
 //! - Startpoints. The clock pin of a register has an ideal arrival (the edge time plus the
-//!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
+//!   source and network latency) and slew 0, or that of a propagated clock (`prop::clock`); a
+//!   clock that is data at a pin starts there with the delay from its source and its slew; the clock-to-output arc starts the paths of its
 //!   output. The data-to-output arc of a latch starts its output at the time its data leaves
 //!   the data pin in the round before (`checks::latch`): late when the latch borrows, early
 //!   always. An input port starts a path for each input delay, with the incremental delay of
@@ -826,23 +827,28 @@ fn compute_vertex(
     // from the fan-in through net and combinational arcs alone always compute.
     let stored = stored.filter(|_| reusable(env, vi));
     let cv = env.clocks();
-    if env.clk.is_ideal(vid) {
+    if env.clk.is_member(vid) {
         // No data arrival anywhere in the network. A pin a propagated clock reaches has the
         // slew of the clock pre-pass and what the pre-pass found there; an ideal clock pin has
         // slew 0.
         if let Some(s) = cv.member_slew(vid) {
             out.slew = s;
-            if let Some(f) = env.ct.found.get(&v) {
-                out.fallbacks.clone_from(&f.fallbacks);
-            }
         } else if !env.clk.pins_at(vid).is_empty() {
             out.slew = [[0.0; 2]; 2];
+        }
+        if let Some(f) = env.ct.found.get(&v) {
+            out.fallbacks.clone_from(&f.fallbacks);
         }
         return out;
     }
     let g = env.graph;
-    // A clock that stops being a clock starts as data at its arrival there: the propagated
-    // one with its slew, or the ideal one with slew 0.
+    // A clock that stops being a clock starts as data at its arrival there with its slew, both
+    // from the clock pre-pass, as is what the pre-pass found on the way into the pin.
+    if !env.clk.starts_at(vid).is_empty()
+        && let Some(f) = env.ct.found.get(&v)
+    {
+        out.fallbacks.clone_from(&f.fallbacks);
+    }
     for &(_, c, pol) in env.clk.starts_at(vid) {
         let exc = exc::launch(env, tags, &mut out, c, &[v]);
         for pin_edge in Rf::ALL {
@@ -996,7 +1002,9 @@ fn compute_vertex(
             ArcKind::Cell(m) => {
                 if let ArcModel::Through(i) = g.models[m as usize] {
                     if !g.arcs.cut[ai]
-                        && !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE)))
+                        && !env
+                            .clk
+                            .is_member(VertexId(u32::try_from(u).unwrap_or(NONE)))
                     {
                         through(
                             env,
@@ -1015,7 +1023,10 @@ fn compute_vertex(
                     borrow(env, tags, rec, u, vi, a, &mut out);
                 } else if g.arcs.cut[ai] {
                     launch(env, tags, rec, u, vi, a, &mut out);
-                } else if !env.clk.is_ideal(VertexId(u32::try_from(u).unwrap_or(NONE))) {
+                } else if !env
+                    .clk
+                    .is_member(VertexId(u32::try_from(u).unwrap_or(NONE)))
+                {
                     comb(
                         env,
                         vals,
@@ -1050,7 +1061,7 @@ fn compute_vertex(
 /// maximum delay and no cut arc (clock-to-output, latch).
 pub(crate) fn reusable(env: &Env<'_>, v: usize) -> bool {
     let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
-    if env.clk.is_ideal(vid)
+    if env.clk.is_member(vid)
         || !env.clk.starts_at(vid).is_empty()
         || env.in_delays.contains_key(&vid)
         || env.boundary.start.contains_key(&vid)

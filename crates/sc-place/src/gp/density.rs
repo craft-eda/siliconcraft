@@ -559,6 +559,21 @@ impl Density {
         )
     }
 
+    /// The bin of the maps that holds the point `(x, y)`; a point outside the grid gives the
+    /// nearest bin.
+    #[must_use]
+    pub fn bin_at(&self, x: f64, y: f64) -> usize {
+        let g = &self.grid;
+        let last = g.m.saturating_sub(1);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "floored, at least 0 and clamped to the grid"
+        )]
+        let at = |v: f64, o: f64, b: f64| (((v - o) / b).floor().max(0.0) as usize).min(last);
+        at(x, g.x0, g.bw) * g.m + at(y, g.y0, g.bh)
+    }
+
     /// The lower-left corner of the charge box of object `i`: its position, moved back by half
     /// the growth of an inflated object so the grown box keeps the centre.
     fn origin(&self, st: &GpState, i: usize) -> (f64, f64) {

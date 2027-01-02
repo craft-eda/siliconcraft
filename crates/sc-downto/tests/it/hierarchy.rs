@@ -194,6 +194,8 @@ enum Logic {
     Bit(usize, usize),
     Not(Box<Logic>),
     Two(char, Box<Logic>, Box<Logic>),
+    /// The one of the second list whose number the first list has, the most significant bit first.
+    At(Vec<Logic>, Vec<Logic>),
 }
 
 impl Logic {
@@ -210,6 +212,10 @@ impl Logic {
                     '|' => a || b,
                     _ => a != b,
                 }
+            }
+            Self::At(number, of) => {
+                let bits = number.iter().map(|bit| bit.value(signals, k));
+                of[bits.fold(0, |n, bit| 2 * n + usize::from(bit))].value(signals, k)
             }
         }
     }
@@ -594,8 +600,33 @@ impl Maker<'_> {
         (text, Logic::Two('^', Box::new(two), generic))
     }
 
+    /// `len` elements of a longer vector, from an element that the value of one or two bits says.
+    fn moving(&mut self, len: usize) -> Option<(String, Vec<Logic>)> {
+        let count = self.pick(2) + 1;
+        let more = (1 << count) - 1;
+        let (name, range, all) = self.ranged(Kind::Plain, len + more)?;
+        let (texts, number): (Vec<_>, Vec<_>) = (0..count).map(|_| self.bit()).unzip();
+        let number_text = format!("to_integer(unsigned'('0' & {}))", texts.join(" & "));
+        let (sign, direction) = if range.is_down {
+            ('-', "downto")
+        } else {
+            ('+', "to")
+        };
+        let (left, right) = (range.at(0), range.at(len - 1));
+        let text =
+            format!("{name}({left} {sign} {number_text} {direction} {right} {sign} {number_text})");
+        let of = |i: usize| Logic::At(number.clone(), all[i..=i + more].to_vec());
+        Some((text, (0..len).map(of).collect()))
+    }
+
     /// The name of `len` elements of a plain vector that have their values, or of `kind`.
     fn slice(&mut self, kind: Kind, len: usize) -> Option<(String, Vec<Logic>)> {
+        let (name, _, bits) = self.ranged(kind, len)?;
+        Some((name, bits))
+    }
+
+    /// Such a name with its index range.
+    fn ranged(&mut self, kind: Kind, len: usize) -> Option<(String, Range, Vec<Logic>)> {
         let mut all = Vec::new();
         for (s, signal) in self.signals.iter().enumerate() {
             let mut vectors = Vec::new();
@@ -622,7 +653,8 @@ impl Maker<'_> {
                             format!("{name}({})", range.part(from, len))
                         };
                         let of = (low + from..low + from + len).map(|i| Logic::Bit(s, i));
-                        all.push((text, of.collect()));
+                        let left = range.at(from);
+                        all.push((text, Range { left, len, ..range }, of.collect()));
                     }
                 }
             }
@@ -670,7 +702,11 @@ impl Maker<'_> {
                 };
                 Some((text, vec![logic]))
             }
-            Ty::Vector(kind, range) => match self.pick(4) {
+            Ty::Vector(kind, range) => match self.pick(5) {
+                4 => {
+                    let one = self.moving(range.len);
+                    one.map(|(text, bits)| (kind.of_plain(&text), bits))
+                }
                 0 => self.slice(*kind, range.len),
                 1 => {
                     let one = self.slice(Kind::Plain, range.len);

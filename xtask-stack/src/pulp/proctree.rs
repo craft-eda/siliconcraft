@@ -725,10 +725,11 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn a_child_killed_by_a_signal_is_reported_with_it() {
         let tmp = tempfile::tempdir().unwrap();
+        // The core dump handler of a loaded host takes many seconds before the child ends.
         let m = measure_tree(
             sh("kill -SEGV $$"),
             &tmp.path().join("log"),
-            lim(30, u64::MAX),
+            lim(300, u64::MAX),
         )
         .unwrap();
         assert_eq!(m.killed, None);

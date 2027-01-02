@@ -742,7 +742,7 @@ impl Timer {
                                 }));
                             }
                         }
-                    } else if !self.clk.is_ideal(uid) {
+                    } else if !self.clk.is_member(uid) {
                         let preds = self.pred_slots(u, v.0 as usize, tag_id, rf);
                         for in_rf in Rf::ALL {
                             if !out_edges(rec.sense, in_rf).contains(&rf) {

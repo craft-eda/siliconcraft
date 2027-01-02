@@ -397,10 +397,8 @@ fn a_weak_value_of_the_one_driver_is_its_bit() {
     assert!(all.iter().all(|l| !l.contains("tristate")));
 }
 
-#[test]
-fn drivers_without_a_form_are_refused_at_their_place() {
-    const WEAK: &str = "with several drivers, of which this one can be 'L' or 'H': the Word IR has \
-                        no strength";
+/// Units whose outputs have drivers that no one enable describes.
+fn formless() -> String {
     let sub = "entity halves is port (e, f : in std_logic; d : in std_logic_vector(3 downto 0);
           y : out std_logic_vector(3 downto 0)); end;
         architecture rtl of halves is begin
@@ -422,11 +420,29 @@ fn drivers_without_a_form_are_refused_at_their_place() {
              library ieee; use ieee.std_logic_1164.all;"
         )
     };
-    let sub = format!(
+    format!(
         "{sub} {DRIVER}\n{HEAD}{}{}",
         fed("fed", "y <= s when e else \"ZZZZ\";"),
         fed("below", "u : entity work.drv port map (e, s, y);")
+    )
+}
+
+/// A three-state driver whose enable is the constant 1 drives all the time.
+#[test]
+fn a_driver_that_is_never_off_is_its_data() {
+    let all = body(
+        "constant always : std_logic := '1';",
+        "y <= d0 when always else \"ZZZZ\";",
     );
+    assert!(all.contains(&"output \"y\" %3".to_owned()), "{all:#?}");
+    assert!(all.iter().all(|l| !l.contains("tristate")), "{all:#?}");
+}
+
+#[test]
+fn drivers_without_a_form_are_refused_at_their_place() {
+    const WEAK: &str = "with several drivers, of which this one can be 'L' or 'H': the Word IR has \
+                        no strength";
+    let sub = formless();
     let s = "signal s : std_logic_vector(3 downto 0);";
     for (declarations, text, want) in [
         // Of two drivers that are on, the value of no one is taken.
@@ -542,6 +558,11 @@ fn a_value_that_can_be_off_is_found_behind_what_moves_it() {
         (
             "",
             String::new(),
+            format!("d0(1 downto 0) & s({at} + 1 downto {at})"),
+        ),
+        (
+            "",
+            String::new(),
             "std_logic_vector(resize(signed(s(1 downto 0)), 4))".to_owned(),
         ),
         (
@@ -614,6 +635,23 @@ fn a_weak_value_is_found_where_its_bits_do_not_say_it() {
             "signal s : std_logic_vector(3 downto 0);",
             "s <= \"1H11\" when e2 else \"1111\";",
             "d0(3 downto 1) & s(2)",
+        ),
+        (
+            "constant s : std_logic_vector(3 downto 0) := \"HHHH\";",
+            "",
+            "(3 downto 0 => s(to_integer(unsigned(d1(1 downto 0)))))",
+        ),
+        (
+            "constant s : std_logic_vector(3 downto 0) := \"1H11\";",
+            "",
+            "d0(1 downto 0) & s(to_integer(unsigned(d1(0 downto 0))) + 1 downto
+               to_integer(unsigned(d1(0 downto 0))))",
+        ),
+        (
+            "signal s : std_logic_vector(3 downto 0);",
+            "process (all) variable v : std_logic_vector(3 downto 0); begin v := \"1H11\";
+               if e2 then v := \"1111\"; end if; s <= d0(3 downto 1) & v(2); end process;",
+            "s",
         ),
     ] {
         let body =

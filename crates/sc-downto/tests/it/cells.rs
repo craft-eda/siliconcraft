@@ -214,6 +214,25 @@ fn the_generics_of_a_component_choose_the_cell() {
 }
 
 #[test]
+fn a_slice_that_moves_goes_to_the_pins_of_a_cell() {
+    let text = top(
+        "clk : in std_ulogic; a : in std_ulogic_vector(7 downto 0); i : in natural range 0 to 3;
+         q : out std_ulogic_vector(1 downto 0)",
+        RAM,
+        "u : ram port map (clk, a(2 * i + 1 downto 2 * i), q);",
+    );
+    let found = built(&text, &rams());
+    let ir = print(&found.ir);
+    let shift = ir.lines().find(|line| line.contains(" = shiftx ")).unwrap();
+    assert!(shift.contains(" : i2"), "{ir}");
+    let value = shift.trim().split(" = ").next().unwrap();
+    assert!(
+        ir.contains(&format!("inst \"RAM_8x2\" \"u\" (%0, {value}) : i2")),
+        "{ir}"
+    );
+}
+
+#[test]
 fn a_component_that_no_entry_fits_is_an_error() {
     let text = top(
         PORTS,
@@ -243,6 +262,40 @@ fn a_component_that_no_entry_fits_is_an_error() {
              cell of its name has not, and without an entry of the black boxes @ u"
         ]
     );
+}
+
+/// The names of the parameters of an entry are its own, so another entry with another case of a
+/// name does not hide it. An entry with the name as `downto` gives it comes first.
+#[test]
+fn each_entry_has_its_own_case_of_a_name() {
+    let of = |name: &str, value: &str, cell: &str| entry("ram", &[(name, value)], &[], cell);
+    let ram = "component ram is generic (w : natural); port (clk : in std_ulogic;
+        a : in std_ulogic_vector(1 downto 0); q : out std_ulogic_vector(1 downto 0));
+        end component;";
+    let text = |value: u32| {
+        let body = format!("y <= clk; u : ram generic map ({value}) port map (clk, a, q);");
+        top(PORTS, ram, &body)
+    };
+    let two = [of("w", "3", "RAM_8x2"), of("W", "2", "RAM_16x2")];
+    for (value, cell) in [(3, "RAM_8x2"), (2, "RAM_16x2")] {
+        let found = built(&text(value), &two);
+        assert_eq!(lines(&found)[0], format!("library \"{cell}\" {{"));
+        assert_eq!(found.unused.len(), 1, "{value}");
+    }
+    let same = [of("W", "3", "RAM_16x2"), of("w", "3", "RAM_8x2")];
+    let found = built(&text(3), &same);
+    assert_eq!(lines(&found)[0], "library \"RAM_8x2\" {");
+    assert_eq!(found.unused.len(), 1);
+    assert_eq!(
+        refused(&text(4), &two),
+        [
+            "RTL0266 u: module `ram` is a black box, but no black-box entry matches its parameters: \
+             w=4"
+        ]
+    );
+    // Only the case of an extended identifier counts (15.4.3).
+    let is_extended = text(2).replace("generic (w ", "generic (\\w\\ ");
+    assert!(refused(&is_extended, &two)[0].starts_with("RTL0266 u: "));
 }
 
 /// The text of a value is that of a literal of its type.

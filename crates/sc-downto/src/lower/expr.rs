@@ -276,10 +276,10 @@ impl<'a> Body<'_, 'a> {
             }
             DesignKind::Slice { prefix, range } => {
                 let val = self.get(*prefix)?;
-                let Bounds::Static(range) = range else {
-                    return self.refuse(at, "slice with bounds that are not static");
-                };
-                self.slice(&val, range, at)?
+                match range {
+                    Bounds::Static(range) => self.slice(&val, range, at)?,
+                    Bounds::Dynamic(range) => self.slice_at(&val, range, copied, at)?,
+                }
             }
             DesignKind::Field { prefix, field } => {
                 let val = self.get(*prefix)?;
@@ -313,7 +313,7 @@ impl<'a> Body<'_, 'a> {
 
     /// Refuses a value with a `'Z'` that an assignment copies. `downto` gives a driver that `'Z'`
     /// turns off as an item of its own (IEEE 1076-2008 16.8.2.4.10), so this one is no such.
-    fn no_off(&mut self, val: &Val, at: Place<'_>) -> R<()> {
+    pub(super) fn no_off(&mut self, val: &Val, at: Place<'_>) -> R<()> {
         let is_off = self.odd_cells(val).is_some_and(|c| c.contains(&LOGIC_OFF));
         if is_off {
             return self.refuse(at, "'Z' where no three-state driver is");
@@ -480,6 +480,25 @@ impl<'a> Body<'_, 'a> {
         Ok(self.val(v, element))
     }
 
+    /// The distance of `index` from the element in the lowest bits of an array of `shape` with the
+    /// range `dim`. It has bits enough for every value of the index and every bound to be another
+    /// number, so that of an index outside the array is that of no element.
+    pub(super) fn place_in(
+        &mut self,
+        shape: &Shape,
+        dim: Dim,
+        index: &Val,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let (left, right) = (i64::from(dim.left), i64::from(dim.right));
+        let (low, high) = (left.min(right), left.max(right));
+        let is_signed = index.shape.is_signed() || low < 0;
+        let low = if is_signed { low.min(-1) } else { low };
+        let own = index.shape.width() + u32::from(is_signed && !index.shape.is_signed());
+        let bits = own.max(integer_width(low, high).0);
+        self.distance(index, shape.origin(dim), bits, at)
+    }
+
     /// The low `bits` bits of the distance of `index` from the element in the lowest bits, which
     /// [`Shape::origin`] gives.
     pub(super) fn distance(
@@ -499,7 +518,7 @@ impl<'a> Body<'_, 'a> {
         self.ops.nary(sc_word::OpKind::Sub, &sides, at)
     }
 
-    fn slice(&mut self, val: &Val, range: &Range, at: Place<'_>) -> R<Val> {
+    pub(super) fn slice(&mut self, val: &Val, range: &Range, at: Place<'_>) -> R<Val> {
         let dim = Dim::of(range).or_else(|e| self.refuse(at, e))?;
         if val.shape.dim().is_none() {
             return self.refuse(at, "slice of a value that is no array");

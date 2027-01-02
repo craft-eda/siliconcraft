@@ -126,8 +126,11 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
+| Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
-| Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note) |
+| Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note). What a package, a subprogram or a protected type declares has no register or latch: one note for each name |
+
+The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -188,7 +191,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 | Component without a design entity | The cell of the entry of `black_boxes` that has the values of its generics, or the cell of its name when it has no generics and no entry |
 | Entity that an entry of `black_boxes` names | The cell of the entry. What is in the entity is not lowered |
 
-- A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts.
+- A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
 - A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
 - A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
 - A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.
@@ -204,7 +207,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 - logic on a pad wire, an `inout` port of a block that is on no pad wire, ports of mode `linkage`
 - registers with several clocks, with an asynchronous value that is not constant, such as an input port of the entity (a port of a block with a constant is one), and with branches that set and clear the same bit
 - latches that keep a part of their value while they are open, as after an assignment at an index that is not static
-- drivers of signals of a package
+- drivers of signals of a package, signals that an external name drives
 - a user function as the conversion of a port map, an instance that `downto` does not bind
 - generic types, subprograms and packages of a component or entity that stands for a library cell
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
@@ -212,7 +215,8 @@ Two things stand for a library cell, by the rules and the code of the other read
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
-- slices with bounds that are not static, read or assigned, `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
+- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
+- `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

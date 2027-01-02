@@ -6,9 +6,9 @@ use downto::design::{
 };
 use downto::word::{Driven, Item, ItemKind, Rule, Signal, Source};
 
-use super::shape;
 use super::state::is_store;
 use super::unit::Body;
+use super::{says_no, shape};
 use crate::vhdl::{integer_width, literal};
 use crate::{LINKAGE, NoteKind};
 
@@ -110,6 +110,10 @@ impl Body<'_, '_> {
             let Some(at) = self.log.place(self.du.span(attribute.span)) else {
                 continue;
             };
+            if let ("keep", Attributed::Object(_)) = (name.as_str(), attribute.of) {
+                let span = self.du.span(attribute.span);
+                self.log.kept.insert((span.file, span.start));
+            }
             match (name.as_str(), attribute.of) {
                 ("keep", Attributed::Object(object)) if !is_off(unit, attribute) => {
                     self.kept.insert(object, (at, 0));
@@ -133,7 +137,9 @@ impl Body<'_, '_> {
             // A register without an asynchronous branch changes at an event alone.
             let is_level = match &item.kind {
                 ItemKind::Register { asynchronous, .. } => !asynchronous.is_empty(),
-                _ => true,
+                ItemKind::Assign { .. } | ItemKind::Latch { .. } | ItemKind::Tristate { .. } => {
+                    true
+                }
             };
             if !is_level {
                 continue;
@@ -171,8 +177,8 @@ impl Body<'_, '_> {
     }
 
     fn survey_signal(&mut self, signal: &Signal) {
+        // The item or the actual that drives another one is refused.
         let Driven::Object(object) = signal.signal else {
-            // The item that drives it is refused.
             return;
         };
         let object = self.word.object(self.du, object);
@@ -190,11 +196,22 @@ impl Body<'_, '_> {
             self.log
                 .report(at, format!("signal `{name}` that is forced"));
         }
-        let is_driven = signal.sources.iter().any(|source| match source {
-            Source::Item(item) => !is_store(&self.word.items[item.index()]),
-            Source::Block { .. } | Source::Instance { .. } => true,
-            Source::Process(_) | Source::Unknown => false,
-        });
+        let (mut is_driven, mut is_open) = (false, false);
+        for source in &signal.sources {
+            match source {
+                Source::Item(item) => {
+                    is_driven |= !is_store(&self.word.items[item.index()]);
+                }
+                Source::External { by, .. } => {
+                    let text = format!("signal `{name}` that `{by}` drives by an external name");
+                    self.log.report(at, text);
+                }
+                Source::Unknown => is_open = true,
+                Source::Block { .. } | Source::Instance { .. } => is_driven = true,
+                // The process is refused.
+                Source::Process(_) => {}
+            }
+        }
         if object.init.is_some() && is_driven {
             let text = format!(
                 "the initial value of signal `{name}` has no effect where the signal is driven"
@@ -202,7 +219,7 @@ impl Body<'_, '_> {
             self.log.note(NoteKind::Ignored, at, text);
         }
         // With a refusal that is the cause.
-        if signal.sources.contains(&Source::Unknown) && self.word.refusals.is_empty() {
+        if is_open && self.word.refusals.is_empty() {
             let text = format!("signal `{name}` with a source that is not known");
             self.log.report(at, text);
         }
@@ -222,13 +239,10 @@ impl Body<'_, '_> {
     }
 }
 
-/// Whether the value of an attribute says no, as `false`, `"false"` or 0.
+/// Whether the value of an attribute says no.
 fn is_off(unit: &Unit, attribute: &Attribute) -> bool {
     let (Known::Known(ty), Known::Known(value)) = (attribute.ty, &attribute.value) else {
         return false;
     };
-    literal(unit, value, ty).is_some_and(|text| {
-        let text = text.trim_matches(['"', '\'']).to_lowercase();
-        matches!(text.as_str(), "false" | "no" | "0")
-    })
+    literal(unit, value, ty).is_some_and(|text| says_no(&text))
 }

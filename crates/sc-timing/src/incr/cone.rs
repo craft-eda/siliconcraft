@@ -56,8 +56,8 @@ use sc_kernel::Job;
 
 use crate::checks::flop::required_at;
 use crate::codes::{
-    MOVE_CELL_NOT_IN_CORNER, MOVE_NO_DATAPATH, MOVE_PROPAGATED_CLOCK, MOVE_SHAPE, MOVE_TAGS,
-    MOVE_UNUSABLE,
+    MOVE_CELL_NOT_IN_CORNER, MOVE_CLOCK_AS_DATA, MOVE_NO_DATAPATH, MOVE_PROPAGATED_CLOCK,
+    MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE,
 };
 use crate::delay::{ArcModel, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
@@ -139,12 +139,24 @@ pub struct Delta {
     /// behind the cut are not computed, or it reached a latch output, which holds its
     /// departure (the time borrowing is not iterated).
     pub truncated: bool,
+    /// The times at which an ideal clock starts as data are held: a resized cell loads a net on
+    /// the way of the clock to such a pin (`ClockNet::to_data`; the net that drives every register
+    /// and an output port through a buffer, say), and its pin has another capacitance there, or
+    /// it loads the data net that such a pin drives itself (a gate output), which has wires. The
+    /// cone does not run the clock pre-pass, so the change of the delay of that net is
+    /// not in the answer: an endpoint that only the clock as data reaches is missing, and one
+    /// behind it counts the rest of the move alone. Every other endpoint is as the commit makes
+    /// it. The answer is usable, unlike a `truncated` one; the timer has the real values after
+    /// the sync of the commit.
+    pub clock_held: bool,
 }
 
 /// How often the cone of a move agreed with the commit of that move. The comparison covers
 /// the endpoints the cone reached only: an endpoint it did not reach is not checked, so a
 /// cone that is `truncated` can agree and still have missed a change. `truncated` counts
-/// those samples; read the agreement of the others and of these apart.
+/// those samples; read the agreement of the others and of these apart. A sample with
+/// `Delta::clock_held` says nothing by a difference behind a start of a clock as data, so it is
+/// counted in `clock_held` and never in `disagreed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConeStats {
     /// Moves that were evaluated and then committed, one commit each, and compared.
@@ -154,6 +166,8 @@ pub struct ConeStats {
     pub disagreed: u64,
     /// Of those: the evaluation was `Delta::truncated`.
     pub truncated: u64,
+    /// Of those: the evaluation was `Delta::clock_held`. They are not in `disagreed`.
+    pub clock_held: u64,
 }
 
 /// An endpoint a cone reached: where it is, its setup slack before the move, and the
@@ -173,6 +187,7 @@ pub(crate) struct Reach {
 pub(crate) struct Evaluated {
     pub(crate) reached: Vec<Reach>,
     pub(crate) truncated: bool,
+    pub(crate) clock_held: bool,
 }
 
 /// The comparison of the evaluation of one move with its commit, made when the update after
@@ -181,6 +196,7 @@ pub(crate) struct Evaluated {
 pub(crate) struct ConeCheck {
     reached: Vec<Reach>,
     truncated: bool,
+    clock_held: bool,
 }
 
 /// An entry of the frontier: the key of the vertex, the vertex and whether it computes in full.
@@ -241,6 +257,9 @@ struct Journal {
     /// The scratch masters of the estimator, which a resize sets for the locations of the
     /// pins, as they were.
     masters: Vec<(InstId, Option<MasterRef>)>,
+    /// A resize of the trial changes the load of a net on the way of an ideal clock
+    /// to a pin where it is data ([`Delta::clock_held`]). Nothing to put back.
+    clock_held: bool,
 }
 
 /// The values of one vertex before the cone wrote them.
@@ -424,7 +443,10 @@ impl Timer {
     /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0612` for a [`Move::Buffer`] on a timer with
     /// the buffered-net model; `TIM0605` for a resize to a cell of another
     /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
-    /// `TIM0607` when the move changes the tags of a vertex; `TIM0610` with a wire model for a
+    /// `TIM0607` when the move changes the tags of a vertex; `TIM0611` for a move on a net of the
+    /// network of a propagated clock; `TIM0615` for a buffer on, or a resize of a cell of, the
+    /// way of an ideal clock to a pin where it is data (a cell that only loads it is evaluated,
+    /// [`Delta::clock_held`]); `TIM0610` with a wire model for a
     /// placement other than the one of the timer's last build or sync; `TIM0401` for a pin of a changed
     /// net without a location under `timing.wire = steiner`; the errors of [`Timer::update`];
     /// `KRN0002` or `KRN0003` from the job.
@@ -462,7 +484,7 @@ impl Timer {
     /// is kept. A caller that refuses a set for one endpoint so pays for the cone up to it.
     /// The slack handed to the stop is final only when no vertex the cone computes later is
     /// read by the check of that endpoint, so a stop is for resizes of cells with no pin on
-    /// the clock network (a resize on the network of a propagated clock is `TIM0611` anyway).
+    /// a propagated clock (a resize of one is `TIM0611` anyway).
     ///
     /// Serial: the cone writes into the timer and puts it back, so one timer evaluates one set
     /// at a time; a level of the cone at or above the bound of the pool is computed in parallel.
@@ -585,20 +607,21 @@ impl Timer {
     ) -> Result<Delta, Diagnostic> {
         self.refuse_trial(trial, placement)?;
         self.update(job)?;
-        let run = {
+        let (run, clock_held) = {
             let mut g = Restore {
                 t: self,
                 para,
                 j: Journal::default(),
             };
-            g.t.run_cone(
+            let run = g.t.run_cone(
                 trial,
                 cone_limit,
                 (placement, &mut *g.para),
                 job,
                 &mut g.j,
                 stop.as_deref_mut(),
-            )
+            );
+            (run, g.j.clock_held)
             // Dropped here, error or not: the journal is put back.
         };
         let raw = run?;
@@ -607,6 +630,7 @@ impl Timer {
             wns: 0.0,
             tns: 0.0,
             truncated: true,
+            clock_held,
         };
         if raw.stopped {
             return Ok(stopped);
@@ -660,6 +684,7 @@ impl Timer {
             wns,
             tns: (new_acc.tns_ps() - old_acc.tns_ps()) + 0.0,
             truncated: raw.truncated,
+            clock_held,
         };
         // A move the design already holds is not kept: nothing will commit it. A move
         // evaluated again replaces its earlier answer. A set is not kept: the comparison is
@@ -677,6 +702,7 @@ impl Timer {
                 Evaluated {
                     reached,
                     truncated: delta.truncated,
+                    clock_held,
                 },
             );
         }
@@ -793,7 +819,7 @@ impl Timer {
         if old == to {
             return Ok(None);
         }
-        self.refuse_propagated(&verts, &name())?;
+        let way = self.way_sinks(&verts, &name)?;
         let (o, n) = (
             self.sv[self.cur].lib.cells[old.raw() as usize].arcs.start,
             self.sv[self.cur].lib.cells[to.raw() as usize].arcs.start,
@@ -832,7 +858,7 @@ impl Timer {
             let driver = self.graph.nets.driver[ni];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // arrival whatever the net.
-            if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
+            if driver != NONE && self.clk.is_member(VertexId(driver)) {
                 continue;
             }
             if driver != NONE {
@@ -841,8 +867,9 @@ impl Timer {
             seeds.extend(self.graph.nets.sinks.row(ni).iter().copied());
         }
         // The pins of the new cell are elsewhere in the cell, and the wire model reads where.
-        let old = para.swap_master(inst, Some(MasterRef::LibCell(to)));
-        j.masters.push((inst, old));
+        let old_master = para.swap_master(inst, Some(MasterRef::LibCell(to)));
+        j.masters.push((inst, old_master));
+        j.clock_held |= self.way_load_moves(&way, old, to);
         if let Some(m) = &self.wire {
             // The first patch of a trial saves them: a later resize of a set sees the
             // fallbacks of the scratch wires before it.
@@ -866,28 +893,95 @@ impl Timer {
         Ok(Some((seeds, ends)))
     }
 
-    /// `TIM0611` when a pin of `verts` (the pins of instance `inst`) is on a net that a member
-    /// of the network of a propagated clock drives: the cone does not run the clock pre-pass,
-    /// so it cannot give the effect of the move.
-    fn refuse_propagated(&self, verts: &[u32], inst: &str) -> Result<(), Diagnostic> {
-        let mut touched: BTreeSet<u32> = BTreeSet::new();
-        for &v in verts {
-            self.nets_of(v, &mut touched);
-        }
-        if let Some(&net) = touched.iter().find(|&&n| {
-            let d = self.graph.nets.driver[n as usize];
-            d != NONE && self.clk.is_propagated(VertexId(d))
-        }) {
-            return Err(Diagnostic::new(
+    /// The error of a move on the net that `driver` drives when the clock pre-pass reads that net,
+    /// for `what` (the net, or the instance on it): the cone does not run the pre-pass, so it
+    /// cannot give the effect of the move. `TIM0611` on the network of a propagated clock,
+    /// `TIM0615` on the way of an ideal clock to a pin where it is data.
+    fn pre_pass_net(&self, driver: u32, what: &dyn Fn() -> String) -> Option<Diagnostic> {
+        let way = self.pre_pass_way(driver)?;
+        let what = what();
+        Some(if way {
+            Diagnostic::new(
+                MOVE_CLOCK_AS_DATA,
+                format!(
+                    "{what} on the way of an ideal clock to a pin where it is data, which the \
+                     cone of a move does not time"
+                ),
+            )
+        } else {
+            Diagnostic::new(
                 MOVE_PROPAGATED_CLOCK,
                 format!(
-                    "instance `{inst}` is on net `{}` of the network of a propagated clock, \
-                     which the cone of a move does not time",
-                    self.src.names().net(self.graph.nets.name_id[net as usize])
+                    "{what} on the network of a propagated clock, which the cone of a move does \
+                     not time"
                 ),
-            ));
+            )
+        })
+    }
+
+    /// Whether the net that `driver` drives is read by the clock pre-pass only for an ideal clock
+    /// that is data behind it; `None` for a net the pre-pass does not read.
+    fn pre_pass_way(&self, driver: u32) -> Option<bool> {
+        let v = VertexId(driver);
+        (driver != NONE && self.clk.is_timed(v)).then(|| !self.clk.is_propagated(v))
+    }
+
+    /// The pins of `verts` (the pins of the instance that `name` names) that load a net on the
+    /// way of an ideal clock to a pin where it is data, each with its net, and are no part of the
+    /// way: an input pin that is not on it (`ClockNet::to_data`) and where no clock is data, such
+    /// as the clock pin of a register. A resize changes such a net by the load of the pin alone.
+    ///
+    /// # Errors
+    /// `TIM0611` for a pin on a net of the network of a propagated clock; `TIM0615` for a pin that
+    /// is on the way itself (it drives the net, the clock goes on behind it or is data there).
+    fn way_sinks(
+        &self,
+        verts: &[u32],
+        name: &dyn Fn() -> String,
+    ) -> Result<Vec<(u32, u32)>, Diagnostic> {
+        let mut out = Vec::new();
+        for &v in verts {
+            let mut touched: BTreeSet<u32> = BTreeSet::new();
+            self.nets_of(v, &mut touched);
+            for net in touched {
+                let driver = self.graph.nets.driver[net as usize];
+                let Some(way) = self.pre_pass_way(driver) else {
+                    continue;
+                };
+                let id = VertexId(v);
+                let load = way
+                    && driver != v
+                    && self.info[v as usize].kind == PinKind::CellIn
+                    && self.clk.starts_at(id).is_empty()
+                    && !self.clk.leads_to_data(id);
+                if load {
+                    out.push((v, net));
+                    continue;
+                }
+                let what = || {
+                    let net = self.src.names().net(self.graph.nets.name_id[net as usize]);
+                    format!("instance `{}` is on net `{net}`,", name())
+                };
+                if let Some(e) = self.pre_pass_net(driver, &what) {
+                    return Err(e);
+                }
+            }
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// Whether the resize from cell `old` to `new` changes what the pins `way`
+    /// ([`Timer::way_sinks`]) put on their nets: the capacitance of one differs at an edge in the
+    /// corner in place, or its net is the data net of a start at a gate output and has wires,
+    /// which the cone builds again.
+    fn way_load_moves(&self, way: &[(u32, u32)], old: LibCellId, new: LibCellId) -> bool {
+        let lib = &self.sv[self.cur].lib;
+        way.iter().any(|&(v, net)| {
+            let pin = self.info[v as usize].pin;
+            let cap = |c| Rf::ALL.map(|rf| lib.pin_cap_ff(c, pin, rf).to_bits());
+            let driver = VertexId(self.graph.nets.driver[net as usize]);
+            cap(old) != cap(new) || (self.wire.is_some() && !self.clk.is_member(driver))
+        })
     }
 
     /// The buffer overlay of a [`Move::Buffer`]: the load and wire model of the net with the
@@ -922,33 +1016,14 @@ impl Timer {
         if driver == NONE {
             return Err(bad(format!("net `{net_name}` has no driver")));
         }
-        if self.clk.is_propagated(VertexId(driver)) {
-            return Err(Diagnostic::new(
-                MOVE_PROPAGATED_CLOCK,
-                format!("net `{net_name}` is on the network of a propagated clock"),
-            ));
+        if let Some(e) = self.pre_pass_net(driver, &|| format!("net `{net_name}` is")) {
+            return Err(e);
         }
-        if self.clk.is_ideal(VertexId(driver)) {
+        if self.clk.is_member(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is on the clock network")));
         }
         if self.clk.in_ideal_net(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is in an ideal network")));
-        }
-        // The overlay times both nets of the move with the signal unit RC, which is not what a
-        // committed buffer on a data-carrying clock net would get.
-        if self.clk.is_member(VertexId(driver))
-            && self
-                .wire_ctx
-                .as_ref()
-                .is_some_and(crate::para::WireCtx::signal_differs_from_clock)
-        {
-            return Err(bad(format!(
-                "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layer_range` \
-                 or the `wire.clock_` RC knobs) is not that of the signal nets, or the signal nets \
-                 read a table by net length (`wire.signal_c_table`), take a detour factor \
-                 (`wire.signal_detour_by_sinks`), have via stacks (the resistance per segment, no \
-                 `wire.signal_r_kohm_per_um`) or have a sink stub (`wire.signal_c_sink_ff`)"
-            )));
         }
         if g.nets.tie[ni] {
             return Err(bad(format!("net `{net_name}` is a constant")));
@@ -1628,6 +1703,7 @@ impl Timer {
                     ConeCheck {
                         reached: e.reached.clone(),
                         truncated: e.truncated,
+                        clock_held: e.clock_held,
                     },
                 ));
             }
@@ -1677,8 +1753,9 @@ impl Timer {
             disagreed |= got != r.pred;
         }
         self.cone_stats.evaluated += 1;
-        self.cone_stats.disagreed += u64::from(disagreed);
+        self.cone_stats.disagreed += u64::from(disagreed && !check.clock_held);
         self.cone_stats.truncated += u64::from(check.truncated);
+        self.cone_stats.clock_held += u64::from(check.clock_held);
         Ok(())
     }
 }

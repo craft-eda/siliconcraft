@@ -170,8 +170,7 @@ fn drive_class(res: &Resolved, info: &[VInfo], classes: &DriveClasses, d: u32) -
 }
 
 /// Whether a buffered-net model may time net `n`: a data net with a driver and a sink. Never a
-/// net whose driver is in the clock network (the propagated clock nets and the data nets driven
-/// by clock members behind a generated clock), an ideal net or a constant net.
+/// net whose driver is in the clock network, an ideal net or a constant net.
 #[must_use]
 pub fn offered(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
     let driver = graph.nets.driver[n as usize];
@@ -179,7 +178,7 @@ pub fn offered(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
         return false;
     }
     let d = VertexId(driver);
-    !(clk.is_member(d) || clk.is_ideal(d) || clk.in_ideal_net(d))
+    !(clk.is_member(d) || clk.in_ideal_net(d))
 }
 
 /// Whether any pin of the design has a location at `at`.
@@ -354,7 +353,7 @@ fn routed(graph: &Graph, clk: &ClockNet, n: u32) -> bool {
     let driver = graph.nets.driver[n as usize];
     !(driver == NONE
         || graph.nets.sinks.row(n as usize).is_empty()
-        || (clk.is_ideal(VertexId(driver)) && !clk.is_propagated(VertexId(driver)))
+        || (clk.is_member(VertexId(driver)) && !clk.is_propagated(VertexId(driver)))
         || clk.in_ideal_net(VertexId(driver)))
 }
 

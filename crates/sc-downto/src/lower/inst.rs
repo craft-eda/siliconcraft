@@ -23,7 +23,7 @@ use super::emit::Place;
 use super::expr::Node;
 use super::nets::{Net, Part};
 use super::shape::{Entry, Shape};
-use super::unit::{Body, explanation, id};
+use super::unit::{Body, design_kind, explanation, id};
 use super::{Build, Log, R, Stop};
 use crate::LINKAGE;
 use crate::vhdl::{ordinals, prefix};
@@ -624,6 +624,8 @@ impl<'a> Body<'_, 'a> {
                 match val.map(|val| (val.node, val.shape)) {
                     Some((Node::Net { object, low }, shape)) => (object, low, shape),
                     Some((Node::Null, shape)) => (NOTHING, 0, shape),
+                    // It is refused when its value is made.
+                    None if self.is_outside(*actual) => return Err(Stop),
                     _ if tie.is_inout => {
                         self.no_name(tie, placed);
                         return Err(Stop);
@@ -636,6 +638,24 @@ impl<'a> Body<'_, 'a> {
             }
         };
         Ok(Part { object, low, shape })
+    }
+
+    /// Whether the actual of an output is a part of something that is no signal of the unit.
+    fn is_outside(&self, mut actual: ExprId) -> bool {
+        loop {
+            actual = match design_kind(&self.word.exprs[actual.index()].kind) {
+                Some(DesignKind::Global(_)) => return true,
+                Some(DesignKind::Object(object)) => {
+                    return matches!(self.nets.get(object.index()), Some(Err(_)));
+                }
+                Some(
+                    DesignKind::Index { prefix, .. }
+                    | DesignKind::Slice { prefix, .. }
+                    | DesignKind::Field { prefix, .. },
+                ) => *prefix,
+                _ => return false,
+            };
+        }
     }
 
     /// Makes the instances, when the signals that they read have their values.

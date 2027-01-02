@@ -49,7 +49,9 @@
 //! cut blocks and only when every cut pin has a location (`PlacementView::block_pin`;
 //! `TIM0832` otherwise), where the load of the other side is folded into the capacitance of the
 //! cut input pin ([`Resolved::seed_cap`](crate::cons::Resolved::seed_cap)) because a wire model
-//! reads pin capacitances and not the loads added to a net; a port with no
+//! reads pin capacitances and not the loads added to a net; a clock that is data inside a block
+//! counts its delay there from the clock port of the block, without the cells of the top in front
+//! of the port; a port with no
 //! context stays untimed, as in flat timing, and is counted (`TIM0828`). A through delay is
 //! the delay of the block timed in the merged context of all its instances (the merged
 //! slews), per edge pair at the ports. An arrival that crosses a latch of a block is not
@@ -1246,7 +1248,7 @@ impl Timer {
                 if !crate::prop::bwd::carries_required(g, ai) {
                     continue;
                 }
-                if matches!(g.arcs.kind[ai], ArcKind::Cell(_)) && self.clk.is_ideal(from) {
+                if matches!(g.arcs.kind[ai], ArcKind::Cell(_)) && self.clk.is_member(from) {
                     continue;
                 }
                 let to = g.arcs.to[ai];

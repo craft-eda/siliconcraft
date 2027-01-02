@@ -119,6 +119,18 @@ impl GlobalKnobs {
     pub fn pin_density(&self) -> bool {
         self.routability.rounds_for(self.overflow_stop)
     }
+
+    /// The knobs of an incremental start ([`crate::gp::Init::Incremental`]): the fillers fill the
+    /// whole whitespace (target density 1), and the cells keep their sizes (no routability pass
+    /// and no pin density area adjustment). Every other knob stays.
+    #[must_use]
+    pub fn incremental(&self) -> Self {
+        let mut k = *self;
+        k.target_density = 1.0;
+        k.density_auto = false;
+        k.routability.enabled = false;
+        k
+    }
 }
 
 impl Default for GlobalKnobs {

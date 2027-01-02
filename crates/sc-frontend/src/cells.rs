@@ -93,12 +93,29 @@ impl<'a> BlackBoxes<'a> {
         is_top: bool,
         at: &Location,
     ) -> Result<Option<&'a str>, Diagnostic> {
+        self.cell_by(module, parameters, is_top, at, |b| {
+            b.matches(module, parameters)
+        })
+    }
+
+    /// [`Self::cell_of`] with a match rule of the caller, such as one for names without case.
+    ///
+    /// # Errors
+    /// As [`Self::cell_of`].
+    pub fn cell_by(
+        &mut self,
+        module: &str,
+        parameters: &[(&str, &str)],
+        is_top: bool,
+        at: &Location,
+        fits: impl Fn(&BlackBox) -> bool,
+    ) -> Result<Option<&'a str>, Diagnostic> {
         if !self.entries.iter().any(|b| b.module == module) {
             return Ok(None);
         }
         let mut cells: Vec<&str> = Vec::new();
         for (b, used) in self.entries.iter().zip(&mut self.used) {
-            if b.matches(module, parameters) {
+            if fits(b) {
                 *used = true;
                 if !cells.contains(&b.cell.as_str()) {
                     cells.push(&b.cell);

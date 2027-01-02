@@ -564,7 +564,6 @@ impl Timer {
                 .v_fallbacks
                 .values_mut()
                 .chain(st.ct.found.values_mut().map(|f| &mut f.fallbacks))
-                .chain(st.ct.counted_by_data.values_mut().map(|f| &mut f.fallbacks))
             {
                 for x in list {
                     if let Some(&j) = map.get(x.1 as usize)
@@ -640,7 +639,6 @@ impl Timer {
                         .get_mut(v)
                         .into_iter()
                         .chain(st.ct.found.get_mut(v).map(|f| &mut f.fallbacks))
-                        .chain(st.ct.counted_by_data.get_mut(v).map(|f| &mut f.fallbacks))
                     {
                         for x in list {
                             x.1 = sh(x.1);

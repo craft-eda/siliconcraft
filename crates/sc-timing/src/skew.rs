@@ -170,13 +170,8 @@ impl ClockNetworkTimer {
         }
         let mut seen = std::collections::BTreeSet::new();
         // In vertex order, as the data pass of a full update gives them.
-        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> = t.sv[s]
-            .ct
-            .found
-            .iter()
-            .chain(&t.sv[s].ct.counted_by_data)
-            .map(|(&v, f)| (v, f))
-            .collect();
+        let mut by_vertex: Vec<(u32, &crate::prop::clock::Found)> =
+            t.sv[s].ct.found.iter().map(|(&v, f)| (v, f)).collect();
         by_vertex.sort_by_key(|x| x.0);
         for (_, f) in by_vertex {
             for &(k, net, resid) in &f.fallbacks {
