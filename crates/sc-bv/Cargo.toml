@@ -10,11 +10,18 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-blast = { path = "../sc-blast" }
 sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
+sc-lrat = { path = "../sc-lrat" }
 sc-sat = { path = "../sc-sat" }
 hashbrown = { version = "0.17.1", default-features = false }
-nix = { version = "0.31.3", default-features = false, features = ["poll", "resource", "signal"] }
+nix = { version = "0.31.3", default-features = false, features = [
+  "poll",
+  "resource",
+  "signal",
+  "time",
+] }
 serde_json = { workspace = true }
 num-bigint = "0.5.1"
 rustc-hash = "2.1.3"

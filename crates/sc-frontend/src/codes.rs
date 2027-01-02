@@ -406,6 +406,12 @@ pub const MIXED_PORT_MISSING: Code = Code::error("RTL0462");
 pub const MIXED_NAME_CASE: Code = Code::error("RTL0463");
 /// No module of the other language has the name of an instance.
 pub const MIXED_NO_MODULE: Code = Code::error("RTL0464");
+/// An entry of the black boxes names an entity that several VHDL libraries have.
+pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
+/// The last of several architectures of an entity is used.
+pub const VHDL_ARCHITECTURE: Code = Code::note("RTL0466");
+/// The VHDL sources are too large for downto.
+pub const DOWNTO_SIZE: Code = Code::error("RTL0467");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1456,7 +1462,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DOWNTO_TOP,
         summary: "top entity or generic not found by downto",
-        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or the sources have several libraries and the top does not say which one it is in. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
+        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or several libraries of the sources have a unit of its name and the top does not say which one it is. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
     },
     CodeInfo {
         code: DOWNTO_SETTING,
@@ -1517,6 +1523,21 @@ pub const CODES: &[CodeInfo] = &[
         code: MIXED_NO_MODULE,
         summary: "instance of a module that the other language lacks",
         explanation: "An instance is read as one of a module of the other language, and the sources of that language give no module of its name. The message has the name. Check that the sources define the module under the conditions of this run (defines, configurations). Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_BLACK_BOX_LIBRARY,
+        summary: "black-box entry names entities of several VHDL libraries",
+        explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_ARCHITECTURE,
+        summary: "the last of several architectures is used",
+        explanation: "An entity of VHDL has several architectures, and neither the instance nor a configuration names one. IEEE Std 1076-2008 then takes the most recently analysed architecture (7.3.3), which is the last one in the order of the sources. The place is that architecture, and the message lists all of them in this order. There is one note for an entity. Name the architecture, as in `entity work.e(rtl)`, or use a configuration to choose another one. Severity: note.",
+    },
+    CodeInfo {
+        code: DOWNTO_SIZE,
+        summary: "VHDL sources too large for downto",
+        explanation: "A VHDL source has more bytes than 32 bits can count, or there are more sources than the VHDL library `downto` has numbers for. The message names the source and its size, or says that there are too many. Split the source, or leave out the files that the design does not use. Severity: error.",
     },
 ];
 
@@ -1739,6 +1760,9 @@ mod tests {
             (MIXED_PORT_MISSING, "error"),
             (MIXED_NAME_CASE, "error"),
             (MIXED_NO_MODULE, "error"),
+            (VHDL_BLACK_BOX_LIBRARY, "error"),
+            (VHDL_ARCHITECTURE, "note"),
+            (DOWNTO_SIZE, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

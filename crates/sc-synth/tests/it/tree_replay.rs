@@ -29,8 +29,8 @@ use sc_synth::tdm::CounterModel;
 use sc_synth::tops::Tops;
 use sc_synth::tree_arrival::{TreeFaults, TreeModel, plan_trees, rebuild_trees, sum_sites};
 use sc_synth::{
-    BoothCfg, BoothMode, BoothRecord, CsaCfg, DatapathKnobs, Fs, GoldMode, GoldenBit, GoldenHooks,
-    LowerOpts, TreeRecord, TreeRecordFault, csa_merge, golden_bit_with, lower,
+    BoothCfg, BoothMode, BoothRecord, CsaCfg, Fs, GoldMode, GoldenBit, GoldenHooks, LowerOpts,
+    TreeRecord, TreeRecordFault, csa_merge, golden_bit_with, lower,
 };
 use sc_word::WordIr;
 
@@ -207,7 +207,7 @@ fn golden(pre: &WordIr, n: &Netlist, record: Option<TreeRecordFault>) -> GoldenB
         pre,
         &design,
         (libs(), match_lib()),
-        &LowerOpts::for_golden(DatapathKnobs::default(), TreeProof::default()),
+        &LowerOpts::for_golden(TreeProof::default()),
         (
             GoldMode::Held,
             GoldenHooks {
@@ -235,7 +235,7 @@ fn golden_without_record(pre: &WordIr, booth: bool) -> GoldenBit {
         pre,
         &design,
         (libs(), match_lib()),
-        &LowerOpts::for_golden(DatapathKnobs::default(), TreeProof::default()),
+        &LowerOpts::for_golden(TreeProof::default()),
         (GoldMode::Held, GoldenHooks::default()),
         &Job::default(),
         None,

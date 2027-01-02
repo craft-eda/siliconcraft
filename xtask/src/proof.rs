@@ -23,13 +23,27 @@ pub struct Proof {
     /// The Lean library. Its folder has the translation `Proved.lean` and the theorems
     /// `Theorems.lean`.
     library: &'static str,
+    /// The namespace of the translation. Two translations that one proof uses need two names.
+    namespace: &'static str,
+    /// The proved crates whose Lean package this one uses. Their files are files of this proof too.
+    uses: &'static [&'static str],
 }
 
 /// The proved crates.
-const CRATES: &[Proof] = &[Proof {
-    name: "sc-lrat",
-    library: "ScLrat",
-}];
+const CRATES: &[Proof] = &[
+    Proof {
+        name: "sc-lrat",
+        library: "ScLrat",
+        namespace: "proved",
+        uses: &[],
+    },
+    Proof {
+        name: "sc-blast",
+        library: "ScBlast",
+        namespace: "blast",
+        uses: &["sc-lrat"],
+    },
+];
 
 /// The pins of Aeneas with Charon, and of Lean, for all crates.
 const PINS: &[&str] = &["nix/aeneas.nix", "nix/lean-aeneas.nix"];
@@ -39,6 +53,11 @@ const PINS: &[&str] = &["nix/aeneas.nix", "nix/lean-aeneas.nix"];
 const PACKAGES: &str = "target/lean-packages";
 
 impl Proof {
+    /// The crates of [`Self::uses`].
+    fn used(&self) -> impl Iterator<Item = &'static Self> {
+        CRATES.iter().filter(|c| self.uses.contains(&c.name))
+    }
+
     /// The Lake package.
     fn lean(&self) -> String {
         format!("crates/{}/lean", self.name)
@@ -178,6 +197,9 @@ fn inputs(root: &Path, c: &Proof) -> Result<Vec<String>> {
             }
         }
     }
+    for used in c.used() {
+        files.extend(inputs(root, used)?);
+    }
     Ok(files)
 }
 
@@ -255,7 +277,7 @@ fn extract(root: &Path, c: &Proof, write: bool) -> Result<()> {
             .current_dir(root.join(&source).parent().unwrap_or(root))
             .args(["rustc", "--preset=aeneas", "--dest-file"])
             .arg(&llbc)
-            .args(["--", "--crate-type", "lib", "--crate-name", "proved"])
+            .args(["--", "--crate-type", "lib", "--crate-name", c.namespace])
             .args(["--edition", "2024", "proved.rs"]),
     )?;
     succeed(
@@ -298,10 +320,9 @@ fn no_axiom(source: &str, translation: &str) -> Result<()> {
 /// package. Without this, a package folder that is no repository of its own makes git find
 /// ours, and Lake sets the address of its `origin`.
 fn git_ceiling(root: &Path, c: &Proof) -> Result<std::ffi::OsString> {
-    Ok(std::env::join_paths([
-        root.join("crates").join(c.name),
-        root.join(PACKAGES),
-    ])?)
+    let names = std::iter::once(c.name).chain(c.uses.iter().copied());
+    let above = names.map(|name| root.join("crates").join(name));
+    Ok(std::env::join_paths(above.chain([root.join(PACKAGES)]))?)
 }
 
 /// Builds the Lean package. The axioms of each theorem are checked in `Theorems.lean`.
@@ -442,6 +463,20 @@ mod tests {
         assert!(e.to_string().contains("axiom b"));
     }
 
+    /// The theorems of a crate rest on the files of the crates it uses.
+    #[test]
+    fn a_used_crate_is_part_of_the_proof() {
+        let root = crate::workspace_root();
+        for c in CRATES {
+            let files = inputs(&root, c).unwrap();
+            for used in c.uses {
+                let source = format!("crates/{used}/src/proved.rs");
+                assert!(files.contains(&source), "{}", c.name);
+            }
+            assert_eq!(c.used().count(), c.uses.len(), "{}", c.name);
+        }
+    }
+
     #[test]
     fn an_unknown_crate_is_refused_with_the_known_ones() {
         assert_eq!(select(None).unwrap().len(), CRATES.len());
@@ -459,7 +494,16 @@ mod tests {
         let packages = |c: &Proof| {
             let mut v: serde_json::Value =
                 serde_json::from_str(&read(c, "lake-manifest.json")).unwrap();
-            v["packages"].take()
+            let mut packages = v["packages"].take();
+            // A used package of ours has a path and no pin.
+            packages
+                .as_array_mut()
+                .unwrap()
+                .retain(|p| p["type"] != "path");
+            for p in packages.as_array_mut().unwrap() {
+                p.as_object_mut().unwrap().remove("inherited");
+            }
+            packages
         };
         for c in CRATES {
             assert_eq!(read(c, "lean-toolchain"), read(C, "lean-toolchain"));

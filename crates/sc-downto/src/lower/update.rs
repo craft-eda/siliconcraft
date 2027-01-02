@@ -1,14 +1,15 @@
 //! A composite value with one part replaced, where the place of the part can depend on values.
 
-use downto::design::{Bounds, ExprId, TypeId};
+use downto::design::{Bounds, DynamicRange, ExprId, TypeId};
 use downto::word::Step;
 use sc_word::ValueId;
 use std::rc::Rc;
 
 use super::R;
-use super::emit::Place;
+use super::emit::{Place, Put};
 use super::expr::{Node, Val};
 use super::shape::Shape;
+use super::slice::Window;
 use super::unit::Body;
 use crate::vhdl::Dim;
 
@@ -23,21 +24,28 @@ enum Next {
     Low(u32),
     /// The element at this place, counted from the lowest bits, of elements with this width.
     Element { place: ValueId, width: u32 },
+    /// The elements from this bit up, of elements with this width.
+    Elements { start: ValueId, width: u32 },
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 impl Body<'_, '_> {
-    /// `base` with `value` in the place of `part`, outermost first. An index outside an array is
-    /// an error (IEEE 1076-2008 8.4), and the hardware then changes nothing.
+    /// `base` with `value` in the place of `part`, outermost first. An index outside an array and
+    /// a bound of a slice outside it are errors (IEEE 1076-2008 8.4, 8.5), and the hardware then
+    /// changes nothing outside that array.
     pub(super) fn update(
         &mut self,
         (base, part, value): (ExprId, &[Step], ExprId),
         ty: TypeId,
         at: Place<'_>,
     ) -> R<Val> {
-        let (base, value) = (self.get(base)?, self.get(value)?);
+        let (base, value) = (self.copied_of(base, at)?, self.copied_of(value, at)?);
         let mut levels = Vec::new();
         let mut inner = base.clone();
-        for step in part {
+        for (i, step) in part.iter().enumerate() {
             match step {
                 Step::Index(indexes) => {
                     for index in indexes {
@@ -46,16 +54,17 @@ impl Body<'_, '_> {
                     }
                 }
                 Step::Slice(Bounds::Static(range)) => {
-                    self.firm(&inner, at)?;
                     let dim = Dim::of(range).or_else(|e| self.refuse(at, e))?;
-                    let Some(next) = inner.shape.slice(dim) else {
-                        return self.refuse(at, "slice outside the array");
-                    };
-                    inner = self.descend(inner, next, &mut levels, at)?;
+                    inner = self.narrow(inner, dim, &mut levels, at)?;
                 }
-                Step::Slice(Bounds::Dynamic(_)) => {
-                    return self
-                        .refuse(at, "assignment to a slice with bounds that are not static");
+                // The elements of a slice have the index values that they have in its prefix, so the
+                // step after it selects from the prefix.
+                Step::Slice(Bounds::Dynamic(_)) if i + 1 < part.len() => {}
+                Step::Slice(Bounds::Dynamic(range)) => {
+                    let Some(len) = value.len() else {
+                        return self.refuse(at, "value of a slice that is no array");
+                    };
+                    inner = self.overlay(inner, (range, len), &mut levels, at)?;
                 }
                 Step::Field(field) => {
                     let Some(next) = inner.shape.field(*field) else {
@@ -73,6 +82,13 @@ impl Body<'_, '_> {
             return Ok(Val { loose, ..base });
         }
         let mut word = self.sized(&value, &inner.shape, at)?;
+        if let Some(unit) = &mut self.stores.unit {
+            let widths = levels.iter().map(|level| match level.next {
+                Next::Low(low) => low,
+                Next::Element { width, .. } | Next::Elements { width, .. } => width,
+            });
+            *unit = widths.fold(gcd(*unit, inner.shape.width()), gcd);
+        }
         for Level { outer, next } in levels.into_iter().rev() {
             let outer = self.sized(&outer, &outer.shape, at)?;
             word = match next {
@@ -80,11 +96,29 @@ impl Body<'_, '_> {
                 Next::Element { place, width } => {
                     self.ops.inject(outer, width, (place, word), at)?
                 }
+                Next::Elements { start, width } => {
+                    let put = Put {
+                        base: outer,
+                        start,
+                        new: word,
+                        elem: width,
+                    };
+                    self.ops.put(put, at)?
+                }
             };
         }
         let new = Val::new(Node::Word(word), base.shape);
         let new = self.fit_to(&new, &shape, at)?;
         Ok(Val { loose, ..new })
+    }
+
+    /// The elements of `outer` with the index values `dim`, with their level in `levels`.
+    fn narrow(&mut self, outer: Val, dim: Dim, levels: &mut Vec<Level>, at: Place<'_>) -> R<Val> {
+        self.firm(&outer, at)?;
+        match outer.shape.slice(dim) {
+            Some(next) => self.descend(outer, next, levels, at),
+            None => self.refuse(at, "slice outside the array"),
+        }
     }
 
     /// The part of `outer` from a bit up, with its level in `levels`.
@@ -99,6 +133,31 @@ impl Body<'_, '_> {
         let next = Next::Low(low);
         levels.push(Level { outer, next });
         Ok(inner)
+    }
+
+    /// The slice `range` of `outer` with `len` elements, with its level in `levels`. Nothing reads
+    /// what it had.
+    fn overlay(
+        &mut self,
+        outer: Val,
+        (range, len): (&DynamicRange, u32),
+        levels: &mut Vec<Level>,
+        at: Place<'_>,
+    ) -> R<Val> {
+        match self.window(&outer, range, len, at)? {
+            Window::Static(range) => {
+                let dim = Dim::of(&range).or_else(|e| self.refuse(at, e))?;
+                self.narrow(outer, dim, levels, at)
+            }
+            Window::From(None, shape) => Ok(Val::new(Node::Null, shape)),
+            Window::From(Some(start), shape) => {
+                let inner = Val::new(Node::Null, shape);
+                let width = outer.shape.element().map_or(1, |e| e.width());
+                let next = Next::Elements { start, width };
+                levels.push(Level { outer, next });
+                Ok(inner)
+            }
+        }
     }
 
     /// The element of `outer` at `index`, with its level in `levels`.

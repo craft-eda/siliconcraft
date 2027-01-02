@@ -17,8 +17,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
 use sc_db::Db;
 use sc_kernel::Job;
 use sc_synth::{
-    Checked, DatapathKnobs, LowerOpts, Lowered, check_golden, lower, map_design,
-    propagate_port_constants,
+    Checked, LowerOpts, Lowered, check_golden, lower, map_design, propagate_port_constants,
 };
 use sc_word::{OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -200,7 +199,7 @@ fn verdict(ir: &WordIr, db: &Db) -> Result<Checked, Vec<Diagnostic>> {
         &snap.design,
         libs(),
         match_lib(),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         &opts(200_000),
         &Job::default(),
     )

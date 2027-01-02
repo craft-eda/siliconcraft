@@ -1,5 +1,9 @@
 //! `sc-bv FILE [--no-proof] [--no-prop | --prop-only] [--abstract] [--abstract-from=N]
-//! [--value-divisor=N] [--eager] [--together] [--max-rounds=N]`: decides one SMT-LIB 2 file.
+//! [--value-divisor=N] [--eager] [--together] [--max-rounds=N] [--proved]`:
+//! decides one SMT-LIB 2 file.
+//!
+//! `--proved` solves the proved clauses of `sc-blast` for the simplified formula, and the proof is
+//! checked from the simplified formula on. It refuses `--abstract`.
 //!
 //! `--abstract` refines wide products, quotients and remainders by lemmas; the options from
 //! `--abstract-from` on are its settings.
@@ -11,20 +15,22 @@
 //! search alone, with limits `--props=N` and `--updates=N` (default: those of the solver), and
 //! prints `sat` or `unknown`.
 //!
-//! The answer is printed before its proof is checked. A line `; proof checked` follows when the
-//! checker accepted the proof, and a line of counts ends the output.
+//! The answer is printed before its proof is checked. For `unsat` one line says what backs it:
+//! `; by rewriting, no proof`, `; proof not checked`, `; proof checked from the clauses` or
+//! `; proof checked from the simplified formula`. Lines `; clauses own:` and `; clauses proved:`
+//! give the size of the clauses that a call had, and a line of counts ends the output.
 
 use std::process::ExitCode;
 
 use sc_bv::abstraction::Config;
-use sc_bv::cadical::{Cadical, Certified};
+use sc_bv::cadical::Cadical;
 use sc_bv::eval::eval;
 use sc_bv::simplify::simplify;
 use sc_bv::sls::search;
 use sc_bv::solve::PREPROP;
-use sc_bv::{Answer, Bv, Options, parse, solve_with};
+use sc_bv::{Answer, Bv, Encoding, Options, parse, solve_certified};
 use sc_kernel::Job;
-use sc_sat::Budget;
+use sc_sat::{Budget, SatSolver};
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +41,7 @@ fn run() -> Result<(), String> {
     let mut limits = PREPROP;
     let (mut no_proof, mut no_prop, mut prop_only) = (false, false, false);
     let (mut cfg, mut refine) = (Config::default(), false);
+    let mut encoding = Encoding::Own;
     let mut dump: Option<std::path::PathBuf> = None;
     for f in &flags {
         match f.as_str() {
@@ -42,6 +49,7 @@ fn run() -> Result<(), String> {
             "--no-prop" => no_prop = true,
             "--prop-only" => prop_only = true,
             "--abstract" => refine = true,
+            "--proved" => encoding = Encoding::Proved,
             "--eager" => cfg.eager = true,
             "--together" => cfg.together = true,
             _ => match f.split_once('=') {
@@ -75,13 +83,13 @@ fn run() -> Result<(), String> {
         println!("{}", if ok { "sat" } else { "unknown" });
         return Ok(());
     }
-    let mut sat = Cadical::from_env(!no_proof)
-        .ok_or("SC_CADICAL and SC_LRAT_TRIM are not set; use the shell `smt`")?;
+    let mut sat =
+        Cadical::from_env(!no_proof).ok_or("SC_CADICAL is not set; use the shell `smt`")?;
     if let Some(p) = dump {
         sat.dump_to(p);
     }
     sat.on_answer(|sat| println!("{}", if sat { "sat-unchecked" } else { "unsat" }));
-    let r = solve_with(
+    let r = solve_certified(
         &s.arena,
         &s.assertions,
         &mut sat,
@@ -90,16 +98,33 @@ fn run() -> Result<(), String> {
         &Options {
             abstraction: refine.then_some(cfg),
             prop: (!no_prop).then_some(limits),
+            encoding,
             ..Options::default()
         },
     )
     .map_err(|e| format!("{e:?}"))?;
     match r.answer {
         Answer::Sat(_) => println!("sat"),
-        Answer::Unsat { by_rewriting: true } => println!("unsat\n; by rewriting"),
-        Answer::Unsat { .. } if sat.proof_checked() => println!("; proof checked"),
-        Answer::Unsat { .. } => println!("; proof not checked"),
+        Answer::Unsat { by_rewriting: true } => println!("unsat\n; {}", r.proof.words()),
+        Answer::Unsat { .. } => println!("; {}", r.proof.words()),
         Answer::Unknown => println!("unknown"),
+    }
+    if sat.num_vars() > 0 {
+        println!(
+            "; clauses own: vars {} clauses {}",
+            sat.num_vars(),
+            sat.clauses()
+        );
+    }
+    if let Some(p) = r.stats.proved {
+        println!(
+            "; clauses proved: vars {} clauses {} build {:.4} s solver {:.4} s check {:.4} s",
+            p.vars,
+            p.clauses,
+            p.build.as_secs_f64(),
+            p.solver.as_secs_f64(),
+            p.check.as_secs_f64()
+        );
     }
     println!(
         "; {:?} solver {:.3} s checker {:.3} s",

@@ -10,6 +10,8 @@
 
 use sc_lrat::proved;
 
+#[macro_use]
+mod harness;
 mod mutants;
 mod reader;
 mod suite;

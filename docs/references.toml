@@ -2151,6 +2151,19 @@ year = 2021
 doi = "10.1007/978-3-030-72013-1_12"
 summary = "A checker for LRAT and for a stronger proof system, verified down to the machine code with the CakeML compiler. The LRAT checker of the equivalence check follows its approach of a small proved core, and trusts more tools than it does."
 
+[lean4-bitblast]
+authors = ["Lean FRO"]
+title = "Lean 4 source: Init/Data/BitVec/Bitblast.lean and Std/Tactic/BVDecide/Bitblast"
+edition = "v4.38.0-rc2, Apache-2.0"
+url = "https://github.com/leanprover/lean4/tree/v4.38.0-rc2/src/Std/Tactic/BVDecide/Bitblast"
+summary = "The bit-blaster of the tactic bv_decide with its proofs: a circuit for each operator of BitVec, among them a multiplier that adds one row for each bit of an operand. The product of our bit-blaster has the same shape."
+
+[ordeal-repo]
+title = "ordeal"
+edition = "0.39.3, commit 96865da, Apache-2.0"
+url = "https://github.com/pulseengine/ordeal/tree/96865da"
+summary = "An SMT solver for bit-vectors whose bit-blaster and LRAT checker are translated by Aeneas and proved in Lean. Our bit-blaster is compared with it in scope and in the size of the proof."
+
 [lrat-trim-repo]
 authors = ["Armin Biere"]
 title = "LRAT Trimmer (lrat-trim)"

@@ -348,7 +348,7 @@ impl<'a> Body<'_, 'a> {
                 "signal `{}` is read and has bits that nothing drives",
                 net.name
             );
-            self.log.note(NoteKind::Undriven, at, text);
+            self.log.note_object(NoteKind::Undriven, at, text);
         }
         // The value of a signal is not static, so its cells are bits of the hardware.
         self.ops.driven(&cells, at)

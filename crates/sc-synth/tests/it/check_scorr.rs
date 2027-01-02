@@ -16,9 +16,9 @@ use sc_synth::map::units::UNIT_COST;
 use std::sync::Arc;
 
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, GoldBase, HoldInputs, LowerOpts,
-    MapOpts, RelationKind, RelationRow, Scorr, SeqRelations, check_golden_hooked, lower,
-    map_design, propagate_port_constants,
+    BitRefinement, BitSubject, Checked, Dce, GoldBase, HoldInputs, LowerOpts, MapOpts,
+    RelationKind, RelationRow, Scorr, SeqRelations, check_golden_hooked, lower, map_design,
+    propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
 
@@ -190,7 +190,7 @@ fn check_with(golden: &WordIr, db: &Db, inputs: &HoldInputs) -> Result<Checked, 
         &golden.golden(),
         &snap.design,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         None,
         (&opts(200_000), UNIT_COST, Some(inputs), &[]),
         &Job::default(),
@@ -849,7 +849,7 @@ fn check_budget(
         &golden.golden(),
         &snap.design,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         None,
         (&o, UNIT_COST, Some(inputs), &[]),
         &Job::default(),

@@ -1,16 +1,20 @@
 //! The whole procedure: rewrite, bit-blast, solve, and check a model on the formula as read.
 
+use std::time::Duration;
+
 use sc_api::diag::{Code, CodeInfo, Diagnostic};
 use sc_kernel::Job;
-use sc_sat::{Budget, SatResult, SatSolver};
+use sc_sat::{Budget, SatResult, SatSolver, Var};
 
 use crate::abstraction::{Config, RefineStats, Refiner};
 use crate::aig::{Cnf, TRUE};
 use crate::blast::Blaster;
+use crate::cadical::Certified;
 use crate::eval::eval;
 use crate::limits::{Caps, TooLarge};
 use crate::simplify::{Simplified, simplify_with};
 use crate::sls::{self, Limits};
+use crate::store;
 use crate::term::{Arena, Op, TermId};
 use crate::value::Bv;
 
@@ -19,6 +23,12 @@ pub const MODEL: Code = Code::error("SBV0003");
 
 /// A count of the formula or of its circuits does not fit its 32-bit number.
 pub const TOO_LARGE: Code = Code::error("SBV0004");
+
+/// The proved clauses and the abstraction were asked for together.
+pub const ABSTRACTION: Code = Code::error("SBV0006");
+
+/// An encoding with proofs was asked for, and the solver has none.
+pub const NOT_CERTIFIED: Code = Code::error("SBV0007");
 
 /// The codes of this module.
 pub const CODES: &[CodeInfo] = &[
@@ -38,6 +48,21 @@ pub const CODES: &[CodeInfo] = &[
                       stops at the next term and there is no answer. The message names the count \
                       and its limit. Split the formula or narrow its widths. Severity: error.",
     },
+    CodeInfo {
+        code: ABSTRACTION,
+        summary: "proved clauses and abstraction together",
+        explanation: "`Options::encoding` asks for the proved clauses of `sc-blast`, and \
+                      `Options::abstraction` asks for the refinement of wide operators. The \
+                      lemmas of the refinement are not proved, so the two do not go together \
+                      and nothing was solved. Turn the abstraction off. Severity: error.",
+    },
+    CodeInfo {
+        code: NOT_CERTIFIED,
+        summary: "solver without proofs asked for proofs",
+        explanation: "`Options::encoding` asks for the proved clauses of `sc-blast`, and the \
+                      solver given is not a `Certified` engine, so its answer could not be \
+                      checked. Use `solve_certified`. Severity: error.",
+    },
 ];
 
 /// The answer.
@@ -52,6 +77,64 @@ pub enum Answer {
     },
     /// The budget was used up.
     Unknown,
+}
+
+/// What backs an answer `unsat`. A report says the weakest of what holds: never more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// The answer is not `unsat`.
+    None,
+    /// The rewriting alone refuted the formula. Nothing was proved.
+    Rewriting,
+    /// The solver said `unsat` and no checker looked at it.
+    Unchecked,
+    /// A proof of the formally proved checker of `sc-lrat` refutes the clauses of `blast.rs`
+    /// and `aig.rs`. Those circuits are not proved.
+    Clauses,
+    /// A proof of `sc-lrat` refutes the clauses of `sc-blast` for the simplified formula, which
+    /// are written from a walk over its terms (`store.rs`). The circuits and the clauses are
+    /// proved. The simplifier before and the walk are not.
+    Formula,
+}
+
+impl Proof {
+    /// The words of a report.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::None => "no unsat",
+            Self::Rewriting => "by rewriting, no proof",
+            Self::Unchecked => "proof not checked",
+            Self::Clauses => "proof checked from the clauses",
+            Self::Formula => "proof checked from the simplified formula",
+        }
+    }
+}
+
+/// Which clauses the solver gets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encoding {
+    /// The circuits of `blast.rs` and `aig.rs`. An `unsat` is checked from the clauses on.
+    #[default]
+    Own,
+    /// The proved clauses of `sc-blast`, from a walk over the simplified formula. An `unsat` is
+    /// checked from the simplified formula on. Needs [`solve_certified`] and no abstraction.
+    Proved,
+}
+
+/// The work of the proved clauses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProvedStats {
+    /// Variables of the store.
+    pub vars: u32,
+    /// Clauses that the solver and the checker got, the units of the roots included.
+    pub clauses: u64,
+    /// The CPU time of the walk over the terms.
+    pub build: Duration,
+    /// CPU time of the solver process of the call.
+    pub solver: Duration,
+    /// CPU time of the proof check of the call, the fill of the checker included.
+    pub check: Duration,
 }
 
 /// Counts of the work.
@@ -71,6 +154,8 @@ pub struct Stats {
     pub runs: u64,
     /// The work of the abstraction of products, quotients and remainders.
     pub refined: RefineStats,
+    /// The call on the proved clauses, when there was one.
+    pub proved: Option<ProvedStats>,
 }
 
 /// The settings of [`solve_with`].
@@ -83,6 +168,8 @@ pub struct Options {
     pub prop: Option<Limits>,
     /// The limits of the counts that must fit 32 bits.
     pub caps: Caps,
+    /// Which clauses the solver gets.
+    pub encoding: Encoding,
 }
 
 impl Default for Options {
@@ -93,6 +180,7 @@ impl Default for Options {
             abstraction: None,
             prop: Some(PREPROP),
             caps: Caps::default(),
+            encoding: Encoding::Own,
         }
     }
 }
@@ -106,6 +194,7 @@ impl Options {
             abstraction,
             prop: None,
             caps: Caps::DEFAULT,
+            encoding: Encoding::Own,
         }
     }
 }
@@ -126,6 +215,8 @@ pub struct Outcome {
     pub answer: Answer,
     /// The counts.
     pub stats: Stats,
+    /// What backs an `unsat`.
+    pub proof: Proof,
 }
 
 /// Decides whether all `assertions` can be 1 together, with the default [`Options`]: the local
@@ -149,12 +240,13 @@ pub fn solve(
 ///
 /// The solver is called once for the clauses of the rewritten formula, and once more for each
 /// round of the refinement of the abstracted operators. The clauses stay in it between the calls.
-/// `budget` is the limit of each call.
+/// `budget` is the limit of each call. A solver that is not `Certified` takes [`Encoding::Own`]
+/// only.
 ///
 /// # Errors
 ///
-/// The errors of `sat`, `SBV0003` for a model that the evaluation refuses and `SBV0004` for a
-/// formula that is too large.
+/// The errors of `sat`, `SBV0003` for a model that the evaluation refuses, `SBV0004` for a
+/// formula that is too large and `SBV0007` for another encoding.
 pub fn solve_with(
     a: &Arena,
     assertions: &[TermId],
@@ -163,6 +255,63 @@ pub fn solve_with(
     job: &Job,
     options: &Options,
 ) -> Result<Outcome, Diagnostic> {
+    solve_in(a, assertions, Engine::Plain(sat), budget, job, options)
+}
+
+/// As [`solve_with`] for a solver with proofs, which can also take the proved clauses of
+/// `Options::encoding`. The `Outcome::proof` of an `unsat` says what was checked.
+///
+/// # Errors
+///
+/// The errors of [`solve_with`] and `SBV0006` for the proved clauses with the abstraction.
+pub fn solve_certified(
+    a: &Arena,
+    assertions: &[TermId],
+    sat: &mut dyn Certified,
+    budget: Budget,
+    job: &Job,
+    options: &Options,
+) -> Result<Outcome, Diagnostic> {
+    solve_in(a, assertions, Engine::Certified(sat), budget, job, options)
+}
+
+/// The solver of a call.
+enum Engine<'a> {
+    Plain(&'a mut dyn SatSolver),
+    Certified(&'a mut dyn Certified),
+}
+
+impl Engine<'_> {
+    fn sat(&mut self) -> &mut dyn SatSolver {
+        match self {
+            Self::Plain(s) => &mut **s,
+            Self::Certified(s) => &mut **s,
+        }
+    }
+}
+
+fn solve_in(
+    a: &Arena,
+    assertions: &[TermId],
+    engine: Engine<'_>,
+    budget: Budget,
+    job: &Job,
+    options: &Options,
+) -> Result<Outcome, Diagnostic> {
+    if options.encoding != Encoding::Own {
+        if options.abstraction.is_some() {
+            return Err(Diagnostic::new(
+                ABSTRACTION,
+                "the proved clauses do not go with the abstraction of wide operators",
+            ));
+        }
+        if matches!(engine, Engine::Plain(_)) {
+            return Err(Diagnostic::new(
+                NOT_CERTIFIED,
+                "the proved clauses need a solver with proofs",
+            ));
+        }
+    }
     let mut s = simplify_with(a, assertions, options.caps);
     if let Some(e) = s.arena.too_large() {
         return Err(too_large(e));
@@ -183,14 +332,28 @@ pub fn solve_with(
         .unwrap_or_else(|| a.vars().iter().map(|&(_, w)| Bv::zero(w)).collect());
     if found.is_none() && !s.assertions.is_empty() {
         let mut ctx = Circuits {
-            sat: &mut *sat,
+            engine,
             budget,
             job,
             cfg: options.abstraction,
             caps: options.caps,
+            proof: Proof::None,
         };
-        if let Some(answer) = ctx.run(&mut s, &cone, &mut stats, &mut values)? {
-            return Ok(Outcome { answer, stats });
+        let calls = ctx.engine.sat().stats().calls;
+        let answer = match options.encoding {
+            Encoding::Own => ctx.own(&mut s, &cone, &mut stats, &mut values)?,
+            Encoding::Proved => ctx.proved(&s, &mut stats, &mut values)?.map(|(answer, p)| {
+                ctx.proof = p;
+                answer
+            }),
+        };
+        stats.runs = ctx.engine.sat().stats().calls - calls;
+        if let Some(answer) = answer {
+            return Ok(Outcome {
+                answer,
+                stats,
+                proof: ctx.proof,
+            });
         }
     }
     s.complete(&mut values);
@@ -200,16 +363,19 @@ pub fn solve_with(
     Ok(Outcome {
         answer: Answer::Sat(values),
         stats,
+        proof: Proof::None,
     })
 }
 
 /// What the circuits need besides the formula.
-struct Circuits<'a> {
-    sat: &'a mut dyn SatSolver,
+struct Circuits<'a, 'e> {
+    engine: Engine<'e>,
     budget: Budget,
     job: &'a Job,
     cfg: Option<Config>,
     caps: Caps,
+    /// What backs the last `unsat` of the own circuits.
+    proof: Proof,
 }
 
 /// The diagnostic of a count over its limit.
@@ -217,17 +383,92 @@ fn too_large(e: TooLarge) -> Diagnostic {
     Diagnostic::new(TOO_LARGE, e.to_string())
 }
 
-impl Circuits<'_> {
+impl Circuits<'_, '_> {
+    /// The proof of an `unsat` of the own clauses.
+    fn clauses_proof(&self) -> Proof {
+        match &self.engine {
+            Engine::Certified(c) if c.proof_checked() => Proof::Clauses,
+            _ => Proof::Unchecked,
+        }
+    }
+
+    /// The proved clauses of the simplified formula, solved on their own. `None` when they have
+    /// a model, and `values` then has it.
+    fn proved(
+        &mut self,
+        s: &Simplified,
+        stats: &mut Stats,
+        values: &mut [Bv],
+    ) -> Result<Option<(Answer, Proof)>, Diagnostic> {
+        // A constant 0 among the assertions: the rewriting refuted the formula, and there is
+        // nothing to prove.
+        if s.assertions
+            .iter()
+            .any(|&t| s.arena.value(t).is_some_and(|v| v.is_zero()))
+        {
+            return Ok(Some((
+                Answer::Unsat { by_rewriting: true },
+                Proof::Rewriting,
+            )));
+        }
+        let refused = |e: sc_blast::proved::BlastError| {
+            Diagnostic::new(crate::cadical::STORE, format!("the store was refused: {e}"))
+        };
+        let store::Store {
+            gates,
+            roots,
+            inputs,
+            build,
+            ..
+        } = store::blast(&s.arena, &s.assertions).map_err(refused)?;
+        let Engine::Certified(cert) = &mut self.engine else {
+            return Err(Diagnostic::new(NOT_CERTIFIED, "the solver has no proofs"));
+        };
+        let (solver0, checker0) = cert.cpu();
+        let vars = gates.vars();
+        let (result, clauses) = cert.solve_store(gates, &roots, self.budget, self.job)?;
+        let (solver1, checker1) = cert.cpu();
+        stats.proved = Some(ProvedStats {
+            vars,
+            clauses,
+            build,
+            solver: Duration::from_secs_f64((solver1 - solver0).max(0.0)),
+            check: Duration::from_secs_f64((checker1 - checker0).max(0.0)),
+        });
+        Ok(match result {
+            SatResult::Unsat(_) => {
+                let p = if cert.proof_checked() {
+                    Proof::Formula
+                } else {
+                    Proof::Unchecked
+                };
+                Some((
+                    Answer::Unsat {
+                        by_rewriting: false,
+                    },
+                    p,
+                ))
+            }
+            SatResult::Exhausted => Some((Answer::Unknown, Proof::None)),
+            SatResult::Sat(m) => {
+                for (var, v) in store::model(&inputs, |x| m.value(Var(x - 1))) {
+                    values[var as usize] = v;
+                }
+                None
+            }
+        })
+    }
+
     /// Bit-blasts the rewritten formula and solves it, in rounds when operators are abstracted.
     /// `None` when it is satisfiable, and `values` then has the model of the variables.
-    fn run(
+    fn own(
         &mut self,
         s: &mut Simplified,
         cone: &[TermId],
         stats: &mut Stats,
         values: &mut [Bv],
     ) -> Result<Option<Answer>, Diagnostic> {
-        let calls = self.sat.stats().calls;
+        let calls = self.engine.sat().stats().calls;
         let mut b = Blaster::abstracting(self.cfg.map(|c| c.min_width.max(3)));
         b.set_caps(self.caps);
         b.blast(&s.arena, &s.assertions);
@@ -241,13 +482,15 @@ impl Circuits<'_> {
             .map(|&t| b.bits(&s.arena, t).map_or(TRUE, |x| x[0]))
             .collect();
         let mut cnf = Cnf::default();
-        if !cnf.add_roots(&b.aig, &roots, self.sat) {
+        if !cnf.add_roots(&b.aig, &roots, self.engine.sat()) {
+            self.proof = Proof::Rewriting;
             return Ok(Some(Answer::Unsat { by_rewriting: true }));
         }
         let mut refiner = Refiner::new(self.cfg.unwrap_or_default());
         let (answer, model) = loop {
-            match self.sat.solve(&[], self.budget, self.job)? {
+            match self.engine.sat().solve(&[], self.budget, self.job)? {
                 SatResult::Unsat(_) => {
+                    self.proof = self.clauses_proof();
                     break (
                         Some(Answer::Unsat {
                             by_rewriting: false,
@@ -270,16 +513,16 @@ impl Circuits<'_> {
                     if new.is_empty() {
                         break (None, Some(m));
                     }
-                    if !cnf.add_roots(&b.aig, &new, self.sat) {
+                    if !cnf.add_roots(&b.aig, &new, self.engine.sat()) {
                         // A refinement that is the constant 0: the clauses are unsatisfiable.
-                        self.sat.add_clause(&[]);
+                        self.engine.sat().add_clause(&[]);
                     }
                 }
             }
         };
         stats.nodes = b.aig.len();
-        stats.vars = self.sat.num_vars();
-        stats.runs = self.sat.stats().calls - calls;
+        stats.vars = self.engine.sat().num_vars();
+        stats.runs = self.engine.sat().stats().calls - calls;
         stats.refined = refiner.stats;
         stats.refined.abstracted = b.abstracted.len() as u64;
         let Some(model) = model else {

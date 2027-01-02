@@ -482,6 +482,35 @@ fn an_entity_can_stand_for_a_cell() {
     );
 }
 
+/// The errors of the cells come beside the refused uses, each once.
+#[test]
+fn a_refused_use_hides_no_missing_cell() {
+    let text = top(
+        PORTS,
+        "component nothing is port (a : in std_ulogic; y : out std_ulogic); end component;",
+        "u : nothing port map (a(0), y);
+         process (clk, a) begin
+           if rising_edge(clk) then q <= a; end if;
+           if rising_edge(a(0)) then q <= not a; end if;
+         end process;",
+    );
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text: &text,
+    };
+    let refused = word(&[source], None, "top", Options::default()).unwrap_err();
+    let Failure::Unsupported(uses) = refused.failure else {
+        panic!("{:?}", refused.failure);
+    };
+    assert_eq!(uses[0].construct, "register with several clocks");
+    let cells: Vec<_> = refused.cells.iter().map(|d| say(&text, d)).collect();
+    assert_eq!(
+        cells,
+        ["RTL0267 u: black box `nothing` as cell `nothing`: no library set is loaded"]
+    );
+}
+
 /// A name of the Word IR is one module.
 #[test]
 fn a_cell_and_a_unit_do_not_share_a_name() {

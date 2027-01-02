@@ -3,7 +3,7 @@
 //! The solver runs in its own process group. The CPU time of its whole tree is polled from
 //! `/proc`, and the tree is killed when it passes the limit. A wall-clock limit only guards
 //! against a hang, and a run that it ends is reported as `guard`, not as a timeout. The
-//! proof checker of sc-bv is not counted and not limited by the CPU limit.
+//! proof checker of sc-bv (a thread of its process) is not counted and not limited by the CPU limit.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,10 +16,10 @@ use sc_bv::cadical::children_cpu;
 
 use crate::args::Args;
 use crate::procfs::tree_cpu;
-use crate::report::{Rec, family_of};
+use crate::report::{Detail, Rec, family_of};
 
-/// The process that checks proofs; its time is reported apart.
-const CHECKER: &str = "lrat-trim";
+/// The thread that checks proofs; its time is reported apart.
+const CHECKER: &str = sc_bv::cadical::CHECK_THREAD;
 const POLL: Duration = Duration::from_millis(20);
 
 /// The solvers of the benchmark.
@@ -56,7 +56,13 @@ fn env_path(k: &str) -> Result<PathBuf, String> {
 }
 
 /// The program and arguments of a solver on a file.
-pub(crate) fn command(s: Solver, file: &Path, scbv: Option<&str>) -> Result<Command, String> {
+/// `flags` are the options of sc-bv, separated by spaces.
+pub(crate) fn command(
+    s: Solver,
+    file: &Path,
+    scbv: Option<&str>,
+    flags: Option<&str>,
+) -> Result<Command, String> {
     let mut c = match s {
         Solver::ScBv => {
             let p = match scbv {
@@ -71,7 +77,9 @@ pub(crate) fn command(s: Solver, file: &Path, scbv: Option<&str>) -> Result<Comm
                     p.display()
                 ));
             }
-            Command::new(p)
+            let mut c = Command::new(p);
+            c.args(flags.unwrap_or_default().split_whitespace());
+            c
         }
         Solver::Bitwuzla => Command::new(env_path("SC_BITWUZLA")?),
         Solver::Z3 => {
@@ -105,6 +113,9 @@ pub(crate) struct Parsed {
     pub(crate) answer: Option<&'static str>,
     pub(crate) checked: Option<bool>,
     pub(crate) check_cpu: f64,
+    /// The calls of the SAT solver, from the line of counts of sc-bv.
+    pub(crate) runs: Option<u64>,
+    pub(crate) detail: Detail,
 }
 
 /// Reads the output of a solver.
@@ -116,6 +127,8 @@ pub(crate) fn parse_output(s: Solver, out: &str) -> Parsed {
         answer: None,
         checked: None,
         check_cpu: 0.0,
+        runs: None,
+        detail: Detail::default(),
     };
     if s == Solver::ScBv {
         // `sat-unchecked` and `unsat` come before the check of the model and of the proof.
@@ -124,7 +137,20 @@ pub(crate) fn parse_output(s: Solver, out: &str) -> Parsed {
             p.checked = Some(true);
         } else if has("unsat") {
             p.answer = Some("unsat");
-            p.checked = Some(has("; proof checked") || has("; by rewriting"));
+            for (line, name) in [
+                ("; by rewriting, no proof", "rewriting"),
+                ("; proof not checked", "unchecked"),
+                ("; proof checked from the clauses", "clauses"),
+                ("; proof checked from the simplified formula", "formula"),
+            ] {
+                if has(line) {
+                    p.detail.proof = Some(name.to_owned());
+                }
+            }
+            p.checked = Some(matches!(
+                p.detail.proof.as_deref(),
+                Some("rewriting" | "clauses" | "formula")
+            ));
         } else if has("unknown") {
             p.answer = Some("unknown");
         }
@@ -135,6 +161,32 @@ pub(crate) fn parse_output(s: Solver, out: &str) -> Parsed {
                 rest.split_ascii_whitespace().next()?.parse().ok()
             })
             .unwrap_or(0.0);
+        let after = |l: &str, key: &str| -> Option<f64> {
+            let rest = l.split(key).nth(1)?;
+            rest.split_ascii_whitespace().next()?.parse().ok()
+        };
+        for l in &lines {
+            if let Some(rest) = l.strip_prefix("; clauses own:") {
+                p.detail.own = Some([
+                    after(rest, "vars ").unwrap_or(0.0) as u64,
+                    after(rest, "clauses ").unwrap_or(0.0) as u64,
+                ]);
+            } else if let Some(rest) = l.strip_prefix("; clauses proved:") {
+                p.detail.proved = Some([
+                    after(rest, "vars ").unwrap_or(0.0) as u64,
+                    after(rest, "clauses ").unwrap_or(0.0) as u64,
+                ]);
+                p.detail.build = after(rest, "build ");
+                p.detail.proved_check = after(rest, "check ");
+            }
+        }
+        p.runs = lines.iter().find_map(|l| {
+            let rest = l.split(" runs: ").nth(1)?;
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse()
+                .ok()
+        });
     } else {
         p.answer = match first {
             Some("sat") => Some("sat"),
@@ -159,6 +211,7 @@ pub(crate) fn run_one(
     limit: f64,
     wall_limit: f64,
     scbv: Option<&str>,
+    flags: Option<&str>,
 ) -> Result<Rec, String> {
     let name = file
         .file_stem()
@@ -167,7 +220,7 @@ pub(crate) fn run_one(
         .to_owned();
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let status = status_of(&text);
-    let mut c = command(solver, file, scbv)?;
+    let mut c = command(solver, file, scbv, flags)?;
     let parent = std::os::unix::process::parent_id();
     let start = Instant::now();
     let mut child = std::os::unix::process::CommandExt::process_group(&mut c, 0)
@@ -186,7 +239,7 @@ pub(crate) fn run_one(
             Err(e) => return Err(e.to_string()),
         }
         last = tree_cpu(child.id(), skip);
-        // Two polls in a row: the seconds of a checker that has just ended are in the totals
+        // Two polls in a row: the seconds of a solver that has just ended are in the totals
         // of its parent for a moment.
         over = if last > limit { over + 1 } else { 0 };
         let gone = std::os::unix::process::parent_id() != parent;
@@ -222,6 +275,8 @@ pub(crate) fn run_one(
         wall,
         failure: None,
         cpus: vec![cpu],
+        runs: p.runs,
+        detail: p.detail,
     };
     let first_err = |m: &str| {
         err.lines()
@@ -262,7 +317,7 @@ pub(crate) fn run_one(
 }
 
 pub(crate) fn main(args: &[String]) -> Result<bool, String> {
-    let a = Args::new(args, &["solver", "timeout", "wall", "sc-bv"])?;
+    let a = Args::new(args, &["solver", "timeout", "wall", "sc-bv", "flags"])?;
     let [file] = &a.plain[..] else {
         return Err("usage: bench one --solver S --timeout T [--wall W] FILE".into());
     };
@@ -273,6 +328,7 @@ pub(crate) fn main(args: &[String]) -> Result<bool, String> {
         limit,
         a.num("wall", 20.0 * limit + 60.0)?,
         a.get("sc-bv"),
+        a.get("flags"),
     )?;
     println!("{}", rec.to_json());
     Ok(true)
@@ -293,7 +349,10 @@ mod tests {
     #[test]
     fn the_output_of_sc_bv_tells_a_checked_proof_from_an_unchecked_one() {
         let counts = "; Stats { } solver 0.120 s checker 0.450 s";
-        let ok = parse_output(Solver::ScBv, &format!("unsat\n; proof checked\n{counts}\n"));
+        let ok = parse_output(
+            Solver::ScBv,
+            &format!("unsat\n; proof checked from the clauses\n{counts}\n"),
+        );
         assert_eq!(ok.answer, Some("unsat"));
         assert_eq!(ok.checked, Some(true));
         assert!((ok.check_cpu - 0.45).abs() < 1e-9);
@@ -302,7 +361,7 @@ mod tests {
             &format!("unsat\n; proof not checked\n{counts}\n"),
         );
         assert_eq!(bad.checked, Some(false));
-        let by_rewriting = parse_output(Solver::ScBv, "unsat\n; by rewriting\n; Stats");
+        let by_rewriting = parse_output(Solver::ScBv, "unsat\n; by rewriting, no proof\n; Stats");
         assert_eq!(by_rewriting.checked, Some(true));
         // The answer of the SAT solver alone is not yet an answer.
         let early = parse_output(Solver::ScBv, "sat-unchecked\n");
@@ -313,5 +372,33 @@ mod tests {
         );
         assert_eq!(parse_output(Solver::Z3, "sat\n").answer, Some("sat"));
         assert_eq!(parse_output(Solver::Z3, "(error \"x\")\n").answer, None);
+    }
+
+    #[test]
+    fn the_proof_and_the_sizes_are_read_from_the_output() {
+        let out = "unsat\nunsat\n; proof checked from the simplified formula\n\
+                   ; clauses own: vars 60 clauses 134\n\
+                   ; clauses proved: vars 33 clauses 93 build 0.0120 s solver 0.5 s check 0.2500 s\n";
+        let p = parse_output(Solver::ScBv, out);
+        assert_eq!(p.detail.proof.as_deref(), Some("formula"));
+        assert_eq!(p.checked, Some(true));
+        assert_eq!(p.detail.own, Some([60, 134]));
+        assert_eq!(p.detail.proved, Some([33, 93]));
+        assert_eq!(p.detail.build, Some(0.012));
+        assert_eq!(p.detail.proved_check, Some(0.25));
+        let by_rewriting = parse_output(Solver::ScBv, "unsat\n; by rewriting, no proof\n");
+        assert_eq!(by_rewriting.detail.proof.as_deref(), Some("rewriting"));
+        let unchecked = parse_output(Solver::ScBv, "unsat\n; proof not checked\n");
+        assert_eq!(unchecked.checked, Some(false));
+    }
+
+    #[test]
+    fn the_calls_of_the_sat_solver_are_read_from_the_counts() {
+        let line = "; Stats { nodes: 9, vars: 4, runs: 13, refined: R } solver 0.1 s checker 0.2 s";
+        assert_eq!(
+            parse_output(Solver::ScBv, &format!("sat\n{line}\n")).runs,
+            Some(13)
+        );
+        assert_eq!(parse_output(Solver::ScBv, "sat\n").runs, None);
     }
 }

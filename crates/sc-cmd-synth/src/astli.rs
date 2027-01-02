@@ -122,9 +122,8 @@ fn diagnostics(findings: Vec<Finding>) -> Vec<Diagnostic> {
             Severity::Note if f.code == DEFAULT => RTL0284,
             Severity::Note => ASTLI_NOTE,
         };
-        Diagnostic::new(code, f.message)
-            .with_payload(json!({"astli": f.code}))
-            .at(location(f.place))
+        let diag = Diagnostic::new(code, f.message).with_payload(json!({"astli": f.code}));
+        (diag.at(location(f.place)), false)
     });
     folded(diags.collect())
 }

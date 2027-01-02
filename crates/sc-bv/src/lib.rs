@@ -34,16 +34,19 @@
 //! - [`mod@solve`]: the whole procedure, with [`Options`], [`Answer`] and the codes `SBV0003` and
 //!   `SBV0004`.
 //! - [`limits`]: the limits of the counts, in [`Options::caps`].
-//! - [`cadical`]: `CaDiCaL` as a process behind `sc_sat::SatSolver`, with a checked LRAT proof.
+//! - [`cadical`]: `CaDiCaL` as a process behind `sc_sat::SatSolver`, with an LRAT proof checked by `sc-lrat`.
+//!   [`solve_certified`] with [`Encoding::Proved`] solves the formally proved clauses of `sc-blast` instead
+//!   of those of `blast` and `aig`, and [`Outcome::proof`] says what an `unsat` was checked from.
 //!
 //! The steps inside are not part of the interface (they are hidden in the documentation and
 //! used by the tests and the benchmark): `build` (rewriting), `normalize` and `simplify`,
-//! `aig` and `blast` (circuits and clauses), `abstraction` (wide products, quotients and
+//! `aig` and `blast` (circuits and clauses), `store` (the walk to the clauses of `sc-blast`), `abstraction` (wide products, quotients and
 //! remainders get fresh bits and are refined by lemmas), `sls` (propagation-based local search,
 //! run with a small limit before the circuits) and `generate` (random formulas).
 //!
-//! The LRAT proof covers the clauses. The rewriting and the bit-blasting before it are not part
-//! of the proof.
+//! The LRAT proof covers the clauses. With [`Encoding::Own`] the rewriting and the bit-blasting before
+//! it are not part of the proof; with [`Encoding::Proved`] the bit-blasting is (the walk in `store` is
+//! trusted, see its docs), and the rewriting still is not.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::many_single_char_names,
@@ -73,6 +76,8 @@ pub mod simplify;
 #[doc(hidden)]
 pub mod sls;
 pub mod solve;
+#[doc(hidden)]
+pub mod store;
 pub mod term;
 pub mod value;
 mod wide;
@@ -80,6 +85,9 @@ mod wide;
 pub use abstraction::Config;
 pub use limits::Caps;
 pub use sls::Limits;
-pub use solve::{Answer, Options, Outcome, Stats, solve, solve_with};
+pub use solve::{
+    Answer, Encoding, Options, Outcome, Proof, ProvedStats, Stats, solve, solve_certified,
+    solve_with,
+};
 pub use term::{Arena, Op, TermId};
 pub use value::Bv;

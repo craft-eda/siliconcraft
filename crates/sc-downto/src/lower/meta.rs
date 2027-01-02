@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::R;
-use super::emit::{DRIVEN, Ops, Place};
+use super::emit::{DRIVEN, Ops, Place, Put};
 use super::expr::{Node, Val};
 use super::kinds::{Kinds, Known, OPEN, kind};
 use super::unit::Body;
@@ -56,6 +56,9 @@ impl Ops<'_> {
         }
         if let Some(args) = self.metas.sums.get(&v) {
             return args.to_vec();
+        }
+        if let Some(put) = self.put_in(v) {
+            return vec![put.base, put.new];
         }
         let op = self.ir.value_op(v);
         match self.ir.op_kind(op) {
@@ -193,6 +196,10 @@ impl Ops<'_> {
             let all = self.concat(marks, at)?;
             let some = self.nary(OpKind::OrR, &[all], at)?;
             return self.replicate(some, width, at);
+        }
+        if let (Some(&put), [base, new]) = (self.put_in(v), marks) {
+            let (base, new) = (*base, *new);
+            return self.put(Put { base, new, ..put }, at);
         }
         let op_kind = self.ir.op_kind(op);
         match (op_kind, args, marks) {

@@ -15,7 +15,7 @@ Layer 0, see `xtask/layers.toml`. An LRAT proof checker, formally proved: for `s
 ## Rules
 
 - The mark "formally proved" stands for `src/proved.rs` and the theorems as written. Claim no more, and keep code without a proof out of that file.
-- A change of `src/proved.rs`, `lean/` or the pins: run `./dev .#proof cargo xtask proof prove --write sc-lrat` and commit what it writes. Never write a digest by hand.
+- A change of `src/proved.rs`, `lean/` or the pins: run `./dev .#proof cargo xtask proof prove --write sc-lrat` and commit what it writes. Never write a digest by hand. The proof of `sc-blast` uses this Lean package: run the command without a crate to write its digests too.
 - `src/proved.rs` stays in the subset that Aeneas reads (its README at the commit in `nix/aeneas.nix`): no `return` in a nested loop, no iterators, no formatting, no generic over a mutable reference. A new library function needs a model in Aeneas. A function without one becomes an axiom in `Proved.lean`, and `cargo xtask proof extract sc-lrat` refuses that.
 - No `sorry` and no axiom but `propext`, `Classical.choice` and `Quot.sound`: the end of `Theorems.lean` checks this for each theorem. A new theorem goes there too.
 - RUP steps only. With RAT steps a derived clause need not follow from the problem, and `derived_sound` and `follows_sound` would be false.
