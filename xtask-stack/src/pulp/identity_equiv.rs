@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::host::{load_average, sha256_hex};
-use super::identity::{Folders, replace_all};
+use super::identity::{Folders, SameBuild, replace_all};
 use super::synth::EQUIV_RECORD_FILE;
 
 /// The version of the record text.
@@ -1651,12 +1651,9 @@ fn differences_of(
     after
 }
 
-/// Runs the flow and the checks for each variant, and stores and compares what they wrote.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one list of the steps of the command"
-)]
-pub(crate) fn run(root: &Path, args: &Args<'_>) -> Result<()> {
+/// The variants to run (the default one when none is named), checked against the known ones, and
+/// the checks of the other arguments.
+fn checked_variants(args: &Args<'_>) -> Result<Vec<String>> {
     let variants: Vec<String> = if args.variants.is_empty() {
         vec![DEFAULT_VARIANT.to_owned()]
     } else {
@@ -1671,34 +1668,73 @@ pub(crate) fn run(root: &Path, args: &Args<'_>) -> Result<()> {
         bail!("--threads must be 1 or more");
     }
     refuse_out_of_the_inputs(args)?;
-    let base = |p: &Path| -> Result<EquivRecord> { super::identity::load(p) };
-    let against = args.against.map(|p| base(p).map(|r| (r, files_dir(p))));
-    let against = against.transpose()?;
-    let cross = args.cross.map(|p| base(p).map(|r| (r, files_dir(p))));
-    let cross = cross.transpose()?;
+    Ok(variants)
+}
+
+/// The records of `--against` and `--cross` and the replacements of `--replace`.
+fn load_inputs(args: &Args<'_>) -> Result<(Side, Side, Replacements)> {
+    let side = |p: Option<&Path>| -> Result<Side> {
+        p.map(|p| super::identity::load(p).map(|r| (r, files_dir(p))))
+            .transpose()
+    };
+    let against = side(args.against)?;
+    let cross = side(args.cross)?;
     let rep = match args.replace {
         Some(p) => Replacements::parse(
             &std::fs::read_to_string(p).with_context(|| p.display().to_string())?,
         )?,
         None => Replacements::none(),
     };
-    let build = build_of(root)?;
+    Ok((against, cross, rep))
+}
+
+/// Prints this build and the other ones, and fails when one of them is not another build.
+fn describe_builds(
+    record: &EquivRecord,
+    (against, cross): (&Side, &Side),
+    same: SameBuild,
+) -> Result<()> {
+    println!("{}", describe("this build", record));
+    let mut refused = Vec::new();
+    for (other, label) in [(against, "--against"), (cross, "--cross")] {
+        if let Some((r, _)) = other {
+            println!("{}", describe(label, r));
+            refused.extend(not_two_builds(record, (label, r), same));
+        }
+    }
+    super::identity::fail_on(&refused, "these are not two builds")
+}
+
+/// The closing line of a run that found no difference.
+fn print_summary(record: &EquivRecord, against: &Side, cross: &Side) {
+    println!(
+        "identity --equiv: {} variants, every check decided as required{}{}",
+        record.variants.len(),
+        if against.is_some() {
+            ", digests equal to the record"
+        } else {
+            ""
+        },
+        if cross.is_some() {
+            ", crossed checks equal"
+        } else {
+            ""
+        },
+    );
+}
+
+/// Runs the flow and the checks for each variant, and stores and compares what they wrote.
+pub(crate) fn run(root: &Path, args: &Args<'_>) -> Result<()> {
+    let variants = checked_variants(args)?;
+    let (against, cross, rep) = load_inputs(args)?;
     let mut record = EquivRecord {
         version: VERSION,
         commit: super::identity::commit(root),
         threads: args.threads,
-        build,
+        build: build_of(root)?,
         variants: BTreeMap::new(),
     };
-    println!("{}", describe("this build", &record));
-    let mut refused = Vec::new();
-    for (other, label) in [(&against, "--against"), (&cross, "--cross")] {
-        if let Some((r, _)) = other {
-            println!("{}", describe(label, r));
-            refused.extend(not_two_builds(&record, (label, r), args.same_build));
-        }
-    }
-    super::identity::fail_on(&refused, "these are not two builds")?;
+    describe_builds(&record, (&against, &cross), args.same_build)?;
     let (_temp, files, run) = make_folders(root, args.out)?;
     let folders = Folders::of(run.path(), root);
     let mut diffs = Vec::new();
@@ -1715,20 +1751,7 @@ pub(crate) fn run(root: &Path, args: &Args<'_>) -> Result<()> {
     }
     diffs.extend(differences_of((&against, &cross), (&record, &files), &rep));
     super::identity::fail_on(&diffs, "the equivalence identity check found differences")?;
-    println!(
-        "identity --equiv: {} variants, every check decided as required{}{}",
-        record.variants.len(),
-        if against.is_some() {
-            ", digests equal to the record"
-        } else {
-            ""
-        },
-        if cross.is_some() {
-            ", crossed checks equal"
-        } else {
-            ""
-        },
-    );
+    print_summary(&record, &against, &cross);
     Ok(())
 }
 
