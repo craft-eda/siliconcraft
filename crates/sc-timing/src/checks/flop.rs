@@ -669,11 +669,8 @@ fn register_required(
                 };
                 let (shift, max) = match effect(env, launch, ep.vertex, clock, rf, kind) {
                     Effect::Drop => continue,
-                    // At a latch the window of a maximum delay never ends before the opening
-                    // edge.
-                    Effect::Max(t) if ep.kind == EndKind::LatchD && !launch.unclocked => {
-                        (0.0, Some(t.max(launch.t0 + rel.setup)))
-                    }
+                    // At a latch too: a maximum delay that ends before the latch opens is the
+                    // limit, and leaves no time to borrow (`borrowed`).
                     Effect::Max(t) => (0.0, Some(t)),
                     Effect::Shift(_) if launch.unclocked => continue,
                     Effect::Shift(s) => (s, None),

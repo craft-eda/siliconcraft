@@ -706,10 +706,10 @@ fn latch_multicycle_moves_the_window() {
 }
 
 /// A maximum delay at a latch bounds its borrow window: launched at 500 with 700 ps the window
-/// ends at 1200 less setup, so the latch borrows up to 200 less setup. A value that would end
-/// the window before the opening edge (300: 800) ends it at the opening edge; the window then
-/// ends at the opening edge less setup, before the latch opens, so no time can be borrowed and
-/// the check is a plain setup check at that end: 1000 less setup against the arrival at 1600.
+/// ends at 1200 less setup, so the latch borrows up to 200 less setup. With 300 ps the limit, 800,
+/// is before the opening edge at 1000: no time can be borrowed, and the check is a plain setup
+/// check at the limit, 800 less setup against the arrival at 1600. The limit is never moved to the
+/// opening edge, so 200 ps less of maximum delay are 200 ps less of slack on both sides of it.
 #[test]
 fn latch_max_delay_bounds_the_borrow_window() {
     let setup = crate::timer::tests::setup;
@@ -719,8 +719,8 @@ fn latch_max_delay_bounds_the_borrow_window() {
     close(s[1], -400.0 - setup(false, 20.0, 0.0));
     let mut t = latch_timer("set_max_delay 300 -to [get_pins u_l/D]\n");
     let s = slack(&mut t, "u_l/D", El::Late).unwrap();
-    close(s[0], -600.0 - setup(true, 20.0, 0.0));
-    close(s[1], -600.0 - setup(false, 20.0, 0.0));
+    close(s[0], -800.0 - setup(true, 20.0, 0.0));
+    close(s[1], -800.0 - setup(false, 20.0, 0.0));
     let f = PathFilter {
         clock: None,
         endpoint: Some(at(&mut t, "u_l/D")),
