@@ -155,7 +155,8 @@ pub enum NoteKind {
     Undriven,
     /// Several drivers of a signal have one value.
     Merged,
-    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
+    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4), or the source asks
+    /// whether a bus that can be off is `'Z'`, which the hardware takes as driven.
     Comparison,
     /// A static metavalue becomes a number: the result of a function of a package, or the
     /// asynchronous value of a register.

@@ -6,12 +6,8 @@
 //! always on, a weak value, which the Word IR has no strength for, and data that is itself `'Z'`,
 //! which counts as no driver.
 //!
-//! A signal keeps a `'Z'` or a weak value through each assignment, choice and port that only moves
-//! it, also through other modules. [`Trace`] follows these moves back from a value. A logic
-//! operation ends them, since its result is `'0'`, `'1'` or a metavalue, and so does a register or
-//! latch, which drives its output.
+//! [`super::trace`] says what a value can be.
 
-use sc_core::scc::tarjan;
 use sc_frontend::codes::RTL0246;
 use sc_frontend::tri_merge::{self, Driver, Site};
 use sc_word::{OpId, OpKind, OpSpec, StrId, ValueId};
@@ -19,18 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::cells::location;
 use super::emit::{DRIVEN, Leaf, Place};
-use super::inst::{Interface, Placed};
+use super::inst::Placed;
 use super::nets::ends;
-use super::unit::{Body, id};
+use super::trace::{Callees, Driven, Given, Key, OFF, Traces, WEAK, callees};
+use super::unit::Body;
 use super::{R, Stop};
 use crate::NoteKind;
-
-/// A value that can be `'Z'`.
-pub(super) const OFF: u8 = 1;
-/// A value that can be `'L'` or `'H'`.
-pub(super) const WEAK: u8 = 2;
-/// A value that can be that of an input of the module.
-const INPUT: u8 = 4;
 
 /// The bits of a signal that several items or port maps drive.
 pub(super) struct Shared {
@@ -41,24 +31,6 @@ pub(super) struct Shared {
     pub(super) placeholder: ValueId,
     /// Each driver, by its number among the items and then the port maps, with its value.
     pub(super) drivers: Vec<(usize, ValueId)>,
-}
-
-/// An input of a module as its instances see it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Given {
-    /// Whether a value moves from it to an output.
-    passes: bool,
-    /// Whether a value moves from it to one of several drivers of a signal.
-    is_merged: bool,
-}
-
-/// An output of a module as its instances see it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Driven {
-    /// What it can be: [`OFF`], [`WEAK`] and [`INPUT`].
-    traits: u8,
-    /// The output that has the enable of its driver.
-    pub(super) enable: Option<u32>,
 }
 
 /// The ports of a module as its instances see them, the packed parts in order.
@@ -76,84 +48,16 @@ pub(super) struct Sides {
 pub(super) struct Merges {
     shared: Vec<Shared>,
     /// Which of them a value is: the placeholder, or what the drivers were merged to.
-    of: BTreeMap<ValueId, usize>,
+    pub(super) of: BTreeMap<ValueId, usize>,
     /// The values that the drivers and the inputs of instances that lead to some have.
     roots: Vec<Key>,
 }
 
-/// What a value or an instance is followed to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    Value(ValueId),
-    /// What the inputs that pass values through an instance get.
-    Through(OpId),
-}
-
-/// The moves behind some values, and what each of them can be.
-#[derive(Default)]
-struct Trace {
-    at: BTreeMap<Key, u32>,
-    keys: Vec<Key>,
-    /// The arcs of each node end before its entry.
-    ends: Vec<usize>,
-    arcs: Vec<u32>,
-    traits: Vec<u8>,
-}
-
-impl Trace {
-    fn node(&mut self, key: Key) -> u32 {
-        let next = id(self.keys.len());
-        let at = *self.at.entry(key).or_insert(next);
-        if at == next {
-            self.keys.push(key);
-        }
-        at
-    }
-
-    fn row(&self, node: usize) -> &[u32] {
-        let start = node.checked_sub(1).map_or(0, |before| self.ends[before]);
-        &self.arcs[start..self.ends[node]]
-    }
-
-    /// What `key` can be; nothing for a value that is not followed.
-    fn of(&self, key: Key) -> u8 {
-        let at = self.at.get(&key);
-        at.map_or(0, |at| self.traits[*at as usize])
-    }
-
-    /// The values that the moves behind `from` start at or go through.
-    fn behind(&self, from: &[Key]) -> BTreeSet<ValueId> {
-        let mut found = BTreeSet::new();
-        let mut is_seen = vec![false; self.keys.len()];
-        let from = from.iter().filter_map(|key| self.at.get(key).copied());
-        let mut todo: Vec<u32> = from.collect();
-        while let Some(at) = todo.pop() {
-            let at = at as usize;
-            if !std::mem::replace(&mut is_seen[at], true) {
-                if let Key::Value(v) = self.keys[at] {
-                    found.insert(v);
-                }
-                todo.extend(self.row(at));
-            }
-        }
-        found
-    }
-
-    /// Gives each node what those that it has an arc to can be.
-    fn spread(&mut self) {
-        // A component stands after those that it has an arc to.
-        let parts = tarjan(self.keys.len(), |at| self.row(at));
-        for part in parts.iter() {
-            let mut all = 0;
-            for &at in part {
-                let to = self.row(at as usize).iter();
-                all |= self.traits[at as usize];
-                all = to.fold(all, |all, to| all | self.traits[*to as usize]);
-            }
-            for &at in part {
-                self.traits[at as usize] = all;
-            }
-        }
+impl Merges {
+    /// The values of the drivers that are merged to `v`, if it is such a value.
+    pub(super) fn drivers_of(&self, v: ValueId) -> Option<impl Iterator<Item = ValueId> + '_> {
+        let i = self.of.get(&v)?;
+        Some(self.shared[*i].drivers.iter().map(|(_, v)| *v))
     }
 }
 
@@ -185,7 +89,7 @@ enum State {
 /// What is known of the values of a module.
 struct Known<'k> {
     by: &'k Callees<'k>,
-    trace: &'k Trace,
+    traces: &'k Traces,
     /// [`Merges::of`].
     merged: &'k BTreeMap<ValueId, usize>,
     /// The packed parts of each signal with shared bits: the lowest bit and the name.
@@ -205,99 +109,7 @@ impl Known<'_> {
     }
 }
 
-/// The module of each instance.
-type Callees<'p> = BTreeMap<OpId, &'p Interface>;
-
-fn callees<'p>(placed: &'p [(Placed<'_>, OpId)]) -> Callees<'p> {
-    placed.iter().map(|(p, op)| (*op, &*p.of)).collect()
-}
-
 impl<'a> Body<'_, 'a> {
-    /// What `v` stands for; the values of `merged` stand for themselves.
-    fn last(&self, mut v: ValueId, merged: &BTreeMap<ValueId, usize>) -> ValueId {
-        // The names of names are followed already, so the way is short.
-        while !merged.contains_key(&v)
-            && let Some(next) = self.replaced.get(&v)
-        {
-            v = *next;
-        }
-        v
-    }
-
-    /// The output of a module that `v` is, if it is the result of an instance.
-    fn given<'p>(&self, by: &Callees<'p>, v: ValueId) -> Option<&'p Driven> {
-        let op = self.ops.ir.value_op(v);
-        let place = v.raw() - self.ops.ir.op_results(op).start;
-        by.get(&op)?.sides.outputs.get(place as usize)
-    }
-
-    /// Follows the values `from`.
-    fn trace(&self, by: &Callees<'_>, merges: &Merges, from: &[Key]) -> Trace {
-        let mut trace = Trace::default();
-        for key in from {
-            trace.node(*key);
-        }
-        let mut next = 0;
-        while let Some(key) = trace.keys.get(next).copied() {
-            let (own, from) = match key {
-                Key::Through(op) => {
-                    let args = self.ops.ir.op_args(op).into_iter();
-                    let given = by.get(&op).map_or(&[][..], |of| &of.sides.inputs);
-                    let args = args.zip(given).filter(|(_, given)| given.passes);
-                    (0, args.map(|(v, _)| Key::Value(v)).collect())
-                }
-                Key::Value(v) => match merges.of.get(&v) {
-                    Some(i) => {
-                        let drivers = merges.shared[*i].drivers.iter();
-                        (0, drivers.map(|(_, v)| Key::Value(*v)).collect())
-                    }
-                    None => self.sources(by, v),
-                },
-            };
-            for key in from {
-                let to = trace.node(match key {
-                    Key::Value(v) => Key::Value(self.last(v, &merges.of)),
-                    Key::Through(_) => key,
-                });
-                trace.arcs.push(to);
-            }
-            trace.ends.push(trace.arcs.len());
-            trace.traits.push(own);
-            next += 1;
-        }
-        trace.spread();
-        trace
-    }
-
-    /// What `v` can be by itself, and what its op moves there.
-    fn sources(&self, by: &Callees<'_>, v: ValueId) -> (u8, Vec<Key>) {
-        let op = self.ops.ir.value_op(v);
-        let args = self.ops.ir.op_args(op);
-        let from: Vec<ValueId> = match self.ops.ir.op_kind(op) {
-            OpKind::Input => return (INPUT, Vec::new()),
-            OpKind::Tristate => return (OFF, vec![Key::Value(args[1])]),
-            OpKind::Inst => {
-                let traits = self.given(by, v).map_or(0, |driven| driven.traits);
-                let through = (traits & INPUT != 0).then_some(Key::Through(op));
-                return (traits & !INPUT, through.into_iter().collect());
-            }
-            OpKind::Mux | OpKind::OnehotMux => args[1..].to_vec(),
-            OpKind::ArrayGet | OpKind::Shiftx => args[..1].to_vec(),
-            OpKind::ArrayInject => vec![args[0], args[2]],
-            OpKind::Extract
-            | OpKind::Concat
-            | OpKind::Replicate
-            | OpKind::Sext
-            | OpKind::Zext
-            | OpKind::Bitcast => args,
-            _ => Vec::new(),
-        };
-        (
-            self.ops.traits(v),
-            from.into_iter().map(Key::Value).collect(),
-        )
-    }
-
     /// Gives the shared bits of each signal the one value of their drivers. The instances
     /// `placed` of the module are made.
     pub(super) fn resolve(&mut self, placed: &[(Placed<'a>, OpId)]) -> R<Merges> {
@@ -319,30 +131,34 @@ impl<'a> Body<'_, 'a> {
         for (placed, op) in placed {
             let args = self.ops.ir.op_args(*op).into_iter();
             for (v, given) in args.zip(&placed.of.sides.inputs) {
-                if given.is_merged {
+                if given.merged != 0 {
                     let key = Key::Value(self.last(v, &merges.of));
                     roots.push(key);
-                    fed.push((placed, key));
+                    fed.push((placed, key, given.merged));
                 }
             }
         }
-        if roots.is_empty() {
-            return Ok(merges);
-        }
-        let trace = self.trace(&by, &merges, &roots);
+        let strips = self.ops.strips.keys();
+        let strips = strips.filter_map(|v| self.ops.stripped(*v));
+        let asked = self.questions.iter().map(|question| question.of);
+        let also = strips.chain(asked);
+        let also: Vec<Key> = also.map(|v| Key::Value(self.last(v, &merges.of))).collect();
+        let traces = self.traces(&by, &merges, &roots, &also);
+        self.answer(&merges, &traces);
+        self.unstrip(&merges, &traces);
         merges.roots = roots;
         let mut done = Ok(());
-        for (placed, key) in fed {
-            let traits = trace.of(key) & (OFF | WEAK);
+        for (placed, key, merged) in fed {
+            let traits = traces.of(key) & merged;
             if traits != 0 {
-                let what = if traits & OFF != 0 {
-                    "'Z'"
+                let (what, from) = if traits & OFF != 0 {
+                    ("'Z'", String::new())
                 } else {
-                    "'L' or 'H'"
+                    ("'L' or 'H'", self.weak_from(&traces, key, placed.at))
                 };
                 let text = format!(
                     "input of instance `{}` with a value that can be {what}, where the instance \
-                     has it in one of several drivers of a signal",
+                     has it in one of several drivers of a signal{from}",
                     placed.name
                 );
                 done = self.refuse(placed.at, text);
@@ -378,7 +194,7 @@ impl<'a> Body<'_, 'a> {
                         todo.pop();
                         let known = Known {
                             by: &by,
-                            trace: &trace,
+                            traces: &traces,
                             merged: &merges.of,
                             names: &names,
                         };
@@ -442,6 +258,7 @@ impl<'a> Body<'_, 'a> {
         let mut sources = Vec::with_capacity(of.drivers.len());
         for &(driver, v) in &of.drivers {
             let traits = self.traits_of(known, v);
+            let weak = (traits & WEAK != 0).then(|| Key::Value(self.last(v, known.merged)));
             let source = if traits & OFF == 0 {
                 Source::On(v)
             } else {
@@ -449,7 +266,7 @@ impl<'a> Body<'_, 'a> {
                 cuts.extend(runs.iter().map(|(low, _)| *low));
                 Source::Runs(runs)
             };
-            sources.push((driver, traits & WEAK != 0, source));
+            sources.push((driver, weak, source));
         }
         let cuts: Vec<u32> = cuts.into_iter().collect();
         let mut parts = Vec::with_capacity(cuts.len() - 1);
@@ -468,7 +285,7 @@ impl<'a> Body<'_, 'a> {
         &mut self,
         of: &Shared,
         (low, width): (u32, u32),
-        sources: &[(usize, bool, Source)],
+        sources: &[(usize, Option<Key>, Source)],
         known: &Known<'_>,
     ) -> R<(ValueId, bool)> {
         let Some(Ok(Some(net))) = self.nets.get(of.object as usize) else {
@@ -479,7 +296,7 @@ impl<'a> Body<'_, 'a> {
         let bits = (first, first + width);
         let mut ways = Vec::with_capacity(sources.len());
         let mut weak = None;
-        for (driver, is_weak, source) in sources {
+        for (driver, can_be_weak, source) in sources {
             let own = self.driver_at(*driver).1;
             let way = match source {
                 Source::On(v) => {
@@ -501,17 +318,20 @@ impl<'a> Body<'_, 'a> {
                     }
                 }
             };
-            if *is_weak && !matches!(way, Way::Never) {
-                weak.get_or_insert(own);
+            if let Some(key) = can_be_weak
+                && !matches!(way, Way::Never)
+            {
+                weak.get_or_insert((own, *key));
             }
             if !matches!(way, Way::Never) {
                 ways.push((*driver, way));
             }
         }
-        if let (Some(own), [_, _, ..]) = (weak, &*ways) {
+        if let (Some((own, key)), [_, _, ..]) = (weak, &*ways) {
+            let from = self.weak_from(known.traces, key, own);
             let text = format!(
                 "signal `{name}` with several drivers, of which this one can be 'L' or 'H': the \
-                 Word IR has no strength"
+                 Word IR has no strength{from}"
             );
             return self.refuse(own, text);
         }
@@ -525,7 +345,7 @@ impl<'a> Body<'_, 'a> {
             }
         }
         match (&*tri, &*on) {
-            ([], []) => Ok((self.never(width, at)?, false)),
+            ([], []) => Ok((self.off(width, at)?, false)),
             ([Driver { en, data }], []) => {
                 let (en, data) = (*en, *data);
                 let value = self.ops.value(OpSpec::Tristate { en, data }, at)?;
@@ -591,7 +411,7 @@ impl<'a> Body<'_, 'a> {
         if let Some(driven) = self.given(known.by, of)
             && let Some(enable) = driven.enable
         {
-            if driven.traits & INPUT != 0 && known.trace.of(Key::Through(op)) & OFF != 0 {
+            if driven.passes & known.traces.of(Key::Through(op)) & OFF != 0 {
                 return Ok(Err(FED));
             }
             let en = ValueId::new(self.ops.ir.op_results(op).start + enable);
@@ -607,7 +427,7 @@ impl<'a> Body<'_, 'a> {
     /// What `v` can be. The values that the merges make are not in the trace: no driver in them
     /// has data that can be `'Z'` or weak.
     fn traits_of(&self, known: &Known<'_>, v: ValueId) -> u8 {
-        known.trace.of(Key::Value(self.last(v, known.merged)))
+        known.traces.of(Key::Value(self.last(v, known.merged)))
     }
 
     /// Whether two drivers that are always on have the same value: the same bits, or the same
@@ -626,7 +446,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     /// The value of a driver that is never on.
-    pub(super) fn never(&mut self, width: u32, at: Place<'_>) -> R<ValueId> {
+    pub(super) fn off(&mut self, width: u32, at: Place<'_>) -> R<ValueId> {
         let (en, data) = (self.ops.number(0, 1, at)?, self.ops.number(0, width, at)?);
         self.ops.value(OpSpec::Tristate { en, data }, at)
     }
@@ -698,38 +518,34 @@ impl<'a> Body<'_, 'a> {
         let value = |v: &ValueId| Key::Value(self.last(*v, &merges.of));
         let given: Vec<Key> = outputs.iter().map(|(_, v)| value(v)).collect();
         let all: Vec<Key> = given.iter().chain(&merges.roots).copied().collect();
-        let trace = self.trace(&by, merges, &all);
+        let traces = self.traces(&by, merges, &all, &[]);
         let known = Known {
             by: &by,
-            trace: &trace,
+            traces: &traces,
             merged: &merges.of,
             names: &BTreeMap::new(),
         };
-        let (to_outputs, to_merges) = (trace.behind(&given), trace.behind(&merges.roots));
+        let passes = traces.moved(&inputs, &given);
+        let of_drivers = traces.moved(&inputs, &merges.roots);
         let mut sides = Sides {
-            inputs: Vec::with_capacity(inputs.len()),
+            inputs: Given::all(&passes, &of_drivers),
             outputs: Vec::with_capacity(outputs.len()),
             names: outputs.iter().map(|(name, _)| (*name).to_owned()).collect(),
             tri: BTreeSet::new(),
         };
-        for v in &inputs {
-            sides.inputs.push(Given {
-                passes: to_outputs.contains(v),
-                is_merged: to_merges.contains(v),
-            });
-        }
         for ((name, v), key) in outputs.iter().zip(given) {
-            let traits = trace.of(key);
+            let own = traces.of(key);
             sides.outputs.push(Driven {
-                traits,
+                own,
+                passes: traces.passes(key),
                 enable: None,
             });
             let op = ir.value_op(self.settled(*v));
             let is_fed = match ir.op_kind(op) {
                 OpKind::Tristate => self.traits_of(&known, ir.op_args(op)[1]) & OFF != 0,
-                _ => trace.of(Key::Through(op)) & OFF != 0,
+                _ => traces.of(Key::Through(op)) & OFF != 0,
             };
-            if traits & OFF != 0 && !is_fed {
+            if own & OFF != 0 && !is_fed {
                 sides.tri.insert((*name).to_owned());
             }
         }

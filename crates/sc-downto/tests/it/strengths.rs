@@ -1,0 +1,327 @@
+//! What an operation does with a value that can be `'Z'`, `'L'` or `'H'`: it gives elements of it
+//! on, or it drives a value of its own (IEEE 1076-2008 16.7, 16.8).
+
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use sc_downto::{Elaborated, NoteKind};
+
+use crate::buses::{DRIVER, body, design, merged};
+use crate::word::{HEAD, ops, refused, run};
+
+/// A bus that can be off, and one that can be weak.
+const OFF: &str = "s <= d2 when e2 else \"ZZZZ\";";
+const WEAK: &str = "s <= d2 when e2 else \"HHLH\";";
+const SIGNALS: &str = "signal s, t : std_logic_vector(3 downto 0); signal n : natural range 0 to 3;
+    signal i : integer range -4 to 3; signal b : bit_vector(3 downto 0);";
+
+const IS_ON: &str = "of which one is always on";
+const IS_OFF: &str = "the data of this one can be 'Z'";
+const IS_WEAK: &str = "can be 'L' or 'H'";
+
+/// The design with `data` under an enable beside another three-state driver.
+fn driven(units: &str, first: &str, data: &str) -> String {
+    design(
+        units,
+        SIGNALS,
+        &format!(
+            "n <= to_integer(unsigned(d1(1 downto 0))); i <= to_integer(signed(d1(2 downto 0)));
+             {first} y <= {data} when e0 else \"ZZZZ\"; y <= d1 when e1 else \"ZZZZ\";"
+        ),
+    )
+}
+
+fn check_refused(text: &str, want: &str) {
+    let all = refused(text, "top");
+    assert!(
+        all.len() == 1 && all[0].contains(want),
+        "{text}\nwant {want}\n{all:#?}"
+    );
+}
+
+fn built(text: &str) -> Elaborated {
+    run("top", text)
+}
+
+/// A shift by a number that the hardware has gives the elements of its operand on, as one by a
+/// static number does.
+#[test]
+fn a_shift_gives_what_its_operand_has() {
+    let mut all: Vec<String> = ["sll", "srl", "rol", "ror"]
+        .iter()
+        .flat_map(|op| ["n", "i", "1"].map(|count| format!("s {op} {count}")))
+        .collect();
+    for ty in ["unsigned", "signed"] {
+        for name in ["shift_left", "shift_right", "rotate_left", "rotate_right"] {
+            for count in ["n", "1"] {
+                all.push(format!("std_logic_vector({name}({ty}(s), {count}))"));
+            }
+        }
+        for op in ["sla", "sra"] {
+            for count in ["n", "i"] {
+                all.push(format!("std_logic_vector({ty}(s) {op} {count})"));
+            }
+        }
+    }
+    all.push("maximum(s, d0)".to_owned());
+    all.push("std_logic_vector(minimum(unsigned(d0), unsigned(s)))".to_owned());
+    for data in &all {
+        check_refused(&driven("", OFF, data), IS_OFF);
+        check_refused(&driven("", WEAK, data), IS_WEAK);
+    }
+    for data in [
+        "std_logic_vector(shift_left(unsigned'(\"HHHH\"), n))",
+        "std_logic_vector'(\"HLHL\") ror n",
+        "std_logic_vector(minimum(unsigned(d0), unsigned'(\"HLHL\")))",
+    ] {
+        check_refused(&driven("", "", data), IS_WEAK);
+    }
+}
+
+/// So does one in another entity.
+#[test]
+fn a_shift_in_an_entity_gives_what_its_input_has() {
+    let unit = format!(
+        "{HEAD}entity shifts is port (a : in std_logic_vector(3 downto 0);
+           n : in natural range 0 to 3; y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of shifts is begin y <= a srl n; end;
+         {HEAD}entity merges is port (e, f : in std_logic; a, c : in std_logic_vector(3 downto 0);
+           n : in natural range 0 to 3; y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of merges is begin
+           y <= a rol n when e else \"ZZZZ\"; y <= c when f else \"ZZZZ\"; end;"
+    );
+    for (first, want, of_input) in [(OFF, IS_OFF, "can be 'Z'"), (WEAK, IS_WEAK, IS_WEAK)] {
+        let bus = first;
+        let first = format!("{bus} u : entity work.shifts port map (s, n, t);");
+        check_refused(&driven(&unit, &first, "t"), want);
+        let first = format!("{bus} v : entity work.merges port map (e0, e1, s, d0, n, t);");
+        check_refused(&driven(&unit, &first, "d2"), of_input);
+    }
+}
+
+/// The values that are `'0'`, `'1'` or `'X'` whatever the operand is.
+const STRONG: [&str; 8] = [
+    "to_x01(s)",
+    "to_ux01(s)",
+    "to_x01(to_x01z(s))",
+    "std_logic_vector(to_01(unsigned(s)))",
+    "to_stdlogicvector(to_bitvector(s))",
+    "std_logic_vector(to_unsigned(to_integer(unsigned(s)), 4))",
+    "(s and \"1111\")",
+    "(not s)",
+];
+
+/// A conversion to `'0'`, `'1'` and `'X'` drives all the time, as a logical operation does.
+#[test]
+fn a_strength_conversion_is_a_driver_of_its_own() {
+    for data in STRONG {
+        for first in [OFF, WEAK] {
+            let found = built(&driven("", first, data));
+            assert_eq!(merged(&found).len(), 1, "{data}");
+            let first = format!("{first} y <= {data};");
+            check_refused(
+                &design(
+                    "",
+                    SIGNALS,
+                    &format!("{first} y <= d1 when e1 else \"ZZZZ\";"),
+                ),
+                IS_ON,
+            );
+        }
+        // The output is no three-state one: nothing turns it off.
+        let all = body(SIGNALS, &format!("{OFF} y <= {data};"));
+        let output = all.last().unwrap().split(' ').next_back().unwrap();
+        let off = format!("{output} = tristate");
+        assert!(!all.iter().any(|l| l.starts_with(&off)), "{data}\n{all:#?}");
+    }
+    // This one keeps a 'Z', and a weak value becomes a strong one.
+    check_refused(&driven("", OFF, "to_x01z(s)"), IS_OFF);
+    assert_eq!(merged(&built(&driven("", WEAK, "to_x01z(s)"))).len(), 1);
+    let text = design(
+        "",
+        SIGNALS,
+        &format!("{OFF} y <= to_x01z(s); y <= d1 when e1 else \"ZZZZ\";"),
+    );
+    assert_eq!(merged(&built(&text)).len(), 1);
+}
+
+/// The instances of an entity see the conversions in it.
+#[test]
+fn a_strength_conversion_in_an_entity_is_a_driver_of_its_own() {
+    for (data, is_on) in [("to_x01(d)", true), ("to_x01z(d)", false)] {
+        let unit = format!(
+            "{HEAD}entity conv is port (d : in std_logic_vector(3 downto 0);
+               y : out std_logic_vector(3 downto 0)); end;
+             architecture rtl of conv is begin y <= {data}; end;"
+        );
+        let first = |first: &str| format!("{first} u : entity work.conv port map (s, t);");
+        assert_eq!(merged(&built(&driven(&unit, &first(WEAK), "t"))).len(), 1);
+        let text = driven(&unit, &first(OFF), "t");
+        if is_on {
+            assert_eq!(merged(&built(&text)).len(), 1);
+        } else {
+            check_refused(&text, IS_OFF);
+        }
+    }
+}
+
+/// A signal of a type without `'Z'` is never off.
+#[test]
+fn a_port_of_another_type_is_always_on() {
+    let text = format!(
+        "{HEAD}entity top is port (e : in std_logic; d : in std_logic_vector(3 downto 0);
+           b : out bit_vector(3 downto 0); n : out natural range 0 to 15); end;
+         architecture rtl of top is signal s : std_logic_vector(3 downto 0); begin
+           s <= d when e else \"ZZZZ\"; b <= to_bitvector(s); n <= to_integer(unsigned(s)); end;"
+    );
+    let all = ops(&built(&text).ir);
+    for name in ["b", "n"] {
+        let start = format!("output \"{name}\" ");
+        let output = all.iter().find_map(|l| l.strip_prefix(&start)).unwrap();
+        let off = format!("{output} = tristate");
+        assert!(!all.iter().any(|l| l.starts_with(&off)), "{all:#?}");
+    }
+}
+
+/// The conversion of an association is on the way from the port to the signal.
+#[test]
+fn a_conversion_in_a_port_map_is_a_driver_of_its_own() {
+    for (name, is_on) in [("to_x01", true), ("to_ux01", true), ("to_x01z", false)] {
+        let text = design(
+            DRIVER,
+            "",
+            &format!(
+                "u : entity work.drv port map (e0, d0, {name}(y) => y);
+                 v : entity work.drv port map (e1, d1, y);"
+            ),
+        );
+        if is_on {
+            check_refused(&text, IS_ON);
+        } else {
+            assert_eq!(merged(&built(&text)).len(), 1, "{name}");
+        }
+    }
+}
+
+/// A register or latch keeps the strength of what it stores. The refusal names the weak value.
+#[test]
+fn a_weak_value_in_a_store_is_weak() {
+    let edge = "rising_edge(e2)";
+    for (stores, weak) in [
+        (
+            format!("process (e2) begin if {edge} then s <= \"HHLL\"; end if; end process;"),
+            "\"HHLL\"",
+        ),
+        (
+            format!(
+                "process (e2) begin if {edge} then if d0(0) then s <= \"1H01\"; else s <= d1;
+                 end if; end if; end process;"
+            ),
+            "\"1H01\"",
+        ),
+        (
+            "process (all) begin if e2 then s <= \"LLLL\"; end if; end process;".to_owned(),
+            "\"LLLL\"",
+        ),
+        (
+            format!(
+                "process (e2, d0) begin if d0(0) then s <= \"00H0\"; elsif {edge} then s <= d1;
+                 end if; end process;"
+            ),
+            "\"00H0\"",
+        ),
+        (
+            format!(
+                "process (e2) variable v : std_logic_vector(3 downto 0); begin
+                 if {edge} then s <= v; v := \"HHHH\"; end if; end process;"
+            ),
+            "\"HHHH\"",
+        ),
+        (
+            format!(
+                "t <= \"HLHL\" when d0(0) else d1;
+                 process (e2) begin if {edge} then s <= t; end if; end process;"
+            ),
+            "\"HLHL\"",
+        ),
+    ] {
+        let text = driven("", &stores, "s");
+        let start = text.find(weak).unwrap();
+        let place = format!("top.vhd:{start}..{}", start + weak.len());
+        let all = refused(&text, "top");
+        assert!(
+            all.len() == 1 && all[0].contains(IS_WEAK) && all[0].contains(&place),
+            "{text}\n{place}\n{all:#?}"
+        );
+        // The one driver has the bits.
+        let text = design(
+            "",
+            SIGNALS,
+            &format!("{stores} y <= s when e0 else \"ZZZZ\";"),
+        );
+        assert_eq!(merged(&built(&text)), Vec::<&str>::new());
+    }
+    // A bus that is stored is a value of the hardware.
+    let stores = format!("{OFF} process (e2) begin if {edge} then t <= s; end if; end process;");
+    assert_eq!(merged(&built(&driven("", &stores, "t"))).len(), 1);
+}
+
+/// What a store in an entity gets weak is weak at its output, and what it gets `'Z'` is not.
+#[test]
+fn a_store_in_an_entity_keeps_the_strength_of_its_input() {
+    let unit = format!(
+        "{HEAD}entity holds is port (clk : in std_logic; a : in std_logic_vector(3 downto 0);
+           y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of holds is begin
+           process (clk) begin if rising_edge(clk) then y <= a; end if; end process; end;"
+    );
+    let first = |bus: &str| format!("{bus} u : entity work.holds port map (e2, s, t);");
+    check_refused(&driven(&unit, &first(WEAK), "t"), IS_WEAK);
+    assert_eq!(merged(&built(&driven(&unit, &first(OFF), "t"))).len(), 1);
+}
+
+/// A question for `'Z'` of a bus that can be off has an answer that the hardware cannot give.
+#[test]
+fn a_question_for_an_element_that_is_off_has_a_note() {
+    let asks = |bus: &str| {
+        let text = design(
+            "",
+            SIGNALS,
+            &format!(
+                "{bus} process (all) begin
+                   case s is when \"ZZZZ\" => t <= d0; when others => t <= d1; end case;
+                   if is_x(s) then y <= d0; else y <= t; end if; end process;"
+            ),
+        );
+        let found = built(&text);
+        let notes = found
+            .notes
+            .iter()
+            .filter(|n| n.message.contains("can be 'Z'"));
+        let of = |n: &sc_downto::Note| {
+            assert_eq!(n.kind, NoteKind::Comparison);
+            (text[n.range.clone()].to_owned(), n.message.clone())
+        };
+        notes.map(of).collect::<Vec<_>>()
+    };
+    let all = asks(OFF);
+    assert_eq!(all.len(), 2, "{all:#?}");
+    assert!(
+        all.iter().any(|(at, _)| at.starts_with("case s")),
+        "{all:#?}"
+    );
+    assert!(all.iter().any(|(at, _)| at == "is_x(s)"), "{all:#?}");
+    assert_eq!(asks("s <= d2;"), Vec::new());
+}
+
+/// A driver that is off in each branch is never on.
+#[test]
+fn a_driver_that_is_off_in_each_branch_is_never_on() {
+    let all = body(
+        "",
+        "y <= (others => 'Z') when e0 else (others => 'Z'); y <= d1 when e1 else \"ZZZZ\";",
+    );
+    assert!(
+        all.contains(&"%6 = tristate %1, %4 : i4".to_owned()),
+        "{all:#?}"
+    );
+}

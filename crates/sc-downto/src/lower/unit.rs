@@ -1,12 +1,13 @@
 //! Building one Word module from one unit of the design.
 
 use downto::design::{
-    DesignUnit, ExprId, Init, Known, Mode, ObjectId, ObjectKind, SpanId, UnknownId,
+    DesignUnit, ExprId, ExprKind as DesignKind, Init, Known, Mode, ObjectId, ObjectKind, SpanId,
+    UnknownId,
 };
-use downto::word::{Driven, ExprKind, Item, ItemKind, WordUnit};
+use downto::word::{Driven, Expr, ExprKind, Item, ItemKind, WordUnit};
 use sc_frontend::tri_merge::export_enables;
 use sc_word::{OpId, OpSpec, ValueId, WModuleId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::drivers::{Shared, Sides};
@@ -16,6 +17,7 @@ use super::inst::{End, Formal, Interface, Links, is_output, link};
 use super::nets::{Hole, Net, Part, Run, assignment};
 use super::shape::{self, Entry, Leaf, Shape};
 use super::state::{Stores, is_store, used};
+use super::trace::Question;
 use super::wires::Wires;
 use super::{Build, Log, R, Stop};
 use crate::vhdl::LOGIC_OFF;
@@ -43,6 +45,8 @@ pub(super) struct Body<'b, 'a> {
     pub(super) nets: Vec<Result<Option<Net<'a>>, String>>,
     /// The value of each expression that is built.
     pub(super) made: Vec<Option<R<Val>>>,
+    /// The items that are `'Z'` in each alternative of their value.
+    pub(super) never: BTreeSet<usize>,
     /// The value of each constant object that was read, and whether it is a global one.
     pub(super) constants: BTreeMap<(bool, u32), Val>,
     /// What each placeholder stands for.
@@ -53,6 +57,8 @@ pub(super) struct Body<'b, 'a> {
     pub(super) stores: Stores,
     /// The bits that several items and port maps drive.
     pub(super) shared: Vec<Shared>,
+    /// Where the source asks whether a value is `'Z'`.
+    pub(super) questions: Vec<Question>,
     pub(super) wires: Wires,
 }
 
@@ -88,11 +94,13 @@ pub(super) fn build<'a>(
         is_assigned: vec![false; word.exprs.len()],
         nets: Vec::new(),
         made: word.exprs.iter().map(|_| None).collect(),
+        never: BTreeSet::new(),
         constants: BTreeMap::new(),
         replaced: BTreeMap::new(),
         kept: BTreeMap::new(),
         stores: Stores::new(du, word),
         shared: Vec::new(),
+        questions: Vec::new(),
         wires: Wires::default(),
     };
     body.survey();
@@ -140,6 +148,7 @@ impl<'a> Body<'_, 'a> {
     fn make(&mut self) -> R<Sides> {
         self.declare_instances()?;
         self.declare_states();
+        self.never = self.never_on();
         self.need();
         self.names();
         self.ends();
@@ -291,6 +300,9 @@ impl<'a> Body<'_, 'a> {
             if self.wires.has_item(i) {
                 continue;
             }
+            if self.never.contains(&i) {
+                continue;
+            }
             let at = self.item_place(item);
             let is_assign = matches!(item.kind, ItemKind::Assign { .. });
             for (expr, copied) in used(item) {
@@ -415,7 +427,11 @@ impl<'a> Body<'_, 'a> {
             let is_here = !matches!(item.target.of, Driven::Global(_)) && !is_store(item);
             if is_here && !self.wires.has_item(i) {
                 let at = self.item_place(item);
-                done = done.and(self.item(item, holes, at));
+                done = done.and(if self.never.contains(&i) {
+                    self.turn_off(holes, at)
+                } else {
+                    self.item(item, holes, at)
+                });
             }
         }
         done
@@ -460,13 +476,7 @@ impl<'a> Body<'_, 'a> {
         };
         match self.ops.known(enable).map(|en| en.bit(0)) {
             Some(true) => self.fill(holes, data, at),
-            Some(false) => {
-                for hole in holes {
-                    let value = self.never(hole.width, at)?;
-                    self.replaced.insert(hole.placeholder, value);
-                }
-                Ok(())
-            }
+            Some(false) => self.turn_off(holes, at),
             None => {
                 for hole in holes {
                     let data = self.ops.extract(data, hole.low, hole.width, at)?;
@@ -476,6 +486,92 @@ impl<'a> Body<'_, 'a> {
                 Ok(())
             }
         }
+    }
+
+    /// Puts a driver that is never on in the place of `holes`.
+    fn turn_off(&mut self, holes: &[Hole], at: Place<'_>) -> R<()> {
+        for hole in holes {
+            let value = self.off(hole.width, at)?;
+            self.replaced.insert(hole.placeholder, value);
+        }
+        Ok(())
+    }
+
+    /// The assignments whose value is a choice with `'Z'` alone in each alternative. `downto` has
+    /// no enable for these, since none of them is ever on.
+    fn never_on(&self) -> BTreeSet<usize> {
+        let alternatives = |kind: &ExprKind| -> Vec<ExprId> {
+            match kind {
+                ExprKind::Select { arms, otherwise } => {
+                    let values = arms.iter().map(|arm| arm.value);
+                    values.chain([*otherwise]).collect()
+                }
+                ExprKind::Case { alternatives, .. } => {
+                    alternatives.iter().map(|one| one.value).collect()
+                }
+                _ => Vec::new(),
+            }
+        };
+        let choice = |item: &Item| match item.kind {
+            ItemKind::Assign { data } => {
+                let is_choice = !alternatives(&self.word.exprs[data.index()].kind).is_empty();
+                is_choice.then_some(data)
+            }
+            _ => None,
+        };
+        let items = self.word.items.iter().enumerate();
+        let roots: Vec<(usize, ExprId)> = items
+            .filter_map(|(i, item)| Some((i, choice(item)?)))
+            .collect();
+        if roots.is_empty() {
+            return BTreeSet::new();
+        }
+        // A user stands after its operands.
+        let mut is_wanted = vec![false; self.word.exprs.len()];
+        for (_, root) in &roots {
+            is_wanted[root.index()] = true;
+        }
+        for i in (0..is_wanted.len()).rev() {
+            if is_wanted[i] {
+                for value in alternatives(&self.word.exprs[i].kind) {
+                    is_wanted[value.index()] = true;
+                }
+            }
+        }
+        let mut is_off = vec![false; is_wanted.len()];
+        for (i, expr) in self.word.exprs.iter().enumerate() {
+            if !is_wanted[i] {
+                continue;
+            }
+            let values = alternatives(&expr.kind);
+            is_off[i] = if values.is_empty() {
+                self.is_literal_off(expr)
+            } else {
+                values.iter().all(|value| is_off[value.index()])
+            };
+        }
+        let never = roots.into_iter().filter(|(_, root)| is_off[root.index()]);
+        never.map(|(i, _)| i).collect()
+    }
+
+    /// Whether an expression is a static value of `'Z'` alone.
+    fn is_literal_off(&self, expr: &Expr) -> bool {
+        let value = match design_kind(&expr.kind) {
+            Some(DesignKind::Value(value)) => value,
+            Some(DesignKind::Object(object)) => {
+                let object = self.word.object(self.du, *object);
+                match (&object.kind, &object.init) {
+                    (ObjectKind::Constant, Some(Init::Value(Known::Known(value)))) => value,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        let Some(Entry::Known(shape)) = self.types.get(expr.ty.index()) else {
+            return false;
+        };
+        let cells = shape.cells(value).unwrap_or_default();
+        !cells.is_empty() && cells.iter().all(|cell| *cell == LOGIC_OFF)
     }
 
     /// Puts the value of each association of a port map in the place of what it drives.

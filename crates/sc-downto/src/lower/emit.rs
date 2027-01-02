@@ -10,7 +10,7 @@ use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, Ty, ValueId, WModuleId,
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::drivers::{OFF, WEAK};
+use super::trace::{OFF, WEAK};
 use super::{R, Stop};
 use crate::vhdl::{LOGIC_OFF, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO};
 
@@ -94,6 +94,10 @@ pub(super) struct Ops<'b> {
     has_odd: bool,
     /// What a value without an entry in `fixed` can be beside 0 and 1, if it is not in its bits.
     hidden: BTreeMap<ValueId, u8>,
+    /// The value with a place of its own that a value of `hidden` was made from.
+    origins: BTreeMap<ValueId, ValueId>,
+    /// The placeholders of [`Ops::only`], each with what it keeps of what its value can be.
+    pub(super) strips: BTreeMap<ValueId, u8>,
     /// The lowest bit of each operand of a concatenation, from the last operand on.
     offsets: BTreeMap<ValueId, Rc<[u32]>>,
 }
@@ -107,6 +111,8 @@ impl<'b> Ops<'b> {
             fixed: BTreeMap::new(),
             has_odd: false,
             hidden: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            strips: BTreeMap::new(),
             offsets: BTreeMap::new(),
         }
     }
@@ -153,7 +159,8 @@ impl<'b> Ops<'b> {
             kind,
             OpKind::Concat | OpKind::Extract | OpKind::Replicate | OpKind::Sext | OpKind::Zext
         );
-        let is_kept = |v| moves && (self.is_odd(v) || self.hidden.contains_key(&v));
+        let gives_on = moves || matches!(kind, OpKind::Shl | OpKind::ShrU | OpKind::ShrS);
+        let is_kept = |v| gives_on && (self.is_odd(v) || self.hidden.contains_key(&v));
         let constant = |v: &ValueId| self.known(*v).filter(|_| !is_kept(*v));
         let constants: Vec<Option<Bits>> = args.iter().map(constant).collect();
         if constants.iter().all(Option::is_none) {
@@ -219,7 +226,8 @@ impl<'b> Ops<'b> {
         match self.decided(OpKind::Mux, [0, 0], width, &[sel, t, f], at)? {
             Some(value) if hidden == 0 => Ok(value),
             Some(value) if self.known(value).is_some() => {
-                self.hidden.insert(value, hidden);
+                let arm = if self.traits(t) != 0 { t } else { f };
+                self.hide(value, hidden, arm);
                 Ok(value)
             }
             // The op keeps the arms, so that a driver with a weak one is seen.
@@ -233,13 +241,29 @@ impl<'b> Ops<'b> {
             Some(bits) => {
                 let value = self.value(OpSpec::Const(&bits), at)?;
                 let hidden = self.traits(v);
-                if hidden != 0 {
-                    self.hidden.insert(value, hidden);
-                }
+                self.hide(value, hidden, v);
                 Ok(value)
             }
             None => Ok(v),
         }
+    }
+
+    /// Says that the constant `v`, made from the value `of`, can be `what` beside its bits.
+    pub(super) fn hide(&mut self, v: ValueId, what: u8, of: ValueId) {
+        if what != 0 {
+            self.hidden.insert(v, what);
+            self.origins.insert(v, self.origin(of));
+        }
+    }
+
+    /// The value that the strength of the constant `v` comes from.
+    pub(super) fn origin(&self, v: ValueId) -> ValueId {
+        self.origins.get(&v).copied().unwrap_or(v)
+    }
+
+    /// Whether `v` is a static constant.
+    pub(super) fn is_static(&self, v: ValueId) -> bool {
+        self.fixed.contains_key(&v)
     }
 
     /// What `v` itself can be beside 0 and 1, when it is a constant or undefined: [`OFF`] for

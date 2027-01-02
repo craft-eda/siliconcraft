@@ -24,6 +24,7 @@ mod shape;
 mod slice;
 mod state;
 mod survey;
+mod trace;
 mod unit;
 mod update;
 mod wires;

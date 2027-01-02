@@ -14,7 +14,8 @@ const PORTS: &str = "e0, e1, e2 : in std_logic; d0, d1, d2 : in std_logic_vector
     y : out std_logic_vector(3 downto 0)";
 
 /// An entity that drives while it is enabled, and one around it.
-const DRIVER: &str = "entity drv is port (en : in std_logic; d : in std_logic_vector(3 downto 0);
+pub(crate) const DRIVER: &str =
+    "entity drv is port (en : in std_logic; d : in std_logic_vector(3 downto 0);
       y : out std_logic_vector(3 downto 0)); end;
     architecture rtl of drv is begin y <= d when en else \"ZZZZ\"; end;
     library ieee; use ieee.std_logic_1164.all;
@@ -22,7 +23,7 @@ const DRIVER: &str = "entity drv is port (en : in std_logic; d : in std_logic_ve
       y : out std_logic_vector(3 downto 0)); end;
     architecture rtl of mid is begin u : entity work.drv port map (en, d, y); end;";
 
-fn design(units: &str, declarations: &str, body: &str) -> String {
+pub(crate) fn design(units: &str, declarations: &str, body: &str) -> String {
     format!(
         "{HEAD}{units}\n{HEAD}entity top is port ({PORTS}); end;
          architecture rtl of top is {declarations} begin {body} end;"
@@ -34,13 +35,13 @@ fn built(units: &str, declarations: &str, body: &str) -> Elaborated {
 }
 
 /// The ops of the top without those of its inputs, which are `%0` to `%5`.
-fn body(declarations: &str, text: &str) -> Vec<String> {
+pub(crate) fn body(declarations: &str, text: &str) -> Vec<String> {
     let all = ops(&built("", declarations, text).ir);
     all[6..].to_vec()
 }
 
 /// The notes on merged drivers.
-fn merged(found: &Elaborated) -> Vec<&str> {
+pub(crate) fn merged(found: &Elaborated) -> Vec<&str> {
     let all = found.notes.iter();
     all.filter(|n| n.kind == NoteKind::Merged)
         .map(|n| n.message.as_str())
@@ -442,6 +443,7 @@ fn a_driver_that_is_never_off_is_its_data() {
 fn drivers_without_a_form_are_refused_at_their_place() {
     const WEAK: &str = "with several drivers, of which this one can be 'L' or 'H': the Word IR has \
                         no strength";
+    const PLACE: &str = "; the weak value is at top.vhd:*";
     let sub = formless();
     let s = "signal s : std_logic_vector(3 downto 0);";
     for (declarations, text, want) in [
@@ -476,7 +478,7 @@ fn drivers_without_a_form_are_refused_at_their_place() {
             "signal s, t : std_logic;",
             "t <= '1' when e2 else 'H'; s <= '0' when e0 else 'Z'; s <= t when e1 else 'Z';
              y <= (others => s);",
-            format!("signal `s` {WEAK} @ s <= t when e1 else 'Z';"),
+            format!("signal `s` {WEAK}{PLACE} @ s <= t when e1 else 'Z';"),
         ),
         // The data is a bus that can be off.
         (
