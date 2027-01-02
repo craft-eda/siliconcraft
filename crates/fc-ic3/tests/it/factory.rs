@@ -1,11 +1,12 @@
-//! Calls that end without an answer, and a job that stops.
+//! What the caller's factory and the limits may do to an answer: solvers that were used before,
+//! one solver handed out again, calls that end without an answer, a job that stops.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use fc_ic3::{Config, Ic3Error, InvariantError, check, check_invariant};
 use fc_oracle::generate;
-use fc_ts::{Init, Invariant, Ts, TsBuilder};
+use fc_ts::{Init, Invariant, Lit as TsLit, Outcome, Ts, TsBuilder};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, SatStats, Var};
@@ -17,6 +18,7 @@ struct Handle {
     sat: Rc<RefCell<BatSolver>>,
     calls: Rc<Cell<u64>>,
     stop_at: u64,
+    resets: bool,
 }
 
 impl Handle {
@@ -25,6 +27,7 @@ impl Handle {
             sat: Rc::new(RefCell::new(sat)),
             calls: Rc::default(),
             stop_at: u64::MAX,
+            resets: true,
         }
     }
 }
@@ -50,7 +53,9 @@ impl SatSolver for Handle {
         self.sat.borrow_mut().solve(a, b, job)
     }
     fn reset(&mut self) {
-        self.sat.borrow_mut().reset();
+        if self.resets {
+            self.sat.borrow_mut().reset();
+        }
     }
     fn restrict_decisions(&mut self, vars: &[Var]) {
         self.sat.borrow_mut().restrict_decisions(vars);
@@ -71,6 +76,78 @@ fn fails_at_once() -> Ts {
     b.set_next(0, r);
     b.safety(r);
     b.build().unwrap()
+}
+
+/// A solver with clauses of another use: "node 1 is 0".
+fn dirty() -> BatSolver {
+    let mut s = BatSolver::new();
+    s.new_var();
+    let x = Lit::pos(s.new_var());
+    s.add_clause(&[!x]);
+    s
+}
+
+#[test]
+fn a_solver_with_clauses_of_another_use_does_not_change_the_answer() {
+    let ts = fails_at_once();
+    let (out, _) = check(&ts, &cfg(), dirty, &Job::default()).unwrap();
+    assert!(matches!(out, Outcome::Fails(_)), "{out:?}");
+    let none = Invariant::default();
+    assert_eq!(
+        check_invariant(&ts, 0, &none, &dirty, &Job::default()),
+        Err(InvariantError::NotSafe)
+    );
+}
+
+#[test]
+fn a_solver_that_keeps_its_clauses_is_an_error() {
+    let ts = fails_at_once();
+    let make = || Handle {
+        resets: false,
+        ..Handle::new(dirty())
+    };
+    let e = check(&ts, &cfg(), make, &Job::default()).unwrap_err();
+    assert!(matches!(e, Ic3Error::SolverNotEmpty), "{e}");
+    assert_eq!(
+        check_invariant(&ts, 0, &Invariant::default(), &make, &Job::default()),
+        Err(InvariantError::SolverNotEmpty)
+    );
+}
+
+#[test]
+fn one_solver_handed_out_for_every_use_is_an_error() {
+    for seed in 0..100 {
+        let ts = generate(seed).ts;
+        if ts.safety().is_empty() {
+            continue;
+        }
+        let one = Rc::new(RefCell::new(BatSolver::new()));
+        let make = move || Handle {
+            sat: one.clone(),
+            ..Handle::new(BatSolver::new())
+        };
+        let e = check(&ts, &cfg(), make, &Job::default()).unwrap_err();
+        assert!(matches!(e, Ic3Error::SolverNotEmpty), "seed {seed}: {e}");
+    }
+}
+
+#[test]
+fn the_check_of_an_invariant_may_use_one_solver_again() {
+    // Its queries come one after the other, each from an empty solver.
+    let ts = fails_at_once();
+    let one = Rc::new(RefCell::new(BatSolver::new()));
+    let make = move || Handle {
+        sat: one.clone(),
+        ..Handle::new(BatSolver::new())
+    };
+    let r = TsLit::new(1, false);
+    for (clauses, want) in [
+        (vec![], InvariantError::NotSafe),
+        (vec![vec![!r]], InvariantError::InitNotIncluded),
+    ] {
+        let got = check_invariant(&ts, 0, &Invariant { clauses }, &make, &Job::default());
+        assert_eq!(got, Err(want));
+    }
 }
 
 #[test]

@@ -161,7 +161,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 .map(|i| negated(i.lemma.as_lits()))
                 .collect();
             clauses.extend(cand.iter().map(|c| negated(c)));
-            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Plain, clauses);
+            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Plain, clauses)?;
             let mut new_cand = Vec::new();
             for c in &cand {
                 if slv.inductive(c, false)? {

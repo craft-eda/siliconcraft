@@ -66,7 +66,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let assump = solver.get_assump().to_vec();
         let (state, input) = self.lift.lift(solver.model(), &target, order)?;
         if self.cfg.self_check {
-            self.check_lift(&state, &input, &assump);
+            self.check_lift(&state, &input, &assump)?;
         }
         Ok((state, input))
     }
@@ -74,8 +74,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// The self-check of a lift, on a fresh solver with the gates only: every state of the
     /// cube, with the inputs, has the assumptions of the system true and goes into the target
     /// `assump`. The target is built here, not taken from the lift.
-    fn check_lift(&self, state: &[Lit], input: &[Lit], assump: &[Lit]) {
-        let mut sat = (self.sh.make)();
+    fn check_lift(&self, state: &[Lit], input: &[Lit], assump: &[Lit]) -> R<()> {
+        let mut sat = self.sh.solver()?;
         self.ctx.load_trans(&mut sat);
         let mut target = assump.to_vec();
         target.extend_from_slice(&self.ctx.assumptions);
@@ -84,9 +84,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
         given.extend_from_slice(state);
         let res = sat.solve(&given, sc_sat::Budget::UNLIMITED, &self.sh.job);
         assert!(
-            matches!(res, Ok(sc_sat::SatResult::Unsat(_)) | Err(_)),
+            !matches!(res, Ok(sc_sat::SatResult::Sat(_))),
             "a lifted state has a completion that is not allowed or misses the target"
         );
+        Ok(())
     }
 
     /// A state of the last frame where the property is bad, and the inputs.
@@ -115,7 +116,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
         }
         let base = if last == 0 { Base::Init } else { Base::Plain };
-        let mut s = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, false);
+        let mut s = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, false)?;
         if !s.solve(&[bad])? {
             return Ok(None);
         }

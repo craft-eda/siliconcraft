@@ -36,6 +36,8 @@ pub enum InvariantError {
     NotSafe,
     /// A query ended without an answer.
     NoAnswer,
+    /// A solver of the factory is not empty after a reset.
+    SolverNotEmpty,
     /// The job stopped the check.
     Job(Box<Diagnostic>),
 }
@@ -60,9 +62,13 @@ struct Cycles<'a, S> {
 
 impl<'a, S: SatSolver> Cycles<'a, S> {
     /// `count` cycles in a row, with the assumptions of the system in each of them, on a solver
-    /// of `make`.
-    fn new(ts: &'a Ts, count: u32, make: &dyn Fn() -> S) -> Self {
+    /// of `make` that is emptied first: a clause of another use would exclude cycles.
+    fn new(ts: &'a Ts, count: u32, make: &dyn Fn() -> S) -> Result<Self, InvariantError> {
         let mut sat = make();
+        sat.reset();
+        if sat.num_vars() != 0 {
+            return Err(InvariantError::SolverNotEmpty);
+        }
         while sat.num_vars() < count * ts.num_nodes() {
             sat.new_var();
         }
@@ -93,7 +99,7 @@ impl<'a, S: SatSolver> Cycles<'a, S> {
                 }
             }
         }
-        s
+        Ok(s)
     }
 
     fn lit(&self, cycle: u32, l: TsLit) -> Lit {
@@ -176,17 +182,17 @@ pub fn check_invariant<S: SatSolver>(
     if !inv.clauses.iter().flatten().all(|&l| ts.has_lit(l)) {
         return Err(InvariantError::NotANode);
     }
-    let mut first = Cycles::new(ts, 1, make);
+    let mut first = Cycles::new(ts, 1, make)?;
     first.start();
     first.violates(0, inv);
     first.excluded(InvariantError::InitNotIncluded, job)?;
 
-    let mut step = Cycles::new(ts, 2, make);
+    let mut step = Cycles::new(ts, 2, make)?;
     step.satisfies(0, inv);
     step.violates(1, inv);
     step.excluded(InvariantError::NotInductive, job)?;
 
-    let mut last = Cycles::new(ts, 1, make);
+    let mut last = Cycles::new(ts, 1, make)?;
     last.satisfies(0, inv);
     let bad = last.lit(0, bad);
     last.sat.add_clause(&[bad]);

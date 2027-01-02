@@ -218,6 +218,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
             Ok(true) | Err(Stop::Limit) => return Ok(false),
             Ok(false) => {}
             Err(Stop::Job(d)) => return Err(crate::Ic3Error::Job(d)),
+            Err(Stop::Solver) => return Err(crate::Ic3Error::SolverNotEmpty),
         }
         let top = self.level();
         self.add_lemma(top, cube, true, None);

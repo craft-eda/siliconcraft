@@ -23,15 +23,15 @@ pub(crate) struct Lifter<S: SatSolver> {
 }
 
 impl<S: SatSolver> Lifter<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>) -> Self {
-        let mut sat = (sh.make)();
+    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>) -> R<Self> {
+        let mut sat = sh.solver()?;
         ctx.load_trans(&mut sat);
-        Self {
+        Ok(Self {
             sat,
             ctx: ctx.clone(),
             sh: sh.clone(),
             acts: 0,
-        }
+        })
     }
 
     fn renew(&mut self) {

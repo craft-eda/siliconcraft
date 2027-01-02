@@ -33,6 +33,8 @@ pub enum Ic3Error {
     BadInput(&'static str),
     /// The trace of a failure is not a counterexample: an error of the engine.
     TraceRejected(fc_ts::ReplayError),
+    /// The factory gave a solver that is not empty after a reset, or the same solver twice.
+    SolverNotEmpty,
     /// The invariant failed one of the three queries: an error of the engine.
     InvariantRejected(InvariantError),
 }
@@ -42,6 +44,12 @@ impl std::fmt::Display for Ic3Error {
         match self {
             Ic3Error::Job(d) => write!(f, "job stopped: {}", d.message),
             Ic3Error::BadInput(s) => write!(f, "bad input: {s}"),
+            Ic3Error::SolverNotEmpty => {
+                write!(
+                    f,
+                    "the factory gave a solver that is not empty or is in use"
+                )
+            }
             Ic3Error::TraceRejected(e) => write!(f, "the trace is not a counterexample: {e}"),
             Ic3Error::InvariantRejected(e) => write!(f, "the invariant is refused: {e:?}"),
         }
@@ -57,7 +65,7 @@ pub struct Report {
     pub queries: u64,
     /// Conflicts of those calls.
     pub conflicts: u64,
-    /// The highest frame.
+    /// How many frames there are, frame 0 too.
     pub frames: usize,
     /// The counters of the generalisation.
     pub statistic: Statistic,
@@ -80,7 +88,6 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) statistic: Statistic,
     pub(crate) rng: Rng,
     completed_depth: Option<usize>,
-    cex_po: Option<PoId>,
     make: Rc<dyn Fn() -> S>,
 }
 
@@ -119,16 +126,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         let ctx = Rc::new(ctx);
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
-        let factory = make.clone();
-        let sh = Rc::new(Shared::new(
-            Box::new(move || factory()),
-            job.clone(),
-            cfg.limits,
-        ));
+        let sh = Rc::new(Shared::new(make.clone(), job.clone(), cfg.limits).map_err(set_up)?);
         let assume = cfg.fault != Some(Fault::TransitionWithoutAssumptions);
-        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume);
-        let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new());
-        let lift = Lifter::new(&ctx, &sh);
+        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume)
+            .map_err(set_up)?;
+        let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new()).map_err(set_up)?;
+        let lift = Lifter::new(&ctx, &sh).map_err(set_up)?;
         Ok(Self {
             frame: Frames::new(&ctx),
             activity: Activity::new(&ctx),
@@ -146,7 +149,6 @@ impl<S: SatSolver + 'static> Ic3<S> {
             obligations: ProofObligationQueue::new(),
             statistic: Statistic::default(),
             completed_depth: None,
-            cex_po: None,
             make,
         })
     }
@@ -173,20 +175,20 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     /// Adds the solver of the next frame.
-    fn extend(&mut self) {
+    fn extend(&mut self) -> R<()> {
         let nl = self.solvers.len();
         let base = if nl == 0 { Base::Init } else { Base::Plain };
         let clauses = self.inf_clauses.clone();
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
-        self.solvers.push(FrameSolver::with_assumptions(
-            &self.ctx, &self.sh, base, clauses, assume,
-        ));
+        let solver = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume)?;
+        self.solvers.push(solver);
         self.frame.extend();
         if self.level() == 0 {
             for c in self.ctx.init_cubes() {
                 self.add_lemma(0, vec![c], false, None);
             }
         }
+        Ok(())
     }
 
     /// Whether the cube has an initial state in it: the test of every place that keeps a
@@ -207,36 +209,42 @@ impl<S: SatSolver + 'static> Ic3<S> {
     ///
     /// See [`check`].
     pub fn check(&mut self) -> Result<Outcome, Ic3Error> {
-        match self.run() {
-            Ok(Done::Fails(po)) => {
-                self.cex_po = Some(po);
-                let trace = match self.build_trace(po) {
-                    Ok(t) => t,
-                    Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(d)),
-                };
+        match self.run().and_then(|done| self.evidence(done)) {
+            Ok(answer) => answer,
+            Err(stop) => self.stopped(stop),
+        }
+    }
+
+    /// The outcome of a run with its evidence, checked. The outer error is a stop of the run.
+    fn evidence(&mut self, done: Done) -> R<Result<Outcome, Ic3Error>> {
+        Ok(match done {
+            Done::Fails(po) => {
+                let trace = self.build_trace(po)?;
                 replay(&self.ts, fc_ts::Target::Safety(self.cfg.property), &trace)
-                    .map_err(Ic3Error::TraceRejected)?;
-                Ok(Outcome::Fails(trace))
+                    .map_err(Ic3Error::TraceRejected)
+                    .map(|()| Outcome::Fails(trace))
             }
-            Ok(Done::Holds) => {
-                let cubes = match self.inner_invariant() {
-                    Ok(c) => c,
-                    Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(d)),
-                };
-                let inv = clauses_of_cubes(&cubes);
+            Done::Holds => {
+                let inv = clauses_of_cubes(&self.inner_invariant()?);
                 let make = self.make.clone();
                 match check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job) {
                     Ok(()) => Ok(Outcome::Holds(Proof::Invariant(inv))),
-                    Err(InvariantError::NoAnswer) => Ok(self.unknown()),
-                    Err(InvariantError::Job(d)) => Err(Ic3Error::Job(d)),
+                    Err(InvariantError::NoAnswer) => return Err(Stop::Limit),
+                    Err(InvariantError::Job(d)) => return Err(Stop::Job(d)),
+                    Err(InvariantError::SolverNotEmpty) => return Err(Stop::Solver),
                     Err(e) => Err(Ic3Error::InvariantRejected(e)),
                 }
             }
-            Ok(Done::Bound(d)) => Ok(Outcome::Unknown { bound: Some(d) }),
-            Err(Stop::Limit) => Ok(self.unknown()),
-            Err(Stop::Job(d)) => Err(Ic3Error::Job(d)),
+            Done::Bound(d) => Ok(Outcome::Unknown { bound: Some(d) }),
+        })
+    }
+
+    /// What a run that stopped before it knew gives.
+    fn stopped(&self, stop: Stop) -> Result<Outcome, Ic3Error> {
+        match stop {
+            Stop::Limit => Ok(self.unknown()),
+            Stop::Job(d) => Err(Ic3Error::Job(d)),
+            Stop::Solver => Err(Ic3Error::SolverNotEmpty),
         }
     }
 
@@ -247,7 +255,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     fn run(&mut self) -> R<Done> {
-        self.extend();
+        self.extend()?;
         loop {
             loop {
                 match self.block()? {
@@ -269,7 +277,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             if self.cfg.limits.max_frames.is_some_and(|m| depth >= m) {
                 return Ok(Done::Bound(depth));
             }
-            self.extend();
+            self.extend()?;
             if self.propagate(None)? {
                 return Ok(Done::Holds);
             }
@@ -366,8 +374,17 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Done {
     Fails(PoId),
     Holds,
     Bound(usize),
+}
+
+/// The error of a stop while the solvers of a run are made.
+fn set_up(stop: Stop) -> Ic3Error {
+    match stop {
+        Stop::Job(d) => Ic3Error::Job(d),
+        Stop::Solver | Stop::Limit => Ic3Error::SolverNotEmpty,
+    }
 }
