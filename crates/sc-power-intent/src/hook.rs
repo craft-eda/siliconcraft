@@ -30,55 +30,80 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
-use sc_core::hier_name::HierPath;
+use sc_core::hier_name::{self, Form, HierPath};
 use sc_db::{Absorbed, CommitCx, Design, HIER, HierRecord};
 use sc_upf::intent::{AttrTarget, DesignAttr, PortAttr};
-use sc_upf::{DesignView, ObjectKind, ScopeId};
+use sc_upf::{DesignView, ObjectKind, ScopeId, walk_scopes};
 
 use crate::codes::{ATTRS_COPIED, NAME_LOST, WOULD_LOSE_NAMES};
 use crate::paths::collect;
 use crate::record::PowerIntent;
 use crate::view::DesignViewOf;
 
-/// What a view reaches of `p`: the number of leading scopes, and a mask of what the path
-/// names (bit 0 a scope, 1 an instance, 2 a port, 3 a net, 4 a pin of an instance of the scope).
+/// What a view reaches of `p`: the number of leading segments that scopes take, and a mask of
+/// what the path names (bit 0 a scope, 1 an instance, 2 a port, 3 a net, 4 a pin of an instance
+/// of the scope). The name of a scope may take several segments, so every way through the
+/// scopes counts ([`walk_scopes`]).
 fn walk(v: &DesignViewOf, p: &HierPath) -> (usize, u8) {
-    let segs: Vec<&str> = p.segments().collect();
-    let mut at = ScopeId(0);
-    let mut k = 0;
-    for seg in &segs {
-        let kids = v.children(at);
-        match kids.binary_search_by(|c| v.scope_name(*c).cmp(seg)) {
-            Ok(i) => {
-                at = kids[i];
-                k += 1;
-            }
-            Err(_) => break,
-        }
+    let total = p.segments().count();
+    if v.scope(p).is_some() {
+        return (total, 1);
     }
     let has = |at: ScopeId, kind: ObjectKind, name: &str| {
         v.objects(at, kind)
             .binary_search_by(|n| n.as_ref().cmp(name))
             .is_ok()
     };
+    let mut reached = 0;
     let mut mask = 0u8;
-    if k == segs.len() {
-        mask |= 1;
-    } else if k + 1 == segs.len() {
-        let leaf = segs[k];
-        for (bit, kind) in [
-            (2, ObjectKind::Instance),
-            (4, ObjectKind::Port),
-            (8, ObjectKind::Net),
-        ] {
-            if has(at, kind, leaf) {
-                mask |= bit;
+    walk_scopes(v, p.as_flat(), |at, rest| {
+        let segs: Vec<&str> = hier_name::split(rest).collect();
+        reached = reached.max(total - segs.len());
+        match segs[..] {
+            [leaf] => {
+                for (bit, kind) in [
+                    (2, ObjectKind::Instance),
+                    (4, ObjectKind::Port),
+                    (8, ObjectKind::Net),
+                ] {
+                    if has(at, kind, leaf) {
+                        mask |= bit;
+                    }
+                }
             }
+            // A pin of a leaf cell: an instance that is no child scope.
+            [cell, _]
+                if has(at, ObjectKind::Instance, cell)
+                    && v.children(at)
+                        .binary_search_by(|c| v.scope_name(*c).cmp(cell))
+                        .is_err() =>
+            {
+                mask |= 16;
+            }
+            _ => {}
         }
-    } else if k + 2 == segs.len() && has(at, ObjectKind::Instance, segs[k]) {
-        mask |= 16;
+        None::<()>
+    });
+    (reached, mask)
+}
+
+/// The first `n` segments of `p`.
+fn leading(p: &HierPath, n: usize) -> HierPath {
+    let text = hier_name::join(p.segments().take(n));
+    HierPath::parse(Form::Flat, &text).unwrap_or_default()
+}
+
+/// The outermost scope of `v` on the way to the scope of the first `reached` segments of `p`
+/// that takes more than `kept` of them.
+fn outermost_lost(v: &DesignViewOf, p: &HierPath, reached: usize, kept: usize) -> HierPath {
+    let mut at = leading(p, reached);
+    while let Some((above, _)) = v.split_name(&at) {
+        if above.segments().count() <= kept {
+            break;
+        }
+        at = above;
     }
-    (k, mask)
+    at
 }
 
 /// What of the record `before` reached and `after` does not: one text per name, in the order
@@ -94,17 +119,16 @@ fn lost(paths: &[HierPath], before: &DesignViewOf, after: &DesignViewOf) -> Vec<
         }
         let (kb, ob) = walk(before, p);
         let (ka, oa) = walk(after, p);
-        let segs: Vec<&str> = p.segments().collect();
         if ka < kb {
             out.push(format!(
                 "the power intent names `{}`, and its scope `{}` is not in the design any more",
-                sc_core::hier_name::rooted(p.as_flat()),
-                sc_core::hier_name::rooted(&sc_core::hier_name::join(segs[..=ka].iter().copied()))
+                hier_name::rooted(p.as_flat()),
+                hier_name::rooted(outermost_lost(before, p, kb, ka).as_flat())
             ));
         } else if ob & !oa != 0 {
             out.push(format!(
                 "the power intent names `{}`, which is not in the design any more",
-                sc_core::hier_name::rooted(p.as_flat())
+                hier_name::rooted(p.as_flat())
             ));
         }
     }

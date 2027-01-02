@@ -390,14 +390,14 @@ fn instances_of(h: &mut Host, from: &HierPath, models: &[&str]) -> Vec<HierPath>
         found.extend(
             list[start..]
                 .iter()
-                .take_while(|p| crate::find::is_below(p, from)),
+                .take_while(|p| h.view.at_or_below(p, from)),
         );
     }
     found.sort();
     found.dedup();
     let mut out: Vec<HierPath> = Vec::new();
     for p in found {
-        if out.last().is_some_and(|k| crate::find::is_below(p, k)) {
+        if out.last().is_some_and(|k| h.view.at_or_below(p, k)) {
             continue;
         }
         out.push(p.clone());
