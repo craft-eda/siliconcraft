@@ -4,12 +4,18 @@
 //! `cargo run --release -p fc-ic3 --example solve_aiger -- run <file> [options]`
 //!
 //! - `--property <n>`, `--seed <n>`, `--frames <n>`, `--renew <n>`: see `Config` and `Limits`.
+//! - `--solver bat|gip`: the solver of the frames (`Config::solver`); the default is `bat`. With
+//!   `gip` the recording has the calls of the check of the invariant only.
 //! - `--inn`, `--pred-prop`, `--abs-trans`, `--abs-cst`, `--ctp`, `--dynamic`, `--self-check`.
 //! - `--cpu <s>`: stop after that much processor time. The verdict is then `stopped`, with the
 //!   counts up to there. The clock is read here and only ends the run; the engine has none.
 //! - `--record <file>`: write the calls.
 //! - `--parts`: after the run, the table of where the memory of the engine is (words of eight
 //!   bytes) and the memory that the check of the invariant needs on top of the engine.
+//!
+//! `cargo run --release -p fc-ic3 --example solve_aiger -- import <file> [--solver bat|gip]` gives
+//! the cost of `Ic3::import_lemma`: the clauses of the invariant of a run are imported one by one
+//! into a run that stopped at frame 1.
 //!
 //! `cargo run --release -p fc-ic3 --example solve_aiger -- replay <recording>` makes the calls of
 //! a recording again and gives the time of the solver alone. A verdict that differs from the
@@ -57,7 +63,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fc_ic3::{Config, Ic3, Ic3Error, check_invariant};
+use fc_ic3::{Config, Ic3, Ic3Error, SolverKind, check_invariant};
 use fc_ts::{Outcome, Ts};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
@@ -315,6 +321,13 @@ fn run(args: &[String]) {
             "--abs-cst" => cfg.abs_cst = true,
             "--ctp" => cfg.ctp = true,
             "--self-check" => cfg.self_check = true,
+            "--solver" => {
+                cfg.solver = match value() {
+                    "bat" => SolverKind::Bat,
+                    "gip" => SolverKind::Gip,
+                    o => panic!("unknown solver {o}"),
+                };
+            }
             "--parts" => parts = true,
             "--dynamic" => (cfg.dynamic, cfg.drop_po) = (true, false),
             o => panic!("unknown option {o}"),
@@ -350,6 +363,7 @@ fn run(args: &[String]) {
     if parts {
         heap::ALLOC.start();
     }
+    let started = cpu();
     let mut ic3 = Ic3::new(&ts, &cfg, make, &job).expect("the engine");
     let mut proof = None;
     let verdict = match ic3.check() {
@@ -362,7 +376,19 @@ fn run(args: &[String]) {
         Err(Ic3Error::Job(_)) => "stopped",
         Err(e) => panic!("{e}"),
     };
+    let ran = cpu() - started;
+    // The check of an invariant on the solver of the caller, again: its time is taken off.
+    let checked = match &proof {
+        Some(fc_ts::Proof::Invariant(inv)) => {
+            let t = cpu();
+            let make = || factory();
+            check_invariant(&ts, cfg.property, inv, &make, &Job::default()).expect("the invariant");
+            cpu() - t
+        }
+        _ => 0.0,
+    };
     let r = ic3.report();
+    let work = ic3.solver_stats();
     if parts {
         parts_report(ic3, &ts, &cfg, proof.as_ref(), &job);
     } else {
@@ -373,13 +399,14 @@ fn run(args: &[String]) {
     }
     println!(
         "verdict={verdict} frames={} queries={} sat={} conflicts={} propagations={} decisions={} \
-         lifts={} mics={} downs={} renews={} decidable={:.4} cpu={:.2} solving={:.2}",
+         lifts={} mics={} downs={} renews={} decidable={:.4} cpu={:.2} solving={:.2} run={:.2} \
+         check={:.2} us_per_call={:.1}",
         r.frames,
         r.queries,
         tally.sat.get(),
         r.conflicts,
-        tally.propagations.get(),
-        tally.decisions.get(),
+        work.propagations,
+        work.decisions,
         r.statistic.num_lift,
         r.statistic.num_mic,
         r.statistic.num_down,
@@ -387,6 +414,9 @@ fn run(args: &[String]) {
         tally.eligible.get() as f64 / tally.vars.get().max(1) as f64,
         cpu(),
         tally.solving.get().as_secs_f64(),
+        ran,
+        checked,
+        1e6 * (ran - checked).max(0.0) / r.queries.max(1) as f64,
     );
 }
 
@@ -519,11 +549,67 @@ fn check_answer(recorded: &str, (assumptions, got): (Vec<Lit>, SatResult), r: &m
     }
 }
 
+/// The cost of `import_lemma`: the clauses of the invariant of one run are imported into a second
+/// run that stopped at frame 1, one after the other.
+fn import(args: &[String]) {
+    let file = args.first().expect("a file");
+    let mut cfg = Config::default();
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--solver" => {
+                cfg.solver = match it.next().expect("a solver").as_str() {
+                    "gip" => SolverKind::Gip,
+                    _ => SolverKind::Bat,
+                };
+            }
+            o => panic!("unknown option {o}"),
+        }
+    }
+    let data = std::fs::read(file).expect("read the file");
+    let aig = sc_aiger::read(&data, file).expect("an AIGER file");
+    let (ts, _) = Ts::from_aig(&aig).expect("a system");
+    let job = Job::default();
+    let mut first = Ic3::new(&ts, &cfg, factory, &job).expect("the engine");
+    let Ok(Outcome::Holds(fc_ts::Proof::Invariant(inv))) = first.check() else {
+        panic!("the property must hold");
+    };
+    let mut second = Ic3::new(
+        &ts,
+        &Config {
+            limits: fc_ic3::Limits {
+                max_frames: Some(1),
+                ..cfg.limits
+            },
+            ..cfg.clone()
+        },
+        factory,
+        &job,
+    )
+    .expect("the engine");
+    assert!(matches!(second.check(), Ok(Outcome::Unknown { .. })));
+    let (q0, t0) = (second.report().queries, cpu());
+    let mut taken = 0;
+    for c in &inv.clauses {
+        taken += u32::from(second.import_lemma(c).expect("the import"));
+    }
+    let (q1, t1) = (second.report().queries, cpu());
+    let n = inv.clauses.len().max(1) as f64;
+    println!(
+        "clauses={} taken={taken} queries={} queries_per_import={:.2} us_per_import={:.1}",
+        inv.clauses.len(),
+        q1 - q0,
+        (q1 - q0) as f64 / n,
+        1e6 * (t1 - t0) / n
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("run") => run(&args[1..]),
         Some("replay") => replay(args.get(1).expect("a recording")),
+        Some("import") => import(&args[1..]),
         _ => {
             eprintln!("usage: solve_aiger run <file> [options] | replay <recording>");
             std::process::exit(2);
