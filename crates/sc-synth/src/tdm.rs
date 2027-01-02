@@ -80,14 +80,11 @@ impl CounterModel {
     /// is an XOR (2) and an AND (1) from both pins.
     #[must_use]
     pub fn gates() -> CounterModel {
-        CounterModel {
-            fa: [
-                [2 * XOR_DELAY, 2 * XOR_DELAY],
-                [2 * XOR_DELAY, 2 * XOR_DELAY],
-                [XOR_DELAY, XOR_DELAY],
-            ],
-            ha: [[XOR_DELAY, AND_DELAY], [XOR_DELAY, AND_DELAY]],
-        }
+        CounterModel::from_gate_arcs(&GateArcs {
+            xor: XOR_DELAY,
+            and: AND_DELAY,
+            or: AND_DELAY,
+        })
     }
 
     /// The model of cells given by their arcs: `fa_arcs[input][output]` for the three inputs of a
@@ -105,8 +102,9 @@ impl CounterModel {
 
     /// The model of the smallest full adder and half adder cells of a library, from their arcs at
     /// the gain of the cover (ps, as fs): the cells whose outputs are the sum and the carry of
-    /// three and of two inputs. A cell that lacks an arc from an input to either output is
-    /// passed over for the next smallest. `None` when the library has no such cell.
+    /// three and of two inputs, or their complements (the delay of the arc is what counts: the
+    /// cover absorbs or adds the inverter). A cell that lacks an arc from an input to either
+    /// output is passed over for the next smallest. `None` when the library has no such cell.
     #[must_use]
     pub fn from_lib(lib: &MatchLib) -> Option<CounterModel> {
         let fa = counter_arcs(lib, 3, 0x96, 0xE8)?;
@@ -115,6 +113,54 @@ impl CounterModel {
             [fa[0], fa[1], fa[2]],
             [ha[0], ha[1]],
         ))
+    }
+
+    /// The model of the counters that [`gate_counter`] builds, from the delays of the two-input
+    /// gates `g` (one unit, fs for a library): the sum is two XOR deep from the two slow pins and
+    /// one from the fast pin; the carry `a & b | c & (a ^ b)` is an XOR, an AND and an OR deep
+    /// from the slow pins and an AND and an OR from the fast pin. A half adder is an XOR to the
+    /// sum and an AND to the carry. [`CounterModel::gates`] is this model in the units of the
+    /// papers (an XOR 2, an AND and an OR 1).
+    #[must_use]
+    pub fn from_gate_arcs(g: &GateArcs) -> CounterModel {
+        // The slow pins reach the carry through `a ^ b` then `& c` or through `a & b`.
+        let slow_carry = g.xor.saturating_add(g.and).max(g.and).saturating_add(g.or);
+        let fast_carry = g.and.saturating_add(g.or);
+        CounterModel {
+            fa: [
+                [2 * g.xor, slow_carry],
+                [2 * g.xor, slow_carry],
+                [g.xor, fast_carry],
+            ],
+            ha: [[g.xor, g.and], [g.xor, g.and]],
+        }
+    }
+
+    /// The delay of the full adder of `lib` from its slowest input to the sum, in fs: from the
+    /// smallest full adder cell with every arc, `None` when the library has no such cell. A
+    /// library with no half adder cell still has this delay.
+    #[must_use]
+    pub fn full_adder_sum(lib: &MatchLib) -> Option<u64> {
+        counter_arcs(lib, 3, 0x96, 0xE8)?.iter().map(|p| p[0]).max()
+    }
+
+    /// The model of a library: the full adder and the half adder from their cells where the
+    /// library has them ([`CounterModel::from_lib`]), each one that it lacks from the gates `g`
+    /// ([`CounterModel::from_gate_arcs`]), all in one unit. Also says which came from a cell.
+    #[must_use]
+    pub fn of_library(lib: &MatchLib, g: &GateArcs) -> (CounterModel, CounterParts) {
+        let gates = CounterModel::from_gate_arcs(g);
+        let fa = counter_arcs(lib, 3, 0x96, 0xE8);
+        let ha = counter_arcs(lib, 2, 0x6, 0x8);
+        let parts = CounterParts {
+            full_cell: fa.is_some(),
+            half_cell: ha.is_some(),
+        };
+        let cells = CounterModel::from_cells(
+            fa.map_or(gates.fa, |v| [v[0], v[1], v[2]]),
+            ha.map_or(gates.ha, |v| [v[0], v[1]]),
+        );
+        (cells, parts)
     }
 
     /// The times `(sum, carry)` of a full adder whose pins `0..3` (slowest first) read signals
@@ -180,8 +226,64 @@ impl CounterModel {
     }
 }
 
+/// Which counters of a [`CounterModel::of_library`] come from a cell of the library.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CounterParts {
+    /// The full adder is a cell of the library.
+    pub full_cell: bool,
+    /// The half adder is a cell of the library.
+    pub half_cell: bool,
+}
+
+/// The delays of the two-input gates of a library, in fs at the gain of the cover: the largest
+/// arc from an input to the output of the smallest cell of each function (an OR may be a NAND
+/// with its inputs complemented, the same class).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct GateArcs {
+    /// An XOR.
+    pub xor: u64,
+    /// An AND.
+    pub and: u64,
+    /// An OR.
+    pub or: u64,
+}
+
+impl GateArcs {
+    /// The gates of `lib` (cells of `libs`), by the arcs of their Liberty timing at the gain of
+    /// the cover ([`crate::matchlib::delay::GAIN`]), the gain the arcs of
+    /// [`CounterModel::from_lib`] are read at. `None` when the library has no cell of the XOR,
+    /// AND or OR class with a timed arc.
+    #[must_use]
+    pub fn from_lib(libs: &sc_db::LibSet, lib: &MatchLib) -> Option<GateArcs> {
+        let arc = |tt: u64| -> Option<u64> {
+            let (cell, _) = crate::prefix_profile::pick(lib, tt, 2)?;
+            let master = libs.master(cell);
+            let library = &libs.libs.get(libs.lib_of(cell).0)?.library;
+            let delays = crate::matchlib::delay::pin_delays_ps(
+                library,
+                master,
+                crate::matchlib::delay::GAIN,
+            );
+            let pins = lib.var_pins(cell)?;
+            let worst = pins
+                .iter()
+                .map(|p| delays.get(usize::from(*p)).copied().flatten())
+                .collect::<Option<Vec<f64>>>()?
+                .into_iter()
+                .fold(0.0, f64::max);
+            u64::try_from(fs_of_ps(worst)?).ok()
+        };
+        Some(GateArcs {
+            xor: arc(0x6)?,
+            and: arc(0x8)?,
+            or: arc(0xE)?,
+        })
+    }
+}
+
 /// The arcs `[to sum, to carry]` of each input of the smallest cell of `lib` with `inputs` inputs
-/// whose two outputs are the tables `sum` and `carry` and that has every arc, in fs.
+/// whose two outputs are the tables `sum` and `carry`, or their complements, and that has every
+/// arc, in fs.
 fn counter_arcs(lib: &MatchLib, inputs: usize, sum: u64, carry: u64) -> Option<Vec<[u64; 2]>> {
     let mask = (1u64 << (1usize << inputs)) - 1;
     let mut cells: Vec<&MultiCell> = lib
@@ -191,7 +293,11 @@ fn counter_arcs(lib: &MatchLib, inputs: usize, sum: u64, carry: u64) -> Option<V
         .collect();
     cells.sort_by(|a, b| a.area.total_cmp(&b.area));
     cells.into_iter().find_map(|cell| {
-        let pin_of = |table: u64| cell.outputs.iter().find(|o| o.bits & mask == table);
+        let pin_of = |table: u64| {
+            cell.outputs
+                .iter()
+                .find(|o| o.bits & mask == table || !o.bits & mask == table)
+        };
         let (sum_pin, carry_pin) = (pin_of(sum)?.pin, pin_of(carry)?.pin);
         let delay = |from: u16, to: u16| -> Option<u64> {
             let ps = cell.arcs.iter().find(|a| a.from == from && a.to == to)?.ps;
@@ -450,6 +556,46 @@ fn reduce(
     pool.push(b.arrival[sum as usize], sum);
     carries.push(carry);
     true
+}
+
+/// The time each signal left in a column of `plan` is ready when its inputs are ready at
+/// `inputs` (column-major, as the plan numbers them), in the delays of `model`: every counter is
+/// timed with its best wiring, as the mapper binds the pins of a cell, so a plan made for other
+/// arrivals is timed as it would be built. The plan's own arrivals are these when `inputs` are
+/// the ones it was made for.
+#[must_use]
+pub fn row_times(plan: &Plan, inputs: &[u64], model: &CounterModel) -> Vec<Vec<u64>> {
+    let mut t: Vec<u64> = inputs.to_vec();
+    t.resize(plan.arrival.len(), 0);
+    for c in &plan.counters {
+        let at = |i: usize| t[c.ins[i] as usize];
+        let (s, k) = if c.half {
+            model.ha_wiring([at(0), at(1)]).1
+        } else {
+            model.fa_wiring([at(0), at(1), at(2)]).1
+        };
+        t[c.sum as usize] = s;
+        t[c.carry as usize] = k;
+    }
+    plan.cols
+        .iter()
+        .map(|c| c.iter().map(|s| t[*s as usize]).collect())
+        .collect()
+}
+
+/// The order of two trees by the times their rows are ready (`rows[col]`, at most two a column):
+/// the latest of all, then the sum over the columns of the later row of each. The smaller key
+/// is the earlier tree.
+#[must_use]
+pub fn rows_key(rows: &[Vec<u64>]) -> (u64, u64) {
+    let later: Vec<u64> = rows
+        .iter()
+        .map(|c| c.iter().copied().max().unwrap_or(0))
+        .collect();
+    (
+        later.iter().copied().max().unwrap_or(0),
+        later.iter().fold(0u64, |a, b| a.saturating_add(*b)),
+    )
 }
 
 /// One output of a counter.

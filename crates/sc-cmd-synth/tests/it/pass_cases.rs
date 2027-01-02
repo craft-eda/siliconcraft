@@ -183,6 +183,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "datapath",
     },
     FaultEnum {
+        name: "TreeFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "tree_arrival",
+        prefix: "",
+        pass: "tree_arrival",
+    },
+    FaultEnum {
         name: "LateCofactorFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "late_cofactor",
@@ -428,6 +435,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "expand_mul",
     },
     FaultEnum {
+        name: "BoothFault",
+        file: "crates/sc-synth/src/legalize_booth.rs",
+        group: "legalize_booth",
+        prefix: "",
+        pass: "legalize_booth",
+    },
+    FaultEnum {
         name: "PredecodeFault",
         file: "crates/sc-synth/src/predecode.rs",
         group: "predecode",
@@ -480,7 +494,9 @@ const FAULT_ENUMS: &[FaultEnum] = &[
 /// from an arrival profile (`prefix_profile`; its tests are `tests/it/prefix_profile.rs`); the
 /// hook of the pass that calls the builder is `datapath.profile_ignores_arrivals`.
 /// `ScorrFault` is the fault of the register correspondence, which has no IR-text cases (it needs
-/// a golden side); its mutation test is `tests/it/scorr.rs` of `sc-synth`.
+/// a golden side); its mutation test is `tests/it/scorr.rs` of `sc-synth`. `TreeRecordFault` is a
+/// fault of the record `tree_arrival` as the golden side of `synth.check` reads it, no pass; its
+/// tests are `tests/it/tree_replay.rs` of `sc-synth`.
 const NOT_HOOKS: &[&str] = &[
     "Mutation",
     "Fault",
@@ -488,6 +504,7 @@ const NOT_HOOKS: &[&str] = &[
     "TdmFault",
     "ProfileFault",
     "ScorrFault",
+    "TreeRecordFault",
 ];
 
 /// The crates whose source is read for fault enums.

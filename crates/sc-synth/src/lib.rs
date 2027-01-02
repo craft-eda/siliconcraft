@@ -27,6 +27,7 @@ pub mod aig_estimate;
 pub mod arch;
 pub mod arith;
 pub mod bit_objects;
+pub mod booth_prove;
 pub mod check;
 pub mod clock_gate_record;
 pub mod clock_gating;
@@ -48,6 +49,7 @@ pub mod inline_pass;
 pub mod insert_ties;
 pub mod keep_mark;
 pub mod knobs;
+pub mod legalize_booth;
 pub mod logic_opt;
 pub mod lower;
 pub mod lower_pass;
@@ -97,14 +99,17 @@ pub mod tdm;
 pub mod techmap;
 pub mod timing;
 pub mod tops;
+pub mod tree_arrival;
+pub mod tree_record;
 pub mod tree_row;
 pub mod uniquify;
 pub mod word;
 
 pub use canonicalize::{CanonCounts, Canonicalize, canonicalize, canonicalize_with};
 pub use check::{
-    Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
-    check_golden_inlined, check_golden_units, check_golden_with, check_opts, golden_bit,
+    Checked, GoldMode, GoldenBit, GoldenHooks, TreeCounts, check_golden, check_golden_held,
+    check_golden_hooked, check_golden_inlined, check_golden_units, check_golden_with, check_opts,
+    golden_bit, golden_bit_with,
 };
 pub use clock_gate_record::{CLOCK_GATING, ClockGateRecord};
 pub use clock_gating::{
@@ -141,8 +146,12 @@ pub use inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pin
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
-    ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs, WireTrialKnobs,
-    WordPassKnobs, dev_knob_defs, self_check_on,
+    ExpandShiftxKnobs, LegalizeBoothKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
+    WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
+};
+pub use legalize_booth::{
+    BoothCfg, BoothCounts, BoothDelays, BoothEstimate, BoothEvidence, BoothFault, BoothMode,
+    BoothProduct, FactorRead, LegalizeBooth, legalize_booth, legalize_booth_with_evidence,
 };
 pub use legalize_dff::{
     DffFault, DffReport, HoldEvidence, LegalizeDff, LegalizeRefinement, carriers_of,
@@ -213,9 +222,10 @@ pub use strash::{Strash, StrashFault, StrashReport};
 pub use techmap::{Techmap, TechmapFault, TechmapRefinement, techmap_codes};
 pub use timing::{LitNets, ModuleNets, NetShape, NetWire, NoWire, WireModel, region_times};
 pub use tops::{
-    ArrayRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in,
-    sealed_in, word_ids_of,
+    ArrayRecord, BoothRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows,
+    pins_in, sealed_in, word_ids_of,
 };
+pub use tree_record::{TREE_ARRIVAL, TreePlan, TreeRecord, TreeRecordFault};
 pub use uniquify::{
     Uniquify, UniquifyFault, UniquifyRefinement, UnitRefusal, block_units, needs_copies,
     shared_modules,

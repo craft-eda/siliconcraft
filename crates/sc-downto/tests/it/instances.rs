@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_downto::{Elaborated, Failure, Options, Source, word};
+use sc_downto::{Elaborated, Failure, Options, Refused, Source, word};
 use sc_word::{Bits, OpKind, StrId, WordIr};
 
 use crate::generated::Gen;
@@ -973,10 +973,10 @@ fn every_unit_of_one_run_is_reported() {
     );
 }
 
-fn failed(result: Result<Elaborated, Failure>) -> Failure {
+fn failed(result: Result<Elaborated, Refused>) -> Failure {
     match result {
         Ok(found) => panic!("{}", print(&found.ir)),
-        Err(failure) => failure,
+        Err(refused) => refused.failure,
     }
 }
 

@@ -5,13 +5,11 @@
 //! no lowering and no design database.
 
 pub mod bundle;
-pub mod knobs;
 
 pub use bundle::{
     BundleInput, GHDL_LIMITS, GhdlLimits, GhdlOptions, REQUEST_FORMAT, REQUEST_VERSION, VhdlSource,
-    VhdlStd, bundle,
+    bundle,
 };
-pub use knobs::GhdlKnobs;
 use sc_worker::Request;
 
 /// The name of the GHDL worker (`SC_WORKERS`).
@@ -31,7 +29,7 @@ pub struct RequestInput<'a> {
     /// The generic overrides of the top entity as (name, value text).
     pub generics: &'a [(String, String)],
     /// The GHDL options that change what is read.
-    pub options: &'a GhdlOptions,
+    pub options: &'a GhdlOptions<'a>,
 }
 
 /// The canonical bytes of the request bundle for `input`, with the fixed limits [`GHDL_LIMITS`].

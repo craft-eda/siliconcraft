@@ -3,6 +3,7 @@
 
 use crate::meaning::bits;
 use crate::word::{HEAD, ops, refused, run, same};
+use sc_downto::{BlackBox, Failure, Library, Options, Source, word};
 
 /// Checks that `text` is refused for the constructs `want`, each with the text at its place.
 #[track_caller]
@@ -180,6 +181,67 @@ fn a_type_without_bits_is_refused_where_it_is_used() {
 
 /// Statements of an alternative or of a null range that is not elaborated (IEEE 1076-2008 11.9,
 /// 14.5.3) give nothing, also where they have no form.
+/// The warnings of `downto` come with the reason that there is no result, without those that only
+/// repeat it. One that belongs to an entity that stands for a cell repeats nothing.
+#[test]
+fn a_refusal_has_the_warnings_beside_it() {
+    let text = "package p is function f (n : integer) return integer; end;
+                package body p is
+                  function f (n : integer) return integer is begin
+                    while true loop null; end loop;
+                    return n;
+                  end;
+                end;
+                entity ram is end;
+                architecture a of ram is begin
+                  process is begin wait for 2 ns; end process;
+                end;
+                entity top is port (y, z : out integer); end;
+                architecture a of top is
+                  constant c : integer := work.p.f(1);
+                begin
+                  process is begin wait for 1 ns; y <= 1; end process;
+                  z <= c;
+                  u : entity work.ram;
+                end;";
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text,
+    };
+    let black_boxes = [BlackBox {
+        module: "ram".to_owned(),
+        parameters: Vec::new(),
+        ignore: Vec::new(),
+        cell: "RAM".to_owned(),
+    }];
+    let options = Options {
+        library: Library {
+            libs: None,
+            black_boxes: &black_boxes,
+        },
+        ..Options::default()
+    };
+    let refused = word(&[source], "work", "top", options).unwrap_err();
+    let Failure::Unsupported(uses) = &refused.failure else {
+        panic!("{refused:#?}");
+    };
+    let uses: Vec<_> = uses.iter().map(|u| &text[u.range.clone()]).collect();
+    assert_eq!(uses, ["wait for 1 ns;", "c"]);
+    let findings = refused.findings.iter().map(|f| &f.diagnostic);
+    let findings: Vec<_> = findings
+        .map(|d| (d.code, &text[d.span.range.clone()]))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("DT0707", "wait for 2 ns;"),
+            ("DT0600", "c"),
+            ("DT0408", "work.p.f(1)")
+        ]
+    );
+}
+
 #[test]
 fn a_statement_counts_where_its_generate_statement_has_a_block() {
     let text = |n: u32| {

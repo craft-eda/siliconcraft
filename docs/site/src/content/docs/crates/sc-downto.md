@@ -8,13 +8,13 @@ Layer 2. It depends on `sc-frontend` of the same layer, for the rules that the r
 `sc-downto` links the VHDL library `downto` and runs it on VHDL-2008 sources for one top entity.
 
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
-- `word` returns the whole design as Word IR (`Elaborated`), with the findings of `downto` and the notes of the lowering.
+- `word` returns the whole design as Word IR (`Elaborated`), with the findings of `downto`, the notes of the lowering and the number of regions that `translate_off` skipped.
 
 Both take `Options`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-ghdl](/crates/sc-ghdl/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
+| `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-frontend](/crates/sc-frontend/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
 | `relaxed` | on | Accept the forms outside the text of the standard that `downto` lists as its deviations (`DT0900` and up), some with a warning. When it is off, which is the strict mode of `downto`, each is an error. |
 | `translate_off` | off | Skip the regions between two comment directives. |
 | `generics` | none | Values of generic constants of the top entity, by name without case. A value of a scalar type is a literal as the attribute `value` reads it (IEEE 1076-2008, 16.2.2); one of a string or bit vector is its characters without quotes. |
@@ -38,6 +38,8 @@ Both return a `Failure` when there is no result:
 | `Pads` | Logic is on a pad wire, a port is on one in a part, or an assignment joins two pads; the diagnostics of `sc_frontend::pads` are in it. Only `word` gives it. |
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | A fault of `downto` or of this crate: a panic, whose text is in it, or a part of the design without a result and without a reason. Or the system gave no thread to run on. |
+
+`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`.
 
 Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
@@ -100,7 +102,7 @@ A metavalue that the hardware chooses has the same meaning. It comes from a tabl
 - In `std_match`, `?=` and `?/=` a chosen `'-'` matches any value. In `std_match` each other metavalue matches only a `'-'`.
 - `is_x` and `??` have their value for each element of the table. A plain `case` takes `others`.
 - A selector of `case?` with a `'-'` is an error (10.9), so which alternative it takes is free. With another metavalue only a choice with `'-'` at that place matches.
-- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element.
+- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element. `/` of `numeric_std` by an integer that the vector cannot hold gives zeros, whatever the vector has.
 
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
 

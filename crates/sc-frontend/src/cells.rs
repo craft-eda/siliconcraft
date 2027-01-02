@@ -2,8 +2,10 @@
 //!
 //! A module stands for a cell when an entry of the `black_boxes` of `elaborate` names it
 //! ([`BlackBoxes`]). [`Cells`] holds the library modules of the Word IR: one per cell, with the
-//! ports of the module that stands for it or, for a cell that the RTL instantiates by its name,
-//! one port per pin. Nothing here reads the exchange of slang.
+//! ports of the first module that stands for it and one more for each output or pad that this
+//! leaves out or, for a cell that the RTL instantiates by its name first, one port per pin.
+//! [`Cells::black_box`] gives each port of a later module its place among them. Nothing here
+//! reads the exchange of slang.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -302,8 +304,11 @@ impl Standing<'_> {
 pub struct CellModule {
     /// The library module.
     pub word: WModuleId,
-    /// Its ports, in the order of the module that stands for the cell, or of the pins.
+    /// Its ports: those of the first module that stands for the cell in their order and then
+    /// the outputs and pads that it leaves out, or those of the pins.
     pub ports: Vec<CellPort>,
+    /// The pins of each port, bit 0 first.
+    pins: Vec<Vec<usize>>,
 }
 
 /// The library modules of a run, by the name of the cell; each is made when it is first used.
@@ -382,46 +387,59 @@ impl<'a> Cells<'a> {
                     Some((vec![k], port))
                 })
                 .unzip();
-            let made = add_module(ir, cell, master, ports, &pins)?;
+            let made = add_module(ir, cell, master, ports, pins)?;
             self.made.insert(cell.to_owned(), made);
         }
         Ok(&self.made[cell])
     }
 
-    /// The library module of the cell that a module of the RTL stands for, with the ports of the
-    /// module in their order. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no
-    /// pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`sc_synth`
-    /// reads the pins of a library port by the same rule). Two modules that stand for one cell
-    /// share the library module when their ports agree.
+    /// The library module of the cell that a module of the RTL stands for, and the place in it
+    /// of each port of `ports`, in their order. A port `p` of one bit is the pin `p`, or `p[0]`
+    /// when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k`
+    /// on `p[k]` (`sc_synth` reads the pins of a library port by the same rule). Every signal
+    /// input of the cell is reached by a port; outputs and pads may be left out.
+    ///
+    /// The first module that stands for a cell gives the library module its ports, in their
+    /// order, and the signal outputs and pads that it leaves out follow them. A later module
+    /// shares the library module: each of its ports has the name and the width of one of these,
+    /// in any order.
     ///
     /// # Errors
-    /// `RTL0267` when a port does not fit the cell, and an error of the Word IR.
+    /// `RTL0267` when a port does not fit the cell or the library module, and an error of the
+    /// Word IR.
     pub fn black_box(
         &mut self,
         ir: &mut WordIr,
         of: Standing<'_>,
-        ports: Vec<CellPort>,
-    ) -> Result<&CellModule, Diagnostic> {
+        mut ports: Vec<CellPort>,
+    ) -> Result<(&CellModule, Vec<usize>), Diagnostic> {
         let bad = |what: &str| of.error(RTL0267, what);
-        if let Some(made) = self.made.get(of.cell) {
-            if made.ports != ports {
-                return Err(bad(
-                    "another black box or an instance names this cell with other ports",
-                ));
-            }
-        } else {
-            let Some(master) = self.master(of.cell) else {
-                return Err(bad(if self.libs.is_some() {
-                    "the loaded library set has no such cell"
-                } else {
-                    "no library set is loaded"
-                }));
-            };
-            let pins = pins_of(master, &ports).map_err(|what| bad(&what))?;
-            let made = add_module(ir, of.cell, master, ports, &pins)?;
-            self.made.insert(of.cell.to_owned(), made);
+        let Some(master) = self.master(of.cell) else {
+            return Err(bad(if self.libs.is_some() {
+                "the loaded library set has no such cell"
+            } else {
+                "no library set is loaded"
+            }));
+        };
+        let mut pins = pins_of(master, &ports).map_err(|what| bad(&what))?;
+        let mut names = BTreeSet::new();
+        if let Some(twice) = ports.iter().find(|p| !names.insert(p.name.as_str())) {
+            let name = &twice.name;
+            return Err(bad(&format!("two ports are the port `{name}` of the cell")));
         }
-        Ok(&self.made[of.cell])
+        let at = if let Some(made) = self.made.get(of.cell) {
+            places(master, made, &ports, &pins).map_err(|what| bad(&what))?
+        } else {
+            let at = (0..ports.len()).collect();
+            for (port, list) in left_out(master, &pins) {
+                ports.push(port);
+                pins.push(list);
+            }
+            let made = add_module(ir, of.cell, master, ports, pins)?;
+            self.made.insert(of.cell.to_owned(), made);
+            at
+        };
+        Ok((&self.made[of.cell], at))
     }
 
     /// The library module that holds the place of the module `name` of the other language, as
@@ -453,6 +471,116 @@ impl<'a> Cells<'a> {
         all.insert(ports, word);
         Ok(word)
     }
+}
+
+/// The place in `made` of each of `ports`, which are on `pins`, or what differs.
+fn places(
+    master: &Master,
+    made: &CellModule,
+    ports: &[CellPort],
+    pins: &[Vec<usize>],
+) -> Result<Vec<usize>, String> {
+    let by_name: BTreeMap<&str, usize> = made
+        .ports
+        .iter()
+        .enumerate()
+        .map(|(k, p)| (p.name.as_str(), k))
+        .collect();
+    let mut port_of_pin: BTreeMap<usize, usize> = BTreeMap::new();
+    for (k, list) in made.pins.iter().enumerate() {
+        port_of_pin.extend(list.iter().map(|pin| (*pin, k)));
+    }
+    let before = "where another module or an instance names this cell";
+    let mut at = Vec::with_capacity(ports.len());
+    for (CellPort { name, width, .. }, list) in ports.iter().zip(pins) {
+        // The direction is that of the pins, so the same pins have the same direction.
+        if let Some(&k) = by_name.get(name.as_str()) {
+            let have = made.ports[k].width;
+            if have != *width {
+                return Err(format!(
+                    "port `{name}` has {width} bit(s), and {have} bit(s) {before}"
+                ));
+            }
+            at.push(k);
+            continue;
+        }
+        let others: BTreeSet<usize> = list
+            .iter()
+            .filter_map(|pin| port_of_pin.get(pin).copied())
+            .collect();
+        if others.is_empty() {
+            let pin = list.first().map_or("", |&k| master.pins[k].name.as_str());
+            return Err(format!(
+                "port `{name}` is on the pin `{pin}`, which has no port {before}"
+            ));
+        }
+        let others: Vec<String> = others
+            .iter()
+            .map(|&k| format!("`{}` of {} bit(s)", made.ports[k].name, made.ports[k].width))
+            .collect();
+        return Err(format!(
+            "port `{name}` of {width} bit(s) is on pins that are the port(s) {} {before}",
+            others.join(", ")
+        ));
+    }
+    Ok(at)
+}
+
+/// A port for each signal output and each pad of the cell that none of `pins` reaches, with
+/// its pins, in the order of the first pin. The pins `p[0]` to `p[w-1]` of one direction, none
+/// of them reached and with no pin `p` beside them, are one port `p` of `w` bits; every other
+/// pin is a port of its own name.
+fn left_out(master: &Master, pins: &[Vec<usize>]) -> Vec<(CellPort, Vec<usize>)> {
+    let reached: BTreeSet<usize> = pins.iter().flatten().copied().collect();
+    let dir_of = |pin: &MasterPin| match pin.direction {
+        PinDirection::Output if is_signal(pin) => Some(Dir::Out),
+        PinDirection::Inout if is_signal(pin) || pin.use_ == PinUse::Analog => Some(Dir::InOut),
+        _ => None,
+    };
+    let bit = |name| sc_core::names::split_bus_bit(name, ('[', ']'));
+    let mut buses: BTreeMap<&str, BTreeMap<i32, usize>> = BTreeMap::new();
+    let mut scalars: BTreeSet<&str> = BTreeSet::new();
+    for (k, pin) in master.pins.iter().enumerate() {
+        match bit(&pin.name) {
+            Some((base, index)) => drop(buses.entry(base).or_default().insert(index, k)),
+            None => drop(scalars.insert(&pin.name)),
+        }
+    }
+    // Per base: the pins of the bus, bit 0 first, when it is left out as a whole.
+    let whole: BTreeMap<&str, Vec<usize>> = buses
+        .into_iter()
+        .filter_map(|(base, bits)| {
+            let mut dir = None;
+            let is_whole = !scalars.contains(base)
+                && bits.iter().zip(0..).all(|((&index, &k), want)| {
+                    let own = dir_of(&master.pins[k]);
+                    let same = own.is_some() && *dir.get_or_insert(own) == own;
+                    index == want && same && !reached.contains(&k)
+                });
+            is_whole.then(|| (base, bits.into_values().collect()))
+        })
+        .collect();
+    let mut taken = BTreeSet::new();
+    let mut out = Vec::new();
+    for (k, pin) in master.pins.iter().enumerate() {
+        let Some(dir) = dir_of(pin) else { continue };
+        if reached.contains(&k) || taken.contains(&k) {
+            continue;
+        }
+        let bus = bit(&pin.name).and_then(|(base, _)| Some((base, whole.get(base)?)));
+        let (name, list) = bus.map_or_else(
+            || (pin.name.as_str(), vec![k]),
+            |(base, list)| (base, list.clone()),
+        );
+        taken.extend(list.iter().copied());
+        let port = CellPort {
+            name: name.to_owned(),
+            dir,
+            width: u32::try_from(list.len()).unwrap_or(u32::MAX),
+        };
+        out.push((port, list));
+    }
+    out
 }
 
 /// Adds `ports` to the library module `word`, the inputs first. `reads` gives the inputs that
@@ -548,7 +676,7 @@ fn add_module(
     cell: &str,
     master: &Master,
     ports: Vec<CellPort>,
-    pins: &[Vec<usize>],
+    pins: Vec<Vec<usize>>,
 ) -> Result<CellModule, Diagnostic> {
     let word = ir.add_library_module(cell)?;
     // An input reaches an output through a combinational arc of the cell. The data inputs
@@ -585,7 +713,7 @@ fn add_module(
         deps.dedup();
         deps
     })?;
-    Ok(CellModule { word, ports })
+    Ok(CellModule { word, ports, pins })
 }
 
 /// The pins that a logic function reads.

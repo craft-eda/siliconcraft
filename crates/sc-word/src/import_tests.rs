@@ -1020,6 +1020,7 @@ fn parts_that_call_each_other_are_linked_to_the_design() {
                             by: copy[k],
                             inputs,
                             outputs,
+                            inouts: s.inout.iter().map(|_| 0).collect(),
                         },
                     );
                 }
@@ -1077,6 +1078,7 @@ fn stand(by: PartModule, inputs: &[u32], outputs: &[u32]) -> Stand {
         by,
         inputs: inputs.to_vec(),
         outputs: outputs.to_vec(),
+        inouts: Vec::new(),
     }
 }
 
@@ -1219,16 +1221,54 @@ fn a_link_that_does_not_fit_is_an_error() {
         assert_eq!(d.code().as_str(), code, "{}", d.message);
         assert!(d.message.contains(want), "{want}: {}", d.message);
     }
-    // A cell of pads stands only for one with the same pads.
-    let (none, _) = read("sc.word 1\nlibrary \"pad\" {\n}\n");
-    let of = (1, by_name(&none, "pad"));
-    let stands = BTreeMap::from([(of, stand((0, pad.1), &[], &[]))]);
-    let d = link(&[&real, &none], &[(0, pad.1)], &stands, |_, r| r).unwrap_err();
-    assert!(
-        d.message.ends_with("the `inout` ports differ"),
-        "{}",
-        d.message
-    );
+    // Every pad of the callee has one of the cell that stands for it.
+    let (wide, _) =
+        read("sc.word 1\nlibrary \"pad\" {\n  inout \"p\" : i2\n  inout \"q\" : i1\n}\n");
+    let of = (1, by_name(&wide, "pad"));
+    let by = (0, pad.1);
+    for (inouts, want) in [
+        (&[][..], "0 `inout` ports are given and not 2"),
+        (&[0, 0], "`inout` port \"p\" has 1 bits and \"p\" 2"),
+        (&[1, 0], "it has no `inout` port 1 for \"p\""),
+    ] {
+        let inouts = inouts.to_vec();
+        let pads = Stand {
+            inouts,
+            ..stand(by, &[], &[])
+        };
+        let stands = BTreeMap::from([(of, pads)]);
+        let d = link(&[&real, &wide], &[by], &stands, |_, r| r).unwrap_err();
+        assert_eq!(d.code().as_str(), "WRD0168");
+        assert!(d.message.ends_with(want), "{want}: {}", d.message);
+    }
+}
+
+/// A wire on a pad is on the pad of the same name of the cell that stands for the callee, and a
+/// pad that only this cell has is on no wire.
+#[test]
+fn the_pads_of_an_instance_move_with_its_wires() {
+    let pads = "library \"PAD\" {\n  inout \"p\" : i1\n  inout \"q\" : i1\n  inout \"r\" : i1\n}\n";
+    let (real, _) = read(&format!("sc.word 1\n{pads}"));
+    let half = |cell: &str| {
+        format!(
+            "{cell}module \"top\" {{\n  inst \"PAD\" \"u\" ()\n  inout \"w\" : i1\n  \
+             inout \"v\" : i1\n  attach \"w\" port \"w\" 0..1, pin \"u\" \"r\" 0..1\n  \
+             attach \"v\" port \"v\" 0..1, pin \"u\" \"p\" 0..1\n}}\n"
+        )
+    };
+    let few = half("library \"PAD\" {\n  inout \"r\" : i1\n  inout \"p\" : i1\n}\n");
+    let (few, _) = read(&format!("sc.word 1\n{few}"));
+    let by = (1, by_name(&real, "PAD"));
+    let inouts = vec![2, 0];
+    let cell = Stand {
+        inouts,
+        ..stand(by, &[], &[])
+    };
+    let stands = BTreeMap::from([((0, by_name(&few, "PAD")), cell)]);
+    let top = (0, by_name(&few, "top"));
+    let (ir, _) = link(&[&few, &real], &[by, top], &stands, |_, r| r).unwrap();
+    no_errors(&ir);
+    assert_eq!(text(&ir), format!("sc.word 1\n{}", half(pads)));
 }
 
 #[test]

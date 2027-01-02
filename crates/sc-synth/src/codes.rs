@@ -417,6 +417,17 @@ pub const SYN1412: Code = Code::error("SYN1412");
 pub const SYN1413: Code = Code::error("SYN1413");
 /// The check of a rebuilt adder region was not decided.
 pub const SYN1414: Code = Code::warning("SYN1414");
+/// A counter tree rebuilt from arrival times differs from the region it replaces.
+pub const SYN1415: Code = Code::error("SYN1415");
+/// The check of a counter tree rebuilt from arrival times was not decided.
+pub const SYN1416: Code = Code::warning("SYN1416");
+/// The pass `tree_arrival` leaves sum regions as lowered.
+pub const SYN1417: Code = Code::note("SYN1417");
+/// The library has no full adder or no half adder cell: the pass `tree_arrival` times it as
+/// the gates it is built of.
+pub const SYN1418: Code = Code::note("SYN1418");
+/// The library has no timed two-input XOR, AND or OR cell: the pass `tree_arrival` plans no tree.
+pub const SYN1419: Code = Code::note("SYN1419");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
@@ -705,6 +716,19 @@ pub const SYN1728: Code = Code::error("SYN1728");
 pub const SYN1729: Code = Code::error("SYN1729");
 /// One anchor names free values of two widths in the check of an expand pass.
 pub const SYN1730: Code = Code::error("SYN1730");
+/// `legalize_booth` could not apply an edit.
+pub const SYN1731: Code = Code::error("SYN1731");
+/// The delay estimate of `legalize_booth` takes the unit delays: the library gives none.
+pub const SYN1732: Code = Code::note("SYN1732");
+/// The two delay estimates of a product that `legalize_booth` chose for.
+pub const SYN1733: Code = Code::note("SYN1733");
+/// A product that `legalize_booth` rewrote is not proved on the golden side.
+pub const SYN1734: Code = Code::note("SYN1734");
+/// A plan of the record `tree_arrival` is not built on the golden side.
+pub const SYN1735: Code = Code::note("SYN1735");
+/// The counter tree of a plan of the record `tree_arrival` is not proved on the golden side and
+/// its sum is chained adders.
+pub const SYN1736: Code = Code::note("SYN1736");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -1658,6 +1682,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The stage `datapath` compares each rebuilt adder region with the region it replaces (`SYN1401`). The two differ for some value of the operands, and the solver did not decide within `sat.inproc_conflicts` whether the logic that drives the operands can give such a value. The result stays, and `synth.check` compares the netlist with the design. The message gives the number of outputs that are not decided and the first one. The limit is a count of conflicts, never time. Severity: warning.",
     },
     CodeInfo {
+        code: SYN1415,
+        summary: "a counter tree rebuilt from arrival times differs from the region it replaces",
+        explanation: "The pass `tree_arrival` of the stage `datapath` builds the counter tree of a sum region again from the arrival times of its bits, closes it with the adder of the table and compares the result with the region it replaces: the sum literals of both are simulated on patterns over the operand role nodes (all zeros, all ones and random patterns), and an output that differs there is compared again with the logic that drives the operands, down to the inputs and registers of the module. The error is a difference that this comparison proves and replays, or a plan that cannot be built from the bits of the region. It is a fault of the builder, the plan or the splice. The message names the region and the first output that differs. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1416,
+        summary: "the check of a counter tree rebuilt from arrival times was not decided",
+        explanation: "The pass `tree_arrival` compares each sum region it rebuilds with the region it replaces (`SYN1415`). The two differ for some value of the operands, and the solver did not decide within `sat.inproc_conflicts` whether the logic that drives the operands can give such a value. The result stays, and `synth.check` compares the netlist with the design. The message gives the number of outputs that are not decided and the first one. The limit is a count of conflicts, never time. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1417,
+        summary: "sum regions left as lowered by the pass `tree_arrival`",
+        explanation: "The pass `tree_arrival` rebuilds the counter tree only of a sum region whose record names its addends, that holds one final adder region, whose operand roles hold every bit the record names and whose boundary is intact (the rule of the adder regions, `SYN1402`, over the region and its final adder). A region whose sum bit is an operand or a constant that the rebuilt tree would give as another signal is left too. The message counts the regions left as they are by reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1418,
+        summary: "the pass `tree_arrival` times a counter as the gates it is built of",
+        explanation: "The pass `tree_arrival` plans a counter tree with the delay from each input pin to the sum and the carry of the smallest full adder and half adder cells of the library, read at the gain of the cover; an output that is the complement of the sum or the carry counts, since the cover absorbs or adds the inverter. The usable library has no such cell with an arc from every input for the full adder, the half adder or both, so the plan times that counter as the gates the pass builds it of, with the arcs of the smallest two-input XOR, AND and OR cells at the same gain: the sum two XOR deep from the slow pins and one from the fast pin, the carry an XOR, an AND and an OR deep from the slow pins and an AND and an OR from the fast pin. The times stay in one unit, so the plan is not changed in kind. The message names the counters and the gate delays. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1419,
+        summary: "the pass `tree_arrival` has no model in time and plans no tree",
+        explanation: "The pass `tree_arrival` times its counters and partial products with the arcs of the two-input XOR, AND and OR cells of the library (and of its full adder and half adder cells where it has them), at the gain of the cover. The usable library has no cell of one of those functions (or of their class with complemented pins) with a timed arc, so no plan can be made in time, and a plan in units that are not time is never made. Every sum region keeps the counter tree of the lowering. The message gives the number of sum regions. Severity: note.",
+    },
+    CodeInfo {
         code: SYN1002,
         summary: "the design has no single top module to inline into",
         explanation: "The stage `lower` copies every instance into the one top module of the design (`elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops and names the `top` parameter of `elaborate`. The design is as it was. Severity: error.",
@@ -2331,6 +2380,36 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1730,
         summary: "one anchor names free values of two widths",
         explanation: "The self-check of an expand pass such as `expand_array_get` compares the mechanical form of an op with the output of the pass. A free value that no record refines is one input of both, named by its anchor, so both must have it with the same width. Here one anchor names two free values of different widths, so they cannot be one input and the comparison has no meaning. This is a fault of the pass, not of the design. The message names the module, the anchor of the op, the free value and both widths. The result of the pass is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1731,
+        summary: "legalize_booth could not apply an edit",
+        explanation: "The pass `legalize_booth` writes a product of two factors that are no constants as the radix-4 Booth rows of its multiplier, as plain terms of a `macc`, and rewrites the `macc` or the `mul` in place. The Word IR refused one of these edits (a width that differs, a term that breaks the rules of a `macc`, an op that cannot be rewritten). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1732,
+        summary: "the delay estimate of legalize_booth takes the unit delays",
+        explanation: "With `synth.word.legalize_booth.mode` at `auto`, the pass `legalize_booth` estimates the delay of the sum of each product with its AND rows and with its Booth rows from the cells of the library: the full adder from its slowest input to the sum, the smallest cells of the 2-input AND and XOR classes and of the class of `a & b | c & d`. This library gives no such delays (it has no full adder and half adder cells with an arc from every input to both outputs, or no usable AND or XOR cell), or the pass runs with no library (a pass test). The estimate then takes the unit delays of the lowering: AND 1, XOR 2, the select 2 and the full adder 4, and the choice follows them. The message names the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1733,
+        summary: "the two delay estimates of a product that legalize_booth chose for",
+        explanation: "With `synth.word.legalize_booth.mode` at `auto`, the pass `legalize_booth` writes a product as Booth rows when `T_booth + margin_pct / 100 * T_and <= T_and`, with `T_and = d(and2) + stages(h_and) * d_fa` and `T_booth = d(xor2) + d(select) + stages(h_booth) * d_fa`, the stages of a Dadda tree of the heights of the sum with the AND rows and with the Booth rows. The first few products of a run get this note: the module, the op and the index of the product among its terms, both estimates in fs (or in the unit delays, `SYN1732`), both heights, the margin and the choice. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1734,
+        summary: "a product that legalize_booth rewrote is not proved on the golden side",
+        explanation: "The golden side of `synth.check` runs `legalize_booth` as the stage `lower` recorded it and proves each rewritten product against the product it replaced, by reading the new terms back: the terms of each digit against the digit times the multiplicand for every value of the three bits of its window, the digits against the multiplier, and the places, signs and extensions of the terms. A product that is not proved (a term that reads a bit outside its window, a row that is not a multiple of the multiplicand, a wrong digit, terms at other places, a product of one value with itself, a result wider than 256 bits) is not trusted: it stays the product, the pass runs again without it, and the netlist side is compared with that form. The proof never refutes. The message names the module, the op, the index of the product and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1735,
+        summary: "a plan of the record tree_arrival is not built on the golden side",
+        explanation: "The pass `tree_arrival` of the stage `datapath` builds the counter tree of a sum region again from arrival times and records its plan (the extension `tree_arrival`). The golden side of `synth.check` builds the tree of each plan for the `macc` of the same module, width and addends, so the two sides share the points of the tree, and proves it like every tree it builds. This plan is not built: no `macc` of the golden side has the module, width and addends of its region (a sum that the golden side does not merge, a product that is no `macc`, a region of a copy of a module with plans in several occurrences), the region is dissolved or no sum, or the plan does not fit the matrix of the golden side (other column heights, a counter that reads a signal made after it or two columns, a row that names a signal of another column, a signal read twice or by nothing). The golden side builds the Dadda tree of the lowering for that sum, and the comparison decides; the outputs behind the tree may be left unproved. The message names the region and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1736,
+        summary: "the counter tree of a plan of the record tree_arrival is not proved on the golden side",
+        explanation: "The golden side of `synth.check` built the counter tree of a plan of the record `tree_arrival` (`SYN1735` says when it does not) and proves it as it proves every tree: each full and half adder by its truth table, the rows rewritten backwards through the adders to the operand bits of the `macc` (to the bits of its matrix for a sum with a product, whose rows the lowering places as for the Dadda tree), and the final adder equal to the sum of its rows by SAT within `sat.inproc_conflicts` conflicts, doubled while the calls fit in `check.escalation_conflicts`. This tree is not proved: the plan is wrong, the budget ran out, or a step does not hold (the proof never refutes). The golden side lowers the sum as the ops it was (the root is excluded from `csa_merge`), chained adders, and the comparison decides. The message names the Word IR op of the sum, its width, its module, the region of the plan and the reason. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

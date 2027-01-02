@@ -378,6 +378,8 @@ pub(super) struct Work {
     pub(super) spots: [u64; 2],
     /// The words asked alone ([`sc_prove::Stats::words_alone`]).
     pub(super) words: u64,
+    /// The claims that are copies of others ([`sc_prove::Stats::copies`]).
+    pub(super) copies: u64,
 }
 
 impl Work {
@@ -392,6 +394,7 @@ impl Work {
             conflicts: self.conflicts.plus(o.conflicts),
             spots: [0, 1].map(|k| self.spots[k] + o.spots[k]),
             words: self.words + o.words,
+            copies: self.copies + o.copies,
         }
     }
 }
@@ -485,6 +488,7 @@ pub(super) fn ask(
         conflicts: out.stats.conflicts,
         spots: out.stats.spots.map(u64::from),
         words: u64::from(out.stats.words_alone),
+        copies: u64::from(out.stats.copies),
     };
     Ok((out.verdicts, out.proof, work))
 }

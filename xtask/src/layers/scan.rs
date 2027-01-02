@@ -192,11 +192,12 @@ impl Finder<'_> {
     /// Whether the group crate may name the workspace crate `name`.
     fn name_ok(&self, name: &str) -> bool {
         let iso = self.scope.iso;
-        if iso.closed.iter().any(|c| c == self.scope.krate) {
-            name == self.scope.krate
-        } else {
-            iso.in_group(name) || iso.nameable(self.scope.krate).contains(&name)
-        }
+        iso.nameable(self.scope.krate).contains(&name)
+            || if iso.closed.contains_key(self.scope.krate) {
+                name == self.scope.krate
+            } else {
+                iso.in_group(name)
+            }
     }
 
     /// A path whose first segment may name a workspace crate: the crate has to be one the

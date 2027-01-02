@@ -232,7 +232,12 @@ pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
             };
         }
     }
-    let (a, b) = (&mut first.stats, second.stats);
+    add_stats(&mut first.stats, second.stats);
+    first.stats.exhausted = second.stats.exhausted || first.verdicts.iter().any(Verdict::is_open);
+}
+
+/// Adds the work `b` of a second run about the same goals.
+pub(crate) fn add_stats(a: &mut Stats, b: Stats) {
     a.merged += b.merged;
     a.hashed += b.hashed;
     a.rounds += b.rounds;
@@ -240,7 +245,7 @@ pub(crate) fn take_second(first: &mut Outcome, second: Outcome) {
     a.conflicts = a.conflicts.plus(b.conflicts);
     a.asked = a.asked.max(b.asked);
     a.stopped |= b.stopped;
-    a.exhausted = b.exhausted || first.verdicts.iter().any(Verdict::is_open);
+    a.exhausted |= b.exhausted;
 }
 
 /// Marks the logic of `roots`, each side by itself: a node of the first side is marked when a

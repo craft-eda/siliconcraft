@@ -35,12 +35,13 @@ flowchart TD
   net --> model
   model --> aig
   search --> aig
+  cert --> lrat["sc-lrat"]
   group["sc-api, sc-core, sc-aiger, sc-format, sc-lef, sc-liberty, sc-verilog"]
   equiv -.-> group
   model -.-> group
 ```
 
-`sc-equiv-cert` has no arrows out: it depends on no workspace crate.
+`sc-equiv-cert` has one arrow out: it depends on no workspace crate but [sc-lrat](/crates/sc-lrat/), the formally proved checker of the proofs of the solver, which depends on none.
 
 ## Dependency rule
 
@@ -57,9 +58,9 @@ The checker owns the meaning of its verdict and shares only plumbing, with one e
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-kernel`, `sc-sim` |
 | `sc-equiv` | `sc-api`, `sc-lef`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel`, `sc-prove` |
-| `sc-equiv-cert` | nothing |
+| `sc-equiv-cert` | `sc-lrat` |
 
-External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `rustix`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
+External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 
@@ -186,7 +187,7 @@ flowchart TD
 4. **Certificate.** When some bit is proved, `step.aig`, `step.claims` and `cones.cert` are written to `equiv/cert/` and the checker reads them from there. Its log is `equiv/cert/checker.log`. A certificate that it does not accept proves nothing and is `EQV0006`, an internal error.
 5. **Difference.** When a claim is not proved, the [search for a difference](/design/equivalence-check/cones/#the-search-for-a-difference) looks for a run from reset. With a run, the inputs are read again, the miter is built (`equiv/cert/model.aig`) and the run is replayed on it. A bit whose bad holds in the last step has its trace in `equiv/cex/b<i>.witness`; one that the trace check does not confirm is kept as `b<i>.unconfirmed` and is `EQV0007`, an internal error.
 6. **Gold start.** When gold has a free start, the check of [Semantics](/design/equivalence-check/semantics/#state) (rule "paired start") asks whether some start of gold keeps the bit equal over the trace. The answer is in `b<i>.confirm`. With such a start the bit stays undecided (`EQV0016`). Otherwise it is `different`, and `b<i>.vcd` has the trace as a waveform with the inputs, the gold and impl register bits and the bad. At most 16 bits are confirmed.
-7. **Verdict.** `equiv/verdict.json` (no times, no memory, no paths: the same bytes at any thread count), `equiv/stats.json` (counts, peak memory, load average) and `equiv/report.txt`. The verdict holds the hashes of the inputs and of the models, and the version and digest of the pinned certifaiger package, whose CaDiCaL and lrat-trim the checker runs.
+7. **Verdict.** `equiv/verdict.json` (no times, no memory, no paths: the same bytes at any thread count), `equiv/stats.json` (counts, peak memory, load average) and `equiv/report.txt`. The verdict holds the hashes of the inputs and of the models, and the version and digest of the pinned certifaiger package, whose CaDiCaL the checker runs.
 
 The status is `equivalent` only if every compared bit is proved by an accepted certificate and defined by a replayed run from reset. A bit that is proved, but for which no run and no proof says whether gold ever defines it, is undecided. A check of the certificate that fails for a reason of the tool (not found, stopped) leaves the bits undecided.
 
@@ -254,4 +255,5 @@ Black-box and sub-module instances on both Gold and Impl are keyed by `sc_core::
 7. [Names, record and simulation](/design/equivalence-check/search/): the parts that only suggest.
 8. [Traces](/design/equivalence-check/traces/): the bounded search, the trace format and the x rate.
 9. [Certificates](/design/equivalence-check/certificates/): the file formats, the checker that decides and the checkers that the tests compare.
-10. [Equivalence tools](/design/equivalence-check/tools/): the pinned tools.
+10. [LRAT checker](/design/equivalence-check/lrat/): the formally proved checker of the proofs of the solver.
+11. [Equivalence tools](/design/equivalence-check/tools/): the pinned tools.

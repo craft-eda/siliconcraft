@@ -6,6 +6,7 @@
 
 mod aig_estimate;
 mod bit_objects;
+mod booth_prove;
 mod budget;
 mod canonicalize;
 mod canonicalize_compare;
@@ -41,6 +42,9 @@ mod import;
 mod insert_ties;
 mod keep;
 mod keep_mark;
+mod legalize_booth;
+mod legalize_booth_choice;
+mod legalize_booth_map;
 mod legalize_dff;
 mod logic_command;
 mod logic_command_time;
@@ -90,6 +94,8 @@ mod sroa;
 mod stored;
 mod strash;
 mod tdm;
+mod tree_arrival;
+mod tree_replay;
 mod width_reduce;
 mod width_reduce_facts;
 mod width_reduce_rules;

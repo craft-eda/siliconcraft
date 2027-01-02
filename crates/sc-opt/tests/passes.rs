@@ -9,8 +9,12 @@
 //! `SDC:` file (named relative to the case). The printed result is the Bit IR, then the notes and
 //! one `// region ...` line for each adder region. The function check proves the Bit IR after the
 //! pass equal to the lowered one (`sc-check`, paired by port name). The options of `datapath`
-//! are its knobs (`datapath{force=["top.add0=ripple"]}`). The faults of a `MUTATE:` line are
-//! those of `sc_opt::hooks::DatapathFault`.
+//! are its knobs (`datapath{force=["top.add0=ripple"]}`). The line may also be
+//! `word(lower),bit(tree_arrival)` or `word(lower),bit(tree_arrival,datapath)`: the pass
+//! `tree_arrival` builds the counter trees of the sum regions again first (its options are knobs
+//! `datapath.*` too), and the printed result has one line of its counts and, for each input port,
+//! the most gates from it to an output. The faults of a `MUTATE:` line are those of
+//! `sc_opt::hooks::DatapathFault` and `TreeFault`.
 //!
 //! A `.sb` case is a Bit IR text whose `RUN:` line is `bit(late_cofactor)` (`run_late` of
 //! `tests/support/late_cofactor_host.rs`): the pass runs with `logic_opt.late_cofactor` on, the
@@ -47,7 +51,7 @@ use datapath_host::run_datapath;
 use datatest_stable::Utf8Path;
 use late_cofactor_host::run_late;
 use sc_lit::{Case, Failure, Outcome, run_case};
-use sc_opt::hooks::{DatapathFault, Fault, LateCofactorFault, RelaxFault};
+use sc_opt::hooks::{DatapathFault, Fault, LateCofactorFault, RelaxFault, TreeFault};
 use sc_synth::host::{BitText, WordText};
 
 fn fault_of(name: Option<&str>) -> Result<Option<Fault>, Failure> {
@@ -71,6 +75,13 @@ fn fault_of(name: Option<&str>) -> Result<Option<Fault>, Failure> {
         Some("datapath.shared_gates_killed") => DatapathFault::SharedGatesKilled.into(),
         Some("datapath.shared_check_blind") => DatapathFault::SharedCheckBlind.into(),
         Some("datapath.shared_full_area") => DatapathFault::SharedFullArea.into(),
+        Some("tree_arrival.by_index") => TreeFault::ByIndex.into(),
+        Some("tree_arrival.sum_carry_swapped") => TreeFault::SumCarrySwapped.into(),
+        Some("tree_arrival.counter_dropped") => TreeFault::CounterDropped.into(),
+        Some("tree_arrival.arrivals_ignored") => TreeFault::ArrivalsIgnored.into(),
+        Some("tree_arrival.check_skipped") => TreeFault::CheckSkipped.into(),
+        Some("tree_arrival.stale_roles") => TreeFault::StaleRoles.into(),
+        Some("tree_arrival.no_judgement") => TreeFault::NoJudgement.into(),
         Some("relax_area.no_margin") => RelaxFault::NoMargin.into(),
         Some("relax_area.margin_in_ps") => RelaxFault::MarginInPs.into(),
         Some("relax_area.no_endpoint_check") => RelaxFault::NoEndpointCheck.into(),

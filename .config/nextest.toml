@@ -9,7 +9,7 @@ path = "junit.xml"
 # A test that hangs is killed and fails the run: it reports slow after 60 s and is terminated after
 # 10 periods (600 s; the longest test of this profile takes about 100 s).
 slow-timeout = { period = "60s", terminate-after = 10 }
-default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lower_mul)::(wide_|signed_17x17|signed_products_|eight_bit_products_)/) | package(sc-synth) & binary(it) & test(/^prefix_enum::wide_/))"
+default-filter = "not (package(sc-synth) & binary(it) & test(/^(lower_arith|lower_mul)::(wide_|signed_17x17|signed_products_|eight_bit_products_)/) | package(sc-synth) & binary(it) & test(/^prefix_enum::wide_/) | package(sc-bv) & binary(it) & test(/^lean::/))"
 
 [profile.nightly]
 inherits = "default"

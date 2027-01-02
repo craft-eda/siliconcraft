@@ -39,7 +39,12 @@ pub const DATA_EXTENSIONS: &[&str] = &[
 /// Configuration that has a data extension: folders of tool settings and the manifests of the
 /// documentation site. They are not stored data.
 const NOT_DATA_PREFIXES: &[&str] = &[".claude/", ".github/"];
-const NOT_DATA_NAMES: &[&str] = &["package.json", "package-lock.json", "tsconfig.json"];
+const NOT_DATA_NAMES: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "lake-manifest.json",
+];
 
 /// Licences that allow redistribution. An expression (`A OR B`, `A AND B`) is allowed when every
 /// identifier in it is.

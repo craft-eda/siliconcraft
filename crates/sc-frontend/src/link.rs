@@ -52,8 +52,13 @@ pub struct Border {
     /// The ports whose bits have no agreed order in the other language, each with its form, such as
     /// `a record`. They need not be in the Word IR. An `inout` port is found there.
     pub refused: Vec<(String, String)>,
-    /// The inputs that have a default value in the sources of the module.
+    /// The inputs of a `SystemVerilog` module that have a default value. The link does not use the
+    /// value for a component that lacks the input: it says so in the error.
     pub defaults: BTreeSet<String>,
+    /// For a library cell: the ports of the library module that the module of the sources, which
+    /// stands for the cell, does not have ([`crate::cells::Cells::black_box`] adds them). No
+    /// instance of the other language can name them, and they are open.
+    pub left_out: BTreeSet<String>,
 }
 
 /// A design of one Word IR.
@@ -160,6 +165,7 @@ fn refused(half: &Half, border: &Border) -> Vec<(String, String)> {
     let inouts = half.ir.inout_ports(border.module);
     let inouts = inouts
         .iter()
+        .filter(|p| !border.left_out.contains(p.name))
         .map(|p| (p.name.to_owned(), "an `inout` port".to_owned()));
     border.refused.iter().cloned().chain(inouts).collect()
 }
@@ -196,7 +202,8 @@ fn connect(
         });
         return Err(errors.collect());
     }
-    let have = places(&owner.ir, root.module);
+    let mut have = places(&owner.ir, root.module);
+    have.retain(|(name, _)| !root.left_out.contains(*name));
     let names = Names::new(owner.lang, have.iter().map(|(name, _)| *name));
     let mut given: Vec<Option<&str>> = vec![None; have.len()];
     let mut errors = Vec::new();
@@ -204,6 +211,7 @@ fn connect(
         by,
         inputs: Vec::new(),
         outputs: Vec::new(),
+        inouts: Vec::new(),
     };
     for (name, (is_input, _, width)) in places(&user.ir, call.module) {
         let i = match names.find(name) {
@@ -244,7 +252,8 @@ fn connect(
             Lang::Vhdl => "the component",
             Lang::Sv => "the instance",
         };
-        let value = if root.defaults.contains(*name) {
+        let has_default = user.lang == Lang::Vhdl && root.defaults.contains(*name);
+        let value = if has_default {
             ", and its default value does not pass from one language to the other"
         } else {
             ""
@@ -259,8 +268,90 @@ fn connect(
     }
 }
 
-/// The library cells that both halves have: the one of the first half stands for the one of
-/// the second.
+/// The ports of a library module by name: the kind (the index in what [`ports`] gives), the
+/// position among those of the kind, and the width.
+type CellPorts<'a> = BTreeMap<&'a str, (usize, u32, u32)>;
+
+fn cell_ports(ir: &WordIr, m: WModuleId) -> CellPorts<'_> {
+    let kinds = ports(ir, m).into_iter().enumerate();
+    let each = kinds.flat_map(|(kind, list)| {
+        let list = (0..).zip(list);
+        list.map(move |(k, (name, width))| (name, (kind, k, width)))
+    });
+    each.collect()
+}
+
+/// The module `by` of a library cell in place of the module of the other half for the same cell,
+/// whose ports are `want` in their order and `of` by name. `None` when it lacks one of them or
+/// has an input more: an input has a driver, and an output or a pad can be open.
+fn cell_stand(
+    by: PartModule,
+    have: &CellPorts<'_>,
+    want: &[Vec<(&str, u32)>; 3],
+    of: &CellPorts<'_>,
+) -> Option<Stand> {
+    let more = have
+        .iter()
+        .any(|(name, p)| p.0 == 0 && !of.contains_key(name));
+    let map = |list: &[(&str, u32)]| -> Option<Vec<u32>> {
+        list.iter()
+            .map(|(name, _)| have.get(name).map(|p| p.1))
+            .collect()
+    };
+    let stand = Stand {
+        by,
+        inputs: map(&want[0])?,
+        outputs: map(&want[1])?,
+        inouts: map(&want[2])?,
+    };
+    (!more).then_some(stand)
+}
+
+/// How the modules of one cell in the two halves differ when neither can stand for the other.
+fn cell_differs(halves: &[Half; 2], cell: &str, all: &[CellPorts<'_>; 2]) -> Diagnostic {
+    let show = |(kind, _, width): (usize, u32, u32)| {
+        let kind = ["an input", "an output", "an `inout` port"][kind];
+        format!("{kind} of {width} bit(s)")
+    };
+    let only = |h: usize| {
+        let other = &all[1 - h];
+        let own = all[h].iter().filter(|(name, _)| !other.contains_key(*name));
+        own.map(move |(name, p)| (p.0, h, *name, *p))
+    };
+    let lang = |h: usize| halves[h].lang.name();
+    let both = all[0].iter().find_map(|(name, a)| {
+        let b = all[1].get(name)?;
+        ((a.0, a.2) != (b.0, b.2)).then(|| {
+            let (first, second) = (show(*a), show(*b));
+            format!(
+                "port `{name}` is {first} in the {} half and {second} in the {} half",
+                lang(0),
+                lang(1)
+            )
+        })
+    });
+    // An input before the others, as no cell can be without one.
+    let what = both.or_else(|| {
+        let (_, h, name, p) = only(0).chain(only(1)).min()?;
+        Some(format!(
+            "port `{name}` is {} in the {} half, and the {} half has no such port",
+            show(p),
+            lang(h),
+            lang(1 - h)
+        ))
+    });
+    let text = format!(
+        "the two halves of the design give the library cell `{cell}` other ports: {}",
+        what.unwrap_or_default()
+    );
+    Diagnostic::new(RTL0267, text)
+}
+
+/// The library cells that both halves have. Each half has one module for a cell, whose ports are
+/// in the order of the first module or component that the half has for it, and a cell that the
+/// sources instantiate by its name has no pads ([`crate::cells::Cells`]). So the link takes the
+/// module of the half that has all the ports, the first half when both do, and finds the ports
+/// of the other one by name.
 fn shared_cells(
     halves: &[Half; 2],
     stands: &BTreeMap<PartModule, Stand>,
@@ -274,31 +365,27 @@ fn shared_cells(
     let first: BTreeMap<&str, WModuleId> =
         cells(0).map(|m| (halves[0].ir.module_name(m), m)).collect();
     let mut out = BTreeMap::new();
-    for m in cells(1) {
-        let name = halves[1].ir.module_name(m);
-        let Some(&by) = first.get(name) else { continue };
-        let (have, want) = (ports(&halves[0].ir, by), ports(&halves[1].ir, m));
-        let map = |k: usize| -> Option<Vec<u32>> {
-            let at: BTreeMap<_, _> = have[k].iter().zip(0..).collect();
-            let all = have[k].len() == want[k].len();
-            all.then(|| want[k].iter().map(|port| at.get(port).copied()).collect())?
+    for second in cells(1) {
+        let name = halves[1].ir.module_name(second);
+        let Some(&first) = first.get(name) else {
+            continue;
         };
-        match (map(0), map(1)) {
-            (Some(inputs), Some(outputs)) if have[2] == want[2] => {
-                let by = (0, by);
-                let stand = Stand {
-                    by,
-                    inputs,
-                    outputs,
-                };
-                out.insert((1, m), stand);
+        let of = [(0, first), (1, second)];
+        let all = of.map(|(h, m)| cell_ports(&halves[h].ir, m));
+        let is_same = all[0].iter().all(|(name, a)| {
+            let b = all[1].get(name);
+            b.is_none_or(|b| (a.0, a.2) == (b.0, b.2))
+        });
+        let stand = [0, 1].into_iter().filter(|_| is_same).find_map(|h: usize| {
+            let (for_, m) = of[1 - h];
+            let want = ports(&halves[for_].ir, m);
+            Some((of[1 - h], cell_stand(of[h], &all[h], &want, &all[1 - h])?))
+        });
+        match stand {
+            Some((of, stand)) => {
+                out.insert(of, stand);
             }
-            _ => {
-                let text = format!(
-                    "the library cell `{name}` has other ports in the SystemVerilog half of the design than in the VHDL half"
-                );
-                errors.push(Diagnostic::new(RTL0267, text));
-            }
+            None => errors.push(cell_differs(halves, name, &all)),
         }
     }
     out
@@ -404,7 +491,8 @@ fn cycle<'n>(ir: &WordIr, op: OpId, n: usize, name: impl Fn(usize) -> &'n str) -
 ///   that fits several or for two names for one port, `RTL0460` for a port
 ///   whose form does not pass the border, `RTL0432` for a port that the module does not have,
 ///   `RTL0461` for one of the other direction, `RTL0433` for one of another width, `RTL0462` for an
-///   input that the placeholder lacks, `RTL0267` for a cell that the halves give different ports,
+///   input that the placeholder lacks, `RTL0267` for a cell whose ports the halves split in
+///   different ways,
 ///   and `RTL0431` for a module that both halves have.
 /// - `RTL0434` for modules that instantiate each other without an end.
 /// - An error of [`sc_word::link`].

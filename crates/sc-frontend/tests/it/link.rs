@@ -54,6 +54,7 @@ fn border(ir: &WordIr, name: &str, file: &str) -> Border {
         },
         refused: Vec::new(),
         defaults: BTreeSet::new(),
+        left_out: BTreeSet::new(),
     }
 }
 
@@ -400,6 +401,119 @@ fn a_library_cell_of_both_halves_is_there_once() {
     assert_eq!(errors[0].code().as_str(), "RTL0267");
 }
 
+/// A cell whose ports the halves split in two ways, or that lacks an input in one, is refused.
+#[test]
+fn a_cell_with_other_ports_in_each_half_is_refused() {
+    let cell = |ports: &[&str]| format!("library \"C\" {{\n  {}\n}}\n", ports.join("\n  "));
+    let bus = cell(&["%0 = input \"A\" : i1", "%1 = output \"Q\" : i2"]);
+    let cases = [
+        (
+            cell(&["%0 = input \"A\" : i2", "%1 = output \"Q\" : i2"]),
+            "port `A` is an input of 1 bit(s) in the SystemVerilog half and an input of 2 bit(s) \
+             in the VHDL half",
+        ),
+        (
+            cell(&["%0 = input \"A\" : i1", "inout \"Q\" : i2"]),
+            "port `Q` is an output of 2 bit(s) in the SystemVerilog half and an `inout` port of \
+             2 bit(s) in the VHDL half",
+        ),
+        (
+            cell(&[
+                "%0 = input \"A\" : i1",
+                "%1 = output \"Q[0]\" : i1",
+                "%2 = output \"Q[1]\" : i1",
+            ]),
+            "port `Q` is an output of 2 bit(s) in the SystemVerilog half, and the VHDL half has \
+             no such port",
+        ),
+        (
+            cell(&["%0 = output \"Q\" : i2"]),
+            "port `A` is an input of 1 bit(s) in the SystemVerilog half, and the VHDL half has \
+             no such port",
+        ),
+        (
+            cell(&[
+                "%0 = input \"A\" : i1",
+                "%1 = input \"B\" : i1",
+                "%2 = output \"Q\" : i2",
+            ]),
+            "port `B` is an input of 1 bit(s) in the VHDL half, and the SystemVerilog half has \
+             no such port",
+        ),
+    ];
+    for (other, want) in cases {
+        assert_eq!(
+            refused(&[sv(&bus, &[], &[]), vhdl(&other, &[], &[])]),
+            [format!(
+                "RTL0267 : the two halves of the design give the library cell `C` other ports: \
+                 {want}"
+            )]
+        );
+    }
+}
+
+/// A module of the border can stand for a cell that has pads and outputs which the module leaves
+/// out. They are open, and an instance of the other language cannot name them. The other half
+/// can have the module of the same cell with more ports, in another order.
+#[test]
+fn a_module_that_stands_for_a_cell_leaves_ports_out() {
+    let few = "library \"IO\" {\n  %0 = input \"B\" : i1\n  %1 = output \"Z\" : i1\n  \
+               %2 = input \"A\" : i1\n  %3 = output \"Y\" %2 : i1\n}\n";
+    let all = "library \"IO\" {\n  %0 = input \"A\" : i1\n  %1 = input \"B\" : i1\n  \
+               inout \"P\" : i1\n  %2 = output \"Y\" %0 : i1\n  %3 = output \"Z\" : i1\n}\n";
+    let held = "library \"gate\" {\n  %0 = input \"a\" : i1\n  %1 = input \"b\" : i1\n  \
+                %2 = output \"y\" %0, %1 : i1\n}\n";
+    let top = |call: &str| {
+        format!(
+            "module \"t\" {{\n  %0 = input \"i\" : i1\n  %1 = input \"j\" : i1\n  {call}\n  \
+             output \"o\" %2\n}}\n"
+        )
+    };
+    let design = top("%2 = inst \"gate\" \"u\" (%0, %1) : i1");
+    let want = top("%2, %3 = inst \"IO\" \"u\" (%0, %1) : i1, i1");
+    let want_few = top("%2, %3 = inst \"IO\" \"u\" (%1, %0) : i1, i1").replace("o\" %2", "o\" %3");
+    let gate = |lang, text: &str, left_out: &[&str]| {
+        let mut owner = half(lang, text, &[], &[]);
+        let mut root = border(&owner.ir, "IO", "decl");
+        root.name = "gate".to_owned();
+        root.left_out = left_out.iter().map(|n| (*n).to_owned()).collect();
+        owner.roots.push(root);
+        owner
+    };
+    let library = |ir: &WordIr| text(ir).split("module").next().unwrap().to_owned();
+    let order = |text: &str| library(&read(text));
+
+    // The module of the cell is the one of the half that has the gate.
+    let user = || sv(&format!("{held}{design}"), &["gate"], &[]);
+    let out = linked(&[user(), gate(Lang::Vhdl, all, &["P", "Z"])]);
+    assert_eq!(text(&out.ir), format!("{}{want}", order(all)));
+    let out = linked(&[user(), gate(Lang::Vhdl, few, &["Z"])]);
+    assert_eq!(text(&out.ir), format!("{}{want_few}", order(few)));
+    // The half of the instance has the cell with its pad, and the other one without.
+    let user = || sv(&format!("{all}{held}{design}"), &["gate"], &[]);
+    for halves in [
+        [user(), gate(Lang::Vhdl, few, &["Z"])],
+        [gate(Lang::Vhdl, few, &["Z"]), user()],
+    ] {
+        let out = linked(&halves);
+        assert_eq!(faults(&out.ir), [""; 0]);
+        assert_eq!(text(&out.ir), format!("{}{want}", order(all)));
+    }
+
+    let prefix = "use.sv decl: SystemVerilog instance of the VHDL module `gate`:";
+    let held = held.replace("\"y\"", "\"z\"");
+    let user = sv(&format!("{held}{design}"), &["gate"], &[]);
+    assert_eq!(
+        refused(&[user, gate(Lang::Vhdl, all, &["P", "Z"])]),
+        [format!("RTL0432 {prefix} the module has no port `z`")]
+    );
+    // The module has the pad itself.
+    let user = sv(&format!("{held}{design}"), &["gate"], &[]);
+    let got = refused(&[user, gate(Lang::Vhdl, all, &[])]);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].starts_with("RTL0460"), "{got:?}");
+}
+
 /// Modules that instantiate each other across the languages, with the place of an instance that
 /// closes the cycle.
 #[test]
@@ -675,6 +789,7 @@ fn a_deep_chain_is_linked() {
         },
         refused: Vec::new(),
         defaults: BTreeSet::new(),
+        left_out: BTreeSet::new(),
     };
     for k in 0..n {
         let (h, name) = (k % 2, format!("m{k}"));

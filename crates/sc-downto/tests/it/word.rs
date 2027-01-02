@@ -22,7 +22,7 @@ pub(crate) fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
         path: &path,
         text,
     };
-    word(&[source], "work", name, Options::default())
+    word(&[source], "work", name, Options::default()).map_err(|e| e.failure)
 }
 
 /// The Word IR of `text`, which the verifier accepts.

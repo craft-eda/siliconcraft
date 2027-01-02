@@ -189,9 +189,14 @@ fn counter_depth(cells: &[CellLog]) -> u32 {
 }
 
 /// The time of the latest output of logged Dadda cells in the delays of `model`, with the
-/// partial products at the times `at` (by node) and every other input at 0. The wiring of each
-/// cell to its pins is the best one, as the mapper binds the pins of the cell.
-fn dadda_finish(cells: &[CellLog], model: &CounterModel, mut at: BTreeMap<u32, u64>) -> u64 {
+/// partial products at the times `at` (by node) and every other input at 0, and the time of
+/// every node. The wiring of each cell to its pins is the best one, as the mapper binds the
+/// pins of the cell.
+fn dadda_finish(
+    cells: &[CellLog],
+    model: &CounterModel,
+    mut at: BTreeMap<u32, u64>,
+) -> (u64, BTreeMap<u32, u64>) {
     let mut last = 0;
     for cell in cells {
         let t = |l: Lit| at.get(&l.node().raw()).copied().unwrap_or(0);
@@ -204,7 +209,57 @@ fn dadda_finish(cells: &[CellLog], model: &CounterModel, mut at: BTreeMap<u32, u
         at.insert(cell.carry.node().raw(), c);
         last = last.max(s).max(c);
     }
-    last
+    (last, at)
+}
+
+/// The Dadda tree of the table on columns whose bits are ready at `arrivals[col][i]`, timed in
+/// the delays of `model`: the time each bit left in a column is ready (at most two a column)
+/// and the counter levels. The tree is the one the lowering builds (`reduce_columns`, on a
+/// scratch module whose every bit is an input, so a constant bit counts as a signal ready at
+/// its time, as it does in [`crate::tdm::plan`]), and each cell is timed with its best wiring,
+/// as the mapper binds its pins.
+///
+/// # Errors
+/// The errors of the Bit IR builders.
+pub fn dadda_rows(
+    arrivals: &[Vec<u64>],
+    model: &CounterModel,
+) -> Result<(Vec<Vec<u64>>, u32), Diagnostic> {
+    let word = WordIr::new();
+    let empty = LibSet {
+        corner: "tt".to_owned(),
+        libs: Vec::new(),
+    };
+    let cellless = MatchLib::cellless();
+    let mut lw = Lowerer::new(&word, &empty, &cellless);
+    let module = lw.bit.add_module("tree");
+    let mut at: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut cols: Vec<Vec<Lit>> = Vec::with_capacity(arrivals.len());
+    let mut k = 0u32;
+    for col in arrivals {
+        let mut bits = Vec::with_capacity(col.len());
+        for t in col {
+            let l = lw.bit.add_input(module, "x", k)?;
+            k += 1;
+            at.insert(l.node().raw(), *t);
+            bits.push(l);
+        }
+        cols.push(bits);
+    }
+    lw.begin_cells();
+    let rows = lw.reduce_columns(module, cols, None)?;
+    let (cells, _) = lw.end_cells();
+    let levels = counter_depth(&cells);
+    let (_, at) = dadda_finish(&cells, model, at);
+    let times = rows
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|l| at.get(&l.node().raw()).copied().unwrap_or(0))
+                .collect()
+        })
+        .collect();
+    Ok((times, levels))
 }
 
 /// The module of `case` reduced by `kind`, with the counter delays of `model` and the wiring of
@@ -275,7 +330,7 @@ fn build_dadda(case: &Case, model: &CounterModel) -> Result<Built, Diagnostic> {
     let (cells, _) = lw.end_cells();
     let half = cells.iter().filter(|cell| cell.c == Lit::FALSE).count();
     let shape = (cells.len() - half, half, counter_depth(&cells));
-    let model_fs = dadda_finish(&cells, model, at);
+    let (model_fs, _) = dadda_finish(&cells, model, at);
     let mut ir = std::mem::replace(&mut lw.bit, BitIr::new());
     let outs = add_outputs(&mut ir, module, &rows)?;
     Ok(Built {

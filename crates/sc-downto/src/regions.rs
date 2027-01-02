@@ -71,12 +71,12 @@ pub(crate) fn unskipped(source: &Source<'_>) -> Vec<Unsupported> {
 
 /// The text of `source` with a space for each byte of a region, its two directives included. Line
 /// ends stay. Only a `--` comment is a directive. A region ends at the first directive that ends
-/// its own spelling, and any other directive in it is skipped text.
+/// its own spelling, and any other directive in it is skipped text. The number is the regions.
 ///
 /// # Errors
 ///
 /// Every directive that has no other half.
-pub(crate) fn skip<'a>(source: &Source<'a>) -> Result<Cow<'a, str>, Vec<Unsupported>> {
+pub(crate) fn skip<'a>(source: &Source<'a>) -> Result<(Cow<'a, str>, usize), Vec<Unsupported>> {
     let text = source.text;
     let unbalanced = |start: usize, construct: &str| {
         let line = text[start..].lines().next().unwrap_or_default();
@@ -88,7 +88,7 @@ pub(crate) fn skip<'a>(source: &Source<'a>) -> Result<Cow<'a, str>, Vec<Unsuppor
     };
     let mut errors = Vec::new();
     let mut out = String::new();
-    let mut copied = 0;
+    let (mut copied, mut regions) = (0, 0);
     let mut open = None;
     let lexed = downto::lex(downto::Source {
         id: SourceId(0),
@@ -109,6 +109,7 @@ pub(crate) fn skip<'a>(source: &Source<'a>) -> Result<Cow<'a, str>, Vec<Unsuppor
                     _ => ' ',
                 }));
                 copied = range.end;
+                regions += 1;
                 open = None;
             }
             (Some(Directive::On(_)), None) => errors.push(unbalanced(
@@ -128,10 +129,10 @@ pub(crate) fn skip<'a>(source: &Source<'a>) -> Result<Cow<'a, str>, Vec<Unsuppor
         return Err(errors);
     }
     if copied == 0 {
-        return Ok(Cow::Borrowed(text));
+        return Ok((Cow::Borrowed(text), 0));
     }
     out.push_str(&text[copied..]);
-    Ok(Cow::Owned(out))
+    Ok((Cow::Owned(out), regions))
 }
 
 #[cfg(test)]
@@ -141,11 +142,12 @@ mod tests {
     use super::*;
 
     fn run(text: &str) -> Result<Cow<'_, str>, Vec<Unsupported>> {
-        skip(&Source {
+        let source = Source {
             library: "work",
             path: "top.vhd",
             text,
-        })
+        };
+        skip(&source).map(|(text, _)| text)
     }
 
     /// Checks that `text` is refused for the constructs `want`, each with the text at its place.

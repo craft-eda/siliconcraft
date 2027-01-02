@@ -105,6 +105,9 @@
           certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
           lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
         };
+        # Aeneas with Charon, and the Lean of its library: they check the proof of `crates/sc-lrat`.
+        aeneas = pkgs.callPackage ./nix/aeneas.nix { };
+        lean-aeneas = pkgs.callPackage ./nix/lean-aeneas.nix { };
         # The manifest of the pinned workers: the slang worker, the GHDL worker and `yosys-abc`.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
@@ -295,6 +298,16 @@
           # The pinned workers: `cargo xtask bench corpus pnr` runs our flow from RTL.
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
+        # The default shell plus the tools of the bit-vector solver `sc-bv`, all run as processes:
+        # CaDiCaL and lrat-trim, which it uses, and the reference solvers Bitwuzla (MIT) and Z3
+        # (MIT) with the regression files of Bitwuzla.
+        smt = default.overrideAttrs (_: {
+          SC_CADICAL = "${pkgs.cadical}/bin/cadical";
+          SC_LRAT_TRIM = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim}/bin/lrat-trim";
+          SC_BITWUZLA = "${pkgs.bitwuzla}/bin/bitwuzla";
+          SC_Z3 = "${pkgs.z3}/bin/z3";
+          SC_BITWUZLA_TESTS = "${pkgs.bitwuzla.src}/test/regress";
+        });
         # The default shell plus `rclone` (the S3 client of `cargo xtask bench upload`, `rows` and
         # `results push`).
         nightly = default.overrideAttrs (old: {
@@ -320,6 +333,12 @@
           # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
           # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
           SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
+        });
+        # The default shell plus the tools of `cargo xtask proof`: Aeneas with Charon (built from source,
+        # about half an hour) and the Lean of its library. Linux on x86-64 only.
+        proof = default.overrideAttrs (_: {
+          SC_AENEAS = self.packages.${pkgs.stdenv.hostPlatform.system}.aeneas;
+          SC_AENEAS_LEAN = self.packages.${pkgs.stdenv.hostPlatform.system}.lean-aeneas;
         });
         # The synth shell plus the recorder of the README demo (`cargo xtask screenshots`): VHS
         # (MIT, with ttyd and a headless Chromium) records a scripted terminal session, ffmpeg

@@ -85,6 +85,9 @@ pub struct Stand {
     /// For each output of the module that is stood for, the position of its output in `by`, each
     /// once. An output of `by` that is not there is a result of the instances that nothing reads.
     pub outputs: Vec<u32>,
+    /// For each `inout` port of the module that is stood for, the position of its `inout` port in
+    /// `by`, each once. One of `by` that is not there is on no wire of the instances.
+    pub inouts: Vec<u32>,
 }
 
 /// What the instances of a module of the source call in the value that is built.
@@ -97,6 +100,7 @@ struct Callee<'a> {
 struct PortMap<'a> {
     inputs: &'a [u32],
     outputs: &'a [u32],
+    inouts: &'a [u32],
     /// The width of each output of the module that is called.
     widths: Vec<u32>,
 }
@@ -117,6 +121,11 @@ impl Callee<'_> {
     /// The place of the result `k` of an instance of the source in the results of the copy.
     fn output(&self, k: u32) -> u32 {
         at(self.ports.as_ref().map(|p| p.outputs), k)
+    }
+
+    /// The place of the `inout` port `k` of an instance of the source in those of the copy.
+    fn inout(&self, k: u32) -> u32 {
+        at(self.ports.as_ref().map(|p| p.inouts), k)
     }
 }
 
@@ -398,7 +407,7 @@ impl WordIr {
                         MemberOf::Port { port } => MemberOf::Port { port },
                         MemberOf::Pin { inst, pin } => MemberOf::Pin {
                             inst: op(inst),
-                            pin,
+                            pin: callee(inst).inout(pin),
                         },
                         MemberOf::Load { inst, pin } => MemberOf::Load {
                             inst: op(inst),
@@ -673,6 +682,7 @@ pub fn link(
         let map = PortMap {
             inputs: &stand.inputs,
             outputs: &stand.outputs,
+            inouts: &stand.inouts,
             widths: widths.remove(&(*p, *m)).unwrap_or_default(),
         };
         let callee = Callee {
@@ -745,7 +755,11 @@ impl Stand {
             ))
         };
         let (want, have) = (ports(from, m), ports(by, self.by.1));
-        let maps = [("input", &self.inputs), ("output", &self.outputs)];
+        let maps = [
+            ("input", &self.inputs),
+            ("output", &self.outputs),
+            ("`inout`", &self.inouts),
+        ];
         for (((kind, map), want), have) in maps.into_iter().zip(&want).zip(&have) {
             if map.len() != want.len() {
                 let (n, all) = (map.len(), want.len());
@@ -773,9 +787,6 @@ impl Stand {
                     have[k].0
                 )));
             }
-        }
-        if want[2] != have[2] {
-            return Err(bad("the `inout` ports differ".to_owned()));
         }
         Ok(have[1].iter().map(|(_, width)| *width).collect())
     }

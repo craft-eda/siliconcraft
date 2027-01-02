@@ -12,33 +12,6 @@ pub const REQUEST_FORMAT: &str = "sc-ghdl-request";
 /// The `version` member of every GHDL request.
 pub const REQUEST_VERSION: u32 = 1;
 
-/// The VHDL standard edition (`--std`).
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VhdlStd {
-    /// IEEE Std 1076-1993 (`--std=93`).
-    #[serde(rename = "vhdl-1993")]
-    Vhdl1993,
-    /// IEEE Std 1076-2008 (`--std=08`).
-    #[default]
-    #[serde(rename = "vhdl-2008")]
-    Vhdl2008,
-    /// IEEE Std 1076-2019 (`--std=19`).
-    #[serde(rename = "vhdl-2019")]
-    Vhdl2019,
-}
-
-impl VhdlStd {
-    /// The `--std` flag value that GHDL takes.
-    #[must_use]
-    pub const fn ghdl_flag(self) -> &'static str {
-        match self {
-            Self::Vhdl1993 => "93",
-            Self::Vhdl2008 => "08",
-            Self::Vhdl2019 => "19",
-        }
-    }
-}
-
 /// The elaboration limits of the GHDL worker. Fixed values, part of every request.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -60,13 +33,11 @@ pub const GHDL_LIMITS: GhdlLimits = GhdlLimits {
 };
 
 /// The GHDL options that change what is read.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GhdlOptions {
-    /// The VHDL language standard.
-    pub std: VhdlStd,
-    /// Relax some VHDL semantic rules (`-frelaxed` of GHDL). Off by default; raises a note
-    /// when on.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GhdlOptions<'a> {
+    /// The VHDL language edition, such as `vhdl-2008`.
+    pub std: &'a str,
+    /// Relax some VHDL semantic rules (`-frelaxed` of GHDL).
     pub relaxed: bool,
 }
 
@@ -93,7 +64,7 @@ pub struct BundleInput<'a> {
     /// The fixed elaboration limits.
     pub limits: &'a GhdlLimits,
     /// The GHDL options that change what is read.
-    pub options: &'a GhdlOptions,
+    pub options: &'a GhdlOptions<'a>,
 }
 
 #[derive(Serialize)]
@@ -104,7 +75,7 @@ struct RequestWire<'a> {
     top: &'a [String],
     generics: Vec<GenericWire<'a>>,
     limits: &'a GhdlLimits,
-    options: &'a GhdlOptions,
+    options: &'a GhdlOptions<'a>,
 }
 
 #[derive(Serialize)]
@@ -168,7 +139,10 @@ mod tests {
         }];
         let top = vec!["top".to_owned()];
         let generics = vec![("WIDTH".to_owned(), "8".to_owned())];
-        let options = GhdlOptions::default();
+        let options = GhdlOptions {
+            std: "vhdl-2008",
+            relaxed: false,
+        };
         let bytes = bundle(&BundleInput {
             sources: &sources,
             top: &top,

@@ -424,6 +424,7 @@ The first question has all claims and gets the allowance of 4,096. What it leave
 | Count | Content |
 |---|---|
 | `conflicts-claims` | the claims asked, each as often as it was asked |
+| `conflicts-copies` | the claims among them that are [copies of others](/design/frontend-and-synthesis/equivalence/#the-self-check): they take no conflicts, and their steps are in the certificate |
 | `conflicts-charged`, `conflicts-not-charged` | the conflicts taken from an allowance, and the others |
 | `conflicts-spots`, `conflicts-spots-at-end` | the open pairs with no open pair below them, after the first sweeps and before the last one |
 | `conflicts-words-alone` | the registers and ports that were asked alone inside a question |
@@ -454,11 +455,11 @@ A section is about one step from any state or about a step of the reset phase. I
 | truth table | evaluates the listed gates over at most 6 points; a table that does not close goes to the solver |
 | parity | adds the listed equations over GF(2); the solver proves that the rest is 0 |
 | word | expands the difference of the two words modulo $2^w$ to 0 with the listed adders; the solver proves each adder |
-| solver | CaDiCaL, with the proof checked by lrat-trim |
+| solver | CaDiCaL, with the proof checked by [sc-lrat](/design/equivalence-check/lrat/) |
 
 **Many steps in one CNF.** One solver process for each step would not scale. The steps of a list rest on each other, so one CNF asks for the first of up to 64 steps that fails: $d_i$ means that step $i$ fails and everything before it holds, and the clause is $d_1 \lor d_2 \lor \dots$ If some step is wrong for some values of the leaves, take such values and the first step that fails for them. The clauses use gates and the classes before the first step of the CNF only, so these values satisfy it. A CNF without a solution proves all its steps. The adders of a word are asked the same way, 128 at a time, first with their inputs as free variables. A step that fails there is asked alone with all of its logic.
 
-**What stays trusted.** The readers and the encoder up to the first two files, the checker, CaDiCaL with lrat-trim, and the argument above. A run that defines a bit rests on the encoder of the cover model, on the starts that the check puts into it from the register map (`cover.rs`), the reader and the evaluation of a trace. With a wrong start there a bit could count as compared that is undefined in every run that the proof is about. The proof that gold never defines a bit has no certificate; a fault there can call a bit `vacuous`, never `equivalent`.
+**What stays trusted.** The readers and the encoder up to the first two files, the checker, [sc-lrat](/design/equivalence-check/lrat/) with what its proof trusts, and the argument above. A run that defines a bit rests on the encoder of the cover model, on the starts that the check puts into it from the register map (`cover.rs`), the reader and the evaluation of a trace. With a wrong start there a bit could count as compared that is undefined in every run that the proof is about. The proof that gold never defines a bit has no certificate; a fault there can call a bit `vacuous`, never `equivalent`.
 
 **certifaiger as the oracle.** For a reset phase of one step the register map is an inductive invariant of the miter from reset: after the first step a gold register bit is x or has the value of its entry. That is a witness for certifaiger, on a model that has the x rail in the registers, so it looks at the whole argument and not at the claims alone. `tests/it/cones_oracle.rs` makes it for random modules; `agree.rs` of `sc-equiv-cert` runs certifaiger on some of them. In a longer phase a register can differ from its entry in between, and what it holds then is no function of the state. It is an oracle for small designs: one property over all registers and no proof steps do not scale.
 
@@ -653,19 +654,22 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
   | [their products](/design/frontend-and-synthesis/equivalence/#the-self-check) | 0 | 147,694 | 3 s |
 
   Most of that work, 124,000 conflicts, goes to the two pairs near the top of the ORs, which get their calls first. The proof has 5,678 gates of its own and 2,945 steps, 800 of them for the solver of the checker. The cleared solver matters: one product of the first claim stays open in calls of up to 16,000 conflicts after the others, and takes fewer than 2,000 on a solver that has not seen them.
-- **`bsg-manycore.pod_1x1` against the Word IR** (6 threads, a mean load of 45 from other jobs, so the times are upper bounds; the clocks are `clk_i` and a bit of `pod_tags_i`): 243,760 of 243,760 outputs and all 736,442 claims are proved in the first question, in 1,413 s with 4,106 s of CPU and 15,835 MiB. It needs 30.7 million conflicts, none of them in repeated calls. The certificate has 11,035,602 steps and 384 words, three for each of the 128 tiles.
+- **`bsg-manycore.pod_1x1` against the Word IR** (6 threads, a mean load of 137 from other jobs, so the times are upper bounds; the clocks are `clk_i` and a bit of `pod_tags_i`): 243,760 of 243,760 outputs and all 736,442 claims are proved in the first question, in 1,560 s with 2,128 s of CPU and 12,316 MiB. 675,924 claims are copies of others, so the question needs 206,000 conflicts, none of them in repeated calls, and 70 s of CPU. The certificate has 11,024,576 steps and 384 words, three for each of the 128 tiles.
+
+  With each claim asked by itself the question takes 30.7 million conflicts and 2,525 s of CPU, and the run 4,106 s and 15,835 MiB. The certificate has the same size then, and the checker the same work (671 and 648 s of CPU). What is left grows with the design: the runs that define the outputs (977 s of CPU), the checker, and the encoders of the step and of the cover model, which use one thread (85 and 127 s of CPU).
 
   A tile has a fused multiply-add, `a * b + c` in 49 bits. Gold computes the product in the width of the sum, so its rows are in the counter tree of the sum. In the Word IR the product has 48 bits and an extension, which makes it an addend with a final adder of its own ([Sums](/design/frontend-and-synthesis/multiplier-architecture/#sums)). The two trees share few counters: for this expression alone 44 pairs stay open after the sweep, and a word proves them. With the product in a signal of 48 bits in the source the two sides are one graph, and no conflict is needed. In the tile 38 claims are over the top carry of the sum. Two rules of the proof engine decide them, [the carries that an open goal reads](/design/frontend-and-synthesis/equivalence/#the-self-check) and the number of words of a round, which grows with the open pairs. Without both, 7,277 claims and 12,109 inputs of memories in the reset phase stay open after 260.8 million conflicts. The logic of the multiply-add alone, in copies with inputs of their own (6 threads, one question with the effort of a first one):
 
-  | Copies | Words of a round | Carries | Open claims | Conflicts, thousands | Wall |
-  |---|---|---|---|---|---|
-  | 1 | 64 | none | 38 of 158 | 4,557 | 72 s |
-  | 1 | by open pairs | those that are read | 0 | 143 | 3 s |
-  | 16 | 64 | all | 0 of 2,528 | 4,217 | 45 s |
-  | 64 | by open pairs | those that are read | 0 of 10,112 | 9,605 | 79 s |
-  | 128 | by open pairs | those that are read | 0 of 20,224 | 19,487 | 138 s |
+  | Copies | Equal claims | Words of a round | Carries | Open claims | Conflicts, thousands | Wall |
+  |---|---|---|---|---|---|---|
+  | 1 | | 64 | none | 38 of 158 | 4,557 | 72 s |
+  | 1 | | by open pairs | those that are read | 0 | 143 | 3 s |
+  | 16 | each asked | 64 | all | 0 of 2,528 | 4,217 | 45 s |
+  | 64 | each asked | by open pairs | those that are read | 0 of 10,112 | 9,605 | 79 s |
+  | 128 | each asked | by open pairs | those that are read | 0 of 20,224 | 19,487 | 138 s |
+  | 16, 64, 128 | asked once | by open pairs | those that are read | 0 | 143 | 4 s |
 
-  With 64 words and 64 copies the first round proves a word of 50 bits in each copy. Its top bit waits for the word of the product, but the words with the open top bit are the longest, so they take all places of the next round, and the search ends. Equal tiles are not known to be equal: each is proved by itself, so the work grows with their number.
+  With 64 words and 64 copies the first round proves a word of 50 bits in each copy. Its top bit waits for the word of the product, but the words with the open top bit are the longest, so they take all places of the next round, and the search ends. The last row has the rule for [equal goals](/design/frontend-and-synthesis/equivalence/#the-self-check), which the engine always uses: what is searched does not grow with the copies. The steps in the certificate and the work of its checker do, because each copy has its own.
 - **`cvfpu.full` against the Word IR** has a number format in 4 bits, of which 9 values exist. In the other states gold reads its tables outside their rows and computes with undefined words. 6,238 claims hold for free values, and 914 rest on chosen ones: outputs, bits of the four dividers and operand bits of the multiply-adds. Gold takes signals of the Word IR there, so its side holds a copy of the logic of the Word IR, and what has to be proved are [equal nodes of one side](/design/frontend-and-synthesis/equivalence/#the-self-check). What the values need, on the question of 855 claims that has all claims which read an undefined bit (6 threads, the same effort for each):
 
   | Without | Open claims |

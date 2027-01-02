@@ -372,6 +372,30 @@ pub const EXTERN_PARAMETERS: Code = Code::error("RTL0445");
 pub const ASTLI_NO_EFFECT: Code = Code::note("RTL0446");
 /// slang marks a part of the design invalid and gives no error for it.
 pub const INVALID_NO_ERROR: Code = Code::error("RTL0447");
+/// An error that `downto` reports in the sources.
+pub const DOWNTO_ERROR: Code = Code::error("RTL0448");
+/// A warning that `downto` reports in the sources.
+pub const DOWNTO_WARNING: Code = Code::warning("RTL0449");
+/// The relaxed rules of VHDL are on.
+pub const VHDL_RELAXED: Code = Code::note("RTL0450");
+/// A construct that the lowering of `downto` has no form for.
+pub const DOWNTO_UNSUPPORTED: Code = Code::error("RTL0451");
+/// A top entity or a generic that `downto` does not find or cannot set.
+pub const DOWNTO_TOP: Code = Code::error("RTL0452");
+/// A setting of `elaborate` that `downto` does not take.
+pub const DOWNTO_SETTING: Code = Code::error("RTL0453");
+/// A fault of `downto` or of the lowering of its design.
+pub const DOWNTO_FAULT: Code = Code::error("RTL0454");
+/// Bits of a VHDL signal or variable are read and nothing drives them.
+pub const VHDL_UNDRIVEN: Code = Code::warning("RTL0455");
+/// Several drivers of a VHDL signal are made one.
+pub const VHDL_DRIVERS_MERGED: Code = Code::note("RTL0456");
+/// A value that the hardware does not have decides a VHDL expression.
+pub const VHDL_METAVALUE: Code = Code::note("RTL0457");
+/// A VHDL division by a constant 0.
+pub const VHDL_DIVISION: Code = Code::note("RTL0458");
+/// Regions of VHDL sources between comment directives are skipped.
+pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
 /// A port between the languages has a form whose bits have no agreed order.
 pub const MIXED_PORT_FORM: Code = Code::error("RTL0460");
 /// An instance of a module of the other language gives a port the other direction.
@@ -1028,7 +1052,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port, and no two ports may have the name of one pin or bus. Outputs and pads may be left out. A later module, component or entity that names the same cell may list its ports in another order and may leave out other outputs and pads, but each of its ports must have the name and the width that the cell has: the ports of the first one and, for each output or pad that this leaves out, one port per pin or, for a whole bus that is left out, one port of the bus. A cell that the RTL first instantiates by its name has one port per signal input and output pin, and no pad. So `p` of two bits after `p[0]` and `p[1]` of one bit each is refused. The link of a SystemVerilog and a VHDL half has the same rule for a cell that both use. The message names the module, the port or pin and the cell, and what differs. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
@@ -1410,6 +1434,66 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `frontend.sv_reader` is `astli`, and `frontend.compat` is `vcs` or `frontend.allow_use_before_declare` is on. Both make slang accept what IEEE 1800-2023 does not allow. `astli` has no such mode, so it reads the sources as without the setting, and what it refuses is `RTL0438`. It takes a name that is used before its declaration. When an outer scope declares the same name, such a use reads the outer one, as the standard says, while slang with the setting reads the one that follows. The message names the setting. Severity: note.",
     },
     CodeInfo {
+        code: DOWNTO_ERROR,
+        summary: "downto error",
+        explanation: "An error that the VHDL library `downto` reports while it analyses or elaborates the sources. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Fix the source. Severity: error.",
+    },
+    CodeInfo {
+        code: DOWNTO_WARNING,
+        summary: "downto warning",
+        explanation: "A warning that the VHDL library `downto` reports while it analyses or elaborates the sources, such as a form that the standard does not have and that the relaxed rules accept. The result does not depend on it, except for a limit of the library that leaves a value unknown: each use of such a value is an error. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Severity: warning.",
+    },
+    CodeInfo {
+        code: VHDL_RELAXED,
+        summary: "relaxed VHDL rules are on",
+        explanation: "The knob `frontend.vhdl_relaxed` is on, so forms are accepted that IEEE Std 1076-2008 does not allow and other tools read. Some of them have a warning at their place (`RTL0449`), others have none. A design that the standard rejects is read as the other tools read it; check that the meaning is the intended one. Severity: note.",
+    },
+    CodeInfo {
+        code: DOWNTO_UNSUPPORTED,
+        summary: "VHDL construct without a form in the Word IR",
+        explanation: "The design uses a VHDL construct that `downto` or the lowering of its design does not turn into hardware, such as a `wait` statement in a loop, a register with two clocks or a directive `translate_off` without its `translate_on`. There is one error per use, with its location, and nothing is left out in silence. A reason that `downto` gives has its code in the message. The page of the crate `sc-downto` lists the constructs. Rewrite the source. Severity: error.",
+    },
+    CodeInfo {
+        code: DOWNTO_TOP,
+        summary: "top entity or generic not found by downto",
+        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or the sources have several libraries and the top does not say which one it is in. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
+    },
+    CodeInfo {
+        code: DOWNTO_SETTING,
+        summary: "setting not taken by downto",
+        explanation: "The run asks for something that the VHDL library `downto` does not do: an edition of the language other than IEEE Std 1076-2008, more than one top entity, or a design that also has SystemVerilog sources. The run stops, because the result would not be what the setting asks for. The message names the setting. Severity: error.",
+    },
+    CodeInfo {
+        code: DOWNTO_FAULT,
+        summary: "fault of the VHDL reader",
+        explanation: "The VHDL library `downto` or the lowering of its design stopped with an internal error, gave no result and no reason, or got no thread to run on. It says nothing about the sources, and the design is as it was. Unless the system has no thread left, this is a bug of the reader. The message has its text. Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_UNDRIVEN,
+        summary: "bits of a VHDL object are read and never driven",
+        explanation: "Bits of a VHDL signal or variable are read, nothing drives them, and their declaration gives no initial value. In VHDL they keep the leftmost value of their type, which is 'U' for `std_ulogic` (IEEE 1076-2008, 6.4.2.3 and 6.4.2.4), and the Word IR has no such value, so they are a don't-care. The message names the signal or variable. Drive the bits, or declare an initial value. Severity: warning.",
+    },
+    CodeInfo {
+        code: VHDL_DRIVERS_MERGED,
+        summary: "drivers of a VHDL signal merged",
+        explanation: "Several drivers of a VHDL signal drive the same bits and are made one. Three-state drivers give the value of the one that is on, and a bit in which two that are on differ is a free value, where the resolution function of `std_logic` gives 'X' (IEEE 1076-2008, 4.6). Drivers that are always on are made one only when they have the same value. The message names the signal and the bits. Severity: note.",
+    },
+    CodeInfo {
+        code: VHDL_METAVALUE,
+        summary: "metavalue or high impedance in a VHDL expression",
+        explanation: "A VHDL expression depends on a value that the hardware does not have. A static metavalue ('U', 'X', 'W' or '-') decides a comparison, which is then always false, or true for `/=` (IEEE 1076-2008, 16.8.2.4.4); it becomes a number or an asynchronous value, which is 0; or the source asks whether a bus is 'Z', which the hardware takes as driven. Simulation and the logic can differ there. The message says which one it is. There is one note per message, with the number of uses. Severity: note.",
+    },
+    CodeInfo {
+        code: VHDL_DIVISION,
+        summary: "VHDL division by a constant 0",
+        explanation: "The right operand of a VHDL division, `mod` or `rem` is a constant 0. That is an error when the operation runs (IEEE 1076-2008, 9.2.7), so the result in the Word IR is a don't-care. The location is the operation. Severity: note.",
+    },
+    CodeInfo {
+        code: VHDL_REGIONS_SKIPPED,
+        summary: "regions of VHDL sources skipped",
+        explanation: "The knob `frontend.translate_off` is on, so the text of VHDL sources between a comment `-- synthesis translate_off` and the next `-- synthesis translate_on` is not read. The first word of a directive is `synthesis`, `synopsys` or `pragma`, and the second one is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same words with `_on`. The message counts the regions. A directive without its other half is an error (`RTL0451`). Switch the knob off to have each region refused. Severity: note.",
+    },
+    CodeInfo {
         code: MIXED_PORT_FORM,
         summary: "port that cannot pass between SystemVerilog and VHDL",
         explanation: "An instance in one language of a module in the other has a port whose form does not pass between `SystemVerilog`/Verilog and VHDL: a record, an unpacked struct or array, an array of other elements than single bits, a user enumeration, an `inout` port or a three-state output. Neither standard says which bit of the one side is which bit of the other. The message names the port and the form. Give the port a vector or a single bit, and convert on both sides. Severity: error.",
@@ -1422,7 +1506,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: MIXED_PORT_MISSING,
         summary: "cross-language instance lacks an input",
-        explanation: "The module or entity that an instance of the other language stands for has an input that the component declaration or the instance does not have, so nothing would drive it. A default value that the module declares for the input is not used, because it does not pass from one language to the other. The message names the input. Add the port to the component declaration and connect it. An output may be left out. Severity: error.",
+        explanation: "The module or entity that an instance of the other language stands for has an input that the component declaration or the instance does not have, so nothing would drive it. A default value that a SystemVerilog module declares for the input is not used for a component that lacks it, because the component is all that the VHDL reader knows. The message names the input. Add the port to the component declaration and connect it. An output may be left out. Severity: error.",
     },
     CodeInfo {
         code: MIXED_NAME_CASE,
@@ -1638,6 +1722,18 @@ mod tests {
             (EXTERN_NO_CELL, "error"),
             (EXTERN_PARAMETERS, "error"),
             (ASTLI_NO_EFFECT, "note"),
+            (DOWNTO_ERROR, "error"),
+            (DOWNTO_WARNING, "warning"),
+            (VHDL_RELAXED, "note"),
+            (DOWNTO_UNSUPPORTED, "error"),
+            (DOWNTO_TOP, "error"),
+            (DOWNTO_SETTING, "error"),
+            (DOWNTO_FAULT, "error"),
+            (VHDL_UNDRIVEN, "warning"),
+            (VHDL_DRIVERS_MERGED, "note"),
+            (VHDL_METAVALUE, "note"),
+            (VHDL_DIVISION, "note"),
+            (VHDL_REGIONS_SKIPPED, "note"),
             (MIXED_PORT_FORM, "error"),
             (MIXED_PORT_DIRECTION, "error"),
             (MIXED_PORT_MISSING, "error"),
