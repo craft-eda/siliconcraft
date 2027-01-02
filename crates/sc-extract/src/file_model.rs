@@ -32,8 +32,8 @@ use crate::CC_MODEL;
 use crate::cells::EITHER;
 use crate::codes::{EXT0004, EXT0122, EXT0130};
 use crate::model::{
-    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NoAnswer, Past, Tip, ViaCut,
-    WireCap, WireEnd, WireModel,
+    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer, Past,
+    Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 
 /// Drawn sizes in um that differ by less are the same.
@@ -612,9 +612,36 @@ impl WireModel for FileModel {
         let layer = self.metal(metal)?.layer;
         let rule = self.corner.rule();
         Ok(Past {
-            reach_um: rule.neighbour_reach(layer).map_err(no)?,
+            reach_um: rule.furthest_neighbour(layer).map_err(no)?.max(0.0),
             least_gap_um: rule.info(layer).map_or(0.0, |l| l.spacing),
         })
+    }
+
+    fn past_end(
+        &self,
+        line: &Line,
+        end: &NeighbourEnd<'_>,
+        scratch: &mut Scratch,
+    ) -> Result<f64, NoAnswer> {
+        if let Some(why) = scratch.no_window.into_iter().flatten().next() {
+            return Err(why);
+        }
+        let metal = self.metal(line.metal)?;
+        let on = self.corner.rule().next(metal.layer);
+        let first = [0, 1].map(|side| match (on[side], end.next[side]) {
+            (None, _) | (_, []) => First::Nothing,
+            _ => First::Window(end.from_um),
+        });
+        let ready = self.ready(line, &mut scratch.ready)?;
+        let end = rule::NeighbourEnd {
+            side: usize::from(end.right),
+            first,
+            wire: end.wire_um,
+            half: end.ahead_um.map(|um| 0.5 * um),
+        };
+        let rule = self.corner.rule();
+        let found = rule.neighbour_reach(ready, &end, &mut scratch.rule);
+        found.map_err(no)
     }
 
     fn wire_res(&self, line: &Line, temp_c: f64) -> Result<f64, NoAnswer> {

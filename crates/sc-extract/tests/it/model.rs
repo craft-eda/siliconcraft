@@ -43,6 +43,10 @@ pub(crate) struct Closed {
     pub(crate) bad: Option<f64>,
     /// What an end has to each rectangle above that is within 1 um of it.
     pub(crate) takes: f64,
+    /// What faces the end of a neighbour counts.
+    pub(crate) faces: bool,
+    /// No answer for the end of a neighbour.
+    pub(crate) no_past: bool,
     /// What an end has to a neighbour on the left and on the right.
     pub(crate) aside: [f64; 2],
     /// What an end has to each rectangle past it, within 1 um to the side and 2 um along.
@@ -53,6 +57,18 @@ pub(crate) struct Closed {
     pub(crate) third_um: Option<f64>,
     pub(crate) asked: Mutex<Vec<(Line, Asked)>>,
     pub(crate) tips: Mutex<Vec<Seen>>,
+    /// The questions about the ends of neighbours.
+    pub(crate) ends_beside: Mutex<Vec<(Line, EndBeside)>>,
+}
+
+/// What a question about the end of a neighbour had.
+#[derive(Clone, Debug)]
+pub(crate) struct EndBeside {
+    right: bool,
+    above: Vec<sc_extract::Near>,
+    from_um: f64,
+    wire_um: [f64; 2],
+    ahead_um: Option<f64>,
 }
 
 /// What a question about an end had.
@@ -218,6 +234,31 @@ impl WireModel for Closed {
         })
     }
 
+    /// With `faces`, a tenth of the way to what faces the end; else all of the reach.
+    fn past_end(
+        &self,
+        line: &Line,
+        end: &sc_extract::NeighbourEnd<'_>,
+        _: &mut Scratch,
+    ) -> Result<f64, NoAnswer> {
+        let seen = EndBeside {
+            right: end.right,
+            above: end.next[1].to_vec(),
+            from_um: end.from_um,
+            wire_um: end.wire_um,
+            ahead_um: end.ahead_um,
+        };
+        self.ends_beside.lock().unwrap().push((*line, seen));
+        if self.no_past {
+            return Err(NoAnswer {
+                reason: "no number for it",
+            });
+        }
+        let all = self.past(line.metal)?.reach_um;
+        let ahead = end.ahead_um.filter(|_| self.faces);
+        Ok(ahead.map_or(all, |d| 0.1 * d))
+    }
+
     fn via_res(&self, cut: &ViaCut, temp_c: f64) -> Result<f64, NoAnswer> {
         match (cut.below, cut.size_um) {
             (1, None) => Ok(0.5 + temp_c / 100.0),
@@ -351,6 +392,81 @@ fn a_neighbour_counts_over_the_length_beside_it() {
     // Twice the resistance where there is a neighbour on the left, at 25 degrees.
     let r = RHO / 0.14 * 1.25;
     close(e.nets[0].rc.res[0].2, (2.0 * 2.0 * 4.07 + 2.0) * r);
+}
+
+/// Breaks when the question about the end of a neighbour has not both gaps as they are there, the metal above by its place
+/// from the end, where the wire begins and ends from there, or what faces the end; or when a neighbour does not act as far
+/// as the answer says.
+#[test]
+fn the_end_of_a_neighbour_is_asked_for_with_what_is_around_it() {
+    let mut w = World::new();
+    let [a, b, _, _] = w.route(["a", "b", "c", "d"], |t, [a, b, c, d]| {
+        let mut low = |net, x: [i32; 2], y| {
+            t.add_seg(wire(net, M1, pt(x[0], y), pt(x[1], y), 140))
+                .unwrap();
+        };
+        low(a, [70, 9_930], 0);
+        // On the left `b` ends at 4 um, and `c` begins in line with it at 6 um. `d` is on the right up to 5 um.
+        low(b, [70, 3_930], -340);
+        low(c, [6_070, 9_930], -340);
+        low(d, [70, 4_930], 640);
+        t.add_seg(wire(c, M2, pt(4_500, -2_000), pt(4_500, 2_000), 140))
+            .unwrap();
+    });
+    let m = Closed {
+        end: Some(Ok((0.0, 0.5))),
+        faces: true,
+        ..Closed::default()
+    };
+    let e = go(&w, &m);
+    // `b` and `c` act a tenth of the 2 um between them.
+    close(to(&e, a, b), 4.2 * SIDE / 0.2);
+    let seen = m.ends_beside.lock().unwrap();
+    let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
+    // Of `a`, at the end of `b`.
+    let here = seen.iter().filter(|(q, s)| {
+        !s.right && near(s.wire_um[0], -4.0) && q.right.is_some_and(|n| near(n.gap_um, 0.5))
+    });
+    let here: Vec<_> = here.collect();
+    assert_eq!(here.len(), 1, "{seen:?}");
+    let (q, end) = here[0];
+    assert!(near(q.left.unwrap().gap_um, 0.2), "{q:?}");
+    assert!(near(end.wire_um[1], 6.0), "{end:?}");
+    assert!(near(end.ahead_um.unwrap(), 2.0), "{end:?}");
+    assert_eq!(end.above.len(), 1, "{end:?}");
+    let along = end.above[0].shape.along;
+    let along = along.map(|v| v - end.from_um);
+    assert!(near(along[0], 0.43) && near(along[1], 0.57), "{end:?}");
+    // At the end of `d` nothing is on the left, and nothing faces it.
+    let other = seen.iter().filter(|(q, s)| s.right && q.left.is_none());
+    let other: Vec<_> = other.filter(|(_, s)| near(s.wire_um[0], -5.0)).collect();
+    assert_eq!(other.len(), 1, "{seen:?}");
+    assert_eq!(other[0].1.ahead_um, None);
+}
+
+/// Breaks when a neighbour acts past its end where the model has no answer for that end, or nothing says so.
+#[test]
+fn a_neighbour_without_an_answer_for_its_end_acts_as_drawn() {
+    let mut w = World::new();
+    let [a, b] = w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(70, 0), pt(9_930, 0), 140))
+            .unwrap();
+        t.add_seg(wire(b, M1, pt(70, -340), pt(3_930, -340), 140))
+            .unwrap();
+    });
+    for (no_past, length) in [(false, 4.5), (true, 4.0)] {
+        let m = Closed {
+            end: Some(Ok((0.0, 0.5))),
+            no_past,
+            ..Closed::default()
+        };
+        let e = go(&w, &m);
+        close(to(&e, a, b), length * SIDE / 0.2);
+        let told = e.diags.iter().filter(|d| d.code().as_str() == "EXT0124");
+        let told: Vec<&String> = told.map(|d| &d.message).collect();
+        assert_eq!(told.len(), usize::from(no_past), "{told:?}");
+        assert!(told.iter().all(|t| t.contains("no number for it")));
+    }
 }
 
 /// The gap and the width of a neighbour are in the question up to the reach of the model (1 um),
@@ -1686,25 +1802,26 @@ fn ends_without_a_number_are_reported() {
     };
     let none = Ok((0.0, 0.0));
     let reason = "no such number";
-    for (end, why) in [
-        (Err(NoAnswer { reason }), reason),
-        (Ok((f64::NAN, 0.0)), "not a finite number"),
-        (Ok((0.0, f64::NAN)), "not a finite number"),
+    let wires = "; 6 ends of wires add no capacitance";
+    let neighbours = "; 1 ends of neighbours act only as far as they are drawn";
+    let no_value = "not a finite number";
+    for (end, why, told) in [
+        (Err(NoAnswer { reason }), reason, vec![wires, neighbours]),
+        (Ok((f64::NAN, 0.0)), no_value, vec![wires]),
+        (Ok((0.0, f64::NAN)), no_value, vec![neighbours]),
     ] {
         let e = made(end);
-        let got: Vec<&str> = codes(&e).into_iter().filter(|c| *c != "EXT0110").collect();
-        assert_eq!(got, ["EXT0124"]);
-        let text = &e
-            .diags
-            .iter()
-            .find(|d| d.code().as_str() == "EXT0124")
-            .unwrap()
-            .message;
-        assert!(text.contains("net a and 1 more: layer m1: "), "{text}");
-        assert!(
-            text.contains(why) && text.contains("; 6 ends of wires"),
-            "{text}"
-        );
+        let got = e.diags.iter().filter(|d| d.code().as_str() != "EXT0110");
+        let got: Vec<_> = got.map(|d| (d.code().as_str(), &d.message)).collect();
+        assert_eq!(got.len(), told.len(), "{got:?}");
+        for ((code, text), told) in got.into_iter().zip(told) {
+            assert_eq!(code, "EXT0124");
+            assert!(
+                text.contains("net a") && text.contains("layer m1: "),
+                "{text}"
+            );
+            assert!(text.contains(why) && text.contains(told), "{text}");
+        }
         assert_eq!(e.nets, made(none).nets);
     }
     assert!(!codes(&made(none)).contains(&"EXT0124"));

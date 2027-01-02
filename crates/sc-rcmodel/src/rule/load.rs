@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::curve::{Curve, Lone, Surface, blend};
 use super::lack::{Lack, absent, range, unsolved};
+use super::past::{Gone, Past};
 use super::solid::same;
 use super::sort::{Change, Entry, Plane, Role, Sorted, Sorter, Stops, Tip};
 use super::tip::{Targets, Tips};
@@ -185,7 +186,7 @@ pub(crate) struct Layer {
     /// Ends near crossing wires, by side.
     pub(crate) tips: [Result<Tips, Lack>; 2],
     /// How far a neighbour acts past its end.
-    pub(crate) past: Result<f64, Lack>,
+    pub(crate) past: Result<Past, Lack>,
 }
 
 fn total(c: &[f64; 4], count: u8) -> f64 {
@@ -563,19 +564,46 @@ impl Loader<'_> {
         })
     }
 
-    fn ends(&self, layer: usize) -> (Result<Targets, Lack>, Result<f64, Lack>) {
-        const NONE: Lack = absent("no patterns for ends");
-        let of = |stops, count| {
-            let role = Role::End {
-                layer,
-                stops,
-                count,
-            };
-            self.sorted
-                .get(&role)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
+    /// The patterns with ends between two planes, by what ends and the number of neighbours.
+    fn stops(&self, layer: usize, planes: [Plane; 2], stops: Stops, count: u8) -> &[Entry] {
+        let role = Role::End {
+            layer,
+            stops,
+            planes,
+            count,
         };
+        let found = self.sorted.get(&role);
+        found.map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Neighbours of the narrowest wire that end between two planes, with the same wires without an end.
+    fn gone(&self, layer: usize, planes: [Plane; 2], w0: f64) -> Result<Vec<Gone>, Lack> {
+        let of = |stops, count| self.stops(layer, planes, stops, count);
+        let whole = |c: Option<[f64; 4]>, count| c.map(|c| total(&c, count)).ok_or(HOLE);
+        let lone = || whole(near(of(Stops::None, 0), &[(0, w0)]), 0);
+        let one = |e: &Entry| {
+            let full = near(of(Stops::None, 2), &[(0, w0), (1, e.at[1])]);
+            Ok(Gone {
+                gap: e.at[1],
+                half: e.at[2],
+                total: whole(e.charge, 2)?,
+                full: whole(full, 2)?,
+                lone: lone()?,
+            })
+        };
+        let all = of(Stops::Others, 2).iter();
+        all.filter(|e| same(e.at[0], w0)).map(one).collect()
+    }
+
+    /// What ends add, and how far neighbours act past theirs.
+    fn ends(
+        &self,
+        layer: usize,
+        sides: &[Vec<usize>; 2],
+    ) -> (Result<Targets, Lack>, Result<Past, Lack>) {
+        const NONE: Lack = absent("no patterns for ends");
+        let far = [opposite(sides, true), opposite(sides, false)];
+        let of = |stops, count| self.stops(layer, far, stops, count);
         let lists = [0, 2].map(|k| (of(Stops::Own, k), of(Stops::None, k)));
         let widths = sizes(lists.iter().flat_map(|(s, _)| s.iter().map(|e| e.at[0])));
         let [Some(w0), Some(w4)] = [widths.first(), widths.last()] else {
@@ -615,20 +643,13 @@ impl Loader<'_> {
             })
         };
         let past = || {
-            let whole = |c: Option<[f64; 4]>, count| c.map(|c| total(&c, count)).ok_or(HOLE);
-            let bare = whole(near(of(Stops::None, 0), &[(0, *w0)]), 0)?;
-            let (mut others, mut every, mut a) = (0.0, 0.0, 0.0);
-            for e in of(Stops::Others, 2).iter().filter(|e| same(e.at[0], *w0)) {
-                let full = near(of(Stops::None, 2), &[(0, *w0), (1, e.at[1])]);
-                others += whole(e.charge, 2)? - bare;
-                every += whole(full, 2)? - bare;
-                a = e.at[2];
-            }
-            if a > 0.0 {
-                Ok(2.0 * a * others / every - a)
-            } else {
-                Err(NONE)
-            }
+            let ends = self.gone(layer, far, *w0)?;
+            // Plates on the next layers, when these are not the planes of the others already.
+            let next = [0, 1].map(|i: usize| sides[i].first().copied());
+            let close = (next != far)
+                .then(|| self.gone(layer, next, *w0))
+                .transpose()?;
+            Past::new(&ends, close.as_deref())
         };
         (line(), past())
     }
@@ -688,7 +709,7 @@ impl Loader<'_> {
                 }
             }
         }
-        let (ends, past) = self.ends(layer);
+        let (ends, past) = self.ends(layer, &sides);
         let second = [false, true].map(|up| {
             let mut found = self.second(layer, up, &sides)?;
             found.least = least_part(&reaches, up, found.crossing);

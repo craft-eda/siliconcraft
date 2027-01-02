@@ -7,7 +7,7 @@ use sc_rckit::testing::{
 };
 use sc_rckit::{CODES, Corner};
 use sc_rcmodel::rule::{
-    Around, At, Beside, First, LayerId, Prepared, Rect, Scratch, Side, Stop, Wire,
+    Around, At, Beside, First, LayerId, NeighbourEnd, Prepared, Rect, Scratch, Side, Stop, Wire,
 };
 
 fn close(a: f64, b: f64) {
@@ -86,7 +86,15 @@ fn the_made_up_file_answers_by_its_formulas() {
         };
         let end = rule.end(&mut p, None, &stop, &mut s).unwrap();
         close(end.total(), END);
-        close(rule.neighbour_reach(w.layer).unwrap(), END_REACH);
+        let beside = NeighbourEnd {
+            side: 0,
+            first: [cross(0), cross(1)],
+            wire: [-5.0, 5.0],
+            half: None,
+        };
+        let found = rule.neighbour_reach(&mut p, &beside, &mut s);
+        close(found.unwrap(), END_REACH);
+        close(rule.furthest_neighbour(w.layer).unwrap(), END_REACH);
     }
     // A wide wire of the second layer over the middle: all of a plate, the rest to the third layer.
     let w = wire(&c, "a", LEAST, [None; 2]);

@@ -326,11 +326,13 @@ fn ask(c: &Content, corner: &str, slack: f64) -> Score {
                 Role::End {
                     layer,
                     stops: Stops::Own,
+                    planes,
                     count,
                 } => {
                     let full = Role::End {
                         layer,
                         stops: Stops::None,
+                        planes,
                         count,
                     };
                     if let Some(full) = like(full, e, 2) {

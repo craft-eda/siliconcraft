@@ -12,7 +12,8 @@
 //! shields what is behind it), and the coupling to it is dropped: both ends are the same net.
 //!
 //! **Neighbours past their ends.** A strip of
-//! another net along the wire acts past the end of its metal by the reach of the layer; the nearest
+//! another net along the wire acts past the end of its metal as far as the model says for its gap, the metal around
+//! the end, and what faces it; the nearest
 //! strip counts, as drawn or past its end, and two in line that would act on the same place meet in
 //! the middle. A strip that ends before the wire begins can be nearly in line with it, closer than any two wires. A strip that runs across, towards the wire, and crossing wires act as drawn. The
 //! resistance takes the neighbours as drawn.
@@ -75,8 +76,8 @@ use crate::cap::{Sweep, side_of, window};
 use crate::cells::{Cells, EITHER, GROUND};
 use crate::coupled::{Coupling, LEAST};
 use crate::model::{
-    Around, BAD_VALUE, Beyond, LayerCap, Line, MASKS, Mean, ModelRun, Near, Neighbour, Scratch,
-    Shape, Tip, WireCap, WireEnd, usable,
+    Around, BAD_VALUE, Beyond, LayerCap, Line, MASKS, Mean, ModelRun, Near, Neighbour,
+    NeighbourEnd, Scratch, Shape, Tip, WireCap, WireEnd, usable,
 };
 use crate::network::{Graph, Piece, Wire};
 use crate::strips::{Own, Strip, Strips, ahead, other_mask, own};
@@ -162,6 +163,20 @@ struct Hit {
     beside: Beside,
     drawn: (i64, i64),
     acts: (i64, i64),
+    /// Whether it acts past its low and its high end.
+    ends: [bool; 2],
+    /// Its extent across the wire.
+    across: (i64, i64),
+}
+
+/// The end of a neighbour for a question: which one it is, its extent across the wire, where it ends and on which side, and
+/// what is nearest there on both sides of the wire as drawn.
+struct EndOf {
+    right: bool,
+    across: (i64, i64),
+    at: i64,
+    high: bool,
+    beside: [Option<Beside>; 2],
 }
 
 /// Lets two strips in line that both act on the space between them meet in its middle, so that
@@ -222,6 +237,67 @@ fn side_sweep(
     (parts.into_iter().map(|p| p.0).collect(), Sweep::new(items))
 }
 
+/// An end of a strip beside a wire: where it is, its side and its place in the list of that side, and whether it is the
+/// high one.
+type EndAt = (i64, usize, usize, bool);
+
+/// The ends of the strips on both sides of a wire `lo..hi` that can matter, by place. One that ends past the end of the wire
+/// on the same side of it does not: the wire is not there. Nor does one behind a nearer strip that is there as drawn for
+/// twice the furthest reach on both sides of the end: no answer for either of them changes what is nearest.
+fn ends_beside(sides: &[Vec<Hit>; 2], (lo, hi): (i64, i64), end: LayerEnd) -> Vec<EndAt> {
+    let gap = |h: &Hit| h.beside.gap.max(end.least_gap);
+    let mut out = Vec::new();
+    for (side, list) in sides.iter().enumerate() {
+        for (i, hit) in list.iter().enumerate() {
+            for (high, at) in [(false, hit.drawn.0), (true, hit.drawn.1)] {
+                let past = if high { at >= hi } else { at <= lo };
+                if past || !hit.ends[usize::from(high)] {
+                    continue;
+                }
+                let from = (at - 2 * end.reach).max(lo - end.reach);
+                let to = (at + 2 * end.reach).min(hi + end.reach);
+                let hides = |h: &Hit| gap(h) < gap(hit) && h.drawn.0 <= from && h.drawn.1 >= to;
+                if !list.iter().any(hides) {
+                    out.push((at, side, i, high));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Lets the strips on both sides of a wire `lo..hi` act past their ends, each as far as `acts` says.
+fn reach_past(
+    sides: &mut [Vec<Hit>; 2],
+    wire: (i64, i64),
+    end: LayerEnd,
+    acts: &mut dyn FnMut(&EndOf) -> i64,
+) {
+    let nearest = |list: &[Hit], at: i64| {
+        let there = list.iter().filter(|h| h.drawn.0 <= at && at <= h.drawn.1);
+        there.map(|h| h.beside).min()
+    };
+    for (at, side, i, high) in ends_beside(sides, wire, end) {
+        let hit = &sides[side][i];
+        let mut beside = [0, 1].map(|k| nearest(&sides[k], at));
+        beside[side] = Some(hit.beside);
+        let past = acts(&EndOf {
+            right: side == 1,
+            across: hit.across,
+            at,
+            high,
+            beside,
+        });
+        let acts = &mut sides[side][i].acts;
+        if high {
+            acts.1 += past;
+        } else {
+            acts.0 -= past;
+        }
+    }
+}
+
 /// The box of a question, in the range of coordinates.
 pub(crate) fn rect_of(q: AABB<[i64; 2]>) -> Rect {
     let p = |p: [i64; 2]| {
@@ -238,20 +314,21 @@ pub(crate) fn rect_of(q: AABB<[i64; 2]>) -> Rect {
 }
 
 /// The stretches of `wire` with the same nearest wire on each side, in order. `end` says how the
-/// strips of other nets act past the ends of their metal along the wire.
+/// strips of other nets act past the ends of their metal along the wire, and `acts` how far one of them does.
 fn spans(
     wire: &Wire,
     net: NetId,
     tech: &Tech,
     (strips, cells): (&Strips, Option<&Cells>),
     (end, stops): (LayerEnd, [bool; 2]),
+    acts: &mut dyn FnMut(&EndOf) -> i64,
 ) -> Vec<Span> {
     let horiz = wire.horiz;
     let (lo, hi) = wire.reach();
     let across = across_of(wire);
     let slot = wire.layer.index();
     let reach = tech.layers[slot].window;
-    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut sides: [Vec<Hit>; 2] = Default::default();
     let q = window(
         horiz,
         (i64::from(lo) - end.reach, i64::from(hi) + end.reach),
@@ -265,9 +342,9 @@ fn spans(
         let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
         let (c0, c1) = (i64::from(c0), i64::from(c1));
         let (list, gap) = if c1 <= across.0 {
-            (&mut left, across.0 - c1)
+            (&mut sides[0], across.0 - c1)
         } else if c0 >= across.1 {
-            (&mut right, c0 - across.1)
+            (&mut sides[1], c0 - across.1)
         } else {
             return;
         };
@@ -285,10 +362,8 @@ fn spans(
         if end.front && (stops[0] && drawn.1 <= low || stops[1] && drawn.0 >= high) {
             return;
         }
-        let past = |side: usize| {
-            let ends = s.net != net && s.horiz == horiz && s.stops[side];
-            if ends { end.reach } else { 0 }
-        };
+        let goes = end.reach > 0 || end.unknown.is_some();
+        let goes = goes && s.net != net && s.horiz == horiz;
         list.push(Hit {
             beside: Beside {
                 gap,
@@ -299,7 +374,9 @@ fn spans(
                 close: false,
             },
             drawn,
-            acts: (drawn.0 - past(0), drawn.1 + past(1)),
+            acts: drawn,
+            ends: s.stops.map(|stop| stop && goes),
+            across: (c0, c1),
         });
     };
     for s in strips.trees.get(slot).into_iter().flatten() {
@@ -309,6 +386,8 @@ fn spans(
     if let Some(cells) = cells {
         cells.each(slot, rect_of(q), &mut |s| add(&s, true));
     }
+    reach_past(&mut sides, (i64::from(lo), i64::from(hi)), end, acts);
+    let [left, right] = sides;
     let mut at = vec![lo, hi];
     let (lefts, mut left) = side_sweep(left, end.least_gap, (lo, hi), &mut at);
     let (rights, mut right) = side_sweep(right, end.least_gap, (lo, hi), &mut at);
@@ -557,7 +636,27 @@ struct Found {
     /// On the next layer, with the net of each rectangle.
     next: Vec<Near>,
     nets: Vec<NetId>,
+    /// Two metals away.
     second: Option<Shapes>,
+}
+
+/// The metal of the next layers around a stretch of a strip, taken for the ends of its neighbours.
+struct Taken {
+    along: (Dbu, Dbu),
+    /// How far it was looked for.
+    looks: [Look; 2],
+    found: [Found; 2],
+}
+
+impl Taken {
+    /// Whether it has all metal around the whole stretch `along` that pieces with these looks need.
+    fn has(&self, along: (Dbu, Dbu), looks: &[[Look; 2]]) -> bool {
+        let within = |a: [f64; 2], b: [f64; 2]| a[0] <= b[0] && a[1] <= b[1];
+        let one = |(l, t): (&Look, &Look)| {
+            within(l.next, t.next) && (l.line[1] <= 0.0 || within(l.line, t.line))
+        };
+        self.along == along && looks.iter().all(|l| l.iter().zip(&self.looks).all(one))
+    }
 }
 
 /// What a model is told of the metal around a piece, whose place in its window and length is `at`.
@@ -637,11 +736,19 @@ struct Net<'a> {
     gaps: Gaps,
     /// The number of wire ends that the model has no number for, by layer and reason.
     no_ends: BTreeMap<(usize, &'static str), i64>,
+    /// The same for the ends of neighbours that act as drawn.
+    no_past: BTreeMap<(usize, &'static str), i64>,
+    /// What the model has of the next layers for the strip that is asked for.
+    taken: Option<Taken>,
     /// The ends that were asked for without the metal ahead of them.
     no_front: BTreeMap<(usize, &'static str), i64>,
     /// What this task asks with.
     scratch: Scratch,
 }
+
+/// How far to look for metal that faces the end of a neighbour, over the furthest reach past an end. Metal this far away
+/// changes a reach by 0.4 %.
+const FACES: i64 = 40;
 
 /// The strips of a net that are one task, and the tasks whose results are held at a time.
 const STRIPS: usize = 64;
@@ -667,6 +774,8 @@ pub(crate) fn net_caps(
         cover: BTreeMap::new(),
         gaps: Gaps::default(),
         no_ends: BTreeMap::new(),
+        no_past: BTreeMap::new(),
+        taken: None,
         no_front: BTreeMap::new(),
         scratch: Scratch::default(),
     };
@@ -681,6 +790,7 @@ pub(crate) fn net_caps(
             tech,
             (strips, None),
             (LayerEnd::default(), [false; 2]),
+            &mut |_| 0,
         );
         n.wire_res(
             wire,
@@ -704,6 +814,7 @@ pub(crate) fn net_caps(
     }
     for (kind, ends) in [
         (IssueKind::ModelNoEnd, n.no_ends),
+        (IssueKind::ModelNoPast, n.no_past),
         (IssueKind::ModelNoFront, n.no_front),
     ] {
         for ((slot, why), count) in ends {
@@ -821,6 +932,8 @@ impl Net<'_> {
             cover: BTreeMap::new(),
             gaps: Gaps::default(),
             no_ends: BTreeMap::new(),
+            no_past: BTreeMap::new(),
+            taken: None,
             no_front: BTreeMap::new(),
             scratch: self.run.scratch(),
             run: self.run,
@@ -837,12 +950,158 @@ impl Net<'_> {
                 self.id,
                 self.tech,
                 (self.strips, Some(self.cells)),
-                (end.unwrap_or_default(), strip.strip.stops),
+                (end, strip.strip.stops),
+                &mut |of| n.acts_past(strip, end, of),
             );
             n.wire_cap(strip, &spans, &bare);
+            n.taken = None;
         }
         self.run.give_back(std::mem::take(&mut n.scratch));
         n
+    }
+
+    /// How far a neighbour of `wire` acts past its end, in database units: not at all where the model has no answer, which
+    /// is counted.
+    fn acts_past(&mut self, strip: &Own, end: LayerEnd, of: &EndOf) -> i64 {
+        let (tech, wire) = (self.tech, &strip.wire);
+        let slot = wire.layer.index();
+        let Some(metal) = tech.layers[slot].metal else {
+            return 0;
+        };
+        if let Some(why) = end.unknown {
+            *self.no_past.entry((slot, why)).or_insert(0) += 1;
+            return 0;
+        }
+        // A gap below the least one has no answer.
+        let beside = of.beside.map(|b| {
+            b.map(|b| Beside {
+                gap: b.gap.max(end.least_gap),
+                ..b
+            })
+        });
+        let [left, right] = beside;
+        let (t0, t1) = wire.reach();
+        let q = line(
+            tech,
+            wire,
+            Some(metal),
+            &Span {
+                t0,
+                t1,
+                left,
+                right,
+            },
+        );
+        if let Err(why) = cannot_ask(&q) {
+            *self.no_past.entry((slot, why)).or_insert(0) += 1;
+            return 0;
+        }
+        let ahead = self.faces(wire, of, FACES * end.reach);
+        self.take(strip, metal, of.at);
+        let Some(taken) = &self.taken else {
+            return 0;
+        };
+        let from = |t: Dbu| tech.um(i64::from(t) - of.at);
+        let asked = NeighbourEnd {
+            right: of.right,
+            next: taken.found.each_ref().map(|f| f.next.as_slice()),
+            from_um: -from(taken.along.0),
+            wire_um: [t0, t1].map(from),
+            ahead_um: ahead.map(|d| tech.um(d)),
+        };
+        let answer = self.run.model.past_end(&q, &asked, &mut self.scratch);
+        let why = match answer {
+            Ok(um) if um.is_finite() => {
+                #[allow(clippy::cast_possible_truncation, reason = "far below 2^53")]
+                let past = (um * tech.dbu).round() as i64;
+                return past.clamp(-end.reach, end.reach);
+            }
+            Ok(_) => BAD_VALUE,
+            Err(e) => e.reason,
+        };
+        *self.no_past.entry((slot, why)).or_insert(0) += 1;
+        0
+    }
+
+    /// Takes the metal of the next layers for a neighbour's end at `at`, unless it is there: around the whole strip when that
+    /// is no longer than a window, so that its pieces need no other, or else around the part of it that has the end. It is
+    /// looked for as far as the strip without neighbours does, which shield it.
+    fn take(&mut self, strip: &Own, metal: u8, at: i64) {
+        let wire = &strip.wire;
+        let (lo, hi) = wire.reach();
+        let most = longest(self.tech, Some(metal));
+        let along = if length(lo, hi) <= most {
+            (lo, hi)
+        } else {
+            // The metal within 2 c0 of the end counts, a tenth of what an end reaches.
+            let far = self
+                .run
+                .model
+                .tip_reach(metal)
+                .into_iter()
+                .fold(0.0, f64::max);
+            let more = units(self.tech, 0.1 * far);
+            let last = (length(lo, hi) - 1) / most;
+            let part = (at - i64::from(lo)).div_euclid(most).clamp(0, last);
+            let begin = i64::from(lo) + part * most;
+            let to = |v: i64| Dbu::try_from(v.clamp(i64::from(lo), i64::from(hi))).unwrap_or(lo);
+            (to(begin - more), to(begin + most + more))
+        };
+        if self.taken.as_ref().is_some_and(|t| t.along == along) {
+            return;
+        }
+        let (left, right) = (None, None);
+        let (t0, t1) = along;
+        let whole = Span {
+            t0,
+            t1,
+            left,
+            right,
+        };
+        let q = line(self.tech, wire, Some(metal), &whole);
+        let stops = strip.strip.stops;
+        let ends = [t0 == lo && stops[0], t1 == hi && stops[1]];
+        let looks = self.looks(&q, ends.contains(&true));
+        let found = self.window(wire, (along, ends), metal, &[looks]);
+        let next = found.each_ref().map(|f| f.next.as_slice());
+        self.run.model.window(metal, next, &mut self.scratch);
+        self.taken = Some(Taken {
+            along,
+            looks,
+            found,
+        });
+    }
+
+    /// How far it is from the end of a neighbour to the next metal in line with it, within `far`.
+    fn faces(&self, wire: &Wire, of: &EndOf, far: i64) -> Option<i64> {
+        let along = if of.high {
+            (of.at, of.at + far)
+        } else {
+            (of.at - far, of.at)
+        };
+        let q = window(wire.horiz, along, of.across);
+        let found = metal_in(q, (self.strips, self.cells), wire.layer.index());
+        let away = |s: &Strip| {
+            let (along, across) = side_of(wire.horiz, s.rect);
+            if i64::from(across.0) >= of.across.1 || i64::from(across.1) <= of.across.0 {
+                return None;
+            }
+            // An end is where the process puts it.
+            let longer = |k: usize| {
+                let along = s.horiz == wire.horiz;
+                i64::from(if along { s.longer[k] } else { 0 })
+            };
+            let (from, to) = if of.high {
+                let (a, b) = (i64::from(along.0) - longer(0), i64::from(along.1));
+                (a - of.at, b - of.at)
+            } else {
+                let (a, b) = (i64::from(along.1) + longer(1), i64::from(along.0));
+                (of.at - a, of.at - b)
+            };
+            // What lies at the end and behind it is the neighbour itself.
+            (from >= 0 && to > 0).then_some(from)
+        };
+        found.iter().filter_map(away).min()
     }
 
     /// Adds what the next strips have: the values to `gnd` and `couple`, and the counts.
@@ -863,6 +1122,7 @@ impl Net<'_> {
         }
         let of = [
             (&mut self.no_ends, other.no_ends),
+            (&mut self.no_past, other.no_past),
             (&mut self.no_front, other.no_front),
         ];
         for (all, more) in of {
@@ -925,7 +1185,7 @@ impl Net<'_> {
         })
     }
 
-    /// The metal around the window `along` of a wire, as far as any of its pieces looks.
+    /// The metal of the next layers around the window `along` of a wire, as far as any of its pieces looks.
     /// `ends` tells whether the metal ends at the low and at the high side of the window.
     fn window(
         &self,
@@ -935,7 +1195,7 @@ impl Net<'_> {
         looks: &[[Look; 2]],
     ) -> [Found; 2] {
         let (tech, of) = (self.tech, (self.strips, self.cells));
-        let (next, second) = (nexts(tech, Some(metal)), seconds(tech, Some(metal)));
+        let next = nexts(tech, Some(metal));
         let most = |get: &dyn Fn(&Look) -> [f64; 2], k: usize| {
             let all = looks.iter().map(|l| get(&l[k]));
             all.fold([0.0_f64; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
@@ -959,23 +1219,34 @@ impl Net<'_> {
                 found.next = near.map(|(shape, mask)| Near { shape, mask }).collect();
                 found.nets = of.nets;
             }
-            if let Some(slot) = second[k] {
-                let reach = most(
-                    &|l| match l.second {
-                        Beyond::Metal {
-                            across_um,
-                            along_um,
-                        } => [across_um, along_um],
-                        Beyond::Nothing | Beyond::Plate(_) => [0.0; 2],
-                    },
-                    k,
-                );
-                if reach[0] > 0.0 {
-                    let metal = metal_in(box_around(wire, along, tech, reach), of, slot);
-                    found.second = Some(places(wire, along.0, tech, &metal));
-                }
-            }
             found
+        })
+    }
+
+    /// The metal two layers below and above a window of a wire, as far as any of its pieces looks.
+    fn second(
+        &self,
+        wire: &Wire,
+        along: (Dbu, Dbu),
+        metal: u8,
+        looks: &[[Look; 2]],
+    ) -> [Option<Shapes>; 2] {
+        let (tech, of) = (self.tech, (self.strips, self.cells));
+        let second = seconds(tech, Some(metal));
+        [0, 1].map(|k| {
+            let slot = second[k]?;
+            let reach = looks.iter().map(|l| match l[k].second {
+                Beyond::Metal {
+                    across_um,
+                    along_um,
+                } => [across_um, along_um],
+                Beyond::Nothing | Beyond::Plate(_) => [0.0; 2],
+            });
+            let reach = reach.fold([0.0_f64; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])]);
+            (reach[0] > 0.0).then(|| {
+                let metal = metal_in(box_around(wire, along, tech, reach), of, slot);
+                places(wire, along.0, tech, &metal)
+            })
         })
     }
 
@@ -1129,10 +1400,6 @@ impl Net<'_> {
             }
             return;
         }
-        if let Err(why) = self.tech.layers[slot].end {
-            let ends = strip.strip.stops.iter().filter(|s| **s).count();
-            self.count_ends(slot, why, ends);
-        }
         let most = longest(self.tech, metal);
         let all: Vec<(Dbu, Dbu, &Span)> = pieces(spans, most).collect();
         let mut sides: [Side; 2] = Default::default();
@@ -1174,10 +1441,21 @@ impl Net<'_> {
         let stops = strip.strip.stops;
         let ends = [begin == lo && stops[0], end == hi && stops[1]];
         let along = ((begin, end), ends);
-        let found = self.window(wire, along, metal.unwrap_or(0), &looks);
-        let next = found.each_ref().map(|f| f.next.as_slice());
+        let number = metal.unwrap_or(0);
         let model = self.run.model;
-        model.window(metal.unwrap_or(0), next, &mut self.scratch);
+        let taken = self.taken.take().filter(|t| t.has((begin, end), &looks));
+        let mut found = if let Some(taken) = taken {
+            taken.found
+        } else {
+            let found = self.window(wire, along, number, &looks);
+            let next = found.each_ref().map(|f| f.next.as_slice());
+            model.window(number, next, &mut self.scratch);
+            found
+        };
+        let second = self.second(wire, (begin, end), number, &looks);
+        for (found, second) in found.iter_mut().zip(second) {
+            found.second = second;
+        }
         for ((&(t0, t1, s), q), looks) in window.iter().zip(&lines).zip(&looks) {
             let len = length(t0, t1);
             let mut either = false;
@@ -1296,7 +1574,7 @@ impl Net<'_> {
             tree.locate_in_envelope_intersecting(q).for_each(&mut add);
         }
         self.cells.each(slot, rect_of(q), &mut |s| add(&s));
-        let least = self.tech.layers[slot].end.map_or(0, |e| e.least_gap);
+        let least = self.tech.layers[slot].end.least_gap;
         for (m, across) in not_going_on(list, least) {
             out.0.push(Near {
                 shape: Shape {
@@ -1310,12 +1588,9 @@ impl Net<'_> {
         out
     }
 
-    /// Counts ends that the model has no number for.
-    fn count_ends(&mut self, slot: usize, why: &'static str, ends: usize) {
-        if ends > 0 {
-            let ends = i64::try_from(ends).unwrap_or(0);
-            *self.no_ends.entry((slot, why)).or_insert(0) += ends;
-        }
+    /// Counts an end of a wire that the model has no number for.
+    fn count_ends(&mut self, slot: usize, why: &'static str) {
+        *self.no_ends.entry((slot, why)).or_insert(0) += 1;
     }
 
     /// Adds what is free of the capacitance of an end to its node. The piece there is the last one that the model was
@@ -1351,11 +1626,8 @@ impl Net<'_> {
             }
             Err(why) => {
                 let slot = self.tech.metals.iter().find(|m| m.0 == q.metal);
-                // A layer that says nothing about ends has been counted with all of them.
-                if let Some(&(_, slot)) = slot
-                    && self.tech.layers[slot].end.is_ok()
-                {
-                    self.count_ends(slot, why, 1);
+                if let Some(&(_, slot)) = slot {
+                    self.count_ends(slot, why);
                 }
             }
         }
@@ -1380,7 +1652,7 @@ impl Net<'_> {
                 let slot = self.tech.metals.iter().find(|m| m.0 == q.metal);
                 let why = other.map_or_else(|e| e.reason, |_| BAD_VALUE);
                 if let Some(&(_, slot)) = slot {
-                    self.count_ends(slot, why, 1);
+                    self.count_ends(slot, why);
                 }
             }
         }

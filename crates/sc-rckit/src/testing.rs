@@ -430,14 +430,15 @@ impl Patterns<'_> {
         }
     }
 
-    /// Wires that stop, between the second planes of both sides.
-    fn ends(&mut self, planes: [Option<usize>; 2]) {
+    /// Wires that stop, between two planes: the second ones of both sides, or `close`, the next ones, where only neighbours
+    /// stop.
+    fn ends(&mut self, planes: [Option<usize>; 2], close: bool) {
         let on = self.on_planes(planes);
         let length = 2.0 * HALF;
         let stop = || [um(0.0), um(HALF)];
         for (w, others) in [(self.least, true), (WIDEST, false)] {
             for (count, what) in [(0, 0), (2, 0), (0, 1), (2, 1), (2, 2)] {
-                if what == 2 && !others {
+                if what == 2 && !others || close && (what == 1 || !others) {
                     continue;
                 }
                 let mut shapes = wires(self.own(), count, 1.0);
@@ -450,8 +451,9 @@ impl Patterns<'_> {
                 }
                 self.between(&mut shapes, planes);
                 let pattern = format!(
-                    "{} with {count} neighbours, {w} wide, stop {what}",
-                    self.own()
+                    "{} with {count} neighbours, {w} wide, stop {what}{}",
+                    self.own(),
+                    if close { ", close" } else { "" }
                 );
                 let of = |v: &dyn Fn(&str) -> f64| {
                     let beside = ["right", "left"].into_iter().take(count);
@@ -532,7 +534,12 @@ impl Patterns<'_> {
                 }
             }
         }
-        self.ends([under, above.get(1).copied().flatten()]);
+        // With one layer above, that one.
+        let far = [under, above.get(1).or(above.first()).copied().flatten()];
+        self.ends(far, false);
+        if near != far {
+            self.ends(near, true);
+        }
         self.out
     }
 }

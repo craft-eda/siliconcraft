@@ -61,7 +61,7 @@ fn ask(rule: &Rule, layer: sc_rcmodel::rule::LayerId) {
     };
     let _ = rule.longer(layer, Some(1), &stop);
     let _ = rule.ohm_per_um(&w, 50.0, Some(0.5));
-    let _ = rule.neighbour_reach(layer);
+    let _ = rule.furthest_neighbour(layer);
     let mut p = Prepared::default();
     if rule.prepare(&w, &mut p).is_err() {
         return;

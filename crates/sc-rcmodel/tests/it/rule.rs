@@ -1,8 +1,8 @@
 //! The rule against the answers of a program that was written beside its page.
 
 use sc_rcmodel::rule::{
-    Ahead, Around, At, Beside, Covers, First, Lack, LayerId, Marks, PerUm, Plane, Prepared, Rect,
-    Rule, Scratch, Second, Shape, Side, Stop, Third, Where, Wire, Word,
+    Ahead, Around, At, Beside, Covers, First, Lack, LayerId, Marks, NeighbourEnd, PerUm, Plane,
+    Prepared, Rect, Rule, Scratch, Second, Shape, Side, Stop, Third, Where, Wire, Word,
 };
 use sc_rcmodel::{Kit, Limits};
 use serde_json::Value;
@@ -266,6 +266,34 @@ fn piece(rule: &Rule, q: &Value, a: &Value, what: &str) {
     }
 }
 
+fn neighbour_end(rule: &Rule, q: &Value, a: &Value, what: &str) {
+    let w = wire(rule, q);
+    let (length, at) = (number(&q["length"]), number(&q["at"]));
+    // The crate has places from the end of the neighbour.
+    let from = |r: [f64; 2]| r.map(|y| y - at);
+    let (mut first, _) = around(rule, q, &w);
+    let mut placed = [&q["below"], &q["above"]].map(shapes);
+    for s in placed.iter_mut().flatten().flatten() {
+        s.along = from(s.along);
+    }
+    for (f, all) in first.iter_mut().zip(&placed) {
+        if let Some(all) = all {
+            *f = First::Metal(all);
+        }
+    }
+    let end = NeighbourEnd {
+        side: usize::from(q["side"] == "right"),
+        first,
+        wire: from([0.0, length]),
+        half: q["half"].as_f64(),
+    };
+    let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+    let found = rule
+        .prepare(&w, &mut p)
+        .and_then(|()| rule.neighbour_reach(&mut p, &end, &mut scratch));
+    compare(found, &a["um"], 1.0, what);
+}
+
 fn compare_marks(marks: Marks, a: &Value, nominal: bool, what: &str) {
     let mut found: Vec<_> = marks.iter().map(|(w, p)| (w.word(), p.word())).collect();
     // The one that asks knows that it gave a density.
@@ -299,6 +327,7 @@ fn ask(rule: &Rule, q: &Value, a: &Value, what: &str) {
     };
     match q["ask"].as_str().unwrap() {
         "piece" => piece(rule, q, a, what),
+        "neighbour end" => neighbour_end(rule, q, a, what),
         "wire resistance" => {
             let ohm = rule.ohm_per_um(&wire(rule, q), number(&q["temperature"]), None);
             compare(
@@ -1083,6 +1112,54 @@ fn an_end_sees_metal_as_far_as_its_reach() {
     assert_eq!(within(reach).len(), 4);
     assert_eq!(ask(&within(reach)), wanted);
     assert_ne!(ask(&metal[..2]), wanted);
+}
+
+/// What goes on from a rectangle has to be given too where the two touch over more than a corner, and not where they meet
+/// at a corner only. That is so for a piece and for its end.
+#[test]
+fn metal_goes_on_over_more_than_a_corner() {
+    let rule = Rule::new(&kit(), Some("typical")).unwrap();
+    let layer = rule.layer("m3").unwrap();
+    let wire = Wire {
+        layer,
+        width: 0.1,
+        mask: Some(1),
+        sides: [None; 2],
+    };
+    let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+    rule.prepare(&wire, &mut p).unwrap();
+    let length = 2.0;
+    let far = length + 1.5 * rule.end_reach(layer, Side::Below).unwrap();
+    let of = |across, along| Shape {
+        across,
+        along,
+        mask: None,
+    };
+    let under = of([-0.02, 0.06], [-0.5, far]);
+    let mut ask = |more: [f64; 2]| -> Vec<u64> {
+        let metal = [under, of(more, [far, far + 2.0])];
+        let around = before_plates(0, First::Metal(&metal));
+        let piece = rule.per_um(&mut p, &around, length, &mut scratch).unwrap();
+        let stop = Stop {
+            at: At::End,
+            width: 0.1,
+            run: length,
+            ahead: None,
+            metal: &[],
+            stops: [false; 2],
+        };
+        let end = rule.end(&mut p, wire.mask, &stop, &mut scratch).unwrap();
+        let (next, ends) = (scratch.next[0][0], scratch.ends[0][0]);
+        let all = [piece.total(), end.total(), next, ends];
+        all.map(f64::to_bits).to_vec()
+    };
+    let alone = ask([5.0, 6.0]);
+    for corner in [[0.06, 0.2], [-0.2, -0.02]] {
+        assert_eq!(ask(corner), alone, "{corner:?}");
+    }
+    for goes_on in [[-0.02, 0.06], [0.0, 0.2], [0.059, 0.2]] {
+        assert_ne!(ask(goes_on), alone, "{goes_on:?}");
+    }
 }
 
 /// Metal on a second layer with its sides the wrong way round, without a width or a length, or without a number is no

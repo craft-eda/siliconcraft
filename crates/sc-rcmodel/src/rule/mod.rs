@@ -12,6 +12,7 @@ mod lack;
 mod load;
 mod metal;
 mod next;
+mod past;
 mod prepared;
 mod silicon;
 mod solid;
@@ -24,6 +25,7 @@ use std::collections::BTreeMap;
 pub use self::lack::{Kind, Lack, Marks, Where, Word};
 pub use self::metal::{Rect, Scratch};
 pub use self::next::Shape;
+pub use self::past::NeighbourEnd;
 pub use self::prepared::Prepared;
 pub use self::silicon::Mask;
 
@@ -1309,13 +1311,83 @@ impl Rule {
         front.as_ref().map(Front::reach).map_err(|e| *e)
     }
 
-    /// How far past its end a neighbour acts, in um.
+    /// The furthest that any neighbour acts past its end beside a wire of a layer, in um in silicon.
     ///
     /// # Errors
     ///
     /// Why the file has no number for it.
-    pub fn neighbour_reach(&self, layer: LayerId) -> Result<f64, Lack> {
-        self.model(layer)?.past
+    pub fn furthest_neighbour(&self, layer: LayerId) -> Result<f64, Lack> {
+        let past = &self.model(layer)?.past;
+        Ok(past.as_ref().map_err(|e| *e)?.furthest())
+    }
+
+    /// How far past its end a neighbour of a prepared wire acts, in um, from where the end is in silicon. The wire has both
+    /// gaps as they are at that end.
+    ///
+    /// # Errors
+    ///
+    /// Why the file has no number for it, or what is no size.
+    pub fn neighbour_reach(
+        &self,
+        p: &mut Prepared,
+        end: &NeighbourEnd,
+        scratch: &mut Scratch,
+    ) -> Result<f64, Lack> {
+        let l = self.models.get(p.layer).ok_or(NO_PATTERNS)?;
+        let l = l.as_ref().map_err(|l| *l)?;
+        let past = l.past.as_ref().map_err(|e| *e)?;
+        let gap = p.state.gaps.get(end.side).copied();
+        let gap = gap.filter(|g| *g > 0.0 && g.is_finite());
+        let gap = gap.ok_or(size("there is no neighbour on this side"))?;
+        if end.half.is_some_and(f64::is_nan) {
+            return Err(size("the distance to the next metal is not a number"));
+        }
+        let around = self.part_around(l, p, end, scratch)?;
+        Ok(past.reach(gap, around, end.half))
+    }
+
+    /// The part of a plate that the metal on the next layers is for the coupling to it, on a stretch of the wire around the
+    /// end of a neighbour: the mean over the sides that have a next layer.
+    fn part_around(
+        &self,
+        l: &Layer,
+        p: &mut Prepared,
+        end: &NeighbourEnd,
+        scratch: &mut Scratch,
+    ) -> Result<f64, Lack> {
+        scratch.around = None;
+        let mut marks = Marks::default();
+        // The side below asks how much of a plate the wires above are.
+        let (mut above, mut sum, mut count) = (0.0, 0.0, 0.0);
+        for up in [1, 0] {
+            if l.sides[up].is_empty() {
+                continue;
+            }
+            count += 1.0;
+            let crossing = self.crossing(l, up, &end.first[up], &mut marks)?;
+            let placed = self.metal_near(l, up, &end.first[up], p, scratch)?;
+            let parts = if let Some(c) = crossing {
+                p.parts(l, (up == 1, false), c, above, &mut marks)?
+            } else if let Some((near, from)) = placed {
+                let long = past::STRETCH * l.tips[up].as_ref().map_err(|e| *e)?.single();
+                let [begin, stop] = end.wire;
+                let on = [(-long).max(begin), long.min(stop)];
+                if on[0] >= on[1] {
+                    continue;
+                }
+                let q = self.question(l, up == 1, above)?;
+                let on = on.map(|x| from + x);
+                let [found, _] = scratch.memory[up].parts(p, &q, near, on, [true, false]);
+                found.parts(&mut marks)?
+            } else {
+                [0.0; 4]
+            };
+            if up == 1 {
+                above = parts[2];
+            }
+            sum += parts[0];
+        }
+        Ok(if count > 0.0 { sum / count } else { 0.0 })
     }
 
     /// The kind of via between two layers that has a cut of this size. `None` is the ground.

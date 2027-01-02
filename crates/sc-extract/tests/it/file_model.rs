@@ -250,12 +250,13 @@ fn a_wire_with_two_ends_is_a_stretch_of_the_file() {
     let patterns = &mut without.capacitance[0].1.patterns;
     patterns.retain(|p| !(p.per_box && p.pattern.starts_with("m1 ")));
     let (e, _) = ask(&w, ready(without), &names, &metal_of);
-    assert_eq!(codes(&e), ["EXT0124"]);
-    let text = &e.diags[0].message;
-    assert!(
-        text.contains("net a and 1 more: layer m1: no patterns for ends"),
-        "{text}"
-    );
+    assert_eq!(codes(&e), ["EXT0124"; 2]);
+    for (d, told) in e.diags.iter().zip([
+        "net a and 1 more: layer m1: no patterns for ends",
+        "; 2 ends of neighbours act only as far as they are drawn",
+    ]) {
+        assert!(d.message.contains(told), "{}", d.message);
+    }
 }
 
 /// Breaks when the wires two layers away are a whole plate although the file knows better, their

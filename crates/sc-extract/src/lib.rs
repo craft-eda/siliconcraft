@@ -75,8 +75,8 @@ pub use coupled::{
 };
 pub use file_model::FileModel;
 pub use model::{
-    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NoAnswer, Pad, Past, Scratch,
-    Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
+    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer, Pad,
+    Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 pub use terms::{Group, Terms};
 
@@ -109,8 +109,8 @@ pub(crate) struct LayerTech {
     /// and on y, in database units.
     pub pitch: i64,
     pub offset: (i64, i64),
-    /// What the end of a wire does, from a wire model, or why there is no number.
-    pub end: Result<LayerEnd, &'static str>,
+    /// What the end of a neighbour does, from a wire model.
+    pub end: LayerEnd,
     /// How far a neighbour on this layer pairs with a wire: `cc_model` tracks of the pitch
     /// (`ccThreshold`, `extCC.cpp:695-696`), the largest spacing of the tables for a layer
     /// without a pitch (`EXT0115`).
@@ -123,8 +123,11 @@ pub type SupplyOf<'a> = dyn Fn(&str) -> Option<NetId> + Sync + 'a;
 /// How a wire of a layer acts past its end, in database units (see [`Past`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LayerEnd {
+    /// The furthest that any acts.
     pub reach: i64,
     pub least_gap: i64,
+    /// Why the model does not know how far one acts: then it acts as drawn.
+    pub unknown: Option<&'static str>,
     /// The model takes metal past an end as such, so it is no neighbour.
     pub front: bool,
 }
@@ -267,6 +270,8 @@ pub(crate) enum IssueKind {
     ModelNoRes,
     ModelNoVia,
     ModelNoEnd,
+    /// The model does not know how far a neighbour acts past its end.
+    ModelNoPast,
     /// The model knows an end, and not what metal ahead of it does.
     ModelNoFront,
     /// The model has no capacitance for the cuts of a via.
@@ -416,7 +421,7 @@ fn layer_tech(l: &sc_db::library::model::Layer, metal: Option<u8>) -> LayerTech 
             _ => i64::from(l.pitch.x.min(l.pitch.y)),
         },
         offset: (i64::from(l.offset.x), i64::from(l.offset.y)),
-        end: Err("the tables have no number for it"),
+        end: LayerEnd::default(),
         window: 0,
     }
 }
@@ -502,20 +507,30 @@ fn same_direction(metals: &[(u8, usize)], layers: &[LayerTech]) -> Vec<Diagnosti
         .collect()
 }
 
-/// What the model says about a wire of `metal` past its end.
-fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> Result<LayerEnd, &'static str> {
-    let end = model.past(metal).map_err(|e| e.reason)?;
+/// What the model says about a neighbour of `metal` past its end.
+fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> LayerEnd {
+    let front = model.front_reach(metal).iter().all(|r| *r > 0.0);
     let is_length = |um: f64| (0.0..=1e6).contains(&um);
-    if !is_length(end.reach_um) || !is_length(end.least_gap_um) {
-        return Err(model::BAD_VALUE);
-    }
+    let end = model.past(metal).map_err(|e| e.reason);
+    let end = end.and_then(|end| {
+        let good = is_length(end.reach_um) && is_length(end.least_gap_um);
+        good.then_some(end).ok_or(model::BAD_VALUE)
+    });
     #[allow(clippy::cast_possible_truncation, reason = "checked above")]
-    let [reach, least_gap] = [end.reach_um, end.least_gap_um].map(|um| (um * dbu).round() as i64);
-    Ok(LayerEnd {
-        reach,
-        least_gap,
-        front: model.front_reach(metal).iter().all(|r| *r > 0.0),
-    })
+    let units = |um: f64| (um * dbu).round() as i64;
+    match end {
+        Ok(end) => LayerEnd {
+            reach: units(end.reach_um),
+            least_gap: units(end.least_gap_um),
+            unknown: None,
+            front,
+        },
+        Err(why) => LayerEnd {
+            unknown: Some(why),
+            front,
+            ..LayerEnd::default()
+        },
+    }
 }
 
 /// The libraries of the design.
@@ -1190,10 +1205,17 @@ fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
                 }
             ),
         ),
+        IssueKind::ModelNoPast => (
+            codes::EXT0124,
+            format!(
+                "{who}: layer {what}; {} ends of neighbours act only as far as they are drawn",
+                issue.length
+            ),
+        ),
         _ => (
             codes::EXT0124,
             format!(
-                "{who}: layer {what}; {} ends of wires add no capacitance, and the wires beside others on it act only as far as they are drawn",
+                "{who}: layer {what}; {} ends of wires add no capacitance",
                 issue.length
             ),
         ),
@@ -1275,6 +1297,7 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         | IssueKind::ModelNoRes
         | IssueKind::ModelNoVia
         | IssueKind::ModelNoEnd
+        | IssueKind::ModelNoPast
         | IssueKind::ModelNoFront
         | IssueKind::ModelNoCut
         | IssueKind::ModelPlateBelow

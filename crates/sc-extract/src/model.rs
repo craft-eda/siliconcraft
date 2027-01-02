@@ -225,11 +225,26 @@ pub struct ViaCut {
 /// How a wire acts on the ones beside it past its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Past {
-    /// How far in um a neighbour acts past its end as if it went on.
+    /// The furthest in um that any neighbour acts past its end as if it went on.
     pub reach_um: f64,
     /// The least gap in um at which it does. A wire that ends before another one begins can lie
     /// closer to its line than any two wires beside each other, and is taken at this gap there.
     pub least_gap_um: f64,
+}
+
+/// An end of a neighbour beside a wire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NeighbourEnd<'a> {
+    /// Whether it is the right neighbour.
+    pub right: bool,
+    /// The metal on the next layer below and above, as [`WireModel::window`] got it last.
+    pub next: [&'a [Near]; 2],
+    /// Where the neighbour ends in silicon, along the wire from where the places of that metal are from.
+    pub from_um: f64,
+    /// Where the wire begins and ends, from the end of the neighbour.
+    pub wire_um: [f64; 2],
+    /// The distance in silicon to the next metal of the layer in line with the neighbour, whatever its net.
+    pub ahead_um: Option<f64>,
 }
 
 /// A value of a model that is no value.
@@ -275,8 +290,8 @@ pub trait WireModel: Sync {
         scratch: &mut Scratch,
     ) -> Result<WireCap, NoAnswer>;
 
-    /// Takes the metal on the next layers around several pieces of a wire of `metal`, which are asked for next, each with
-    /// these lists. What a model makes of it once for all of them it keeps in `scratch`.
+    /// Takes the metal on the next layers around a stretch of a wire of `metal`, whose neighbours' ends and pieces are asked
+    /// for next, each with these lists. What a model makes of it once for all of them it keeps in `scratch`.
     fn window(&self, _metal: u8, _next: [&[Near]; 2], _scratch: &mut Scratch) {}
 
     /// How far past an end of a wire of `metal` metal of its own layer has a say, in um: across, from the middle of
@@ -347,6 +362,20 @@ pub trait WireModel: Sync {
     /// # Errors
     /// [`NoAnswer`] when the model has no numbers for the layer.
     fn past(&self, metal: u8) -> Result<Past, NoAnswer>;
+
+    /// How far in um a neighbour of the wire acts past its end. `line` has both neighbours as they are at that end. The
+    /// default is [`Past::reach_um`] for all.
+    ///
+    /// # Errors
+    /// [`NoAnswer`] when the model has no number for it.
+    fn past_end(
+        &self,
+        line: &Line,
+        _end: &NeighbourEnd<'_>,
+        _scratch: &mut Scratch,
+    ) -> Result<f64, NoAnswer> {
+        self.past(line.metal).map(|p| p.reach_um)
+    }
 
     /// The resistance per um of a piece of wire at `temp_c` degrees Celsius.
     ///

@@ -14,7 +14,7 @@
   "m5": {"role": "routing", "direction": "y", "width": [0.1, null], "spacing": 0.1}},
  "vias": {
   "v1": {"lower": "m1", "upper": "m2", "sizes": null},
-  "v2": {"lower": "m2", "upper": "m3", "sizes": [[0.1, 0.1], [0.2, 0.2]], "aliases": {"lef": "VIA2"}},
+  "v2": {"lower": "m2", "upper": "m3", "sizes": [[0.1, 0.1], [0.2, 0.2]], "aliases": {"lef": "M2_M3_CUT"}},
   "v3": {"lower": "m3", "upper": "m4", "sizes": [[0.06, 0.08], [0.1, 0.1], [0.1, 0.2]]}},
  "geometry": {
   "nominal": {
@@ -4073,10 +4073,10 @@
      "per": "box",
      "axes": [{"sets": ["g"], "points": [[0.1], [0.2], [0.4]]}],
      "charge": {
-      "right": [0.09894728, 0.04231395, 0.0158166],
-      "left": [0.09698793, 0.04147605, 0.0155034],
-      "below": [0.08619264, 0.08970048, 0.09320832],
-      "above": [0.08624372, 0.08975364, 0.09326355],
+      "right": [0.09816198, 0.04231395, 0.01594213],
+      "left": [0.09621818, 0.04147605, 0.01562644],
+      "below": [0.086304, 0.08970048, 0.09315264],
+      "above": [0.08635514, 0.08975364, 0.09320784],
       "ground": [0, 0, 0]},
      "asked": 0.002,
      "reached": 0.002},
@@ -4158,6 +4158,70 @@
       "below": [0.06932702, 0.08386198],
       "above": [0.07018824, 0.08490376],
       "ground": [0, 0]},
+     "asked": 0.002,
+     "reached": 0.002},
+    {
+     "pattern": "alone, no end, 0.08 wide, plates on the next layers",
+     "use": "fit",
+     "shapes": [
+      {"group": "own", "layer": "m3", "x": [{"um": -0.04}, {"um": 0.04}], "y": ["endless", "endless"]},
+      {"group": "below", "layer": "m2", "x": ["endless", "endless"], "y": ["endless", "endless"]},
+      {"group": "above", "layer": "m4", "x": ["endless", "endless"], "y": ["endless", "endless"]}],
+     "box": {
+      "x": [{"um": -8}, {"um": 8}],
+      "y": [{"um": 0}, {"um": 2}],
+      "z": [{"um": 0}, {"um": 9}],
+      "sides": {"x": "mirror", "y": "mirror", "top": "open", "bottom": "ground"}},
+     "per": "box",
+     "charge": {"below": [0.0896], "above": [0.08964779], "ground": [0]},
+     "asked": 0.002,
+     "reached": 0.002},
+    {
+     "pattern": "two beside, no end, 0.08 wide, plates on the next layers",
+     "use": "fit",
+     "shapes": [
+      {"group": "own", "layer": "m3", "x": [{"um": -0.04}, {"um": 0.04}], "y": ["endless", "endless"]},
+      {"group": "right", "layer": "m3", "x": [{"um": 0.04, "g": 1}, {"um": 0.12, "g": 1}], "y": ["endless", "endless"]},
+      {"group": "left", "layer": "m3", "x": [{"um": -0.12, "g": -1}, {"um": -0.04, "g": -1}], "y": ["endless", "endless"]},
+      {"group": "below", "layer": "m2", "x": ["endless", "endless"], "y": ["endless", "endless"]},
+      {"group": "above", "layer": "m4", "x": ["endless", "endless"], "y": ["endless", "endless"]}],
+     "box": {
+      "x": [{"um": -8}, {"um": 8}],
+      "y": [{"um": 0}, {"um": 2}],
+      "z": [{"um": 0}, {"um": 9}],
+      "sides": {"x": "mirror", "y": "mirror", "top": "open", "bottom": "ground"}},
+     "per": "box",
+     "axes": [{"sets": ["g"], "points": [[0.1], [0.2], [0.4]]}],
+     "charge": {
+      "right": [0.1216266, 0.0429856, 0.0123018],
+      "left": [0.1192182, 0.0421344, 0.0120582],
+      "below": [0.06570667, 0.07168, 0.07765333],
+      "above": [0.06574171, 0.07171823, 0.07769475],
+      "ground": [0, 0, 0]},
+     "asked": 0.002,
+     "reached": 0.002},
+    {
+     "pattern": "two beside, the others end, 0.08 wide, plates on the next layers",
+     "use": "fit",
+     "shapes": [
+      {"group": "own", "layer": "m3", "x": [{"um": -0.04}, {"um": 0.04}], "y": ["endless", "endless"]},
+      {"group": "right", "layer": "m3", "x": [{"um": 0.04, "g": 1}, {"um": 0.12, "g": 1}], "y": [{"um": 0}, {"um": 1}]},
+      {"group": "left", "layer": "m3", "x": [{"um": -0.12, "g": -1}, {"um": -0.04, "g": -1}], "y": [{"um": 0}, {"um": 1}]},
+      {"group": "below", "layer": "m2", "x": ["endless", "endless"], "y": ["endless", "endless"]},
+      {"group": "above", "layer": "m4", "x": ["endless", "endless"], "y": ["endless", "endless"]}],
+     "box": {
+      "x": [{"um": -8}, {"um": 8}],
+      "y": [{"um": 0}, {"um": 2}],
+      "z": [{"um": 0}, {"um": 9}],
+      "sides": {"x": "mirror", "y": "mirror", "top": "open", "bottom": "ground"}},
+     "per": "box",
+     "axes": [{"sets": ["g"], "points": [[0.1], [0.2], [0.4]]}],
+     "charge": {
+      "right": [0.06202958, 0.02224505, 0.006458445],
+      "left": [0.06080127, 0.02180455, 0.006330555],
+      "below": [0.0774144, 0.0803264, 0.083328],
+      "above": [0.07745569, 0.08036924, 0.08337244],
+      "ground": [0, 0, 0]},
      "asked": 0.002,
      "reached": 0.002},
     {

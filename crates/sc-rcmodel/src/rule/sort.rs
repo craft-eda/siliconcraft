@@ -84,6 +84,7 @@ pub(crate) enum Role {
     End {
         layer: usize,
         stops: Stops,
+        planes: [Plane; 2],
         count: u8,
     },
     /// Two wires that end in a cut, with it, or the same without it. All that is beside the cut has one number.
@@ -321,10 +322,6 @@ impl<'a> Sorter<'a> {
         let count = u8::try_from(parts.beside.len()).ok()?;
         let charge = charges(r, point, &parts)?;
         let asked = r.asked;
-        let layer_of = |s: Option<&Solid>| match s?.of {
-            Of::Metal(l) => Some(l),
-            _ => None,
-        };
         let planes = parts.planes.map(layer_of);
         let sizes = [own.width(), gap];
         if r.per_box {
@@ -584,6 +581,14 @@ impl<'a> Sorter<'a> {
     }
 }
 
+/// The layer of a plane, or `None` for the ground or nothing.
+fn layer_of(s: Option<&Solid>) -> Plane {
+    match s?.of {
+        Of::Metal(l) => Some(l),
+        _ => None,
+    }
+}
+
 /// The role of a pattern for ends.
 fn end(
     r: &Record,
@@ -620,6 +625,7 @@ fn end(
     let role = Role::End {
         layer,
         stops,
+        planes: parts.planes.map(layer_of),
         count: u8::try_from(parts.beside.len()).ok()?,
     };
     let [_, below, above, side, _] = charge.each;

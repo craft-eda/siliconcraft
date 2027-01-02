@@ -217,7 +217,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0124,
         summary: "no number for wire ends in the model",
-        explanation: "The end of a wire has more capacitance than its length gives, and a neighbour acts a little past its end. The wire model has no numbers for that on a layer, or numbers that are not usable. The ends of the wires of the layer add nothing, and the wires beside others act only as far as they are drawn, so the capacitance is a little too low, most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Severity: warning.",
+        explanation: "The end of a wire has more capacitance than its length gives, and a neighbour acts a little past its end. The wire model has no numbers for that on a layer, or numbers that are not usable. The ends of the wires then add nothing, or the neighbours act only as far as they are drawn, so the capacitance is a little too low, most for short nets. The message says which of the two it is, and names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Severity: warning.",
     },
     CodeInfo {
         code: EXT0125,

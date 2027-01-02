@@ -485,6 +485,11 @@ impl Tips {
         [self.inside, self.past]
     }
 
+    /// Half the length on which one narrowest crossing wire acts that has nothing beside it.
+    pub(crate) fn single(&self) -> f64 {
+        self.lone
+    }
+
     /// How far to both sides of an end metal is needed.
     pub(crate) fn reach(&self) -> f64 {
         self.inside.max(ENDLESS * self.lone)
