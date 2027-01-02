@@ -56,6 +56,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0021` | Cut join | An obstruction cut on the metal of two owners | The cut |
 | `DRC0025` | No mask | A shape without a mask on a layer with several masks ([Masks](#masks)) | The shape |
 | `DRC0112` | Open port | A port of a pin that must be joined with no connection by routed metal ([Ports that must be joined](#ports-that-must-be-joined)) | The shapes of the port |
+| `DRC0113` | Via in pin | A pin that only a via inside it may reach, with a planar connection or a via beside it ([Pins reached by a via inside them](#pins-reached-by-a-via-inside-them)) | The shapes of the pin on the layer |
 | `DRC0026` | Mask of the track | `LEF58_RIGHTWAYONGRIDONLY CHECKMASK`: a wire of another mask than its track | The wire |
 
 `DRC0018` takes its rules from the widest metal rectangle of the owner that holds the cut (the rules of the largest `WIDTH` at most its width; none, no rule) and holds when any rectangle that holds the cut meets one of them, as the reference checker does [@openroad-drt-gc].
@@ -83,6 +84,17 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 ## Ports that must be joined
 
 `route.check` reports a port of a pin with `LEF58_MUSTJOINALLPORTS` that no routed metal joins to the rest of its net (`DRC0112`) [@lefdef58nov24]. It is the one rule of connectivity of the checker, and it reads which pin a shape belongs to (`sc_drc::ports`). For each net with such a pin, the regular and special wires and vias that touch are one piece; a cut joins the routing layer below and above it. Each port of such a pin, and each other pin and I/O pin as a whole, joins the pieces that meet its shapes. The shapes of two ports are never a connection. A port is open when no routed metal joins it to the piece that holds the most ports and pins. It is reported under every scope. A pin without a net is not reported. A net with an open load and joined ports gives no violation: open nets are the router's count (`RTE0023`).
+
+## Pins reached by a via inside them
+
+`route.check` reports a connection that breaks `LEF58_VIAINPINONLY` (`DRC0113`): "at least one cut of a via must be dropped inside the original pin shapes to connect to the pin, and a planar connection to the pin is not allowed" [@lefdef58nov24]. It reads which pin a shape belongs to, as the check of open ports does (`sc_drc::via_in_pin`).
+
+- **A cut inside a pin.** The shapes of the pin on the metal layer below or above the cut cover it. A square cut of size CS wider than the minimum width W of that layer is inside when they cover CS along x and W along y about its centre, or W along x and CS along y [@lefdef58nov24]. `cut_inside` is the one definition: pin access, the router and the checker call it. A pin may have shapes on both layers, as a clock pin of a sky130 clock gate has two `li1` ports and a `met1` strap.
+- **A planar connection.** Per pin (per port of a pin that must be joined) and routing layer of its shapes, the check takes the routed metal of the net on that layer that touches the pin, and all routed metal of the layer that touches that. It breaks the rule when a rectangle of it holds the centre of cuts none of which is inside the pin, or when it touches another pin or port of the net that does not itself touch this pin.
+
+**Decision: metal that connects nothing is allowed.** The reference forbids a planar connection. Metal of the net on the layer of the pin that leads to another via or pin is one, also beside a legal via: the net is then joined to the pin on its layer. The pad of a via with a cut inside the pin, and a patch of wire from it (minimum area, line end enclosure), touch the pin and connect it to nothing else. The reference itself says that "the pin shapes can be extended for metal alignment purpose" [@lefdef58nov24]. Revisit when: a library or a reference checker rejects such a patch.
+
+It is reported under every scope, and a pin without a net is not reported. Power and ground pins are not read.
 
 ## Masks
 
