@@ -51,3 +51,48 @@ fn a_chain_of_lemmas_as_long_as_the_frame_needs_no_deep_stack() {
     assert!(matches!(out, Outcome::Holds(_)), "{out:?}");
     assert!(r.frames > 2, "{r:?}");
 }
+
+/// A counter that saturates at `sat`, moved by the parity of `width` inputs, and bad at `bad`.
+fn wide_counter(bits: u32, sat: u32, bad: u32, width: u32) -> fc_ts::Ts {
+    let mut b = TsBuilder::new(width, bits);
+    let regs: Vec<Lit> = (0..bits).map(|i| b.reg(i)).collect();
+    let mut en = Lit::FALSE;
+    for i in 0..width {
+        let x = b.input(i);
+        en = b.xor(en, x);
+    }
+    let equals = |b: &mut TsBuilder, k: u32| {
+        regs.iter()
+            .enumerate()
+            .fold(Lit::TRUE, |a, (i, &x)| b.and(a, x.not_if(k >> i & 1 == 0)))
+    };
+    let at_sat = equals(&mut b, sat);
+    let mut carry = b.and(en, !at_sat);
+    for (i, &x) in regs.iter().enumerate() {
+        let next = b.xor(x, carry);
+        b.set_next(i as u32, next);
+        carry = b.and(x, carry);
+    }
+    let bad = equals(&mut b, bad);
+    b.safety(bad);
+    b.build().unwrap()
+}
+
+#[test]
+fn the_obligations_of_a_run_are_counted() {
+    let ts = wide_counter(10, 600, 700, 64);
+    let c = Config {
+        self_check: false,
+        limits: Limits::default(),
+        ..cfg()
+    };
+    let mut ic3 =
+        fc_ic3::Ic3::new(&ts, &c, sc_sat::BatSolver::new, &sc_kernel::Job::default()).unwrap();
+    assert!(matches!(ic3.check().unwrap(), Outcome::Holds(_)));
+    let st = ic3.po_stats();
+    assert!(st.allocated >= 100, "{st:?}");
+    assert!(st.live >= 1 && st.live <= st.peak_live, "{st:?}");
+    // Each obligation holds the values of the 64 inputs, at least 64 bits.
+    assert!(st.words >= st.live * 8, "{st:?}");
+    assert!(st.peak_words >= st.words, "{st:?}");
+}

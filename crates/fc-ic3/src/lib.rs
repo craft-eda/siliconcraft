@@ -39,4 +39,5 @@ mod utils;
 pub use certify::{InvariantError, check_invariant, check_trace, witness};
 pub use config::{Config, Fault, Limits};
 pub use ic3::{Ic3, Ic3Error, Report, check};
+pub use proofoblig::PoStats;
 pub use utils::Statistic;

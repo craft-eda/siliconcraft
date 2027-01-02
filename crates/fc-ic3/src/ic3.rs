@@ -21,7 +21,7 @@ use crate::frame::Frames;
 use crate::lift::Lifter;
 use crate::localabs::LocalAbs;
 use crate::predprop::PredProp;
-use crate::proofoblig::{PoArena, PoId, ProofObligation, ProofObligationQueue};
+use crate::proofoblig::{PoArena, PoId, PoStats, ProofObligation, ProofObligationQueue};
 use crate::solver::{Base, FrameSolver, R, Shared, Stop};
 use crate::unroll::Unroll;
 use crate::utils::{Rng, Statistic};
@@ -208,6 +208,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
             frames: self.solvers.len(),
             statistic,
         }
+    }
+
+    /// What the proof obligations of the run hold.
+    #[must_use]
+    pub fn po_stats(&self) -> PoStats {
+        self.pos.stats()
     }
 
     pub(crate) fn level(&self) -> usize {

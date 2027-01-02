@@ -49,6 +49,19 @@ impl ProofObligation {
         }
     }
 
+    /// The size in words of eight bytes: the record and what it owns on the heap.
+    pub(crate) fn words(&self) -> usize {
+        use std::mem::size_of;
+        let heap = self.state.len() * size_of::<Lit>()
+            + self.input.len() * size_of::<Lit>()
+            + self
+                .tail
+                .iter()
+                .map(|t| size_of::<Vec<Lit>>() + t.len() * size_of::<Lit>())
+                .sum::<usize>();
+        (size_of::<Self>() + heap).div_ceil(8)
+    }
+
     pub(crate) fn bump_act(&mut self) {
         self.act += 1.0;
     }
@@ -61,17 +74,43 @@ impl ProofObligation {
     }
 }
 
+/// What the obligations of a run hold: counts, for the tests and for a report of memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoStats {
+    /// Obligations made so far.
+    pub allocated: u64,
+    /// Obligations that are kept now.
+    pub live: u64,
+    /// The most obligations kept at one time.
+    pub peak_live: u64,
+    /// Words of eight bytes that the kept obligations use.
+    pub words: u64,
+    /// The most words at one time.
+    pub peak_words: u64,
+}
+
 /// All obligations of a run.
 #[derive(Default)]
 pub(crate) struct PoArena {
     items: Vec<ProofObligation>,
+    stats: PoStats,
 }
 
 impl PoArena {
     pub(crate) fn alloc(&mut self, po: ProofObligation) -> PoId {
         let id = PoId(u32::try_from(self.items.len()).unwrap_or(u32::MAX));
+        let st = &mut self.stats;
+        st.allocated += 1;
+        st.live += 1;
+        st.words += po.words() as u64;
+        st.peak_live = st.peak_live.max(st.live);
+        st.peak_words = st.peak_words.max(st.words);
         self.items.push(po);
         id
+    }
+
+    pub(crate) fn stats(&self) -> PoStats {
+        self.stats
     }
 
     pub(crate) fn get(&self, id: PoId) -> &ProofObligation {
