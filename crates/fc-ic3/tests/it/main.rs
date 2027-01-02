@@ -16,6 +16,8 @@ mod aiger;
 mod common;
 mod faults;
 mod hand;
+mod inn;
 mod options;
 mod random;
 mod rule;
+mod sweep;

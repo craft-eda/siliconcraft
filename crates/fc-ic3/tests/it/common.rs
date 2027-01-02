@@ -31,22 +31,32 @@ pub(crate) fn run(ts: &Ts, cfg: &Config) -> Result<(Outcome, Report), Ic3Error> 
 /// The answer of the engine for property `k` compared with the oracle: `Ok(true)` holds,
 /// `Ok(false)` fails, `Err` a disagreement or an engine error.
 pub(crate) fn agree(ts: &Ts, k: u32, cfg: &Config) -> Result<bool, String> {
+    agree_report(ts, k, cfg).map(|(v, _)| v)
+}
+
+/// [`agree`] with the counts of the run.
+pub(crate) fn agree_report(ts: &Ts, k: u32, cfg: &Config) -> Result<(bool, Report), String> {
     let rep = fc_oracle::check(ts, &OracleLimits::default()).map_err(|e| format!("{e:?}"))?;
     let want = &rep.safety[k as usize];
     let cfg = Config {
         property: k,
         ..cfg.clone()
     };
-    let (out, _) = run(ts, &cfg).map_err(|e| e.to_string())?;
+    let (out, report) = run(ts, &cfg).map_err(|e| e.to_string())?;
     match (out, want) {
-        (Outcome::Holds(Proof::Invariant(_)), Verdict::Holds) => Ok(true),
+        (Outcome::Holds(Proof::Invariant(inv)), Verdict::Holds) => {
+            // The engine has checked it; the check is made again here, from outside.
+            fc_ic3::check_invariant(ts, k, &inv, &sc_sat::BatSolver::new, &Job::default())
+                .map_err(|e| format!("invariant: {e:?}"))?;
+            Ok((true, report))
+        }
         (Outcome::Fails(t), Verdict::Fails { depth, .. }) => {
             replay(ts, Target::Safety(k), &t).map_err(|e| format!("replay: {e}"))?;
             // IC3 does not promise the shortest counterexample, but never a shorter one.
             if t.cycles() < depth + 1 {
                 return Err(format!("depth {} but the oracle says {depth}", t.cycles() - 1));
             }
-            Ok(false)
+            Ok((false, report))
         }
         (Outcome::Unknown { bound }, _) => Err(format!("no answer (bound {bound:?})")),
         (o, v) => Err(format!("engine {o:?}, oracle {v:?}")),

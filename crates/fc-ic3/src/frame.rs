@@ -122,6 +122,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         po: Option<PoId>,
     ) -> bool {
         let lemma = LitOrdVec::new(lemma);
+        self.statistic.inn_lits += lemma.iter().filter(|l| self.ctx.is_internal(l.var())).count() as u64;
         if frame == 0 {
             // The cubes that the initial values exclude: the solver of frame 0 has them.
             self.frame.frames[0].push(FrameLemma { lemma, po });

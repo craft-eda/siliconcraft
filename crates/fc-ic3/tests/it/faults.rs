@@ -31,6 +31,11 @@ impl Caught {
 }
 
 fn hunt(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
+    hunt_with(&cfg(), fault, self_check, seeds)
+}
+
+/// `hunt` with the options of `base` on.
+fn hunt_with(base: &Config, fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
     let mut c = Caught::default();
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -45,7 +50,7 @@ fn hunt(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
                 property: k as u32,
                 self_check,
                 fault: Some(fault),
-                ..cfg()
+                ..base.clone()
             };
             c.runs += 1;
             match catch_unwind(AssertUnwindSafe(|| run(&g.ts, &conf))) {
@@ -68,7 +73,11 @@ fn hunt(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
 }
 
 fn planted(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
-    let c = hunt(fault, self_check, seeds);
+    planted_with(&cfg(), fault, self_check, seeds)
+}
+
+fn planted_with(base: &Config, fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
+    let c = hunt_with(base, fault, self_check, seeds);
     println!("{fault:?} (self_check {self_check}): {c:?}");
     assert!(c.total() > 0, "{fault:?} is not caught in {} runs", c.runs);
     c
@@ -127,6 +136,16 @@ fn a_transition_without_the_assumptions() {
 #[test]
 fn a_bad_cycle_without_the_assumptions() {
     planted(Fault::BadWithoutAssumptions, true, SEEDS);
+}
+
+#[test]
+fn an_internal_signal_whose_next_is_itself() {
+    planted_with(&Config { inn: true, ..cfg() }, Fault::InnNextIsCurrent, true, SEEDS);
+}
+
+#[test]
+fn an_internal_signal_with_the_wrong_initial_value() {
+    planted_with(&Config { inn: true, ..cfg() }, Fault::InnInitFlipped, true, SEEDS);
 }
 
 /// The wide range of seeds, for the numbers of a report: `cargo nextest run --run-ignored all`.

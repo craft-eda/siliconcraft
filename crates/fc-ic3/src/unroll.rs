@@ -22,7 +22,8 @@ use std::rc::Rc;
 
 use sc_sat::{Lit, Model, SatSolver, Var, gates};
 
-use crate::ctx::Ctx;
+use crate::config::Fault;
+use crate::ctx::{Ctx, InitVal, NO_GATE, NOT_A_REGISTER};
 
 /// The inputs and the states of the cycles of a model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -243,6 +244,77 @@ impl Unroll {
     /// The initial values of cycle 0 (`Ctx::load_init`).
     pub(crate) fn load_init<S: SatSolver + ?Sized>(&self, sat: &mut S) {
         self.ctx.load_init(sat);
+    }
+
+    /// The system with its internal signals in the state, from an unrolling of one cycle
+    /// (`TranSysUnroll::internal_signals` of rIC3). An internal signal is a gate that no input
+    /// reaches: its value is a function of the registers. It becomes a state variable whose
+    /// next-state literal is the same gate in cycle 1, a copy over the next-state functions of
+    /// the registers. The gates of the system stay as they are, so the variable is also the
+    /// output of its gate in the current cycle.
+    ///
+    /// The initial value of an internal signal is the value that the fixed initial values of
+    /// the registers give it, when they give one, else it is free. The initial test is then a
+    /// query (`has_lit_init`).
+    pub(crate) fn internal_signals(&self, fault: Option<Fault>) -> Ctx {
+        assert_eq!(self.num_unroll, 1);
+        let base = &*self.ctx;
+        let n = base.num_vars as usize;
+        // The inputs and the gates that an input reaches.
+        let mut keep = vec![false; n];
+        for &i in &base.inputs {
+            keep[i.0 as usize] = true;
+        }
+        let mut level = vec![0u32; n];
+        // The value of each variable in the initial states when the fixed values give one.
+        let mut value: Vec<Option<bool>> = vec![None; n];
+        value[0] = Some(false);
+        for (i, &r) in base.regs.iter().enumerate() {
+            value[r.0 as usize] = match base.init[i] {
+                InitVal::Zero => Some(false),
+                InitVal::One => Some(true),
+                _ => None,
+            };
+        }
+        let lit_value = |value: &[Option<bool>], l: Lit| value[l.var().0 as usize].map(|v| v ^ l.is_neg());
+        let mut gates_of_internal = Vec::new();
+        for (g, &(out, a, b)) in base.gates.iter().enumerate() {
+            let o = out.var().0 as usize;
+            level[o] = 1 + level[a.var().0 as usize].max(level[b.var().0 as usize]);
+            if keep[a.var().0 as usize] || keep[b.var().0 as usize] {
+                keep[o] = true;
+            } else {
+                gates_of_internal.push(g);
+            }
+            value[o] = match (lit_value(&value, a), lit_value(&value, b)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            };
+        }
+        let mut ctx = base.clone();
+        ctx.level = level;
+        ctx.num_vars = self.max_var + 1;
+        ctx.gate_of.resize(ctx.num_vars as usize, NO_GATE);
+        ctx.has_lit_init = true;
+        for g in gates_of_internal {
+            let (out, a, b) = base.gates[g];
+            let v = out.var();
+            let copy = Lit::pos(self.var_next(v, 1));
+            ctx.regs.push(v);
+            ctx.next.push(if fault == Some(Fault::InnNextIsCurrent) { Lit::pos(v) } else { copy });
+            ctx.init.push(match value[v.0 as usize] {
+                Some(x) => {
+                    let x = x ^ (fault == Some(Fault::InnInitFlipped));
+                    if x { InitVal::One } else { InitVal::Zero }
+                }
+                None => InitVal::Free,
+            });
+            ctx.reg_of.push(NOT_A_REGISTER);
+            ctx.gate_of[copy.var().0 as usize] = ctx.gates.len() as u32;
+            ctx.gates.push((copy, self.lit_next(a, 1), self.lit_next(b, 1)));
+        }
+        ctx
     }
 
     /// The inputs and the registers of cycles `0..=num_unroll` of `model`.

@@ -56,4 +56,8 @@ pub struct Statistic {
     pub num_lift: u64,
     /// Solvers renewed after many activation literals.
     pub num_renew: u64,
+    /// Internal signals in the state.
+    pub num_inn: u64,
+    /// Literals over an internal signal in the lemmas that were added.
+    pub inn_lits: u64,
 }

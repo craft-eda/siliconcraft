@@ -21,6 +21,7 @@ use crate::frame::Frames;
 use crate::lift::Lifter;
 use crate::proofoblig::{PoArena, PoId, ProofObligation, ProofObligationQueue};
 use crate::solver::{Base, FrameSolver, R, Shared, Stop};
+use crate::unroll::Unroll;
 use crate::utils::{Rng, Statistic};
 
 /// What can go wrong besides a limit: the answer of the engine was refused by a check, or the
@@ -112,9 +113,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         make: impl Fn() -> S + 'static,
         job: &Job,
     ) -> Result<Self, Ic3Error> {
-        let ctx = Rc::new(
-            Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?,
-        );
+        let mut ctx =
+            Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?;
+        if cfg.inn {
+            let mut u = Unroll::new(&Rc::new(ctx));
+            u.unroll();
+            ctx = u.internal_signals(cfg.fault);
+        }
+        let ctx = Rc::new(ctx);
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
         let factory = make.clone();
         let sh = Rc::new(Shared::new(
@@ -153,6 +159,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let mut statistic = self.statistic;
         statistic.num_renew = self.sh.renewed.get();
         statistic.num_lift = self.sh.lifted.get();
+        statistic.num_inn = self.ctx.num_internal() as u64;
         Report {
             queries: self.sh.queries.get(),
             conflicts: self.sh.conflicts.get(),

@@ -22,6 +22,10 @@ pub struct Config {
     pub drop_po: bool,
     /// Order the literals of a cube so that those of the parent lemma are dropped last.
     pub parent_lemma: bool,
+    /// Internal signals: the gates that no input reaches are part of the state, so a lemma may
+    /// be over them ("IC3 with Internal Signals", Dureja, Gurfinkel, Ivrii and Vizel, FMCAD
+    /// 2021).
+    pub inn: bool,
     /// The seed of the random choices.
     pub seed: u64,
     /// Which property of the system to check.
@@ -61,6 +65,11 @@ pub enum Fault {
     TransitionWithoutAssumptions,
     /// The query for a bad state has no assumptions.
     BadWithoutAssumptions,
+    /// The next-state literal of an internal signal is the signal itself.
+    InnNextIsCurrent,
+    /// The initial value of an internal signal that the initial values of the registers fix is
+    /// the opposite one.
+    InnInitFlipped,
 }
 
 impl Default for Config {
@@ -73,6 +82,7 @@ impl Default for Config {
             ctp: false,
             drop_po: true,
             parent_lemma: true,
+            inn: false,
             seed: 0,
             property: 0,
             limits: Limits::default(),

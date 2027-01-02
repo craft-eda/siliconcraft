@@ -49,7 +49,19 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let ctx = &self.ctx;
         let activity = &self.activity;
         let rng = &mut self.rng;
-        let order = |i: usize, cube: &mut [Lit]| -> bool {
+        let order = |mut i: usize, cube: &mut [Lit]| -> bool {
+            if !ctx.level.is_empty() {
+                // Internal signals: the highest gates first, then by activity.
+                if i == 0 {
+                    cube.sort_by(|a, b| {
+                        ctx.level[b.var().0 as usize]
+                            .cmp(&ctx.level[a.var().0 as usize])
+                            .then_with(|| activity.cmp(ctx, *b, *a))
+                    });
+                    return true;
+                }
+                i -= 1;
+            }
             match i {
                 0 => activity.sort_by_activity(ctx, cube, false),
                 1 => {

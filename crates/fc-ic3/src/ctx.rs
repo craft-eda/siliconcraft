@@ -48,6 +48,9 @@ pub(crate) struct Ctx {
     pub(crate) gates: Vec<(Lit, Lit, Lit)>,
     /// The index in `gates` of the gate with this output, or `NO_GATE`.
     pub(crate) gate_of: Vec<u32>,
+    /// The level of each variable of the system (0 for a leaf), for the order of the literals
+    /// of a lifted cube when the state has internal signals. Empty without them.
+    pub(crate) level: Vec<u32>,
     pub(crate) inputs: Vec<Var>,
     pub(crate) assumptions: Vec<Lit>,
     pub(crate) bad: Lit,
@@ -106,6 +109,7 @@ impl Ctx {
             init,
             reg_of,
             gate_of: Vec::new(),
+            level: Vec::new(),
             gates,
             assumptions,
             bad,
@@ -134,6 +138,17 @@ impl Ctx {
         self.reg_index(v)
             .map(|i| self.reg_of[i])
             .filter(|&r| r != NOT_A_REGISTER)
+    }
+
+    /// The number of internal signals in the state.
+    pub(crate) fn num_internal(&self) -> usize {
+        self.reg_of.iter().filter(|&&r| r == NOT_A_REGISTER).count()
+    }
+
+    /// Whether `v` is an internal signal of the state.
+    pub(crate) fn is_internal(&self, v: Var) -> bool {
+        self.reg_index(v)
+            .is_some_and(|i| self.reg_of[i] == NOT_A_REGISTER)
     }
 
     pub(crate) fn num_regs(&self) -> usize {
