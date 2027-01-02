@@ -65,6 +65,7 @@ impl Ops<'_> {
             | OpKind::Zext
             | OpKind::Sext
             | OpKind::Bitcast
+            | OpKind::Freeze
             | OpKind::Mux
             | OpKind::OnehotMux
             | OpKind::ArrayGet
@@ -240,7 +241,7 @@ impl Ops<'_> {
                 self.nary(OpKind::And, &[some, open], at)
             }
             (OpKind::XorR, _, [m]) => self.nary(OpKind::OrR, &[*m], at),
-            (OpKind::Bitcast | OpKind::Not, _, [m]) => Ok(*m),
+            (OpKind::Bitcast | OpKind::Freeze | OpKind::Not, _, [m]) => Ok(*m),
             // Every bit of it is open.
             _ => self.zeros(width, at),
         }
@@ -325,31 +326,28 @@ impl Body<'_, '_> {
         })
     }
 
-    /// Says that `result` is that of the arithmetic operation `name` on `args`.
-    pub(super) fn summed(
-        &mut self,
-        name: &str,
-        args: &[Val],
-        result: &Val,
-        at: Place<'_>,
-    ) -> R<()> {
-        let chosen: Vec<&Val> = args.iter().filter(|a| self.has_choice(a)).collect();
-        let Node::Word(v) = result.node else {
-            return Ok(());
+    /// `result` of an arithmetic operation on `args`, which is `'X'` in each element for a
+    /// metavalue in one of them.
+    pub(super) fn summed(&mut self, args: &[Val], result: Val, at: Place<'_>) -> R<Val> {
+        let Node::Word(mut v) = result.node else {
+            return Ok(result);
         };
-        let mut words = Vec::with_capacity(chosen.len());
-        for val in chosen {
-            let word = self.word_of(val, at)?;
-            if word == v {
-                // `abs` of a number that is never negative.
-                return self.no_choice(&format!("{name} of"), val, &[], at);
+        let mut words = Vec::with_capacity(args.len());
+        for val in args {
+            if self.has_choice(val) {
+                words.push(self.word_of(val, at)?);
             }
-            words.push(word);
         }
-        if !words.is_empty() {
-            self.ops.metas.sums.insert(v, words.into());
+        if words.is_empty() {
+            return Ok(result);
         }
-        Ok(())
+        if words.contains(&v) {
+            // `abs` of a number that is never negative.
+            v = self.ops.stand_in(v, at)?;
+        }
+        self.ops.metas.sums.insert(v, words.into());
+        let node = Node::Word(v);
+        Ok(Val { node, ..result })
     }
 
     /// What an operation that looks at a value gives: `v`, or `if_meta` in each bit while `bad`

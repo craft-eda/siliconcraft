@@ -154,7 +154,7 @@ impl Body<'_, '_> {
             cells.is_ok_and(|cells| cells.contains(&LOGIC_OFF))
         }) {
             let text = "a choice with 'Z' never occurs, also for this selector, which can be 'Z'";
-            self.ask(word, at, text);
+            self.ask((word, false), at, text);
         }
         let Some((_, last)) = of.pop() else {
             return self.refuse(at, "case without a choice that can occur");

@@ -285,7 +285,7 @@ impl Body<'_, '_> {
             _ => return Ok(None),
         };
         if name == "\"abs\"" || arithmetic.contains(&name) {
-            self.summed(name, args, &val, at)?;
+            return self.summed(args, val, at).map(Some);
         }
         Ok(Some(val))
     }

@@ -137,6 +137,8 @@ fn change(gen_: &mut Gen) -> String {
         "v := b or v;",
         "v(m) := v(0);",
         "v := std_ulogic_vector(resize(unsigned(v(2 downto 0)), 4));",
+        "v := to_x01(v xor w);",
+        "v := to_ux01(v or a); w := to_x01z(w and b);",
     ])
 }
 
@@ -353,6 +355,7 @@ fn a_generated_table_with_metavalues_is_read_by_their_values() {
         "matching relation with a value that can be a metavalue other than '-'",
         "strength conversion of a value that can be a metavalue",
         "'Z' where no three-state driver is",
+        "a driver that is 'Z' in elements that an index which is not static chooses",
     ];
     for why in &refusals {
         assert!(known.iter().any(|k| why.starts_with(k)), "{why}");
@@ -365,6 +368,8 @@ const ROM: &str = "type rom is array (natural range <>) of std_ulogic_vector(1 d
     constant y : rom(0 to 1) := (\"10\", \"-1\");
     constant z : rom(0 to 1) := (\"1-\", \"1X\"); constant sure : rom(0 to 1) := (\"10\", \"01\");
     constant t : rom(0 to 1) := (\"1-\", \"10\"); constant w : rom(0 to 1) := (\"UU\", \"00\");
+    constant o : rom(0 to 1) := (\"1Z\", \"00\"); constant u : rom(0 to 1) := (\"W1\", \"00\");
+    constant l : rom(0 to 1) := (\"1L\", \"0H\");
     constant flat : std_ulogic_vector(0 to 3) := \"1-00\";
     function pick(n : natural) return std_ulogic_vector is begin
       if n = 0 then return \"1-\"; end if; return \"00\"; end;
@@ -440,6 +445,31 @@ fn a_comparison_looks_at_the_metavalue_of_a_table() {
             "10000000",
         ),
         ("is_x(abs ('0' & signed(k(n))(0 downto 0)))", "11110000"),
+        (
+            "is_x(abs ('0' & \"and\"(signed(k(n)), signed(a))(0 downto 0)))",
+            "01010000",
+        ),
+        ("is_x(-(-signed(k(n))))", "11110000"),
+        (
+            "is_x(abs (abs ('0' & signed(k(n))(0 downto 0))))",
+            "11110000",
+        ),
+        // A strength conversion gives the metavalue on.
+        ("to_x01(x(n)) = a", "00001000"),
+        ("is_x(to_x01(x(n)))", "11110000"),
+        ("to_ux01(w(n)) /= \"00\"", "11110000"),
+        ("std_match(to_x01z(o(n)), a)", "00001000"),
+        ("unsigned(to_x01(a and x(n))) >= 0", "10101111"),
+        // `'Z'` and `'W'` are other metavalues than `'-'`, and a weak element has its bit.
+        ("a = o(n)", "00001000"),
+        ("std_match(a, o(n))", "00001000"),
+        ("is_x(o(n))", "11110000"),
+        ("is_x(u(n))", "11110000"),
+        ("a /= u(n)", "11110111"),
+        ("a = l(n)", "00100100"),
+        ("std_match(a, l(n))", "00100100"),
+        ("(a ?= l(n)) = '1'", "00100100"),
+        ("is_x(l(n))", "00000000"),
         ("k(n) = k(n)", "11111111"),
         ("k(n) = y(n)", "00000000"),
         ("k(n) = x(n)", "00001111"),
@@ -637,6 +667,14 @@ fn an_operation_without_a_form_for_a_metavalue_is_refused() {
         (
             "q <= a ?= x(n);",
             "matching relation with a value that can be a metavalue other than '-' @ a ?= x(n)",
+        ),
+        (
+            "q <= a ?= o(n);",
+            "matching relation with a value that can be a metavalue other than '-' @ a ?= o(n)",
+        ),
+        (
+            "v <= to_x01(o(n));",
+            "strength conversion of a value that can be a metavalue @ to_x01(o(n))",
         ),
         (
             "q <= '1' when k(n) = z(m) else '0';",

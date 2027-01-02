@@ -816,15 +816,18 @@ impl Body<'_, '_> {
     pub(super) fn is_x(&mut self, a: &Val, at: Place<'_>) -> R<Val> {
         let cells = self.odd_cells(a).unwrap_or_default();
         let is_x = cells.iter().any(|c| is_meta(*c));
-        if !is_x && let Some(meta) = self.has_meta_now(&[a], at)? {
+        if is_x || matches!(a.node, Node::Null | Node::Number(_)) {
+            return Ok(self.decided(is_x, is_x, at));
+        }
+        let word = self.word_of(a, at)?;
+        if let Some(meta) = self.has_meta_now(&[a], at)? {
+            let text = "`is_x` is false for a signal in this value, also for one that can be 'Z'";
+            self.ask((word, true), at, text);
             return Ok(self.truth(meta));
         }
-        if !is_x && !matches!(a.node, Node::Null | Node::Number(_)) {
-            let word = self.word_of(a, at)?;
-            let text = "`is_x` is always false, also for this value, which can be 'Z'";
-            self.ask(word, at, text);
-        }
-        Ok(self.decided(is_x, is_x, at))
+        let text = "`is_x` is always false, also for this value, which can be 'Z'";
+        self.ask((word, false), at, text);
+        Ok(self.decided(false, false, at))
     }
 
     /// `val` as a value that can be only what `keeps` has of [`OFF`](super::trace::OFF) and

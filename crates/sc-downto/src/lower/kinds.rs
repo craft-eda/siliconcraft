@@ -198,7 +198,7 @@ impl Ops<'_> {
                 .map(|i| if i < widths[0] { bit(a, i) } else { 0 })
                 .collect(),
             (OpKind::Sext, [a]) => (0..width).map(|i| bit(a, i.min(widths[0] - 1))).collect(),
-            (OpKind::Bitcast, [a]) => return a.clone(),
+            (OpKind::Bitcast | OpKind::Freeze, [a]) => return a.clone(),
             (OpKind::Mux | OpKind::OnehotMux, [None, data @ ..]) => {
                 let mut data = data.iter().flatten();
                 let first = data.next()?.clone();
