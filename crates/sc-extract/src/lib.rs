@@ -57,6 +57,7 @@ mod file_model;
 pub mod model;
 mod network;
 pub mod probe;
+mod ranges;
 mod strips;
 pub mod terms;
 

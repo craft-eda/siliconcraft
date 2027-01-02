@@ -62,7 +62,8 @@
 //! without one to the node of its via.
 //!
 //! The work of a wire with `h` shapes around it and `c` cells is `O((h + c) log (h + c))` and the
-//! overlaps of shapes and cells.
+//! overlaps of shapes and cells (`ranges.rs`). What is in front of an end is compared with each other; that is the metal
+//! of a few pitches.
 
 use std::collections::BTreeMap;
 
@@ -81,6 +82,7 @@ use crate::model::{
     Neighbour, NeighbourEnd, Scratch, Shape, Tip, WireCap, WireEnd, usable,
 };
 use crate::network::{CutUse, Graph, Piece, Wire};
+use crate::ranges::{Covering, Nearest, Under};
 use crate::strips::{Own, Strip, Strips, ahead, other_mask, own};
 use crate::{Issue, IssueKind, LayerEnd, Tech};
 
@@ -254,18 +256,27 @@ fn ends_beside(sides: &[Vec<Hit>; 2], (lo, hi): (i64, i64), end: LayerEnd) -> Ve
     let gap = |h: &Hit| h.beside.gap.max(end.least_gap);
     let mut out = Vec::new();
     for (side, list) in sides.iter().enumerate() {
-        for (i, hit) in list.iter().enumerate() {
-            for (high, at) in [(false, hit.drawn.0), (true, hit.drawn.1)] {
-                let past = if high { at >= hi } else { at <= lo };
-                if past || !hit.ends[usize::from(high)] {
-                    continue;
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_unstable_by_key(|i| (gap(&list[*i]), *i));
+        // Those that are nearer than the ones that are looked at.
+        let mut nearer = Covering::new(list.iter().map(|h| h.drawn.0));
+        for as_near in order.chunk_by(|a, b| gap(&list[*a]) == gap(&list[*b])) {
+            for i in as_near.iter().copied() {
+                let hit = &list[i];
+                for (high, at) in [(false, hit.drawn.0), (true, hit.drawn.1)] {
+                    let past = if high { at >= hi } else { at <= lo };
+                    if past || !hit.ends[usize::from(high)] {
+                        continue;
+                    }
+                    let from = (at - 2 * end.reach).max(lo - end.reach);
+                    let to = (at + 2 * end.reach).min(hi + end.reach);
+                    if !nearer.has((from, to)) {
+                        out.push((at, side, i, high));
+                    }
                 }
-                let from = (at - 2 * end.reach).max(lo - end.reach);
-                let to = (at + 2 * end.reach).min(hi + end.reach);
-                let hides = |h: &Hit| gap(h) < gap(hit) && h.drawn.0 <= from && h.drawn.1 >= to;
-                if !list.iter().any(hides) {
-                    out.push((at, side, i, high));
-                }
+            }
+            for i in as_near {
+                nearer.add(list[*i].drawn);
             }
         }
     }
@@ -280,13 +291,15 @@ fn reach_past(
     end: LayerEnd,
     acts: &mut dyn FnMut(&EndOf) -> i64,
 ) {
-    let nearest = |list: &[Hit], at: i64| {
-        let there = list.iter().filter(|h| h.drawn.0 <= at && at <= h.drawn.1);
-        there.map(|h| h.beside).min()
-    };
-    for (at, side, i, high) in ends_beside(sides, wire, end) {
+    let ends = ends_beside(sides, wire, end);
+    if ends.is_empty() {
+        return;
+    }
+    let drawn = |list: &Vec<Hit>| list.iter().map(|h| (h.drawn, h.beside)).collect();
+    let mut nearest = sides.each_ref().map(|list| Nearest::new(drawn(list)));
+    for (at, side, i, high) in ends {
         let hit = &sides[side][i];
-        let mut beside = [0, 1].map(|k| nearest(&sides[k], at));
+        let mut beside = nearest.each_mut().map(|n| n.at(at));
         beside[side] = Some(hit.beside);
         let past = acts(&EndOf {
             right: side == 1,
@@ -1499,8 +1512,7 @@ impl Net<'_> {
                 *sum += len;
             }
             self.plates(sides, slot, len, q);
-            let here = |b: &&(Dbu, Dbu, Free)| b.0 < t1 && b.1 > t0 && b.2.width > 0.0;
-            for &(b0, b1, free) in outside.stretches.iter().filter(here) {
+            for &(b0, b1, free) in outside.over(t0, t1) {
                 for (nodes, len) in strip.over(t0.max(b0), t1.min(b1)) {
                     self.give(nodes, (self.tech.um(len), free), &per_um);
                 }
@@ -1925,6 +1937,16 @@ struct Outside {
     ends: [Free; 2],
 }
 
+impl Outside {
+    /// The stretches with free metal that have a part of `t0..t1`.
+    fn over(&self, t0: Dbu, t1: Dbu) -> impl Iterator<Item = &(Dbu, Dbu, Free)> {
+        // They follow each other.
+        let from = self.stretches.partition_point(|b| b.1 <= t0);
+        let here = self.stretches[from..].iter().take_while(move |b| b.0 < t1);
+        here.filter(|b| b.2.width > 0.0)
+    }
+}
+
 /// The stretches of a wire with the part of its metal that belongs to the net and not to the cell: what
 /// lies inside a pin of the net on the same layer is the metal of the pin, whose capacitance the library
 /// has. From one end of the wire to the other.
@@ -1953,10 +1975,15 @@ fn bare(wire: &Wire, net: NetId, cells: &Cells) -> Outside {
     at.extend([lo, hi]);
     at.sort_unstable();
     at.dedup();
-    let of = |t: &[Dbu]| {
+    let along: Vec<(i64, i64)> = pins
+        .iter()
+        .map(|p| (i64::from(p.0.0), i64::from(p.0.1)))
+        .collect();
+    // `under` are the pins there, by their place across.
+    let free = |under: &mut dyn Iterator<Item = usize>| {
         let (mut covered, mut from) = (0, across.0);
         let mut free = [true; 2];
-        for (_, c) in pins.iter().filter(|p| p.0.0 <= t[0] && t[1] <= p.0.1) {
+        for (_, c) in under.map(|i| pins[i]) {
             covered += (c.1 - c.0.max(from)).max(0);
             from = from.max(c.1);
             free = [free[0] && c.0 > across.0, free[1] && c.1 < across.1];
@@ -1964,10 +1991,11 @@ fn bare(wire: &Wire, net: NetId, cells: &Cells) -> Outside {
         #[allow(clippy::cast_precision_loss, reason = "a width is far below 2^53")]
         let width = 1.0 - covered as f64 / (across.1 - across.0).max(1) as f64;
         let sides = free.map(|free| if free { 1.0 } else { 0.0 });
-        (t[0], t[1], Free { width, sides })
+        Free { width, sides }
     };
     let end = |at: Dbu, low: bool| {
-        let mut free = of(&[at, at]).2;
+        let there = |i: &usize| (along[*i].0..=along[*i].1).contains(&i64::from(at));
+        let mut free = free(&mut (0..along.len()).filter(there));
         let goes_on = pins.iter().any(|(p, _)| {
             if low {
                 p.0 < at && p.1 >= at
@@ -1978,6 +2006,11 @@ fn bare(wire: &Wire, net: NetId, cells: &Cells) -> Outside {
         let part = if goes_on { 0.0 } else { free.width };
         free.sides = free.sides.map(|side| side * part);
         free
+    };
+    let mut under = Under::new(&along);
+    let of = |t: &[Dbu]| {
+        let here = (i64::from(t[0]), i64::from(t[1]));
+        (t[0], t[1], free(&mut under.over(here)))
     };
     Outside {
         stretches: at.windows(2).map(of).collect(),
@@ -2003,6 +2036,110 @@ fn library_res(tech: &Tech, wire: &Wire, issues: &mut Vec<Issue>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wire with `n` neighbours on each side, in rows at some gaps, every end of which can matter.
+    fn with_neighbours(n: i64) -> ([Vec<Hit>; 2], (i64, i64)) {
+        let hit = |k: i64| Hit {
+            beside: Beside {
+                gap: 140 + 40 * (k * 7 % 11),
+                net: NetId::new(u32::try_from(k).unwrap()),
+                width: 140,
+                mask: 0,
+                raised: false,
+                close: false,
+            },
+            drawn: (k * 300, k * 300 + 200 + k * 13 % 90),
+            acts: (k * 300, k * 300 + 200 + k * 13 % 90),
+            ends: [true; 2],
+            across: (0, 140),
+        };
+        let side = |_| (0..n).map(hit).collect();
+        ([0, 1].map(side), (100, n * 300))
+    }
+
+    /// Breaks when the work for the ends of the neighbours grows with the square of their number: 4 times as many may take
+    /// 4 times the steps and a little more for the logarithm, and not 16 times.
+    #[test]
+    fn the_ends_of_neighbours_take_n_log_n_steps() {
+        let end = LayerEnd {
+            reach: 100,
+            least_gap: 140,
+            ..LayerEnd::default()
+        };
+        let steps = |n: i64| {
+            let (mut sides, wire) = with_neighbours(n);
+            let mut ends = 0;
+            let steps = crate::ranges::steps::of(|| {
+                reach_past(&mut sides, wire, end, &mut |_| {
+                    ends += 1;
+                    0
+                });
+            });
+            assert!(
+                ends > 2 * n && steps > 2 * n.unsigned_abs(),
+                "{ends} {steps}"
+            );
+            steps
+        };
+        let (few, many) = (steps(1_000), steps(4_000));
+        assert!(many < 6 * few, "{few} {many}");
+    }
+
+    /// Breaks when an end that matters is left out, one that does not is asked about, or another neighbour is the nearest at
+    /// it than when all of them are looked at for each end.
+    #[test]
+    fn the_ends_of_neighbours_are_those_that_matter() {
+        let end = LayerEnd {
+            reach: 90,
+            least_gap: 220,
+            ..LayerEnd::default()
+        };
+        let (mut sides, wire) = with_neighbours(60);
+        // Long ones that hide others, two of them as near as some that they do not hide.
+        for (side, from, to, gap) in [
+            (0, 900, 6_000, 180),
+            (1, 5_000, 9_000, 220),
+            (1, 0, 4_000, 260),
+        ] {
+            let hit = &mut sides[side][usize::try_from(from / 300).unwrap()];
+            (hit.drawn, hit.acts, hit.beside.gap) = ((from, to), (from, to), gap);
+        }
+        let gap = |h: &Hit| h.beside.gap.max(end.least_gap);
+        let mut want = Vec::new();
+        for (side, list) in sides.iter().enumerate() {
+            for (i, hit) in list.iter().enumerate() {
+                for (high, at) in [(false, hit.drawn.0), (true, hit.drawn.1)] {
+                    let from = (at - 2 * end.reach).max(wire.0 - end.reach);
+                    let to = (at + 2 * end.reach).min(wire.1 + end.reach);
+                    let hides = |h: &Hit| gap(h) < gap(hit) && h.drawn.0 <= from && h.drawn.1 >= to;
+                    let past = if high { at >= wire.1 } else { at <= wire.0 };
+                    if !past && !list.iter().any(hides) {
+                        want.push((at, side, i, high));
+                    }
+                }
+            }
+        }
+        want.sort_unstable();
+        assert!(want.len() > 20 && want.len() < 200, "{}", want.len());
+        assert_eq!(ends_beside(&sides, wire, end), want);
+        let drawn: Vec<Vec<_>> = sides
+            .iter()
+            .map(|list| list.iter().map(|h| (h.drawn, h.beside)).collect())
+            .collect();
+        let mut next = want.iter();
+        reach_past(&mut sides, wire, end, &mut |of| {
+            let (at, side, i, _) = *next.next().unwrap();
+            assert_eq!(of.at, at);
+            for k in [0, 1] {
+                let there = drawn[k].iter().filter(|(r, _)| r.0 <= at && at <= r.1);
+                let nearest = there.map(|x| x.1).min();
+                let own = (k == side).then(|| drawn[k][i].1);
+                assert_eq!(of.beside[k], own.or(nearest), "{at} {k}");
+            }
+            7
+        });
+        assert!(next.next().is_none());
+    }
 
     /// Breaks when the cuts of a via go to ground alone, to another node, or are lost where nothing else is.
     #[test]
