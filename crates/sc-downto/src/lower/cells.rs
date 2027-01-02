@@ -13,7 +13,9 @@ use downto::word::WordUnit;
 use sc_api::diag::{Diagnostic, Location};
 use sc_core::id::LibCellId;
 use sc_core::names::split_bus_bit;
-use sc_frontend::cells::{BlackBox, BlackBoxes, CellPort, Cells, Dir, Library, Standing};
+use sc_frontend::cells::{
+    BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Library, Standing,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -123,6 +125,47 @@ impl<'a> Boxes<'a> {
         });
         spelled(name, names).map_or_else(|| plain(name).0, str::to_owned)
     }
+}
+
+/// The ports `formals` of a component or an entity in the order of the library module `made`,
+/// where `at` has the place of each that has bits, and one for each port of `made` that they
+/// leave out. Those without bits come last. The second value is the place of each of `formals`.
+fn in_library_order(
+    formals: Vec<Formal>,
+    made: &CellModule,
+    at: &[usize],
+) -> (Vec<Formal>, Vec<usize>) {
+    let mut slots: Vec<Option<Formal>> = made.ports.iter().map(|_| None).collect();
+    let mut at = at.iter();
+    let mut nulls = Vec::new();
+    let mut order = Vec::with_capacity(formals.len());
+    for formal in formals {
+        if let Some(&k) = (formal.shape.width() > 0).then(|| at.next()).flatten() {
+            order.push(k);
+            slots[k] = Some(formal);
+        } else {
+            order.push(made.ports.len() + nulls.len());
+            nulls.push(formal);
+        }
+    }
+    let all = slots.into_iter().zip(&made.ports).map(|(formal, port)| {
+        formal.unwrap_or_else(|| Formal {
+            name: port.name.clone(),
+            mode: match port.dir {
+                Dir::In => Mode::In,
+                Dir::Out => Mode::Out,
+                Dir::InOut => Mode::Inout,
+            },
+            declared: None,
+            shape: Rc::new(if port.width == 1 {
+                Shape::bit(Class::Logic)
+            } else {
+                Shape::integer(port.width, false)
+            }),
+            default: None,
+        })
+    });
+    (all.chain(nulls).collect(), order)
 }
 
 /// The characters of a name of VHDL, and whether it is an extended identifier, whose case counts
@@ -254,12 +297,16 @@ impl<'a> Build<'a> {
         }
         let boxes = &mut self.boxes;
         match boxes.cells.black_box(&mut self.ir, standing, ports) {
-            Ok(made) => Ok(Interface {
-                module: made.word,
-                ports: formals,
-                is_cell: true,
-                sides: Sides::default(),
-            }),
+            Ok((made, at)) => {
+                let (formals, order) = in_library_order(formals, made, &at);
+                Ok(Interface {
+                    module: made.word,
+                    ports: formals,
+                    order,
+                    is_cell: true,
+                    sides: Sides::default(),
+                })
+            }
             Err(d) => {
                 boxes.errors.push(d);
                 Err(Stop)

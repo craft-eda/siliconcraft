@@ -40,6 +40,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_synth::RELAX_AREA,
         &sc_synth::SEQ_RELATIONS,
         &sc_synth::TOPS,
+        &sc_synth::TREE_ARRIVAL,
         &sc_timing::LATENCY_ANNOTATIONS,
         &sc_word::UNDEF_RECORDS,
     ] {
@@ -87,6 +88,7 @@ mod tests {
                 "slang.bundle",
                 "tap",
                 "tops",
+                "tree_arrival",
                 "undef_records",
                 "word",
                 "word.golden"

@@ -30,6 +30,7 @@ pub const PASS_NAMES: &[&str] = &[
     "refine_undef",
     "csa_merge",
     "expand_mul",
+    "legalize_booth",
     // The Word IR to the Bit IR.
     "lower",
     // The Bit IR, structural: the constants that every instance ties at a port moved into the
@@ -67,6 +68,7 @@ pub const PASS_NAMES: &[&str] = &[
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",
+    "tree_arrival",
     "datapath",
     "techmap",
     "uniquify",

@@ -19168,6 +19168,107 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "datapath.tree.regions"
+stage = "synth"
+label = "datapath: sum regions of the Bit IR"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.sites"
+stage = "synth"
+label = "datapath: sum regions that the pass `tree_arrival` can rebuild"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.rebuilt"
+stage = "synth"
+label = "datapath: sum regions whose counter tree is built from arrival times"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.kept_no_gain"
+stage = "synth"
+label = "datapath: sum regions whose counter tree stays, as the one from arrival times is not earlier"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.trials"
+stage = "synth"
+label = "datapath: trial maps of counter trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.full_adders"
+stage = "synth"
+label = "datapath: full adders of the rebuilt counter trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.half_adders"
+stage = "synth"
+label = "datapath: half adders of the rebuilt counter trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.gates_made"
+stage = "synth"
+label = "datapath: gates the rebuilt counter trees hold"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.gates_killed"
+stage = "synth"
+label = "datapath: gates of the old counter trees removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.checked"
+stage = "synth"
+label = "datapath: rebuilt sum regions compared by the self-check"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.check_open"
+stage = "synth"
+label = "datapath: outputs of rebuilt sum regions that the self-check left open"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "datapath.tree.skipped.*"
+stage = "synth"
+label = "datapath: sum regions left as they were, by reason"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.tree.report"
+ignore = true
+
+[[metric]]
 key = "datapath.report"
 ignore = true
 

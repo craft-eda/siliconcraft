@@ -28,7 +28,7 @@ use sc_synth::{
 
 // ---- a library of cells with lines ------------------------------------------------------------
 
-fn fit(p: f64, g: f64) -> Fit {
+pub(crate) fn fit(p: f64, g: f64) -> Fit {
     Fit {
         a_ps: p,
         b_ps: g,
@@ -46,7 +46,12 @@ fn fit(p: f64, g: f64) -> Fit {
     }
 }
 
-fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> MasterPin {
+pub(crate) fn pin(
+    name: &str,
+    dir: PinDirection,
+    cap: f64,
+    function: Option<Function>,
+) -> MasterPin {
     MasterPin {
         name: name.into(),
         direction: dir,
@@ -75,7 +80,14 @@ fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> M
 
 /// A cell with inputs `A`, `B`, ... of capacitance `cap` and output `Y` of function `bits`;
 /// the arc from input `i` has the line `lines[i]` (parasitic, effort) on both edges.
-fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)]) -> Master {
+pub(crate) fn comb(
+    name: &str,
+    area: f64,
+    k: u8,
+    bits: u64,
+    cap: f64,
+    lines: &[(f64, f64)],
+) -> Master {
     let mut pins: Vec<MasterPin> = (0..k)
         .map(|i| {
             pin(
@@ -143,7 +155,7 @@ fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)])
     }
 }
 
-fn libset(mut masters: Vec<Master>) -> LibSet {
+pub(crate) fn libset(mut masters: Vec<Master>) -> LibSet {
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))

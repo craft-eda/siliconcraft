@@ -942,6 +942,28 @@ pub(crate) fn refuse_many_cells(count: u32, limit: u32) -> Result<(), Diagnostic
     Ok(())
 }
 
+/// The delays of the smallest usable cell of some classes ([`DelayEstimate`]).
+fn delay_estimate(libs: &LibSet, classes: &BTreeMap<(u8, u64), Vec<Member>>) -> DelayEstimate {
+    let delay_of = |k: u8, bits: u64| {
+        classes
+            .get(&(k, canonical(bits, k).0))
+            .and_then(|v| v.first())
+            .map(|m| {
+                let lib = &libs.libs[libs.lib_of(m.cell).0].library;
+                delay::cell_delay_ps(lib, libs.master(m.cell))
+            })
+    };
+    let and2_ps = delay_of(2, 0b1000);
+    let level_ps = and2_ps.unwrap_or(0.0);
+    DelayEstimate {
+        level_ps,
+        mux_ps: delay_of(3, 0xCA).unwrap_or(2.0 * level_ps),
+        and2_ps,
+        xor2_ps: delay_of(2, 0b0110),
+        and_or_ps: delay_of(4, delay::AND_OR_22),
+    }
+}
+
 impl MatchLib {
     /// A library with no cell, for lowering a circuit that has none (the scratch circuits of the
     /// self-checks of the expand passes). It has no inverter, so it is no library to map with. Use it
@@ -967,6 +989,9 @@ impl MatchLib {
             delays: DelayEstimate {
                 level_ps: 0.0,
                 mux_ps: 0.0,
+                and2_ps: None,
+                xor2_ps: None,
+                and_or_ps: None,
             },
             var_pins: BTreeMap::new(),
             cell_tts: BTreeMap::new(),
@@ -1028,20 +1053,7 @@ impl MatchLib {
                 .map(|m| m.area)
         };
         let (and2, xor2) = (smallest(0b1000), smallest(0b0110));
-        let delay_of = |k: u8, bits: u64| {
-            f.classes
-                .get(&(k, canonical(bits, k).0))
-                .and_then(|v| v.first())
-                .map(|m| {
-                    let lib = &libs.libs[libs.lib_of(m.cell).0].library;
-                    delay::cell_delay_ps(lib, libs.master(m.cell))
-                })
-        };
-        let level_ps = delay_of(2, 0b1000).unwrap_or(0.0);
-        let delays = DelayEstimate {
-            level_ps,
-            mux_ps: delay_of(3, 0xCA).unwrap_or(2.0 * level_ps),
-        };
+        let delays = delay_estimate(libs, &f.classes);
         let Some(inverter) = f.inverter else {
             return Err(vec![Diagnostic::new(
                 SYN0304,

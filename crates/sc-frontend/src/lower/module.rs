@@ -75,6 +75,9 @@ struct Callee {
     word: WModuleId,
     name: String,
     ports: Vec<CPort>,
+    /// For a black box whose instances call a library module: the place in `ports` of each port
+    /// of the module of the RTL. Empty when `ports` are those of the module in their order.
+    at: Vec<usize>,
     /// Per `output` op of the module, in order: whether a tri-state driver drives it.
     tri_out: Vec<bool>,
     /// Per `output` op of the module, in order: the position of the output that exports its
@@ -705,6 +708,7 @@ impl Run<'_, '_> {
             word: m,
             name: name.to_owned(),
             ports: callee_ports,
+            at: Vec::new(),
             tri_out,
             exports,
         })
@@ -725,10 +729,17 @@ impl Run<'_, '_> {
                     .at(location(self.ex, &inst.span))
                 })?
                 .clone();
-            return Ok(Call {
-                callee,
-                conns: inst.conns.clone(),
-            });
+            // The connections are in the order of the ports of the module of the RTL.
+            let conns = if callee.at.is_empty() {
+                inst.conns.clone()
+            } else {
+                let mut conns = vec![None; callee.ports.len()];
+                for (&k, conn) in callee.at.iter().zip(&inst.conns) {
+                    conns[k] = *conn;
+                }
+                conns
+            };
+            return Ok(Call { callee, conns });
         }
         let cell = inst.library_cell.as_deref().unwrap_or("");
         let callee = self.library_module(cell, &inst.span)?;
@@ -786,11 +797,12 @@ impl Run<'_, '_> {
     /// The library module of a cell of the library set; made when it is first used.
     fn library_module(&mut self, cell: &str, span: &Span) -> Result<Callee, Diagnostic> {
         let at = location(self.ex, span);
-        Ok(cell_callee(cell, self.cells.library(self.ir, cell, &at)?))
+        let module = self.cells.library(self.ir, cell, &at)?;
+        Ok(cell_callee(cell, module, Vec::new()))
     }
 
-    /// The library module of the black box `md`, whose instances are the cell `cell`, with the
-    /// ports of `md` in their order ([`Cells::black_box`] has the rule of the pins).
+    /// The library module of the black box `md`, whose instances are the cell `cell`, and the
+    /// place in it of each port of `md` ([`Cells::black_box`] has the rule of the pins).
     fn black_box_module(&mut self, md: &Module, cell: &str) -> Result<Callee, Diagnostic> {
         let of = Standing {
             module: &md.def,
@@ -829,12 +841,13 @@ impl Run<'_, '_> {
                 width: leaf.width,
             });
         }
-        Ok(cell_callee(cell, self.cells.black_box(self.ir, of, ports)?))
+        let (module, at) = self.cells.black_box(self.ir, of, ports)?;
+        Ok(cell_callee(cell, module, at))
     }
 }
 
 /// The library module of `cell` as an instance sees it.
-fn cell_callee(cell: &str, module: &CellModule) -> Callee {
+fn cell_callee(cell: &str, module: &CellModule, at: Vec<usize>) -> Callee {
     let port = |port: &CellPort| CPort {
         name: port.name.clone(),
         input: port.dir == Dir::In,
@@ -852,6 +865,7 @@ fn cell_callee(cell: &str, module: &CellModule) -> Callee {
         word: module.word,
         name: cell.to_owned(),
         ports: module.ports.iter().map(port).collect(),
+        at,
         tri_out: Vec::new(),
         exports: Vec::new(),
     }

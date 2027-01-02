@@ -374,7 +374,7 @@ fn site_of(
         .collect();
     let outputs: HashSet<u32> = outs.iter().map(|l| l.node().raw()).collect();
     let cut = Cut {
-        r,
+        tags: &[r],
         inside: &inside,
         operands: &operands,
         outputs: &outputs,
@@ -470,19 +470,24 @@ pub fn adder_sites_with(
     (sites, skipped)
 }
 
-/// The cut of one region: its gates, its operand role nodes and its output role nodes.
-struct Cut<'a> {
-    r: DpRegionId,
-    inside: &'a HashSet<u32>,
-    operands: &'a HashSet<u32>,
-    outputs: &'a HashSet<u32>,
+/// A set of node numbers of one region. It is asked for membership only; a reader that walks
+/// it sorts what it takes, so no output depends on its order.
+pub(crate) type NodeSet = HashSet<u32>;
+
+/// The cut of one region: its tags (the region, and the regions nested in it that are read as
+/// part of it), its gates, its operand role nodes and its output role nodes.
+pub(crate) struct Cut<'a> {
+    pub(crate) tags: &'a [DpRegionId],
+    pub(crate) inside: &'a HashSet<u32>,
+    pub(crate) operands: &'a HashSet<u32>,
+    pub(crate) outputs: &'a HashSet<u32>,
 }
 
 /// What a region shares with other adder regions.
 #[derive(Default)]
-struct Shared {
-    foreign: Vec<NodeId>,
-    lent: u32,
+pub(crate) struct Shared {
+    pub(crate) foreign: Vec<NodeId>,
+    pub(crate) lent: u32,
 }
 
 /// The gates of other adder regions below the nodes `roots` that gates of the region read, down
@@ -505,7 +510,7 @@ fn foreign_cone(
         let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
         let adder = ir
             .node_dp_region(n)
-            .is_some_and(|t| t != cut.r && is_add(t));
+            .is_some_and(|t| !cut.tags.contains(&t) && is_add(t));
         if cut.inside.contains(&raw) || !gate || !adder {
             return None;
         }
@@ -518,7 +523,7 @@ fn foreign_cone(
 /// The boundary check of one region: what it shares when the boundary holds, else the reason
 /// and the count of the gates that break it. `shared` is the test for an adder region when
 /// [`SiteRules::shared_gates`] is on.
-fn boundary(
+pub(crate) fn boundary(
     ir: &BitIr,
     cut: &Cut<'_>,
     gates: &[NodeId],
@@ -555,8 +560,10 @@ fn boundary(
             reading += 1;
             first.get_or_insert(Skip::ReadsOutside);
         }
-        let outside_reader =
-            *others > 0 || readers.iter().any(|x| ir.node_dp_region(*x) != Some(cut.r));
+        let outside_reader = *others > 0
+            || readers
+                .iter()
+                .any(|x| !ir.node_dp_region(*x).is_some_and(|t| cut.tags.contains(&t)));
         if outside_reader && !cut.outputs.contains(&g.raw()) {
             read += 1;
             first.get_or_insert(Skip::ReadFromOutside);
@@ -564,8 +571,9 @@ fn boundary(
             // A reader that is no gate of an adder region reads the signal as it is.
             plain_reader |= *others > 0
                 || readers.iter().any(|x| {
-                    !ir.node_dp_region(*x)
-                        .is_some_and(|t| t == cut.r || shared.is_some_and(|is_add| is_add(t)))
+                    !ir.node_dp_region(*x).is_some_and(|t| {
+                        cut.tags.contains(&t) || shared.is_some_and(|is_add| is_add(t))
+                    })
                 });
         }
     }
@@ -647,13 +655,13 @@ impl Rebuilt {
 /// The cone of the region before and after, copied into a scratch Bit IR whose inputs are the
 /// operand nodes (and any other node the cones read that is no gate of the region or of the new
 /// adder): the check then costs the region and not the fan-in cone behind its operands.
-struct Scratch {
-    ir: BitIr,
-    m: BModuleId,
+pub(crate) struct Scratch {
+    pub(crate) ir: BitIr,
+    pub(crate) m: BModuleId,
     /// The scratch literal of each original node that became an input, by original node.
-    inputs: BTreeMap<u32, Lit>,
-    old: Vec<Lit>,
-    new: Vec<Lit>,
+    pub(crate) inputs: BTreeMap<u32, Lit>,
+    pub(crate) old: Vec<Lit>,
+    pub(crate) new: Vec<Lit>,
 }
 
 #[allow(
@@ -724,26 +732,43 @@ fn scratch(
     made: &HashSet<u32>,
     blind: bool,
 ) -> Result<Scratch, Diagnostic> {
-    let mut s = BitIr::new();
-    let m = s.add_module("region");
     // The foreign gates are part of the old cone: they are functions of the operands.
     let foreign: &[NodeId] = if blind { &[] } else { &site.foreign };
-    let inside: HashSet<u32> = site
-        .gates
+    let gates: Vec<NodeId> = site.gates.iter().chain(foreign).copied().collect();
+    let operands: Vec<Lit> = site
+        .a
         .iter()
-        .chain(foreign)
+        .chain(&site.b)
+        .chain(std::iter::once(&site.cin))
+        .copied()
+        .collect();
+    scratch_of(ir, (&operands, &gates), (&site.outs, new), made)
+}
+
+/// The cones of the outputs `outs.0` (old, over the gates `cone.1`) and `outs.1` (new, over
+/// the gates `made`) copied into a scratch Bit IR whose inputs are the operand nodes `cone.0`
+/// (each an input even when no cone reads it) and any other node the cones read.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "s and m of the scratch module, named as in the Bit IR API"
+)]
+pub(crate) fn scratch_of(
+    ir: &BitIr,
+    (operands, gates): (&[Lit], &[NodeId]),
+    (outs, new): (&[Lit], &[Lit]),
+    made: &HashSet<u32>,
+) -> Result<Scratch, Diagnostic> {
+    let mut s = BitIr::new();
+    let m = s.add_module("region");
+    let inside: HashSet<u32> = gates
+        .iter()
         .map(|g| g.raw())
         .chain(made.iter().copied())
         .collect();
     let mut memo = BTreeMap::new();
     let mut inputs = BTreeMap::new();
     // The operands first, so that every operand node is an input even when a cone ignores it.
-    for l in site
-        .a
-        .iter()
-        .chain(&site.b)
-        .chain(std::iter::once(&site.cin))
-    {
+    for l in operands {
         let n = l.node().raw();
         if n != 0 && !inside.contains(&n) && !inputs.contains_key(&n) {
             let k = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
@@ -752,9 +777,9 @@ fn scratch(
             memo.insert(n, x);
         }
     }
-    let mut old = Vec::with_capacity(site.outs.len());
+    let mut old = Vec::with_capacity(outs.len());
     let mut fresh = Vec::with_capacity(new.len());
-    for &l in &site.outs {
+    for &l in outs {
         old.push(copy_cone(
             ir,
             &mut s,
@@ -890,7 +915,7 @@ fn check_region(
 
 /// What the check of a rebuilt region says about the outputs that differ with free operands.
 #[derive(Debug, PartialEq, Eq)]
-enum Settled {
+pub(crate) enum Settled {
     /// This output differs for some value of the inputs of the operand logic.
     Differs(usize),
     /// These outputs are not decided within the budget; the others are equal.
@@ -903,15 +928,15 @@ enum Settled {
 /// that never occur (the two rows of a counter tree are not independent), so the old adder is
 /// then the sum only for the values that do occur, and a difference with free operands is no
 /// difference of the design. The proof is [`check_comb`], which replays each counterexample.
-fn check_with_operands(
+pub(crate) fn check_with_operands(
     ir: &BitIr,
-    site: &AdderSite,
+    site_outs: &[Lit],
     new: &[Lit],
     outs: &[usize],
     effort: &CheckOpts,
     job: &Job,
 ) -> Result<Settled, Diagnostic> {
-    let old: Vec<Lit> = outs.iter().map(|&k| site.outs[k]).collect();
+    let old: Vec<Lit> = outs.iter().map(|&k| site_outs[k]).collect();
     let new: Vec<Lit> = outs.iter().map(|&k| new[k]).collect();
     // The gates and the leaves of the union of both cones: both circuits get the same inputs.
     let mut inside: HashSet<u32> = HashSet::new();
@@ -996,7 +1021,7 @@ fn check_rebuilt(
         match outs.first() {
             None => Ok(Settled::Open(Vec::new())),
             Some(&first) if blind => Ok(Settled::Differs(first)),
-            Some(_) => check_with_operands(ir, site, &news[k], &outs, effort, job),
+            Some(_) => check_with_operands(ir, &site.outs, &news[k], &outs, effort, job),
         }
     };
     let checks = if job.remaining().is_some() {
@@ -1062,6 +1087,24 @@ fn keep_lent(ir: &BitIr, sites: &[AdderSite], picks: &[Pick], old_gates: &mut Ve
 
 /// The number of parts the one scan of the design for the use index is cut into.
 const SCAN_PARTS: u32 = 32;
+
+/// Replaces every use of the nodes `pairs[i].0` (uncomplemented) by `pairs[i].1`: one
+/// `UseIndex` of the old nodes (one scan of the design in `SCAN_PARTS` parts that run in
+/// parallel) and one `replace_uses_many_indexed`; the role literals follow their replacements.
+///
+/// # Errors
+/// The errors of the Bit IR edit.
+pub(crate) fn replace_indexed(ir: &mut BitIr, pairs: &[(Lit, Lit)]) -> Result<(), Diagnostic> {
+    let mut idx = UseIndex::new(pairs.iter().map(|p| p.0.node()));
+    let hits = sc_kernel::map_range(SCAN_PARTS as usize, |part| {
+        idx.scan_part(ir, u32::try_from(part).unwrap_or(0), SCAN_PARTS)
+    });
+    for h in hits {
+        idx.absorb(h);
+    }
+    ir.replace_uses_many_indexed(&mut idx, pairs)?;
+    Ok(())
+}
 
 /// Rebuilds the sites of `picks` as their architectures, in one batch. With `check` on (the
 /// session knob `run.self_check`, read by the caller) each rebuilt region is compared with the
@@ -1196,14 +1239,7 @@ pub fn rebuild_with(
         }
         old_gates.extend(site.gates.iter().copied());
     }
-    let mut idx = UseIndex::new(pairs.iter().map(|p| p.0.node()));
-    let hits = sc_kernel::map_range(SCAN_PARTS as usize, |part| {
-        idx.scan_part(ir, u32::try_from(part).unwrap_or(0), SCAN_PARTS)
-    });
-    for h in hits {
-        idx.absorb(h);
-    }
-    ir.replace_uses_many_indexed(&mut idx, &pairs)?;
+    replace_indexed(ir, &pairs)?;
     if !faults.kill_lent {
         keep_lent(ir, sites, picks, &mut old_gates);
     }

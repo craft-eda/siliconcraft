@@ -17,6 +17,7 @@ fn libs() -> LibSet {
     library(vec![
         cell("ESD", "A:i P[0]:p P[1]:p Y:o"),
         cell("GAP", "A[0]:i A[2]:i Y:o"),
+        cell("HA", "A:i B:i CO:o S:o"),
         cell("MEM", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o VDD:v"),
         cell("NAND2", "A:i B:i VDD:v Y:o"),
         cell("PAD", "IO:p Y:o"),
@@ -407,4 +408,99 @@ fn a_parameter_is_written_as_the_entries_have_it() {
         let end = format!(" matches its parameters: P={value}");
         assert!(found[0].ends_with(&end), "{declared}: {}", found[0]);
     }
+}
+
+/// The text of the Word IR, with the entries that make the modules `c` and `d` the cell `cell`.
+fn two(text: &str, cell: &str) -> String {
+    word(text, &["c", "d"].map(|n| entry(n, &[], &[], cell)))
+}
+
+/// Each instance connects the pins of its names, whatever order its module has, and an output
+/// that one leaves out is open on it. `c` is the module that gives the library module its ports.
+#[test]
+fn two_modules_list_the_ports_of_a_cell_in_another_order() {
+    let few = (
+        "input logic B, A, output logic S",
+        ".B(x[1]), .A(x[0]), .S(p)",
+    );
+    let all = (
+        "output logic CO, input logic A, output logic S, input logic B",
+        ".CO(), .A(x[2]), .S(q), .B(x[3])",
+    );
+    let top = |c: (&str, &str), d: (&str, &str)| {
+        format!(
+            "module c ({}); endmodule\nmodule d ({}); endmodule
+             module t (input logic [3:0] x, output logic p, q);
+               c u ({});
+               d v ({});
+             endmodule",
+            c.0, d.0, c.1, d.1
+        )
+    };
+    assert_eq!(
+        two(&top(few, all), "HA"),
+        "sc.word 1\nlibrary \"HA\" {\n  %0 = input \"B\" : i1\n  %1 = input \"A\" : i1\n  %2 = output \"S\" : i1\n  %3 = output \"CO\" : i1\n}\nmodule \"t\" {\n  %0 = input \"x\" : i4\n  %1 = extract %0, 1 : i1\n  %2 = extract %0, 0 : i1\n  %3 = extract %0, 2 : i1\n  %4 = extract %0, 3 : i1\n  %5, %6 = inst \"HA\" \"u\" (%1, %2) : i1, i1\n  %7, %8 = inst \"HA\" \"v\" (%4, %3) : i1, i1\n  output \"p\" %5\n  output \"q\" %7\n}"
+    );
+    assert_eq!(
+        two(&top(all, few), "HA"),
+        "sc.word 1\nlibrary \"HA\" {\n  %0 = input \"A\" : i1\n  %1 = input \"B\" : i1\n  %2 = output \"CO\" : i1\n  %3 = output \"S\" : i1\n}\nmodule \"t\" {\n  %0 = input \"x\" : i4\n  %1 = extract %0, 2 : i1\n  %2 = extract %0, 3 : i1\n  %3 = extract %0, 1 : i1\n  %4 = extract %0, 0 : i1\n  %5, %6 = inst \"HA\" \"u\" (%1, %2) : i1, i1\n  %7, %8 = inst \"HA\" \"v\" (%4, %3) : i1, i1\n  output \"p\" %8\n  output \"q\" %6\n}"
+    );
+}
+
+#[test]
+fn a_module_leaves_out_a_bus_of_outputs_that_another_one_has() {
+    let few = ("input logic CLK, input logic [1:0] A", ".CLK(k), .A(a)");
+    let all = (
+        "output logic [1:0] Q, input logic [1:0] A, input logic CLK",
+        ".Q(q), .A(b), .CLK(k)",
+    );
+    let top = |c: (&str, &str), d: (&str, &str)| {
+        format!(
+            "module c ({}); endmodule\nmodule d ({}); endmodule
+             module t (input logic k, input logic [1:0] a, b, output logic [1:0] q);
+               c u ({});
+               d v ({});
+             endmodule",
+            c.0, d.0, c.1, d.1
+        )
+    };
+    assert_eq!(
+        two(&top(few, all), "MEM"),
+        "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"CLK\" : i1\n  %1 = input \"A\" : i2\n  %2 = output \"Q\" : i2\n}\nmodule \"t\" {\n  %0 = input \"k\" : i1\n  %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = inst \"MEM\" \"u\" (%0, %1) : i2\n  %4 = inst \"MEM\" \"v\" (%0, %2) : i2\n  output \"q\" %4\n}"
+    );
+    assert_eq!(
+        two(&top(all, few), "MEM"),
+        "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"A\" : i2\n  %1 = input \"CLK\" : i1\n  %2 = output \"Q\" : i2\n}\nmodule \"t\" {\n  %0 = input \"k\" : i1\n  %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = inst \"MEM\" \"u\" (%2, %0) : i2\n  %4 = inst \"MEM\" \"v\" (%1, %0) : i2\n  output \"q\" %3\n}"
+    );
+}
+
+#[test]
+fn a_module_leaves_out_a_pad_that_another_one_has() {
+    let text = "module c (output logic Y); endmodule
+    module d (inout wire IO, output logic Y); endmodule
+    module t (inout wire w, output logic p, q);
+      c u (.Y(p));
+      d v (.IO(w), .Y(q));
+    endmodule";
+    assert_eq!(
+        two(text, "PAD"),
+        "sc.word 1\nlibrary \"PAD\" {\n  %0 = output \"Y\" : i1\n  inout \"IO\" : i1\n}\nmodule \"t\" {\n  %0 = inst \"PAD\" \"u\" () : i1\n  %1 = inst \"PAD\" \"v\" () : i1\n  output \"p\" %0\n  output \"q\" %1\n  inout \"w\" : i1\n  attach \"w\" port \"w\" 0..1, pin \"v\" \"IO\" 0..1\n}"
+    );
+}
+
+#[test]
+fn two_modules_that_do_not_agree_on_a_cell_are_refused() {
+    let text = "module c (input logic [1:0] A, input logic CLK, output logic [1:0] Q); endmodule
+    module d (input logic [1:0] A, input logic CLK, output logic Q); endmodule
+    module t (input logic k, input logic [1:0] a, output logic [1:0] q);
+      c u (.CLK(k), .A(a), .Q(q));
+      d v (.CLK(k), .A(a), .Q());
+    endmodule";
+    assert_eq!(
+        refused(text, &["c", "d"].map(|n| entry(n, &[], &[], "MEM"))),
+        [
+            "RTL0267 d: black box `d` as cell `MEM`: port `Q` has 1 bit(s), and 2 bit(s) where \
+             another module or an instance names this cell"
+        ]
+    );
 }

@@ -10,6 +10,8 @@ use sc_core::id::DpRegionId;
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 
+use crate::legalize_booth::{BoothCfg, BoothDelays, BoothMode};
+
 /// The extension definition of [`Tops`].
 pub static TOPS: ExtensionDef = ExtensionDef {
     name: "tops",
@@ -26,6 +28,11 @@ pub static TOPS: ExtensionDef = ExtensionDef {
             name: "tops.arrays",
             kind: ElemKind::U32,
             doc: "Which of the passes that give array registers a new form the stage `lower` ran: one row (no row in a design that holds none), 1 for `retype_array_reg` plus 2 for `flatten_array_reg`. `synth.check` reads it to run the same passes on the golden side.",
+        },
+        SectionDoc {
+            name: "tops.booth",
+            kind: ElemKind::U32,
+            doc: "What the stage `lower` did with the pass `legalize_booth`: no row in a design that holds none, else eleven rows. Row 0 is 0 when the pass was not in the pipeline of the stage, else 1 plus 2 when `rows` was on plus 4 times the mode (0 `auto`, 1 `always`, 2 `never`) plus 16 when the estimate took the unit delays; rows 1 and 2 are the low and high words of the bits of the float `margin_pct`; rows 3 to 10 the low and high words of the delays of the estimate in fs (or units): the AND, the XOR, the select and the full adder. `synth.check` reads it to run the same rewrite on the golden side.",
         },
         SectionDoc {
             name: "tops.copied",
@@ -69,6 +76,7 @@ pub struct Tops {
     copied: Column<u32>,
     arrays: Column<u32>,
     csa: Column<u32>,
+    booth: Column<u32>,
     pin_module: Column<u32>,
     pin_code: Column<u32>,
     pin_files: Column<u32>,
@@ -141,6 +149,133 @@ impl CsaRecord {
     }
 }
 
+/// What the stage `lower` did with the pass `legalize_booth` (see [`Tops::booth`]): the
+/// settings and the delays the choice read, so the golden side of `synth.check` makes the same
+/// choices whatever the knobs and the library say at check time.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BoothRecord {
+    /// The pass was in the pipeline of the stage `lower`.
+    pub ran: bool,
+    /// The knob `rows`.
+    pub rows: bool,
+    /// The knob `mode`.
+    pub mode: BoothMode,
+    /// The knob `margin_pct`.
+    pub margin_pct: f64,
+    /// The delays of the estimate.
+    pub delays: BoothDelays,
+}
+
+/// The rows of the section `tops.booth`.
+const BOOTH_ROWS: usize = 11;
+
+impl BoothRecord {
+    /// The pass was not in the pipeline.
+    pub const NOT_RUN: BoothRecord = BoothRecord {
+        ran: false,
+        rows: false,
+        mode: BoothMode::Never,
+        margin_pct: 0.0,
+        delays: BoothDelays {
+            and2_fs: 0,
+            xor2_fs: 0,
+            select_fs: 0,
+            counter_fs: 0,
+            unit: true,
+        },
+    };
+
+    /// The record of a run of the pass with the settings `cfg`.
+    #[must_use]
+    pub fn of_cfg(cfg: &BoothCfg) -> BoothRecord {
+        BoothRecord {
+            ran: true,
+            rows: cfg.rows,
+            mode: cfg.mode,
+            margin_pct: cfg.margin_pct,
+            delays: cfg.delays,
+        }
+    }
+
+    /// The settings that make the same choices as the run, with no exclusion and no fault.
+    #[must_use]
+    pub fn cfg(&self) -> BoothCfg {
+        BoothCfg {
+            rows: self.ran && self.rows,
+            mode: self.mode,
+            margin_pct: self.margin_pct,
+            delays: self.delays,
+            ..BoothCfg::default()
+        }
+    }
+
+    /// Whether the golden side runs the pass: it ran and could change something.
+    #[must_use]
+    pub fn rewrites(&self) -> bool {
+        self.ran && self.cfg().active()
+    }
+
+    fn rows(&self) -> Vec<u32> {
+        let split = |v: u64| [(v & 0xFFFF_FFFF) as u32, (v >> 32) as u32];
+        if !self.ran {
+            return vec![0; BOOTH_ROWS];
+        }
+        let mode = match self.mode {
+            BoothMode::Auto => 0,
+            BoothMode::Always => 1,
+            BoothMode::Never => 2,
+        };
+        let mut out =
+            vec![1 + 2 * u32::from(self.rows) + 4 * mode + 16 * u32::from(self.delays.unit)];
+        out.extend(split(self.margin_pct.to_bits()));
+        for d in [
+            self.delays.and2_fs,
+            self.delays.xor2_fs,
+            self.delays.select_fs,
+            self.delays.counter_fs,
+        ] {
+            out.extend(split(d));
+        }
+        out
+    }
+
+    fn of_rows(r: &[u32]) -> Option<BoothRecord> {
+        if r.len() != BOOTH_ROWS {
+            return None;
+        }
+        let join = |k: usize| u64::from(r[k]) | (u64::from(r[k + 1]) << 32);
+        if r[0] == 0 {
+            return r.iter().all(|v| *v == 0).then_some(BoothRecord::NOT_RUN);
+        }
+        let mode = match (r[0] >> 2) & 3 {
+            0 => BoothMode::Auto,
+            1 => BoothMode::Always,
+            2 => BoothMode::Never,
+            _ => return None,
+        };
+        if r[0] >= 32 || r[0] & 1 == 0 {
+            return None;
+        }
+        let margin_pct = f64::from_bits(join(1));
+        if !margin_pct.is_finite() {
+            return None;
+        }
+        Some(BoothRecord {
+            ran: true,
+            rows: r[0] & 2 != 0,
+            mode,
+            margin_pct,
+            delays: BoothDelays {
+                and2_fs: join(3),
+                xor2_fs: join(5),
+                select_fs: join(7),
+                counter_fs: join(9),
+                unit: r[0] & 16 != 0,
+            },
+        })
+    }
+}
+
 impl Tops {
     /// The tops with Word IR module IDs `modules`, in any order.
     #[must_use]
@@ -165,6 +300,7 @@ impl Tops {
         let mut s = self.clone();
         s.copied = Column::default();
         s.csa = Column::default();
+        s.booth = Column::default();
         s.arrays = Column::default();
         s.applied = Column::default();
         s.pin_module = Column::default();
@@ -191,6 +327,17 @@ impl Tops {
         let mut s = self.clone();
         s.csa = Column::default();
         s.csa.push(rec.code());
+        s
+    }
+
+    /// `self` with the record of what the stage `lower` did with the pass `legalize_booth`.
+    #[must_use]
+    pub fn with_booth(&self, rec: BoothRecord) -> Tops {
+        let mut s = self.clone();
+        s.booth = Column::default();
+        for v in rec.rows() {
+            s.booth.push(v);
+        }
         s
     }
 
@@ -262,6 +409,15 @@ impl Tops {
         self.csa.iter().next().and_then(|c| CsaRecord::of_code(*c))
     }
 
+    /// What the stage `lower` did with the pass `legalize_booth`, `None` when no record is held.
+    #[must_use]
+    pub fn booth(&self) -> Option<BoothRecord> {
+        let rows: Vec<u32> = self.booth.iter().copied().collect();
+        (!rows.is_empty())
+            .then(|| BoothRecord::of_rows(&rows))
+            .flatten()
+    }
+
     /// Whether the stage `lower` made the copy of the instances (see the section `tops.copied`).
     #[must_use]
     pub fn copied(&self) -> bool {
@@ -288,6 +444,7 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         copied: r.column("tops.copied", Some::<u32>)?,
         arrays: r.column("tops.arrays", Some::<u32>)?,
         csa: r.column("tops.csa", Some::<u32>)?,
+        booth: r.column("tops.booth", Some::<u32>)?,
         pin_module: r.column("tops.pin_module", Some::<u32>)?,
         pin_code: r.column("tops.pin_code", Some::<u32>)?,
         pin_files: r.column("tops.pin_files", Some::<u32>)?,
@@ -305,6 +462,13 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     }
     if s.csa.len() > 1 || s.csa.iter().any(|&v| CsaRecord::of_code(v).is_none()) {
         return Err(r.malformed("tops.csa", "no row, or one row from 0 to 7"));
+    }
+    let booth: Vec<u32> = s.booth.iter().copied().collect();
+    if !booth.is_empty() && BoothRecord::of_rows(&booth).is_none() {
+        return Err(r.malformed(
+            "tops.booth",
+            "no row, or eleven rows of a run of legalize_booth",
+        ));
     }
     if s.arrays.len() > 1 || s.arrays.iter().any(|&v| ArrayRecord::of_code(v).is_none()) {
         return Err(r.malformed("tops.arrays", "no row, or one row from 0 to 3"));
@@ -330,6 +494,7 @@ impl Extension for Tops {
         Ok(vec![
             RawSection::pod("tops.applied", ElemKind::U32, &self.applied),
             RawSection::pod("tops.arrays", ElemKind::U32, &self.arrays),
+            RawSection::pod("tops.booth", ElemKind::U32, &self.booth),
             RawSection::pod("tops.copied", ElemKind::U32, &self.copied),
             RawSection::pod("tops.csa", ElemKind::U32, &self.csa),
             RawSection::pod("tops.module", ElemKind::U32, &self.module),
@@ -351,6 +516,8 @@ impl Extension for Tops {
                 && self.arrays.iter().eq(o.arrays.iter())
                 && self.csa.len() == o.csa.len()
                 && self.csa.iter().eq(o.csa.iter())
+                && self.booth.len() == o.booth.len()
+                && self.booth.iter().eq(o.booth.iter())
                 && self.pin_module.len() == o.pin_module.len()
                 && self.pin_module.iter().eq(o.pin_module.iter())
                 && self.pin_code.iter().eq(o.pin_code.iter())

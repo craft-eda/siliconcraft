@@ -2063,6 +2063,10 @@ mod tests {
             ("slang.bundle", "request bundle"),
             ("tap", "The tap distance of `floorplan.tapcells`"),
             ("tops", "The top modules of the elaboration"),
+            (
+                "tree_arrival",
+                "The plans of the counter trees that the pass",
+            ),
             ("undef_records", "The refinements of undefined values"),
             ("word", "The Word IR: word-level modules, ops and values."),
             ("word.golden", "frozen copy"),
@@ -2073,7 +2077,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 23);
+        assert_eq!(page.matches("### Extension `").count(), 24);
     }
 
     #[test]

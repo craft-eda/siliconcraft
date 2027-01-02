@@ -51,9 +51,8 @@ use sc_prove::linear::{Coef as Co, Form};
 use sc_sat::{BatSolver, Budget, Circuit, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, ValueId, WordIr};
 
-use super::mul::Matrix;
 use super::{Lowerer, R};
-use crate::codes::{SYN0132, SYN0133};
+use crate::codes::{SYN0132, SYN0133, SYN1736};
 
 /// The budgets of the proof of a tree, both read from knobs that exist (`sat.inproc_conflicts`
 /// and `check.escalation_conflicts`): the call of the final adder gets `conflicts`, and when it
@@ -133,6 +132,12 @@ pub struct TreeLog {
     pub b: Vec<Lit>,
     /// The sum the final adder gave.
     pub sum: Vec<Lit>,
+    /// The region of the plan of the record `tree_arrival` whose counters the tree has
+    /// (`lower::replay`); `None` for the Dadda tree of the lowering.
+    pub plan: Option<sc_core::id::DpRegionId>,
+    /// The columns of the matrix of a tree with a product whose counters come from a plan, the
+    /// constant placed (`Matrix::into_columns`): the spec its proof reads. Empty otherwise.
+    pub columns: Vec<Vec<Lit>>,
 }
 
 /// The verdict on one tree.
@@ -196,15 +201,16 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Sums `mat` as [`Lowerer::sum_matrix`] does, for a tree the log of which is wanted.
+    /// Sums the columns `cols` of a matrix as [`Lowerer::sum_columns`] does, for a tree the log
+    /// of which is wanted.
     pub(crate) fn sum_logged(
         &mut self,
         m: sc_bit::BModuleId,
-        mat: Matrix,
+        cols: Vec<Vec<Lit>>,
         dp: Option<sc_core::id::DpRegionId>,
     ) -> R<(Vec<Lit>, Option<Logged>)> {
         self.begin_cells();
-        let sum = self.sum_matrix(m, mat, dp);
+        let sum = self.sum_columns(m, cols, dp);
         let (cells, rows) = self.end_cells();
         Ok((sum?, rows.map(|r| (cells, r))))
     }
@@ -230,6 +236,23 @@ fn add_lit(f: &mut Form<u32>, l: Lit, coef: Co) {
 /// Removes the node of `l` and returns the coefficient of the value of `l`.
 fn take_lit(f: &mut Form<u32>, l: Lit) -> Co {
     f.take_bit(&l.node().raw(), l.is_compl())
+}
+
+/// The spec of a tree with a product whose counters come from a plan: the sum of its matrix,
+/// each bit at the weight of its column, as a linear form over the bits of the matrix. The
+/// matrix is placed by the rows of the lowering (`place_rows`), as the Dadda tree of such a sum
+/// is; the counters and the final adder of the plan are proved against it.
+fn matrix_spec(t: &TreeLog) -> Result<Form<u32>, String> {
+    if t.columns.len() != t.width {
+        return Err("the matrix is not as wide as the root".into());
+    }
+    let mut out = form(t.width);
+    for (c, col) in (0u32..).zip(&t.columns) {
+        for l in col {
+            add_lit(&mut out, *l, Co::ONE.wrapping_shl(c));
+        }
+    }
+    Ok(out)
 }
 
 /// The spec of the root: the terms of its `macc` as a linear form over the bits of the operands.
@@ -505,7 +528,10 @@ pub fn prove_tree(
     budget: TreeProof,
     job: &Job,
 ) -> Verdict {
-    if t.product {
+    // A tree with a product is out of scope, unless its counters come from a plan of the
+    // record: the plan is a claim, so its counters and final adder are proved against the
+    // matrix of the tree (the rows of the product are placed as for the Dadda tree).
+    if t.product && t.plan.is_none() {
         return Verdict::OutOfScope("the tree has a product".into());
     }
     if !walk_reads(u32::try_from(t.width).unwrap_or(u32::MAX)) {
@@ -517,7 +543,12 @@ pub fn prove_tree(
     if t.a.len() != t.width || t.b.len() != t.width || t.sum.len() != t.width {
         return Verdict::Unproved("the rows and the sum are not as wide as the root".into());
     }
-    let spec = match spec_of(word, t) {
+    let spec = if t.product {
+        matrix_spec(t)
+    } else {
+        spec_of(word, t)
+    };
+    let spec = match spec {
         Ok(s) => s,
         Err(e) => return Verdict::Unproved(format!("the spec cannot be read: {e}")),
     };
@@ -528,11 +559,21 @@ pub fn prove_tree(
     }
     let p = rewrite(t);
     if p != spec {
-        return Verdict::Unproved(
-            "the rewrite of the counter tree is not the sum of its operands".into(),
-        );
+        return Verdict::Unproved(if t.product {
+            "the rewrite of the counter tree is not the sum of its matrix".into()
+        } else {
+            "the rewrite of the counter tree is not the sum of its operands".into()
+        });
     }
-    check_adder(bit, t, budget, job)
+    match check_adder(bit, t, budget, job) {
+        // The sum of the matrix is not the spec of the `macc`: the tree stays out of scope, with
+        // its counters and final adder proved.
+        Verdict::Proved if t.product => Verdict::OutOfScope(
+            "the tree has a product; the counters and the final adder of its plan are proved against its matrix"
+                .into(),
+        ),
+        v => v,
+    }
 }
 
 /// The proofs of all the trees of one lowering.
@@ -544,6 +585,9 @@ pub struct Proofs {
     pub out_of_scope: u64,
     /// The trees not proved: the root and its note (`SYN0132`), in lowering order.
     pub unproved: Vec<(OpId, Diagnostic)>,
+    /// The regions of the plans whose trees are among `unproved` (`TreeLog::plan`), in the same
+    /// order.
+    pub unproved_plans: Vec<sc_core::id::DpRegionId>,
 }
 
 /// Proves every tree of `lowered` (`Lowered::tree_log`) in parallel, in tree order, so the
@@ -562,8 +606,11 @@ pub fn prove_lowered(
         prove_tree(word, &lowered.bit, &logs[i], budget, &job.child(None))
     });
     let named = |t: &TreeLog, v: &Verdict| {
+        let plan = t.plan.map_or_else(String::new, |r| {
+            format!(" (the counters of the plan of region {})", r.raw())
+        });
         format!(
-            "the sum {} of width {} in module {}: {}",
+            "the sum {} of width {} in module {}{plan}: {}",
             t.root,
             t.width,
             word.module_name(word.op_module(t.root)),
@@ -575,9 +622,12 @@ pub fn prove_lowered(
         match v {
             Verdict::Proved => out.proved += 1,
             Verdict::OutOfScope(_) => out.out_of_scope += 1,
-            Verdict::Unproved(_) => out
-                .unproved
-                .push((t.root, Diagnostic::new(SYN0132, named(t, v)))),
+            Verdict::Unproved(_) => {
+                let code = if t.plan.is_some() { SYN1736 } else { SYN0132 };
+                out.unproved
+                    .push((t.root, Diagnostic::new(code, named(t, v))));
+                out.unproved_plans.extend(t.plan);
+            }
         }
     }
     out
