@@ -42,7 +42,8 @@
 //!
 //! **Own pins.** What lies inside a pin of the net on the same layer is the metal of the pin: its
 //! capacitance is that of the cell, which the library gives, so neither its length nor an end there counts
-//! ([`bare`]). The pins of the net are around its wires like its own metal: they shield, and the coupling
+//! ([`bare`]). Of a strip that a pin covers in part the faces count by the free part of the width, and a side
+//! counts whole where its edge is free and not at all where a pin has the edge. The pins of the net are around its wires like its own metal: they shield, and the coupling
 //! to them goes.
 //!
 //! **Second and third metal.** The model gets all shapes two metals below and above a piece, and says what part of a
@@ -570,11 +571,19 @@ fn asked<'a>(found: &'a [Found; 2], sides: &'a [Side; 2], at: [f64; 2]) -> Aroun
     }
 }
 
-/// A capacitance by net, in their order, that to ground with [`GROUND`]. The net itself is not in it.
-type Shared = Vec<(NetId, f64)>;
+/// A capacitance by net, that to ground with [`GROUND`]. The net itself is not in it.
+struct Shared {
+    all: Vec<(NetId, f64)>,
+    /// What of it goes to the neighbour on the left and on the right.
+    beside: [(NetId, f64); 2],
+}
 
 /// Gives `all` to nets by their weights, and to ground without any.
-fn spread<'a>(all: f64, weights: impl Iterator<Item = (NetId, &'a f64)> + Clone, out: &mut Shared) {
+fn spread<'a>(
+    all: f64,
+    weights: impl Iterator<Item = (NetId, &'a f64)> + Clone,
+    out: &mut Vec<(NetId, f64)>,
+) {
     let sum: f64 = weights.clone().map(|w| w.1).sum();
     if sum > 0.0 {
         out.extend(weights.map(|(net, w)| (net, all * (w / sum))));
@@ -1034,10 +1043,10 @@ impl Net<'_> {
     /// An answer of the model, whose capacitance to each rectangle is in the scratch, by net.
     fn shared(&self, c: &WireCap, s: &Span, (found, sides): (&[Found; 2], &[Side; 2])) -> Shared {
         let mut out = vec![(GROUND, c.below.ground + c.above.ground)];
-        for (b, v) in [(s.left, c.left), (s.right, c.right)] {
-            // A value for a neighbour that is not there is ground.
-            out.push((b.map_or(GROUND, |b| b.net), v));
-        }
+        // A value for a neighbour that is not there is ground.
+        let beside =
+            [(s.left, c.left), (s.right, c.right)].map(|(b, v)| (b.map_or(GROUND, |b| b.net), v));
+        out.extend(beside);
         let given = self.scratch.next.iter().zip(&self.scratch.parts);
         let sides = found.iter().zip(sides);
         for ((cap, (found, side)), (next, parts)) in
@@ -1070,7 +1079,10 @@ impl Net<'_> {
             }
             same
         });
-        out
+        Shared {
+            all: out,
+            beside: beside.map(|(net, v)| (net, if net == self.id { 0.0 } else { v })),
+        }
     }
 
     /// Counts `len` of a wire by what is odd about its neighbours; `either` tells whether metal without a
@@ -1191,17 +1203,17 @@ impl Net<'_> {
                 }
             };
             self.plates(sides, slot, len, q);
-            let here = |b: &&Bare| b.0 < t1 && b.1 > t0 && b.2 > 0.0;
-            for &(b0, b1, part) in outside.stretches.iter().filter(here) {
+            let here = |b: &&(Dbu, Dbu, Free)| b.0 < t1 && b.1 > t0 && b.2.width > 0.0;
+            for &(b0, b1, free) in outside.stretches.iter().filter(here) {
                 for (nodes, len) in strip.over(t0.max(b0), t1.min(b1)) {
-                    self.give(nodes, part * self.tech.um(len), &per_um);
+                    self.give(nodes, (self.tech.um(len), free), &per_um);
                 }
             }
             for (k, at) in [t0 == lo, t1 == hi].into_iter().enumerate() {
                 if let Some(node) = strip.ends()[k]
                     && at
                     && strip.strip.stops[k]
-                    && outside.ends[k] > 0.0
+                    && outside.ends[k].width > 0.0
                 {
                     let high = k == 1;
                     let (front, nets) = self.front(wire, high, t0);
@@ -1217,9 +1229,9 @@ impl Net<'_> {
                             self.tech,
                         ),
                     };
-                    let part = outside.ends[k];
-                    self.tip((node, part), (q, &tip), (s, &found, sides), &nets);
-                    self.longer((node, part), q, &tip, &per_um);
+                    let free = outside.ends[k];
+                    self.tip((node, free), (q, &tip), (s, &found, sides), &nets);
+                    self.longer((node, free), q, &tip, &per_um);
                 }
             }
         }
@@ -1305,11 +1317,11 @@ impl Net<'_> {
         }
     }
 
-    /// Adds `part` of the capacitance of an end to its node. The piece there is the last one that the model was
+    /// Adds what is free of the capacitance of an end to its node. The piece there is the last one that the model was
     /// asked for.
     fn tip(
         &mut self,
-        (node, part): (u32, f64),
+        (node, free): (u32, Free),
         (q, tip): (&Line, &Tip<'_>),
         (s, found, sides): (&Span, &[Found; 2], &[Side; 2]),
         front: &[NetId],
@@ -1333,8 +1345,8 @@ impl Net<'_> {
                 let mut to = self.shared(&t, s, (found, sides));
                 let charges = self.scratch.front.iter().copied();
                 let front = front.iter().copied().zip(charges);
-                to.extend(front.filter(|(net, _)| *net != self.id));
-                self.give([node; 2], part, &to);
+                to.all.extend(front.filter(|(net, _)| *net != self.id));
+                self.give([node; 2], (1.0, free), &to);
             }
             Err(why) => {
                 let slot = self.tech.metals.iter().find(|m| m.0 == q.metal);
@@ -1350,7 +1362,7 @@ impl Net<'_> {
 
     /// Adds the capacitance of the length by which the metal is longer than drawn at an end, with what is around
     /// the piece there.
-    fn longer(&mut self, (node, part): (u32, f64), q: &Line, tip: &Tip<'_>, per_um: &Shared) {
+    fn longer(&mut self, (node, free): (u32, Free), q: &Line, tip: &Tip<'_>, per_um: &Shared) {
         let model = self.run.model;
         if !model.moves_ends(q.metal) {
             return;
@@ -1362,7 +1374,7 @@ impl Net<'_> {
             ahead: tip.ahead,
         };
         match model.longer(q.metal, &end) {
-            Ok(um) if um.is_finite() => self.give([node; 2], part * um, per_um),
+            Ok(um) if um.is_finite() => self.give([node; 2], (um, free), per_um),
             other => {
                 let slot = self.tech.metals.iter().find(|m| m.0 == q.metal);
                 let why = other.map_or_else(|e| e.reason, |_| BAD_VALUE);
@@ -1373,11 +1385,18 @@ impl Net<'_> {
         }
     }
 
-    /// Adds `times` a capacitance, half to each of two nodes.
-    fn give(&mut self, nodes: [u32; 2], times: f64, to: &Shared) {
+    /// Adds `times` what is free of a capacitance, half to each of two nodes.
+    fn give(&mut self, nodes: [u32; 2], (times, free): (f64, Free), to: &Shared) {
         for node in nodes {
-            let half = to.iter().map(|&(net, v)| (node, net, 0.5 * times * v));
+            let all = to.all.iter();
+            let half = all.map(|&(net, v)| (node, net, 0.5 * (free.width * times) * v));
             self.log.extend(half);
+            // A side is in there by the width.
+            let sides = to.beside.iter().zip(free.sides);
+            let more = sides.filter(|(b, _)| b.1 != 0.0 && free.width < 1.0);
+            let more =
+                more.map(|(&(net, v), side)| (node, net, 0.5 * ((side - free.width) * times) * v));
+            self.log.extend(more);
         }
     }
 }
@@ -1523,19 +1542,29 @@ fn settle(gnd: &mut [f64], couple: &mut Couplings) -> Below {
     out
 }
 
-/// A stretch of a strip, and the part of its width that no pin of its net covers.
-type Bare = (Dbu, Dbu, f64);
+/// What of a stretch of a strip, or of an end, is not in a pin of its net.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Free {
+    /// The part of the width.
+    width: f64,
+    /// The part of the edge on each side: all or nothing along a stretch.
+    sides: [f64; 2],
+}
 
-/// The stretches of a strip from one end to the other, and the part of its width at each end that no pin of
-/// its net covers or goes on from.
+/// The stretches of a strip from one end to the other, and its two ends. What a pin of the net goes on from at an
+/// end is not free there.
 struct Outside {
-    stretches: Vec<Bare>,
-    ends: [f64; 2],
+    stretches: Vec<(Dbu, Dbu, Free)>,
+    ends: [Free; 2],
 }
 
 /// The stretches of a wire with the part of its metal that belongs to the net and not to the cell: what
 /// lies inside a pin of the net on the same layer is the metal of the pin, whose capacitance the library
 /// has. From one end of the wire to the other.
+///
+/// The charge to a side leaves from the edge there, however much of the width a pin covers. What an end adds to it is for
+/// the most part of its face, so a free edge has the free part of the width of it where the pins stop there as well. Where a
+/// pin goes on past the end, the edge is the side of a step and has next to nothing.
 fn bare(wire: &Wire, net: NetId, cells: &Cells) -> Outside {
     let (lo, hi) = wire.reach();
     let across = across_of(wire);
@@ -1546,27 +1575,46 @@ fn bare(wire: &Wire, net: NetId, cells: &Cells) -> Outside {
         let c = (i64::from(c.0).max(across.0), i64::from(c.1).min(across.1));
         // A pin that only touches an end is a stretch without a length.
         if s.net == net && along.0 <= hi && along.1 >= lo && c.0 < c.1 {
-            pins.push(((along.0.max(lo), along.1.min(hi)), c));
+            pins.push(((along.0, along.1), c));
         }
     });
     pins.sort_unstable_by_key(|p| p.1);
-    let mut at: Vec<Dbu> = pins.iter().flat_map(|p| [p.0.0, p.0.1]).collect();
+    let mut at: Vec<Dbu> = pins
+        .iter()
+        .flat_map(|p| [p.0.0.max(lo), p.0.1.min(hi)])
+        .collect();
     at.extend([lo, hi]);
     at.sort_unstable();
     at.dedup();
     let of = |t: &[Dbu]| {
         let (mut covered, mut from) = (0, across.0);
+        let mut free = [true; 2];
         for (_, c) in pins.iter().filter(|p| p.0.0 <= t[0] && t[1] <= p.0.1) {
             covered += (c.1 - c.0.max(from)).max(0);
             from = from.max(c.1);
+            free = [free[0] && c.0 > across.0, free[1] && c.1 < across.1];
         }
         #[allow(clippy::cast_precision_loss, reason = "a width is far below 2^53")]
-        let part = 1.0 - covered as f64 / (across.1 - across.0).max(1) as f64;
-        (t[0], t[1], part)
+        let width = 1.0 - covered as f64 / (across.1 - across.0).max(1) as f64;
+        let sides = free.map(|free| if free { 1.0 } else { 0.0 });
+        (t[0], t[1], Free { width, sides })
+    };
+    let end = |at: Dbu, low: bool| {
+        let mut free = of(&[at, at]).2;
+        let goes_on = pins.iter().any(|(p, _)| {
+            if low {
+                p.0 < at && p.1 >= at
+            } else {
+                p.1 > at && p.0 <= at
+            }
+        });
+        let part = if goes_on { 0.0 } else { free.width };
+        free.sides = free.sides.map(|side| side * part);
+        free
     };
     Outside {
         stretches: at.windows(2).map(of).collect(),
-        ends: [lo, hi].map(|end| of(&[end, end]).2),
+        ends: [end(lo, true), end(hi, false)],
     }
 }
 

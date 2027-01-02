@@ -130,15 +130,55 @@ fn metal_inside_the_own_pin_is_that_of_the_cell() {
         ..Closed::default()
     };
     // The pin is 0.14 um wide, its middle at 0.57 um.
-    for (y, out) in [(570, 0.0), (605, 0.25), (640, 0.5), (710, 1.0)] {
+    // What sticks out of it on the right has all of the charge to the right.
+    for (y, out, edge) in [
+        (535, 0.25, 0.0),
+        (570, 0.0, 0.0),
+        (605, 0.25, 1.0),
+        (640, 0.5, 1.0),
+        (710, 1.0, 1.0),
+    ] {
         let mut w = World::with_library(add_cell);
         let [a, _] = placed(&mut w, at, Orient::N, at.y + y, true);
         let e = go(&w, &ends());
         // The obstruction on the right is the only neighbour, and the pin touches the wire.
         let gap = (1_500.0 - f64::from(y) - 70.0) / 1_000.0;
         let right = if gap <= 1.0 { 2.0 * SIDE / gap } else { 0.0 };
-        let whole = 4.0 * (G_DOWN + G_UP + right) + 0.14 * UP + 2.0 * END;
-        close(ground(&e, a), out * whole);
+        let faces = 4.0 * (G_DOWN + G_UP) + 0.14 * UP + 2.0 * END;
+        close(ground(&e, a), out * faces + edge * 4.0 * right);
+    }
+}
+
+/// Breaks when an edge beside a pin of the net has more or less of an end than the width although the pin stops there as
+/// well, or any of it although the pin goes on and leaves a step.
+#[test]
+fn an_edge_beside_the_own_pin_has_its_end() {
+    let at = pt(20_000, 30_000);
+    let ends = Closed {
+        end: Some(Ok((END, 0.0))),
+        aside: [0.0, 0.25],
+        ..Closed::default()
+    };
+    // The pin is 4 um long. A quarter of the wire is out of it on the right, where the obstruction is.
+    for (from, part) in [(0, 0.25), (400, 0.0)] {
+        let mut w = World::with_library(add_cell);
+        let top = w.top;
+        let [a] = w.route(["a"], |t, [a]| {
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                .unwrap();
+            t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+            let p = t.add_pin(inst, "a").unwrap();
+            t.connect(p, Some(a)).unwrap();
+            let y = at.y + 605;
+            let (low, high) = (pt(at.x + 70 + from, y), pt(at.x + 3_930 - from, y));
+            t.add_seg(wire(a, M1, low, high, 140)).unwrap();
+        });
+        let length = 4.0 - 2.0 * f64::from(from) / 1_000.0;
+        let gap = (1_500.0 - 605.0 - 70.0) / 1_000.0;
+        let faces = length * (G_DOWN + G_UP) + 0.14 * UP + 2.0 * END;
+        let right = length * 2.0 * SIDE / gap + 2.0 * part * 0.25;
+        close(ground(&go(&w, &ends), a), 0.25 * faces + right);
     }
 }
 

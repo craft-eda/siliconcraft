@@ -43,6 +43,8 @@ pub(crate) struct Closed {
     pub(crate) bad: Option<f64>,
     /// What an end has to each rectangle above that is within 1 um of it.
     pub(crate) takes: f64,
+    /// What an end has to a neighbour on the left and on the right.
+    pub(crate) aside: [f64; 2],
     /// What an end has to each rectangle past it, within 1 um to the side and 2 um along.
     pub(crate) front: f64,
     /// How much longer the metal is at an end with nothing in front of it.
@@ -167,6 +169,8 @@ impl WireModel for Closed {
         };
         Ok(WireCap {
             above,
+            left: line.left.map_or(0.0, |_| self.aside[0]),
+            right: line.right.map_or(0.0, |_| self.aside[1]),
             ..WireCap::default()
         })
     }
