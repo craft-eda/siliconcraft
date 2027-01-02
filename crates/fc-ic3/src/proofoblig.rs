@@ -2,9 +2,12 @@
 //!
 //! Source: `src/ic3/proofoblig.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). rIC3 shares an
 //! obligation between the queue, the lemmas and the chain of successors by a reference counted
-//! pointer; here the obligations are in an arena and a `PoId` is the handle. The queue orders
-//! a key that has the fields the order reads, so a change of an obligation is a remove and an
-//! add, as in rIC3.
+//! pointer; here the obligations are in an arena and a `PoId` is the handle, with a count of
+//! the holders. The queue, a lemma of a frame and the successor that names it as `next` each
+//! hold one; the code that works on an obligation holds the one it got from `alloc` or `pop`
+//! and gives it back with `release`. A slot whose count falls to zero is freed and is taken
+//! again by a later `alloc`. The queue orders a key that has the fields the order reads, so a
+//! change of an obligation is a remove and an add, as in rIC3.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -70,6 +73,9 @@ pub(crate) struct ProofObligation {
     pub(crate) depth: usize,
     pub(crate) next: Option<PoId>,
     pub(crate) act: f64,
+    /// The number of the allocation: the last tie break of the queue, in creation order
+    /// whatever slot the obligation has.
+    serial: u64,
 }
 
 impl ProofObligation {
@@ -88,6 +94,7 @@ impl ProofObligation {
             depth,
             next,
             act: 0.0,
+            serial: 0,
         }
     }
 
@@ -131,33 +138,86 @@ pub struct PoStats {
 /// All obligations of a run.
 #[derive(Default)]
 pub(crate) struct PoArena {
-    items: Vec<ProofObligation>,
+    slots: Vec<Option<ProofObligation>>,
+    /// The holders of each slot.
+    refs: Vec<u32>,
+    /// The slots that are free.
+    free: Vec<u32>,
+    serial: u64,
     stats: PoStats,
 }
 
 impl PoArena {
-    pub(crate) fn alloc(&mut self, po: ProofObligation) -> PoId {
-        let id = PoId(u32::try_from(self.items.len()).unwrap_or(u32::MAX));
+    /// Keeps `po` with one holder, the caller. The successor it names gets a holder.
+    pub(crate) fn alloc(&mut self, mut po: ProofObligation) -> PoId {
+        if let Some(next) = po.next {
+            self.retain(next);
+        }
+        po.serial = self.serial;
+        self.serial += 1;
         let st = &mut self.stats;
         st.allocated += 1;
         st.live += 1;
         st.words += po.words() as u64;
         st.peak_live = st.peak_live.max(st.live);
         st.peak_words = st.peak_words.max(st.words);
-        self.items.push(po);
-        id
+        if let Some(slot) = self.free.pop() {
+            self.slots[slot as usize] = Some(po);
+            self.refs[slot as usize] = 1;
+            PoId(slot)
+        } else {
+            let id = PoId(u32::try_from(self.slots.len()).unwrap_or(u32::MAX));
+            self.slots.push(Some(po));
+            self.refs.push(1);
+            id
+        }
     }
 
     pub(crate) fn stats(&self) -> PoStats {
         self.stats
     }
 
+    /// One more holder.
+    pub(crate) fn retain(&mut self, id: PoId) {
+        let r = &mut self.refs[id.0 as usize];
+        assert!(*r > 0, "a freed obligation is kept");
+        *r += 1;
+    }
+
+    /// One holder less. The obligation is freed with the last one, and gives up its hold of
+    /// the successor, which may be freed in turn (a loop, not a recursion: a chain is as long
+    /// as the depth).
+    pub(crate) fn release(&mut self, id: PoId) {
+        let mut cur = Some(id);
+        while let Some(id) = cur.take() {
+            let r = &mut self.refs[id.0 as usize];
+            assert!(*r > 0, "a freed obligation is released");
+            *r -= 1;
+            if *r > 0 {
+                break;
+            }
+            let Some(po) = self.slots[id.0 as usize].take() else {
+                panic!("an obligation with holders has no record");
+            };
+            self.stats.live -= 1;
+            self.stats.words -= po.words() as u64;
+            self.free.push(id.0);
+            cur = po.next;
+        }
+    }
+
     pub(crate) fn get(&self, id: PoId) -> &ProofObligation {
-        &self.items[id.0 as usize]
+        match &self.slots[id.0 as usize] {
+            Some(po) => po,
+            None => panic!("a freed obligation is read"),
+        }
     }
 
     pub(crate) fn get_mut(&mut self, id: PoId) -> &mut ProofObligation {
-        &mut self.items[id.0 as usize]
+        match &mut self.slots[id.0 as usize] {
+            Some(po) => po,
+            None => panic!("a freed obligation is changed"),
+        }
     }
 
     fn key(&self, id: PoId) -> PoKey {
@@ -166,12 +226,13 @@ impl PoArena {
             frame: po.frame,
             depth: po.depth,
             state: po.state.clone(),
+            serial: po.serial,
             id,
         }
     }
 }
 
-/// The order of `ProofObligationInner::cmp` in rIC3, with the id as the last tie break. The
+/// The order of `ProofObligationInner::cmp` in rIC3, with the serial as the last tie break. The
 /// last element of the set is popped first: the lowest frame, then the deepest, then the
 /// shortest state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +240,7 @@ struct PoKey {
     frame: usize,
     depth: usize,
     state: LitOrdVec,
+    serial: u64,
     id: PoId,
 }
 
@@ -190,7 +252,7 @@ impl Ord for PoKey {
             .then_with(|| self.depth.cmp(&other.depth))
             .then_with(|| other.state.len().cmp(&self.state.len()))
             .then_with(|| other.state.cmp(&self.state))
-            .then_with(|| self.id.cmp(&other.id))
+            .then_with(|| self.serial.cmp(&other.serial))
     }
 }
 
@@ -200,6 +262,7 @@ impl PartialOrd for PoKey {
     }
 }
 
+/// The queue holds one reference of each obligation in it.
 #[derive(Default)]
 pub(crate) struct ProofObligationQueue {
     obligations: BTreeSet<PoKey>,
@@ -210,11 +273,14 @@ impl ProofObligationQueue {
         Self::default()
     }
 
-    pub(crate) fn add(&mut self, arena: &PoArena, id: PoId) {
-        self.obligations.insert(arena.key(id));
+    pub(crate) fn add(&mut self, arena: &mut PoArena, id: PoId) {
+        if self.obligations.insert(arena.key(id)) {
+            arena.retain(id);
+        }
     }
 
-    /// The obligation of the lowest frame, when its frame is at most `depth`.
+    /// The obligation of the lowest frame, when its frame is at most `depth`. The reference
+    /// of the queue goes to the caller, who releases it or adds the obligation again.
     pub(crate) fn pop(&mut self, depth: usize) -> Option<PoId> {
         let last = self
             .obligations
@@ -225,19 +291,98 @@ impl ProofObligationQueue {
         Some(last.id)
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.obligations.clear();
+    pub(crate) fn clear(&mut self, arena: &mut PoArena) {
+        for k in std::mem::take(&mut self.obligations) {
+            arena.release(k.id);
+        }
     }
 
     /// Removes the obligation, whose fields must be those it was added with.
-    pub(crate) fn remove(&mut self, arena: &PoArena, id: PoId) -> bool {
-        self.obligations.remove(&arena.key(id))
+    pub(crate) fn remove(&mut self, arena: &mut PoArena, id: PoId) -> bool {
+        let removed = self.obligations.remove(&arena.key(id));
+        if removed {
+            arena.release(id);
+        }
+        removed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn po(frame: usize, next: Option<PoId>) -> ProofObligation {
+        let state = LitOrdVec::new(vec![Lit::pos(Var(1))]);
+        ProofObligation::new(frame, state, InputBits::default(), 0, next)
+    }
+
+    #[test]
+    fn a_chain_is_freed_with_its_last_holder_and_the_slots_are_taken_again() {
+        let mut arena = PoArena::default();
+        let a = arena.alloc(po(3, None));
+        let b = arena.alloc(po(2, Some(a)));
+        let c = arena.alloc(po(1, Some(b)));
+        // The chain holds `a` and `b`; only the handles of `a` and `b` of the caller go.
+        arena.release(a);
+        arena.release(b);
+        assert_eq!(arena.stats().live, 3);
+        arena.release(c);
+        assert_eq!(arena.stats().live, 0);
+        assert_eq!(arena.stats().words, 0);
+        // A chain of many is freed without a deep call.
+        let mut last = arena.alloc(po(0, None));
+        for _ in 0..200_000 {
+            let next = arena.alloc(po(0, Some(last)));
+            arena.release(last);
+            last = next;
+        }
+        assert_eq!(arena.stats().live, 200_001);
+        arena.release(last);
+        assert_eq!(arena.stats().live, 0);
+        assert_eq!(
+            arena.slots.len(),
+            200_001,
+            "the three slots of the first chain are used"
+        );
+    }
+
+    #[test]
+    fn equal_obligations_leave_the_queue_in_the_order_they_were_made() {
+        let mut arena = PoArena::default();
+        let mut queue = ProofObligationQueue::new();
+        // Free a slot that is low, so the next obligation has a lower id than an older one.
+        let low = arena.alloc(po(5, None));
+        let old = arena.alloc(po(5, None));
+        arena.release(low);
+        let new = arena.alloc(po(5, None));
+        assert!(new < old);
+        queue.add(&mut arena, old);
+        queue.add(&mut arena, new);
+        arena.release(old);
+        arena.release(new);
+        // The last of the set leaves first: the newer one, as the larger serial did before.
+        assert_eq!(queue.pop(9), Some(new));
+        assert_eq!(queue.pop(9), Some(old));
+        assert_eq!(queue.pop(9), None);
+    }
+
+    #[test]
+    fn the_queue_holds_what_it_has_and_gives_it_back() {
+        let mut arena = PoArena::default();
+        let mut queue = ProofObligationQueue::new();
+        let a = arena.alloc(po(1, None));
+        queue.add(&mut arena, a);
+        queue.add(&mut arena, a);
+        arena.release(a);
+        assert_eq!(arena.stats().live, 1, "the queue holds it once");
+        assert!(queue.remove(&mut arena, a));
+        assert_eq!(arena.stats().live, 0);
+        let b = arena.alloc(po(2, None));
+        queue.add(&mut arena, b);
+        arena.release(b);
+        queue.clear(&mut arena);
+        assert_eq!(arena.stats().live, 0);
+    }
 
     #[test]
     fn input_bits_read_back_what_the_literals_say() {

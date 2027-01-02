@@ -359,6 +359,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 po.tail = tail.iter().map(|t| bits(t)).collect();
                 let id = self.pos.alloc(po);
                 self.add_obligation(id);
+                self.pos.release(id);
             }
             self.clear_frames = self.solvers.len();
             if let Some(highest) = self.cfg.limits.max_frames
@@ -460,7 +461,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     pub(crate) fn add_obligation(&mut self, id: PoId) {
-        self.obligations.add(&self.pos, id);
+        self.obligations.add(&mut self.pos, id);
     }
 
     /// The literal of a system literal, for the callers that hand in clauses.

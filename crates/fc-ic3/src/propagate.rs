@@ -9,6 +9,7 @@ use crate::frame::FrameLemma;
 use crate::ic3::Ic3;
 use crate::litvec::{LitOrdVec, negated};
 use crate::mic::{DropVarParameter, MicType};
+use crate::proofoblig::PoId;
 use crate::solver::{Base, FrameSolver, R};
 
 impl<S: SatSolver + 'static> Ic3<S> {
@@ -21,59 +22,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
         for frame_idx in from..level {
             let mut frame = self.frame.frames[frame_idx].clone();
             frame.sort_by_key(|x| x.lemma.len());
-            for lemma in frame {
-                if self.frame.frames[frame_idx]
-                    .iter()
-                    .all(|l| l.lemma != lemma.lemma)
-                {
-                    continue;
-                }
-                for ctp in 0..3 {
-                    let pushed = if self.fault(Fault::PushWithoutCheck) {
-                        true
-                    } else {
-                        self.blocked(frame_idx + 1, lemma.lemma.as_lits(), false, Vec::new())?
-                    };
-                    if pushed {
-                        let core = if self.fault(Fault::PushWithoutCheck) {
-                            lemma.lemma.to_vec()
-                        } else {
-                            self.solvers[frame_idx].inductive_core()
-                        };
-                        if let Some(po) = lemma.po
-                            && self.pos.get(po).frame < frame_idx + 2
-                            && self.obligations.remove(&self.pos, po)
-                        {
-                            self.pos.get_mut(po).push_to(frame_idx + 2);
-                            self.obligations.add(&self.pos, po);
-                        }
-                        self.add_lemma(frame_idx + 1, core, true, lemma.po);
-                        if ctp > 0 {
-                            self.statistic.ctp_success += 1;
-                        }
-                        break;
-                    }
-                    if !self.cfg.ctp {
-                        break;
-                    }
-                    let (ctp_state, _) = self.get_pred(frame_idx + 1, false)?;
-                    if !self.intersects_init(&ctp_state)?
-                        && self.solvers[frame_idx - 1].inductive(&ctp_state, true)?
-                    {
-                        let core = self.solvers[frame_idx - 1].inductive_core();
-                        let mic = self.mic(
-                            frame_idx,
-                            core,
-                            &[],
-                            MicType::DropVar(DropVarParameter::default()),
-                        )?;
-                        if self.add_lemma(frame_idx, mic, false, None) {
-                            return Ok(true);
-                        }
-                    } else {
-                        break;
-                    }
-                }
+            // The copies hold the obligations of the lemmas while the lemmas move.
+            let held = self.hold_lemmas(&frame);
+            let done = self.propagate_frame(frame_idx, &frame);
+            self.release_all(held);
+            if done? {
+                return Ok(true);
             }
             let empty = if self.fault(Fault::EarlyConvergence) {
                 self.frame.frames[frame_idx].len() <= 1
@@ -86,6 +40,81 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         self.frame.early = self.level();
         Ok(false)
+    }
+
+    /// Tries to push each lemma of the copy `frame` of frame `frame_idx` to the next frame.
+    /// True when a lemma found on the way makes a frame empty.
+    fn propagate_frame(&mut self, frame_idx: usize, frame: &[FrameLemma]) -> R<bool> {
+        for lemma in frame {
+            if self.frame.frames[frame_idx]
+                .iter()
+                .all(|l| l.lemma != lemma.lemma)
+            {
+                continue;
+            }
+            for ctp in 0..3 {
+                let pushed = if self.fault(Fault::PushWithoutCheck) {
+                    true
+                } else {
+                    self.blocked(frame_idx + 1, lemma.lemma.as_lits(), false, Vec::new())?
+                };
+                if pushed {
+                    let core = if self.fault(Fault::PushWithoutCheck) {
+                        lemma.lemma.to_vec()
+                    } else {
+                        self.solvers[frame_idx].inductive_core()
+                    };
+                    if let Some(po) = lemma.po
+                        && self.pos.get(po).frame < frame_idx + 2
+                        && self.obligations.remove(&mut self.pos, po)
+                    {
+                        self.pos.get_mut(po).push_to(frame_idx + 2);
+                        self.obligations.add(&mut self.pos, po);
+                    }
+                    self.add_lemma(frame_idx + 1, core, true, lemma.po);
+                    if ctp > 0 {
+                        self.statistic.ctp_success += 1;
+                    }
+                    break;
+                }
+                if !self.cfg.ctp {
+                    break;
+                }
+                let (ctp_state, _) = self.get_pred(frame_idx + 1, false)?;
+                if !self.intersects_init(&ctp_state)?
+                    && self.solvers[frame_idx - 1].inductive(&ctp_state, true)?
+                {
+                    let core = self.solvers[frame_idx - 1].inductive_core();
+                    let mic = self.mic(
+                        frame_idx,
+                        core,
+                        &[],
+                        MicType::DropVar(DropVarParameter::default()),
+                    )?;
+                    if self.add_lemma(frame_idx, mic, false, None) {
+                        return Ok(true);
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// One more holder for the obligation of each lemma of `lemmas`; the ids, to give back.
+    fn hold_lemmas(&mut self, lemmas: &[FrameLemma]) -> Vec<PoId> {
+        let held: Vec<PoId> = lemmas.iter().filter_map(|l| l.po).collect();
+        for &po in &held {
+            self.pos.retain(po);
+        }
+        held
+    }
+
+    fn release_all(&mut self, held: Vec<PoId>) {
+        for po in held {
+            self.pos.release(po);
+        }
     }
 
     /// The lifted state of the last model of the infinite solver, that goes into `lemma`.
@@ -105,12 +134,20 @@ impl<S: SatSolver + 'static> Ic3<S> {
     pub(crate) fn propagate_to_inf(&mut self) -> R<()> {
         let mut lastf: Vec<FrameLemma> = self.frame.last().to_vec();
         self.rng.shuffle(&mut lastf);
+        // The copies hold the obligations of the lemmas while the lemmas move.
+        let held = self.hold_lemmas(&lastf);
+        let done = self.move_to_inf(lastf);
+        self.release_all(held);
+        done
+    }
+
+    fn move_to_inf(&mut self, mut lastf: Vec<FrameLemma>) -> R<()> {
         while let Some(lemma) = lastf.pop() {
             let mut waiting = vec![lemma];
             while let Some(lemma) = waiting.last() {
                 if self.inf_solver.inductive(lemma.lemma.as_lits(), true)? {
                     if let Some(po) = lemma.po {
-                        self.obligations.remove(&self.pos, po);
+                        self.obligations.remove(&mut self.pos, po);
                     }
                     self.add_inf_lemma(lemma.lemma.to_vec());
                     waiting.pop();

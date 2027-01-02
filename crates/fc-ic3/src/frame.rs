@@ -13,7 +13,7 @@ use crate::config::Fault;
 use crate::ctx::Ctx;
 use crate::ic3::Ic3;
 use crate::litvec::{LitOrdVec, lit_index, negated};
-use crate::proofoblig::PoId;
+use crate::proofoblig::{PoArena, PoId};
 use crate::solver::{R, Stop};
 
 /// Where a lemma was found.
@@ -23,6 +23,8 @@ pub(crate) enum FrameAt {
     Inf,
 }
 
+/// A lemma of a frame holds a reference of its obligation (`PoArena::retain`); the code that
+/// takes a lemma out of a frame releases it. A copy of a lemma holds none.
 #[derive(Clone)]
 pub(crate) struct FrameLemma {
     pub(crate) lemma: LitOrdVec,
@@ -95,11 +97,13 @@ impl Frames {
         found
     }
 
-    /// The lemmas forget their obligations (the queue was cleared).
-    pub(crate) fn clear_po(&mut self) {
+    /// The lemmas forget their obligations (the queue was cleared) and give back the holds.
+    pub(crate) fn clear_po(&mut self, arena: &mut PoArena) {
         for f in &mut self.frames {
             for l in f {
-                l.po = None;
+                if let Some(po) = l.po.take() {
+                    arena.release(po);
+                }
             }
         }
     }
@@ -130,6 +134,40 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         contained_check: bool,
         po: Option<PoId>,
     ) -> bool {
+        // The lemma that `po` came from may be removed below, and with it the last other hold.
+        if let Some(po) = po {
+            self.pos.retain(po);
+        }
+        let found = self.add_lemma_held(frame, lemma, contained_check, po);
+        if let Some(po) = po {
+            self.pos.release(po);
+        }
+        found
+    }
+
+    /// A lemma of a frame takes a reference of its obligation.
+    fn push_lemma_of(&mut self, frame: usize, lemma: LitOrdVec, po: Option<PoId>) {
+        if let Some(po) = po {
+            self.pos.retain(po);
+        }
+        self.frame.frames[frame].push(FrameLemma { lemma, po });
+    }
+
+    /// A lemma that leaves a frame gives its reference back.
+    fn drop_lemma_of(&mut self, frame: usize, at: usize) {
+        let old = self.frame.frames[frame].swap_remove(at);
+        if let Some(po) = old.po {
+            self.pos.release(po);
+        }
+    }
+
+    fn add_lemma_held(
+        &mut self,
+        frame: usize,
+        lemma: Vec<Lit>,
+        contained_check: bool,
+        po: Option<PoId>,
+    ) -> bool {
         let lemma = LitOrdVec::new(lemma);
         self.statistic.inn_lits += lemma
             .iter()
@@ -137,7 +175,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
             .count() as u64;
         if frame == 0 {
             // The cubes that the initial values exclude: the solver of frame 0 has them.
-            self.frame.frames[0].push(FrameLemma { lemma, po });
+            self.push_lemma_of(0, lemma, po);
             return false;
         }
         if contained_check && self.frame.trivial_contained(Some(frame), &lemma).is_some() {
@@ -151,13 +189,13 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
                 let l = &self.frame.frames[i][j];
                 if begin.is_none() && l.lemma.subsume(&lemma) {
                     if l.lemma == lemma {
-                        self.frame.frames[i].swap_remove(j);
+                        self.drop_lemma_of(i, j);
                         let clause = negated(lemma.as_lits());
                         for k in i + 1..=frame {
                             self.solvers[k].add_clause(&clause);
                         }
                         self.pred_prop_lemma(frame, &clause);
-                        self.frame.frames[frame].push(FrameLemma { lemma, po });
+                        self.push_lemma_of(frame, lemma, po);
                         self.frame.early = self.frame.early.min(i + 1);
                         return self.frame.frames[i].is_empty();
                     }
@@ -165,7 +203,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
                     break 'fl;
                 }
                 if lemma.subsume(&self.frame.frames[i][j].lemma) {
-                    self.frame.frames[i].swap_remove(j);
+                    self.drop_lemma_of(i, j);
                     continue;
                 }
                 j += 1;
@@ -184,7 +222,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
             self.solvers[frame + 1].add_clause(&clause);
         }
         self.pred_prop_lemma(frame, &clause);
-        self.frame.frames[frame].push(FrameLemma { lemma, po });
+        self.push_lemma_of(frame, lemma, po);
         self.frame.early = self.frame.early.min(begin);
         inv_found
     }
@@ -196,12 +234,22 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
             self.frame.trivial_contained(None, &lemma).is_none(),
             "a lemma of the infinite frame is added twice"
         );
-        let Some(lastf) = self.frame.frames.last_mut() else {
+        if self.frame.frames.is_empty() {
             return;
-        };
-        let olen = lastf.len();
-        lastf.retain(|l| l.lemma != lemma);
-        assert_eq!(lastf.len() + 1, olen, "the lemma is not in the last frame");
+        }
+        let last = self.frame.frames.len() - 1;
+        let at: Vec<usize> = self.frame.frames[last]
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.lemma == lemma)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(at.len(), 1, "the lemma is not in the last frame");
+        // `remove`, not `swap_remove`: the order of the lemmas of the frame is read later.
+        let old = self.frame.frames[last].remove(at[0]);
+        if let Some(po) = old.po {
+            self.pos.release(po);
+        }
         let clause = negated(lemma.as_lits());
         self.inf_clauses.push(clause.clone());
         self.inf_solver.add_clause(&clause);

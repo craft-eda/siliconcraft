@@ -178,65 +178,81 @@ impl<S: SatSolver + 'static> Ic3<S> {
         Ok(self.add_lemma(frame - 1, mic, false, Some(id)))
     }
 
+    /// Blocks the obligations of the queue up to the current level. Each obligation that comes
+    /// off the queue is held by this loop until its turn is done (`PoArena::release`), except
+    /// the one of a failure, which the trace is built from.
     pub(crate) fn block(&mut self) -> R<BlockResult> {
         while let Some(id) = self.obligations.pop(self.level()) {
-            let state = self.pos.get(id).state.to_vec();
-            if self.intersects_init(&state)? {
-                if self.localabs.is_none() || self.fault(Fault::LocalAbsTrustsCex) {
-                    return Ok(BlockResult::Failure(id));
-                }
-                // The path is one of the abstraction: a real counterexample, or a refinement.
-                if self.check_cex_by_bmc(self.pos.get(id).depth)? {
-                    return Ok(BlockResult::Failure(id));
-                }
-                self.obligations.clear();
-                self.frame.clear_po();
-                continue;
+            let step = self.block_one(id);
+            if !matches!(step, Ok(Some(BlockResult::Failure(_)))) {
+                self.pos.release(id);
             }
-            let po_frame = self.pos.get(id).frame;
-            assert!(
-                po_frame > 0,
-                "an obligation at frame 0 has no initial state"
-            );
-            if let Some(bf) = self
-                .frame
-                .trivial_contained(Some(po_frame), &self.pos.get(id).state.clone())
-            {
-                if let FrameAt::Delta(bf) = bf {
-                    self.pos.get_mut(id).push_to(bf + 1);
-                    self.add_obligation(id);
-                }
-                continue;
-            }
-            self.pos.get_mut(id).bump_act();
-            if self.cfg.drop_po && self.pos.get(id).act > 20.0 {
-                continue;
-            }
-            if self.blocked(po_frame, &state, false, Vec::new())? {
-                let mic_type = if self.cfg.dynamic {
-                    self.dynamic_mic_type(id)
-                } else {
-                    MicType::from_config(&self.cfg)
-                };
-                if self.generalize(id, mic_type)? {
-                    return Ok(BlockResult::Proved);
-                }
-            } else {
-                let (model, inputs) = self.get_pred(po_frame, true)?;
-                let depth = self.pos.get(id).depth + 1;
-                let po = ProofObligation::new(
-                    po_frame - 1,
-                    LitOrdVec::new(model),
-                    InputBits::from_lits(&self.ctx.inputs, &inputs),
-                    depth,
-                    Some(id),
-                );
-                let new = self.pos.alloc(po);
-                self.add_obligation(new);
-                self.add_obligation(id);
+            if let Some(done) = step? {
+                return Ok(done);
             }
         }
         Ok(BlockResult::Success)
+    }
+
+    /// One obligation of the queue: `Some` when the run has its answer for this phase.
+    fn block_one(&mut self, id: PoId) -> R<Option<BlockResult>> {
+        let state = self.pos.get(id).state.to_vec();
+        if self.intersects_init(&state)? {
+            if self.localabs.is_none() || self.fault(Fault::LocalAbsTrustsCex) {
+                return Ok(Some(BlockResult::Failure(id)));
+            }
+            // The path is one of the abstraction: a real counterexample, or a refinement.
+            if self.check_cex_by_bmc(self.pos.get(id).depth)? {
+                return Ok(Some(BlockResult::Failure(id)));
+            }
+            self.obligations.clear(&mut self.pos);
+            self.frame.clear_po(&mut self.pos);
+            return Ok(None);
+        }
+        let po_frame = self.pos.get(id).frame;
+        assert!(
+            po_frame > 0,
+            "an obligation at frame 0 has no initial state"
+        );
+        if let Some(bf) = self
+            .frame
+            .trivial_contained(Some(po_frame), &self.pos.get(id).state.clone())
+        {
+            if let FrameAt::Delta(bf) = bf {
+                self.pos.get_mut(id).push_to(bf + 1);
+                self.add_obligation(id);
+            }
+            return Ok(None);
+        }
+        self.pos.get_mut(id).bump_act();
+        if self.cfg.drop_po && self.pos.get(id).act > 20.0 {
+            return Ok(None);
+        }
+        if self.blocked(po_frame, &state, false, Vec::new())? {
+            let mic_type = if self.cfg.dynamic {
+                self.dynamic_mic_type(id)
+            } else {
+                MicType::from_config(&self.cfg)
+            };
+            if self.generalize(id, mic_type)? {
+                return Ok(Some(BlockResult::Proved));
+            }
+        } else {
+            let (model, inputs) = self.get_pred(po_frame, true)?;
+            let depth = self.pos.get(id).depth + 1;
+            let po = ProofObligation::new(
+                po_frame - 1,
+                LitOrdVec::new(model),
+                InputBits::from_lits(&self.ctx.inputs, &inputs),
+                depth,
+                Some(id),
+            );
+            let new = self.pos.alloc(po);
+            self.add_obligation(new);
+            self.pos.release(new);
+            self.add_obligation(id);
+        }
+        Ok(None)
     }
 
     /// The generalisation of dynamic IC3: how hard to look for counterexamples to
