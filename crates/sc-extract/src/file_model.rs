@@ -553,6 +553,10 @@ impl WireModel for FileModel {
         })
     }
 
+    fn neighbour_width(&self, _: u8) -> bool {
+        false
+    }
+
     fn moves_ends(&self, metal: u8) -> bool {
         let layer = self.metal(metal).map(|m| m.layer);
         layer.is_ok_and(|l| moves_ends(&self.corner, l))

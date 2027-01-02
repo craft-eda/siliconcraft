@@ -537,6 +537,74 @@ fn metal_ahead_of_an_end_has_its_charge() {
     assert!(bare.above.ground + bare.above.behind > end.above.ground + end.above.behind);
 }
 
+/// A wire `a` on m1 of 8 um and a neighbour `b` 0.2 um from it that goes on past both its ends. At each of the places
+/// `pins` a pin of `b` begins that is 1 um long and touches it on the far side. Wires of `c` cross the middle and the end
+/// of `a`.
+fn beside_a_strap(
+    model: Corner,
+    layers: &[&str],
+    mask: u8,
+    pins: &[i32],
+) -> (Extraction, [NetId; 2]) {
+    let mut w = World::with_library(|lib| {
+        let pin = Rect {
+            lo: pt(0, 0),
+            hi: pt(1_000, 200),
+        };
+        let mut tap = master("TAP", "b", sc_db::library::PinUse::Signal, pin, 2);
+        tap.size = pt(1_000, 200);
+        lib.masters.push(tap);
+    });
+    let top = w.top;
+    let [a, b, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        let other = if mask == 0 { 0 } else { 3 - mask };
+        for (net, y, from, to, mask) in [(a, 0, 70, 7_930, mask), (b, 340, -3_000, 11_000, other)] {
+            let mut s = wire(net, M1, pt(from, y), pt(to, y), 140);
+            s.mask = std::num::NonZeroU8::new(mask);
+            t.add_seg(s).unwrap();
+        }
+        for (i, x) in pins.iter().enumerate() {
+            let cell = sc_db::MasterRef::LibCell(sc_core::id::LibCellId::new(3));
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("tap{i}"), top, cell)
+                .unwrap();
+            let (at, up) = (pt(*x, 410), sc_core::geom::Orient::N);
+            t.place(inst, at, up, sc_db::PlaceStatus::Placed).unwrap();
+            let p = t.add_pin(inst, "b").unwrap();
+            t.connect(p, Some(b)).unwrap();
+        }
+        if layers.len() > 1 {
+            for x in [4_000, 7_300, 7_700] {
+                t.add_seg(wire(c, M2, pt(x, -5_000), pt(x, 5_000), 140))
+                    .unwrap();
+            }
+        }
+    });
+    let (e, _) = ask(&w, model, layers, &|l| {
+        metal_of(l).filter(|m| usize::from(*m) <= layers.len())
+    });
+    (e, [a, b])
+}
+
+/// Breaks when a pin that makes a neighbour wider cuts a wire although no answer of the file depends on that width: an end
+/// takes what is around it from the last piece of its wire, so the net gets another value.
+#[test]
+fn a_width_that_does_not_count_changes_no_bit() {
+    let net = |pins: &[i32]| {
+        let (e, [a, _]) = beside_a_strap(corner(&LAYERS), &["m1", "m2", "m3"], 0, pins);
+        let n = e.nets.iter().find(|n| n.net == a).unwrap();
+        let bits = |v: &[f64]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let res: Vec<f64> = n.rc.res.iter().map(|r| r.2).collect();
+        let to: Vec<f64> = n.couplings.by_net().iter().map(|c| c.1).collect();
+        assert!(to.len() == 2 && res.iter().sum::<f64>() > 0.0);
+        [bits(&n.rc.gnd), bits(&res), bits(&to)]
+    };
+    let alone = net(&[]);
+    // In the middle, and over the end of the wire, where the last piece would be a short one.
+    assert_eq!(net(&[2_110]), alone);
+    assert_eq!(net(&[7_510]), alone);
+}
+
 /// Breaks when an end loses its own capacitance because the file does not know what metal ahead of it does, or when that
 /// is not said with the number of ends. A file can lack all such patterns, or the result of one of them.
 #[test]

@@ -132,6 +132,8 @@ pub(crate) struct LayerEnd {
     pub unknown: Option<&'static str>,
     /// The model takes metal past an end as such, so it is no neighbour.
     pub front: bool,
+    /// An answer of the model can depend on the width of a neighbour.
+    pub widths: bool,
 }
 
 /// The layers and the largest spacing of the tables.
@@ -516,6 +518,7 @@ fn same_direction(metals: &[(u8, usize)], layers: &[LayerTech]) -> Vec<Diagnosti
 /// What the model says about a neighbour of `metal` past its end.
 fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> LayerEnd {
     let front = model.front_reach(metal).iter().all(|r| *r > 0.0);
+    let widths = model.neighbour_width(metal);
     let is_length = |um: f64| (0.0..=1e6).contains(&um);
     let end = model.past(metal).map_err(|e| e.reason);
     let end = end.and_then(|end| {
@@ -530,10 +533,12 @@ fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> LayerEnd {
             least_gap: units(end.least_gap_um),
             unknown: None,
             front,
+            widths,
         },
         Err(why) => LayerEnd {
             unknown: Some(why),
             front,
+            widths,
             ..LayerEnd::default()
         },
     }

@@ -2178,3 +2178,32 @@ fn couplings_as_sums_give_the_same_values() {
     assert_eq!(nets.coupled().unwrap_err().code().as_str(), "EXT0132");
     assert_eq!(nodes.folded(), nets.folded());
 }
+
+/// Breaks when a question has the width of one shape of a neighbour where others of its net touch it, or where they do not.
+#[test]
+fn a_neighbour_is_as_wide_as_its_metal_there() {
+    let mut w = World::new();
+    w.route(["a", "b"], |t, [a, b]| {
+        t.add_seg(wire(a, M1, pt(20_000, 30_000), pt(28_000, 30_000), 140))
+            .unwrap();
+        // 0.2 um from it, and a second one that touches it on the far side from 22 to 25 um.
+        t.add_seg(wire(b, M1, pt(18_000, 30_340), pt(30_000, 30_340), 140))
+            .unwrap();
+        t.add_seg(wire(b, M1, pt(22_070, 30_510), pt(24_930, 30_510), 200))
+            .unwrap();
+    });
+    let m = Closed::default();
+    go(&w, &m);
+    let asked = m.asked.lock().unwrap();
+    let mut wide = Vec::new();
+    for (line, _) in asked.iter().filter(|q| q.0.metal == 1) {
+        for n in [line.left, line.right].into_iter().flatten() {
+            if (n.gap_um - 0.2).abs() < 1e-9 {
+                wide.push(format!("{:.3}", n.width_um));
+            }
+        }
+    }
+    wide.sort();
+    wide.dedup();
+    assert_eq!(wide, ["0.140", "0.340"]);
+}
