@@ -23,4 +23,5 @@ mod proof;
 mod rules;
 mod script;
 mod sls;
+mod store;
 mod wide;

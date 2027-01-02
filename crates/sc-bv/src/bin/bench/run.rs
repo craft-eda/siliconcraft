@@ -33,6 +33,7 @@ fn lost(name: &str, solver: Solver, limit: f64, why: String) -> Rec {
         failure: Some(why),
         cpus: Vec::new(),
         runs: None,
+        detail: crate::report::Detail::default(),
     }
 }
 
@@ -64,6 +65,7 @@ struct Plan {
     limit: f64,
     wall: f64,
     scbv: Option<String>,
+    flags: Option<String>,
 }
 
 impl Plan {
@@ -74,6 +76,9 @@ impl Plan {
             .args(["--wall", &self.wall.to_string()]);
         if let Some(p) = &self.scbv {
             c.args(["--sc-bv", p]);
+        }
+        if let Some(f) = &self.flags {
+            c.args(["--flags", f]);
         }
         let child = c
             .arg(&self.files[job])
@@ -183,7 +188,7 @@ pub(crate) fn main(args: &[String]) -> Result<bool, String> {
     let a = Args::new(
         args,
         &[
-            "solver", "set", "timeout", "jobs", "out", "repeat", "wall", "sc-bv", "only",
+            "solver", "set", "timeout", "jobs", "out", "repeat", "wall", "sc-bv", "only", "flags",
         ],
     )?;
     let solver = Solver::parse(a.need("solver")?)?;
@@ -209,6 +214,7 @@ pub(crate) fn main(args: &[String]) -> Result<bool, String> {
         limit,
         wall: a.num("wall", 20.0 * limit + 60.0)?,
         scbv: a.get("sc-bv").map(str::to_owned),
+        flags: a.get("flags").map(str::to_owned),
         files,
     };
     // Repeats are whole passes, so that a change of load between them spreads over the files.

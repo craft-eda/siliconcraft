@@ -6,11 +6,12 @@ use std::os::fd::AsFd;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use sc_bv::cadical::Cadical;
 use sc_bv::eval::eval;
 use sc_bv::generate::random;
 use sc_bv::parse::parse;
 use sc_bv::print::{body, script};
-use sc_bv::{Answer, Bv, solve};
+use sc_bv::{Answer, Bv, Encoding, Options, Proof, solve, solve_certified};
 use sc_core::rng::{mix, step};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
@@ -149,8 +150,57 @@ fn shape(state: &mut u64) -> (u32, u32, usize) {
     (w, vars, 3 + (step(state) % cap) as usize)
 }
 
+/// sc-bv on a formula: in process without proofs, or with `CaDiCaL` and the proofs of `encoding`.
+fn ask_ours(
+    parsed: &sc_bv::parse::Script,
+    encoding: Option<Encoding>,
+) -> Result<Result<sc_bv::Outcome, sc_api::diag::Diagnostic>, String> {
+    let budget = Budget {
+        conflicts: Some(CONFLICTS),
+    };
+    Ok(match encoding {
+        None => solve(
+            &parsed.arena,
+            &parsed.assertions,
+            &mut BatSolver::new(),
+            budget,
+            &Job::default(),
+        ),
+        Some(encoding) => {
+            let mut engine =
+                Cadical::from_env(true).ok_or("SC_CADICAL is not set; use the shell `smt`")?;
+            solve_certified(
+                &parsed.arena,
+                &parsed.assertions,
+                &mut engine,
+                budget,
+                &Job::default(),
+                &Options {
+                    encoding,
+                    ..Options::default()
+                },
+            )
+        }
+    })
+}
+
+/// An `unsat` of a proved encoding is either by rewriting or checked from the formula.
+fn claim_holds(o: &sc_bv::Outcome, encoding: Option<Encoding>) -> bool {
+    match (&o.answer, encoding) {
+        (Answer::Unsat { .. }, Some(_)) => matches!(o.proof, Proof::Rewriting | Proof::Formula),
+        _ => true,
+    }
+}
+
 pub(crate) fn main(args: &[String]) -> Result<bool, String> {
-    let a = Args::new(args, &["count", "seed", "fault"])?;
+    let a = Args::new(args, &["count", "seed", "fault", "encoding"])?;
+    // `own` (the default) is the solver in process without proofs. `proved` runs `CaDiCaL` with
+    // proofs on the proved clauses.
+    let encoding = match a.get("encoding") {
+        None | Some("own") => None,
+        Some("proved") => Some(Encoding::Proved),
+        Some(e) => return Err(format!("--encoding {e}: use own or proved")),
+    };
     let count: u64 = a.num("count", 3000)?;
     let seed: u64 = a.num("seed", 1)?;
     // A test of the fuzzer: every n-th answer of sc-bv is turned around.
@@ -188,21 +238,23 @@ pub(crate) fn main(args: &[String]) -> Result<bool, String> {
         for r in &mut refs {
             r.ask(&fb)?;
         }
-        let mut sat_solver = BatSolver::new();
-        let ours = match solve(
-            &parsed.arena,
-            &parsed.assertions,
-            &mut sat_solver,
-            Budget {
-                conflicts: Some(CONFLICTS),
-            },
-            &Job::default(),
-        ) {
-            Ok(o) => match o.answer {
-                Answer::Sat(_) => Some(true),
-                Answer::Unsat { .. } => Some(false),
-                Answer::Unknown => None,
-            },
+        let result = ask_ours(&parsed, encoding)?;
+        let ours = match result {
+            Ok(o) => {
+                let claimed = claim_holds(&o, encoding);
+                if !claimed {
+                    bad += 1;
+                    println!(
+                        "FAIL claim ({}): seed {qseed} width {w} vars {vars} terms {terms}\n{text}",
+                        o.proof.words()
+                    );
+                }
+                match o.answer {
+                    Answer::Sat(_) => Some(true),
+                    Answer::Unsat { .. } => Some(false),
+                    Answer::Unknown => None,
+                }
+            }
             Err(e) => {
                 for r in &mut refs {
                     r.answer()?;

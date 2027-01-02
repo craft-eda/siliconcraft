@@ -7,6 +7,47 @@ use serde_json::{Value, json};
 
 use crate::args::Args;
 
+/// What the output of sc-bv says besides the answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Detail {
+    /// What backs an `unsat`: `rewriting`, `unchecked`, `clauses` or `formula`.
+    pub(crate) proof: Option<String>,
+    /// Variables and clauses of the own clauses.
+    pub(crate) own: Option<[u64; 2]>,
+    /// Variables and clauses of the proved clauses.
+    pub(crate) proved: Option<[u64; 2]>,
+    /// Seconds of the walk that builds the proved store.
+    pub(crate) build: Option<f64>,
+    /// Seconds of the proof check of the proved clauses, the fill of the checker included.
+    pub(crate) proved_check: Option<f64>,
+}
+
+impl Detail {
+    fn to_json(&self) -> Value {
+        json!({
+            "proof": self.proof, "own": self.own, "proved": self.proved,
+            "build": self.build, "proved_check": self.proved_check,
+        })
+    }
+
+    fn from_json(v: Option<&Value>) -> Self {
+        let Some(v) = v else {
+            return Self::default();
+        };
+        let pair = |k: &str| {
+            let a = v.get(k)?.as_array()?;
+            Some([a.first()?.as_u64()?, a.get(1)?.as_u64()?])
+        };
+        Self {
+            proof: v.get("proof").and_then(Value::as_str).map(str::to_owned),
+            own: pair("own"),
+            proved: pair("proved"),
+            build: v.get("build").and_then(Value::as_f64),
+            proved_check: v.get("proved_check").and_then(Value::as_f64),
+        }
+    }
+}
+
 /// The result of one file.
 #[derive(Clone, Debug)]
 pub(crate) struct Rec {
@@ -29,6 +70,8 @@ pub(crate) struct Rec {
     pub(crate) cpus: Vec<f64>,
     /// The calls of the SAT solver of sc-bv, when the run ended with its line of counts.
     pub(crate) runs: Option<u64>,
+    /// The proof and the sizes that sc-bv reported.
+    pub(crate) detail: Detail,
 }
 
 impl Rec {
@@ -51,6 +94,7 @@ impl Rec {
             "answer": self.answer, "cpu": self.cpu, "check_cpu": self.check_cpu,
             "checked": self.checked, "timeout_s": self.timeout_s, "status": self.status,
             "wall": self.wall, "failure": self.failure, "cpus": self.cpus, "runs": self.runs,
+            "detail": self.detail.to_json(),
         })
     }
 
@@ -75,6 +119,7 @@ impl Rec {
                 .map(|a| a.iter().filter_map(Value::as_f64).collect())
                 .unwrap_or_default(),
             runs: v.get("runs").and_then(Value::as_u64),
+            detail: Detail::from_json(v.get("detail")),
         })
     }
 }
@@ -345,6 +390,7 @@ mod tests {
             failure: None,
             cpus: vec![cpu],
             runs: None,
+            detail: Detail::default(),
         }
     }
 

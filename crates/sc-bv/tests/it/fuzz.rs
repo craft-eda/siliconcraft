@@ -9,7 +9,7 @@ use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget};
 
 /// True when some assignment makes all assertions 1.
-fn satisfiable(f: &Random) -> bool {
+pub(crate) fn satisfiable(f: &Random) -> bool {
     let widths: Vec<u32> = f.arena.vars().iter().map(|v| v.1).collect();
     let total: u32 = widths.iter().sum();
     (0..1u64 << total).any(|mut n| {
