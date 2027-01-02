@@ -220,3 +220,54 @@ impl<S: SatSolver> PredProp<S> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed expectation is the failure")]
+mod tests {
+    use sc_kernel::Job;
+    use sc_sat::BatSolver;
+
+    use super::*;
+    use crate::Config;
+
+    /// The lemmas of the last frame, those that the solver was made with too, hold in the model of
+    /// the query, over registers that the bad literal does not read.
+    #[test]
+    fn a_bad_state_satisfies_the_lemmas_that_the_bad_literal_does_not_read() {
+        let mut b = fc_ts::TsBuilder::new(1, 5);
+        let bad = b.reg(0);
+        let input = b.input(0);
+        b.set_next(0, input);
+        for r in 1..5 {
+            let keep = b.reg(r);
+            b.set_next(r, keep);
+        }
+        // The other registers are in the cone by an initial value only.
+        let x = b.reg(1);
+        let y = b.reg(2);
+        let z = b.reg(3);
+        let w = b.reg(4);
+        let xy = b.and(x, y);
+        let zw = b.and(z, w);
+        let all = b.and(xy, zw);
+        for r in 1..5 {
+            b.set_init(r, fc_ts::Init::Free);
+        }
+        b.set_init(0, fc_ts::Init::Lit(all));
+        b.safety(bad);
+        let ctx = Rc::new(Ctx::new(&b.build().unwrap(), 0).unwrap());
+        let make = Rc::new(BatSolver::new);
+        let sh = Rc::new(Shared::new(make, Job::default(), &Config::default()).unwrap());
+        let [x, y, z, w] = [x, y, z, w].map(crate::ctx::sat_lit);
+        let mut pp = PredProp::new(&ctx, &sh, None).unwrap();
+        pp.extend(false, &[vec![x, y]]).unwrap();
+        pp.add_lemma(&[z, w]);
+        let bad = pp.unroll.lit_next(ctx.bad, 1);
+        pp.enter(bad);
+        let SatResult::Sat(m) = sh.solve(&mut pp.sat, &[bad]).unwrap() else {
+            panic!("the input sets the register");
+        };
+        assert!(m.lit_value(x) || m.lit_value(y));
+        assert!(m.lit_value(z) || m.lit_value(w));
+    }
+}

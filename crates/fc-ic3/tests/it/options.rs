@@ -123,6 +123,53 @@ fn a_limit_of_frames_stops_at_the_bound() {
     assert!(bounded > 10, "{bounded}");
 }
 
+/// The run stops with the last frame that it may have before a failure of depth `d`: the bound is
+/// `d - 1` and not one more, with each option.
+#[test]
+fn the_bound_just_before_a_failure_is_sharp_with_each_option() {
+    let on = |f: fn(&mut Config)| {
+        let mut c = cfg();
+        f(&mut c);
+        c
+    };
+    let variants = [
+        ("default", on(|_| {})),
+        ("inn", on(|c| c.inn = true)),
+        ("pred_prop", on(|c| c.pred_prop = true)),
+        ("abs_trans", on(|c| c.abs_trans = true)),
+        ("abs_cst", on(|c| c.abs_cst = true)),
+        (
+            "pred_prop with both abstractions",
+            on(|c| (c.pred_prop, c.abs_trans, c.abs_cst) = (true, true, true)),
+        ),
+    ];
+    for (name, base) in variants {
+        let mut bounded = 0;
+        for seed in 0..400 {
+            let ts = generate(seed).ts;
+            let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+            for (k, want) in rep.safety.iter().enumerate() {
+                let Verdict::Fails { depth, .. } = *want else {
+                    continue;
+                };
+                // Frame `i` clears depth `i`, and depth `i + 1` with the predicate property.
+                let Some(last) = depth.checked_sub(1 + usize::from(base.pred_prop)) else {
+                    continue;
+                };
+                let mut c = base.clone();
+                c.property = k as u32;
+                c.limits.max_frames = Some(last);
+                // A path longer than the count of frames may be found first.
+                if let Outcome::Unknown { bound } = run(&ts, &c).unwrap().0 {
+                    bounded += 1;
+                    assert_eq!(bound, Some(depth - 1), "{name}, seed {seed} property {k}");
+                }
+            }
+        }
+        assert!(bounded > 20, "{name}: {bounded}");
+    }
+}
+
 #[test]
 fn a_limit_of_conflicts_is_a_limit_of_work() {
     let mut stopped = 0;

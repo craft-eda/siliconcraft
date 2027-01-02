@@ -462,3 +462,60 @@ impl<S: SatSolver> FrameSolver<S> {
         self.domain_set = false;
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed expectation is the failure")]
+mod tests {
+    use sc_sat::BatSolver;
+
+    use super::*;
+
+    /// Registers 0 to 3 that keep their value, and a solver without initial values that has the
+    /// clause `r0 | r1`. The literals of the registers.
+    fn solver(renew_after: u32) -> (FrameSolver<BatSolver>, Vec<Lit>) {
+        let mut b = fc_ts::TsBuilder::new(0, 4);
+        let regs: Vec<fc_ts::Lit> = (0..4).map(|r| b.reg(r)).collect();
+        let mut all = fc_ts::Lit::TRUE;
+        for (r, &l) in (0..).zip(&regs) {
+            b.set_next(r, l);
+            all = b.and(all, l);
+        }
+        b.safety(all);
+        let ctx = Rc::new(Ctx::new(&b.build().unwrap(), 0).unwrap());
+        let mut cfg = Config::default();
+        cfg.limits.renew_after = renew_after;
+        let sh = Shared::new(Rc::new(BatSolver::new), Job::default(), &cfg).unwrap();
+        let r: Vec<Lit> = regs.iter().map(|&l| crate::ctx::sat_lit(l)).collect();
+        let clauses = vec![vec![r[0], r[1]]];
+        let s = FrameSolver::new(&ctx, &Rc::new(sh), Base::Plain, clauses).unwrap();
+        (s, r)
+    }
+
+    /// The clauses that a solver is made with (the lemmas of the infinite frame) are in the domain
+    /// of every query, as a lemma that is added later is.
+    #[test]
+    fn a_model_satisfies_the_clauses_the_solver_was_made_with() {
+        let (mut s, r) = solver(1000);
+        assert!(s.solve(&[r[2]]).unwrap());
+        assert!(s.sat_value(r[0]) || s.sat_value(r[1]));
+        assert!(s.reads(r[0].var()) && s.reads(r[1].var()) && !s.reads(r[3].var()));
+        s.add_clause(&[r[3], !r[2]]);
+        assert!(s.solve(&[r[2]]).unwrap());
+        assert!(s.sat_value(r[3]) && s.reads(r[3].var()));
+    }
+
+    /// A solver that is built again while a domain is set has that domain again.
+    #[test]
+    fn a_renewal_keeps_the_domain_that_is_set() {
+        let (mut s, r) = solver(1);
+        s.set_domain(&[r[2]]);
+        let size = s.sat.decision_vars();
+        assert_eq!(size, 3, "the clause and the literal of the domain");
+        for _ in 0..3 {
+            assert!(s.solve_with(&[r[2]], &[vec![r[2], r[3]]]).unwrap());
+            assert_eq!(s.sat.decision_vars(), size);
+            assert!(s.reads(r[2].var()) && !s.reads(r[3].var()));
+        }
+        assert_eq!(s.sh.renewed.get(), 2);
+    }
+}

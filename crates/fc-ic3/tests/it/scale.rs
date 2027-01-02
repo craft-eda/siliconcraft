@@ -122,6 +122,31 @@ fn the_obligations_that_nothing_holds_are_freed() {
     assert!(st.peak_live >= 1000, "{st:?}");
 }
 
+#[test]
+fn the_obligations_of_a_refused_abstract_path_are_freed() {
+    // Each of the 60 refinements drops the queue and the obligations that the lemmas hold.
+    let mut b = TsBuilder::new(1, 60);
+    let head = b.input(0);
+    b.set_next(0, head);
+    for i in 1..60 {
+        let before = b.reg(i - 1);
+        b.set_next(i, before);
+    }
+    b.assume(!head);
+    let last = b.reg(59);
+    b.safety(last);
+    let c = Config {
+        abs_trans: true,
+        ..cfg()
+    };
+    let job = sc_kernel::Job::default();
+    let mut ic3 = fc_ic3::Ic3::new(&b.build().unwrap(), &c, sc_sat::BatSolver::new, &job).unwrap();
+    assert!(matches!(ic3.check().unwrap(), Outcome::Holds(_)));
+    let st = ic3.po_stats();
+    assert!(st.allocated > 1000, "{st:?}");
+    assert!(st.peak_live <= 120, "{st:?}");
+}
+
 /// A counter (5 bits, saturates at 22, bad at 30) moved by input 0, with a register `g` beside
 /// it: the bad literal is combined by AND with `g | !g` (true whatever `g` is, so no state needs it), and
 /// `g` takes the root of a tree of gates over `inputs` inputs. The cone of the property holds

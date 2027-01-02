@@ -338,6 +338,7 @@ impl SatSolver for Contract {
         if let (SatResult::Sat(m), Some(set)) = (&res, &self.set) {
             let mut given = a.to_vec();
             let read = set.iter().copied().chain(self.regs.clone().map(Var));
+            let read = read.filter(|v| v.0 < self.sat.num_vars());
             given.extend(read.map(|v| Lit::new(v, m.value(v))));
             let full = self
                 .twin
@@ -370,12 +371,31 @@ impl SatSolver for Contract {
 
 /// Next-state functions and assumptions that are products of clauses over inputs and registers,
 /// three inputs for the assumption and three others for the registers. Whether the inputs have a solution takes decisions, not only propagation, so a
-/// set without the gates of a cone, or without its inputs, shows.
+/// set without the gates of a cone, or without its inputs, shows. A register may start at 1: one that
+/// no search decides on reads 0, and a lemma over it may then be false. Two free registers that
+/// keep their value give the initial value of others.
 fn products_of_clauses(seed: u64) -> Ts {
     let mut rng = Rng::new(seed);
-    let mut b = TsBuilder::new(6, 4);
+    let mut b = TsBuilder::new(6, 6);
     let inputs: Vec<TsLit> = (0..6).map(|i| b.input(i)).collect();
     let regs: Vec<TsLit> = (0..4).map(|r| b.reg(r)).collect();
+    let free = [b.reg(4), b.reg(5)];
+    for r in 0..4 {
+        let init = match rng.below(5) {
+            0 | 1 => Init::One,
+            2 => {
+                let [x, y] = free.map(|f| f.not_if(rng.chance(50)));
+                Init::Lit(b.and(x, y))
+            }
+            3 => Init::Free,
+            _ => Init::Zero,
+        };
+        b.set_init(r, init);
+    }
+    for (r, value) in (4..).zip(free) {
+        b.set_init(r, Init::Free);
+        b.set_next(r, value);
+    }
     let mut product = |b: &mut TsBuilder, of: &[TsLit], clauses: u32| {
         (0..clauses).fold(TsLit::TRUE, |all, _| {
             let [x, y, z] = [0; 3].map(|_| {
@@ -414,6 +434,29 @@ fn a_model_of_a_restricted_search_is_a_model() {
             },
             ..Config::dynamic()
         },
+        Config {
+            pred_prop: true,
+            ..cfg()
+        },
+        Config {
+            // With `ctg` the clause of a counterexample may leave the domain by an internal signal.
+            inn: true,
+            ctg: false,
+            limits: Limits {
+                renew_after: 2,
+                ..bounds()
+            },
+            ..cfg()
+        },
+        Config {
+            abs_trans: true,
+            abs_cst: true,
+            limits: Limits {
+                renew_after: 1,
+                ..bounds()
+            },
+            ..cfg()
+        },
     ];
     for seed in 0..1800 {
         let ts = if seed % 2 == 0 {
@@ -421,20 +464,11 @@ fn a_model_of_a_restricted_search_is_a_model() {
         } else {
             products_of_clauses(seed)
         };
-        // The registers of the cone: the others are no variable of the query.
         for k in 0..ts.safety().len() as u32 {
-            let roots = fc_ts::Roots {
-                safety: vec![k],
-                justice: vec![],
-            };
-            let cone = fc_ts::Cone::of(&ts, &roots).unwrap();
-            if cone.reg_nodes().len() != ts.num_regs() as usize {
-                continue;
-            }
             let regs = ts.reg_node(0)..ts.reg_node(0) + ts.num_regs();
             let conf = Config {
                 property: k,
-                ..variants[seed as usize % 3].clone()
+                ..variants[seed as usize / 2 % variants.len()].clone()
             };
             let count = checked.clone();
             let make = move || Contract {
