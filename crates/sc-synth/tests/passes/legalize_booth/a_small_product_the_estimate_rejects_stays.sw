@@ -1,4 +1,4 @@
-# RUN: word(expand_booth{rows=true})
+# RUN: word(legalize_booth{mode="auto"})
 sc.word 1
 module "top" {
   %0 = input "a" : i3

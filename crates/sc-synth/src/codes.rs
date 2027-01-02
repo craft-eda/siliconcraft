@@ -716,8 +716,14 @@ pub const SYN1728: Code = Code::error("SYN1728");
 pub const SYN1729: Code = Code::error("SYN1729");
 /// One anchor names free values of two widths in the check of an expand pass.
 pub const SYN1730: Code = Code::error("SYN1730");
-/// `expand_booth` could not apply an edit.
+/// `legalize_booth` could not apply an edit.
 pub const SYN1731: Code = Code::error("SYN1731");
+/// The delay estimate of `legalize_booth` takes the unit delays: the library gives none.
+pub const SYN1732: Code = Code::note("SYN1732");
+/// The two delay estimates of a product that `legalize_booth` chose for.
+pub const SYN1733: Code = Code::note("SYN1733");
+/// A product that `legalize_booth` rewrote is not proved on the golden side.
+pub const SYN1734: Code = Code::note("SYN1734");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -2372,8 +2378,23 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1731,
-        summary: "expand_booth could not apply an edit",
-        explanation: "The pass `expand_booth` writes a product of two factors that are no constants as the radix-4 Booth rows of its multiplier, as plain terms of a `macc`, and rewrites the `macc` or the `mul` in place. The Word IR refused one of these edits (a width that differs, a term that breaks the rules of a `macc`, an op that cannot be rewritten). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
+        summary: "legalize_booth could not apply an edit",
+        explanation: "The pass `legalize_booth` writes a product of two factors that are no constants as the radix-4 Booth rows of its multiplier, as plain terms of a `macc`, and rewrites the `macc` or the `mul` in place. The Word IR refused one of these edits (a width that differs, a term that breaks the rules of a `macc`, an op that cannot be rewritten). The pass finds each edit from the IR it was given, so this is an internal fault. The design is left as it was. The message names the module and the refusal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1732,
+        summary: "the delay estimate of legalize_booth takes the unit delays",
+        explanation: "With `synth.word.legalize_booth.mode` at `auto`, the pass `legalize_booth` estimates the delay of the sum of each product with its AND rows and with its Booth rows from the cells of the library: the full adder from its slowest input to the sum, the smallest cells of the 2-input AND and XOR classes and of the class of `a & b | c & d`. This library gives no such delays (it has no full adder and half adder cells with an arc from every input to both outputs, or no usable AND or XOR cell), or the pass runs with no library (a pass test). The estimate then takes the unit delays of the lowering: AND 1, XOR 2, the select 2 and the full adder 4, and the choice follows them. The message names the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1733,
+        summary: "the two delay estimates of a product that legalize_booth chose for",
+        explanation: "With `synth.word.legalize_booth.mode` at `auto`, the pass `legalize_booth` writes a product as Booth rows when `T_booth + margin_pct / 100 * T_and <= T_and`, with `T_and = d(and2) + stages(h_and) * d_fa` and `T_booth = d(xor2) + d(select) + stages(h_booth) * d_fa`, the stages of a Dadda tree of the heights of the sum with the AND rows and with the Booth rows. The first few products of a run get this note: the module, the op and the index of the product among its terms, both estimates in fs (or in the unit delays, `SYN1732`), both heights, the margin and the choice. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1734,
+        summary: "a product that legalize_booth rewrote is not proved on the golden side",
+        explanation: "The golden side of `synth.check` runs `legalize_booth` as the stage `lower` recorded it and proves each rewritten product against the product it replaced, by reading the new terms back: the terms of each digit against the digit times the multiplicand for every value of the three bits of its window, the digits against the multiplier, and the places, signs and extensions of the terms. A product that is not proved (a term that reads a bit outside its window, a row that is not a multiple of the multiplicand, a wrong digit, terms at other places, a product of one value with itself, a result wider than 256 bits) is not trusted: it stays the product, the pass runs again without it, and the netlist side is compared with that form. The proof never refutes. The message names the module, the op, the index of the product and the reason. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

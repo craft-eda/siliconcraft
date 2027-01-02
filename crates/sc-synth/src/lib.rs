@@ -27,6 +27,7 @@ pub mod aig_estimate;
 pub mod arch;
 pub mod arith;
 pub mod bit_objects;
+pub mod booth_prove;
 pub mod check;
 pub mod clock_gate_record;
 pub mod clock_gating;
@@ -36,7 +37,6 @@ pub mod datapath;
 pub mod equiv_record;
 pub mod exact;
 pub mod expand_array_get;
-pub mod expand_booth;
 pub mod expand_mul;
 pub mod expand_shiftx;
 pub mod ff_extract;
@@ -49,6 +49,7 @@ pub mod inline_pass;
 pub mod insert_ties;
 pub mod keep_mark;
 pub mod knobs;
+pub mod legalize_booth;
 pub mod logic_opt;
 pub mod lower;
 pub mod lower_pass;
@@ -108,6 +109,7 @@ pub use canonicalize::{CanonCounts, Canonicalize, canonicalize, canonicalize_wit
 pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
     check_golden_inlined, check_golden_units, check_golden_with, check_opts, golden_bit,
+    golden_bit_with,
 };
 pub use clock_gate_record::{CLOCK_GATING, ClockGateRecord};
 pub use clock_gating::{
@@ -124,7 +126,6 @@ pub use expand_array_get::{
     ExpandArrayGet, ExpandCfg, ExpandCounts, ExpandEvidence, ExpandFault, ExpandRefinement,
     MechOpts, MechShape, mech,
 };
-pub use expand_booth::{BoothCfg, BoothCounts, BoothFault, ExpandBooth, expand_booth};
 pub use expand_mul::{ExpandMul, MulCounts, MulFault};
 pub use expand_shiftx::{ExpandShiftx, ShiftxCfg, ShiftxFault};
 pub use expand_xor::{ExpandXor, ExpandXorFault, ExpandXorReport};
@@ -145,8 +146,12 @@ pub use inline_pass::{BoundaryPins, Inline, InlineOut, PlanRegions, boundary_pin
 pub use insert_ties::{InsertTies, TieFault, TieKnobs, TiesReport};
 pub use knobs::{
     ClockGateKnobs, CsaMergeKnobs, DatapathKnobs, DftKnobs, EquivPortKnobs, ExpandArrayGetKnobs,
-    ExpandBoothKnobs, ExpandShiftxKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
+    ExpandShiftxKnobs, LegalizeBoothKnobs, LogicOptKnobs, MapKnobs, RunSelfCheck, SynthKnobs,
     WireTrialKnobs, WordPassKnobs, dev_knob_defs, self_check_on,
+};
+pub use legalize_booth::{
+    BoothCfg, BoothCounts, BoothDelays, BoothEstimate, BoothEvidence, BoothFault, BoothMode,
+    BoothProduct, FactorRead, LegalizeBooth, legalize_booth, legalize_booth_with_evidence,
 };
 pub use legalize_dff::{
     DffFault, DffReport, HoldEvidence, LegalizeDff, LegalizeRefinement, carriers_of,
@@ -218,8 +223,8 @@ pub use strash::{Strash, StrashFault, StrashReport};
 pub use techmap::{Techmap, TechmapFault, TechmapRefinement, techmap_codes};
 pub use timing::{LitNets, ModuleNets, NetShape, NetWire, NoWire, WireModel, region_times};
 pub use tops::{
-    ArrayRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows, pins_in,
-    sealed_in, word_ids_of,
+    ArrayRecord, BoothRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows,
+    pins_in, sealed_in, word_ids_of,
 };
 pub use uniquify::{
     Uniquify, UniquifyFault, UniquifyRefinement, UnitRefusal, block_units, needs_copies,

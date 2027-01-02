@@ -15,11 +15,11 @@ use sc_pass::{run_pass, run_pass_at, run_transition};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
-    ArrayRecord, BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs, DontUse,
-    ExpandArrayGet, ExpandBooth, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract,
-    FlattenArrayReg, FlattenRefinement, Inline, InlineRefinement, Lower, LowerOpts,
-    LowerRefinement, MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants,
-    Predecode, PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, SplitHoldRuns,
+    ArrayRecord, BoothRecord, BoundaryPins, CsaMerge, CsaRecord, CsaRefinement, DatapathKnobs,
+    DontUse, ExpandArrayGet, ExpandMul, ExpandRefinement, ExpandShiftx, FfExtract, FlattenArrayReg,
+    FlattenRefinement, Inline, InlineRefinement, LegalizeBooth, Lower, LowerOpts, LowerRefinement,
+    MatchLib, MemoryMap, MemoryMapRefinement, MemoryShare, PortConstants, Predecode,
+    PropagationRefinement, RefineUndef, RetypeArrayReg, RetypeRefinement, SplitHoldRuns,
     SplitRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
     applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
@@ -301,7 +301,7 @@ impl Command<Ctx> for LowerCmd {
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
-            The rules: constants and `extract`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `undef` and `freeze` are refused (`WRD0140`): the pass `refine_undef` of this stage removes them. A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Every control of a register stays a control of its flops, whatever the library: the enable, the asynchronous reset to a constant and the synchronous reset to a constant; the pass `legalize_dff` of the stage `dce` puts into the data the controls that no usable flop carries. A synchronous reset to a value that is not a constant goes into the data. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `macc` (made by the pass `csa_merge` of each sum of three terms or more, or with a product), `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. With `synth.word.expand_booth.rows` on, the pass `expand_booth` writes a product of two factors that are no constants, where it saves at least `synth.word.expand_booth.min_saved_stages` stages of the counter tree, as the plain rows of its radix-4 Booth digits in a `macc`. `divu`, `divs`, `modu` and `mods` are an extract or a shift for a power of two and a restoring array otherwise. An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
+            The rules: constants and `extract`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `undef` and `freeze` are refused (`WRD0140`): the pass `refine_undef` of this stage removes them. A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. Every control of a register stays a control of its flops, whatever the library: the enable, the asynchronous reset to a constant and the synchronous reset to a constant; the pass `legalize_dff` of the stage `dce` puts into the data the controls that no usable flop carries. A synchronous reset to a value that is not a constant goes into the data. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `macc` (made by the pass `csa_merge` of each sum of three terms or more, or with a product), `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. The pass `legalize_booth` writes a product of two factors that are no constants as the plain rows of its radix-4 Booth digits in a `macc` (`synth.word.legalize_booth.rows`, on by default) where the delay estimate of the library takes it (`synth.word.legalize_booth.mode`: `auto`, the default, compares the delay of the sum with the AND rows and with the Booth rows from the full adder, AND, XOR and AND-OR cells of the library, with the margin `synth.word.legalize_booth.margin_pct`; `always`; `never`); the stage records the mode and the delays it used, and `synth.check` runs the same rewrite on the golden side and proves each product it rewrote. `divu`, `divs`, `modu` and `mods` are an extract or a shift for a power of two and a restoring array otherwise. An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
             After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. Two input bits that every instance connects to the same literal (or to complements of one literal) become one signal in the module, and two output bits that a module drives with the same literal (or complements) become one signal at each instance. The gates a constant or an equality decides are folded and the facts that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs, `SYN0121` for each that got constant instance outputs, `SYN0124` for equal inputs and `SYN0125` for equal instance outputs. A top (`elaborate` records them) gets no constants on its inputs. The pass checks itself, with `run.self_check`: the facts are read again from the result (`SYN0122`, `SYN0126` for an input equality, `SYN0127` for an output equality) and each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants and equalities substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
             A block (`design.block`) is a kept scope: the copy stops at the blocks (the top and each block that has an instance get their body copied, the instances of the blocks stay). The step records the copy, with the buffers of the hierarchy pins in the plan of the top. A port bit that a constraint names takes no fact, at any occurrence of its module; `SYN0140` counts, for each module, the input bits that every occurrence ties to the same constant and that a constraint names.\n\n\
             The propagation of the constants and the copy of the instances are the passes `port_constants` and `inline` of the pipeline of the stage; a `pipeline` that leaves one out skips it (no `inline`: nothing is copied and nothing is recorded as copied). The verifier of the propagated result runs whatever `run.self_check` says; the SAT comparison of the propagation follows the knob. The last part of the command copies the instances into their parents, in the same transaction, so one undo takes back the lowering and the copy together. The Bit IR becomes one module, the top with every instance copied into it to any depth, plus each block below the top. The steps after it (the stage `dce`, the stage `logic_opt`, the stage `map`) see one body, so the logic optimisation works across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so the region tags tell the occurrences apart. The output field `inline` has the counts: `inlined` is false when there is nothing to copy. The command records what it copied in `Tops` (`tops.copied`, also when there was nothing to copy); `synth.check` and the stage `dce` read the record to make the same copy of the golden side.\n\n\
@@ -317,7 +317,7 @@ impl Command<Ctx> for LowerCmd {
             "WRD0140",
             "SYN0003", "SYN0004",
             "SYN0114", "SYN0115", "SYN0116", "SYN0117", "SYN0118", "SYN0119", "SYN0137",
-            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723", "SYN1725", "SYN1726", "SYN1727", "SYN1729", "SYN1730", "SYN1731",
+            "SYN1701", "SYN1702", "SYN1703", "SYN1704", "SYN1705", "SYN1706", "SYN1707", "SYN1708", "SYN1709", "SYN1710", "SYN1711", "SYN1712", "SYN1713", "SYN1723", "SYN1725", "SYN1726", "SYN1727", "SYN1729", "SYN1730", "SYN1731", "SYN1732", "SYN1733",
             "SYN0303", "SYN0304", "SYN1002", "SYN1004", "SYN1005", "SYN1006", "SYN1007",
             "SYN1008", "SYN1009", "SYN1011", "SYN1012", "SYN1013", "SYN1014", "SYN1015", "SYN1016", "SYN1017", "SYN1019", "SYN1020",
             "BIT0128",
@@ -326,7 +326,7 @@ impl Command<Ctx> for LowerCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["lower", "commit"])
-        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "split_hold_runs", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "expand_booth", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
+        .with_optional_phases(&["memory_share", "memory_map", "retype_array_reg", "flatten_array_reg", "sroa", "split_hold_runs", "ff_extract", "expand_array_get", "r4", "expand_shiftx", "predecode", "refine_undef", "csa_merge", "expand_mul", "legalize_booth", "verify_input", "verify_result", "self_check", "merge", "propagation_check", "pins", "inline_plan", "inline_build", "inline_check_sides", "inline_check_hash", "inline_check_cones", "scans", "scan", "plan", "apply", "structure", "specs", "pieces"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -645,11 +645,14 @@ impl Command<Ctx> for LowerCmd {
                 expanded = Some(subject.ir);
             }
         }
-        // The products of two factors that are no constants as Booth rows, where the knobs of
-        // the pass take them (off by default).
-        if plan.has(ExpandBooth::META.name) {
-            let knobs = ctx.env.pass_knobs_of(&plan, ExpandBooth::META.name);
-            let mut booth = ExpandBooth::from_knobs(&knobs)?;
+        // The products of two factors that are no constants as Booth rows, where the delay
+        // estimate of the library takes them. `synth.check` reads the record to run the same
+        // rewrite on the golden side (`Tops::booth`).
+        let mut booth_rec = BoothRecord::NOT_RUN;
+        if plan.has(LegalizeBooth::META.name) {
+            let knobs = ctx.env.pass_knobs_of(&plan, LegalizeBooth::META.name);
+            let mut booth = LegalizeBooth::from_knobs(&knobs)?.with_lib(&lib);
+            booth_rec = BoothRecord::of_cfg(&booth.cfg);
             let mut subject = WordSubject {
                 ir: expanded.as_ref().unwrap_or(word).clone(),
                 regions: design.dp_regions.clone(),
@@ -751,6 +754,7 @@ impl Command<Ctx> for LowerCmd {
         refuse(ctx, report.diags, SYN0001)?;
         let mut tops_rec = tops_record(design, &subject.ir, word, &kept, &keep)
             .with_csa(csa_rec)
+            .with_booth(booth_rec)
             .with_arrays(ArrayRecord {
                 retype: plan.has(RetypeArrayReg::META.name),
                 flatten: plan.has(FlattenArrayReg::META.name),

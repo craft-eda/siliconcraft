@@ -1,13 +1,14 @@
-//! Why this file is Rust: `expand_booth` against the evaluator on every input pattern of every
+//! Why this file is Rust: `legalize_booth` against the evaluator on every input pattern of every
 //! factor width from 1 to 9, both extensions and five result widths, which no text case can
 //! sweep; and one wide product on seeded patterns.
 //!
 //! Each shape is a `macc` with one product term (added at shift 0, or subtracted at a shift),
 //! or a lone `mul` of the extended factors, so the look-through of a `sext` or `zext` op, a
 //! factor of the full width (read as a two's complement number) and a factor narrower than the
-//! result (read with the extension of the term) all run. The pass runs with
-//! `min_saved_stages = 0`, so every product is rewritten, and the output before and after is
-//! compared by `ParallelEvaluator` on 64 patterns at a time.
+//! result (read with the extension of the term) all run. The pass runs with `mode = always`, so
+//! every product is rewritten, and the output before and after is compared by
+//! `ParallelEvaluator` on 64 patterns at a time. The choice of `mode = auto` is tested on
+//! libraries built here, whose cells have fixed delays.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +17,7 @@
     reason = "tests; a, b are factors, w a width"
 )]
 
-use sc_synth::{BoothCfg, BoothFault, expand_booth};
+use sc_synth::{BoothCfg, BoothFault, BoothMode, legalize_booth};
 use sc_word::{Ext, MaccTerm, OpKind, OpSpec, ParallelEvaluator, ValueId, WordIr};
 
 use crate::common::word_oracle::B;
@@ -32,9 +33,8 @@ enum Form {
 
 fn cfg() -> BoothCfg {
     BoothCfg {
-        rows: true,
-        min_saved_stages: 0,
-        fault: None,
+        mode: BoothMode::Always,
+        ..BoothCfg::default()
     }
 }
 
@@ -78,6 +78,15 @@ fn build(n: u32, k: u32, ext: Ext, w: u32, form: Form) -> (WordIr, Vec<(ValueId,
     };
     b.out("y", y);
     (b.ir, vec![(a, n), (c, k)])
+}
+
+/// The ops of the module: kind, operands and attributes, in order.
+fn shape(ir: &WordIr) -> Vec<(OpKind, Vec<ValueId>, [u32; 2])> {
+    let m = ir.modules()[0];
+    ir.ops_of(m)
+        .into_iter()
+        .map(|o| (ir.op_kind(o), ir.op_args(o), ir.op_attr(o)))
+        .collect()
 }
 
 /// The value the output port `y` reads.
@@ -134,7 +143,7 @@ fn eval(
 /// The pass on the module of the shape, the old and the new output on every pattern.
 fn exhaustive(n: u32, k: u32, ext: Ext, w: u32, form: Form) {
     let what = format!("{n} x {k} {ext:?} at {w}, {form:?}");
-    if let Some(base) = first_difference((n, k, ext, w, form), cfg()) {
+    if let Some(base) = first_difference((n, k, ext, w, form), &cfg()) {
         panic!("{what}: the patterns from {base} differ");
     }
 }
@@ -143,10 +152,10 @@ fn exhaustive(n: u32, k: u32, ext: Ext, w: u32, form: Form) {
 /// differ, over every pattern.
 fn first_difference(
     (n, k, ext, w, form): (u32, u32, Ext, u32, Form),
-    cfg: BoothCfg,
+    cfg: &BoothCfg,
 ) -> Option<u64> {
     let (ir, ins) = build(n, k, ext, w, form);
-    let (out, counts) = expand_booth(&ir, &cfg).unwrap();
+    let (out, counts) = legalize_booth(&ir, cfg).unwrap();
     let what = format!("{n} x {k} {ext:?} at {w}, {form:?}");
     assert_eq!(counts.rewritten, 1, "{what}: {counts:?}");
     assert!(
@@ -190,6 +199,7 @@ fn each_fault_of_the_rows_is_a_difference_of_the_sweep() {
             fault: Some(*fault),
             ..cfg()
         };
+        let faulty = &faulty;
         let mut found = false;
         'shapes: for n in 2..=5 {
             for k in 2..=5 {
@@ -280,7 +290,7 @@ fn a_wide_signed_product_with_an_addend_keeps_its_value() {
     b.out("y", y);
     let ins = vec![(a, 33), (c, 33), (d, 64)];
     let ir = b.ir;
-    let (out, counts) = expand_booth(&ir, &cfg()).unwrap();
+    let (out, counts) = legalize_booth(&ir, &cfg()).unwrap();
     assert_eq!(counts.rewritten, 1, "{counts:?}");
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = move || {
@@ -308,63 +318,30 @@ fn a_wide_signed_product_with_an_addend_keeps_its_value() {
     }
 }
 
-/// With the knob off the pass changes nothing, and a product by a constant is no candidate.
+/// With `rows` off or `mode = never` the pass changes nothing, and a product by a constant is
+/// no candidate.
 #[test]
-fn rows_off_and_a_constant_factor_leave_the_product() {
+fn rows_off_mode_never_and_a_constant_factor_leave_the_product() {
     let (ir, _) = build(8, 8, Ext::Zext, 16, Form::Lone);
-    let (out, counts) = expand_booth(&ir, &BoothCfg::default()).unwrap();
-    assert_eq!(counts, sc_synth::BoothCounts::default());
-    assert!(
-        out.ops_of(out.modules()[0])
-            .iter()
-            .any(|o| out.op_kind(*o) == OpKind::Mul)
-    );
+    for off in [
+        BoothCfg {
+            rows: false,
+            ..cfg()
+        },
+        BoothCfg {
+            mode: BoothMode::Never,
+            ..BoothCfg::default()
+        },
+    ] {
+        let (out, counts) = legalize_booth(&ir, &off).unwrap();
+        assert_eq!(counts, sc_synth::BoothCounts::default());
+        assert_eq!(shape(&out), shape(&ir), "{off:?}");
+    }
     let mut b = B::new();
     let a = b.input("a", 8);
     let k = b.k(8, 0x5b);
     let y = b.n2(OpKind::Mul, a, k);
     b.out("y", y);
-    let (_, counts) = expand_booth(&b.ir, &cfg()).unwrap();
+    let (_, counts) = legalize_booth(&b.ir, &cfg()).unwrap();
     assert_eq!((counts.rewritten, counts.constant), (0, 1), "{counts:?}");
-}
-
-/// The choice: a 3 x 3 product saves no stage and stays; a signed 8 x 8 product with an addend
-/// saves one and is rewritten with the default of one stage.
-#[test]
-fn the_choice_takes_a_product_that_saves_a_stage() {
-    let one = BoothCfg {
-        rows: true,
-        min_saved_stages: 1,
-        fault: None,
-    };
-    let (ir, _) = build(3, 3, Ext::Zext, 6, Form::Lone);
-    let (_, counts) = expand_booth(&ir, &one).unwrap();
-    assert_eq!((counts.rewritten, counts.rejected), (0, 1), "{counts:?}");
-    let mut b = B::new();
-    let a = b.input("a", 8);
-    let c = b.input("b", 8);
-    let d = b.input("c", 4);
-    let terms = [
-        MaccTerm {
-            sub: false,
-            a: d,
-            b: None,
-            ext: Ext::Zext,
-            shift: 0,
-        },
-        MaccTerm {
-            sub: false,
-            a,
-            b: Some(c),
-            ext: Ext::Sext,
-            shift: 0,
-        },
-    ];
-    let y = b.op(OpSpec::Macc {
-        terms: &terms,
-        width: 16,
-    });
-    b.out("y", y);
-    let (_, counts) = expand_booth(&b.ir, &one).unwrap();
-    assert_eq!((counts.rewritten, counts.rejected), (1, 0), "{counts:?}");
 }

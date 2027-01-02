@@ -452,3 +452,54 @@ fn a_flattened_table_is_proved_equal_through_synth_check() {
     flow(&reg, &mut c);
     check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
 }
+
+const MAC16: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"a\" : i16
+  %1 = input \"b\" : i16
+  %2 = input \"c\" : i32
+  %3 = sext %0 : i32
+  %4 = sext %1 : i32
+  %5 = mul %3, %4 : i32
+  %6 = add %5, %2 : i32
+  output \"y\" %6
+}
+";
+
+/// A signed 16 x 16 multiply-accumulate with `legalize_booth` on every product (`mode =
+/// always`): the stage records what it did (`Tops::booth`), the golden side makes the same Booth
+/// rows, proves the product, and `synth.check` proves every output.
+#[test]
+fn a_booth_multiply_accumulate_is_proved_by_synth_check() {
+    let reg = registry();
+    let mut c = design(&reg, MAC16, MAC16);
+    c.env.knobs.insert(
+        "synth.word.legalize_booth.mode".into(),
+        KnobValue::Str("always".into()),
+    );
+    flow(&reg, &mut c);
+    let rec =
+        c.db.snapshot()
+            .design
+            .ext::<Tops>(&sc_synth::TOPS)
+            .unwrap()
+            .booth()
+            .unwrap();
+    assert!(
+        rec.ran && rec.rows && rec.mode == sc_synth::BoothMode::Always,
+        "{rec:?}"
+    );
+    let (_, metrics) = c.env.events.take_sorted();
+    let rewritten = metrics
+        .iter()
+        .find(|m| m.name == "synth.legalize_booth.rewritten")
+        .map(|m| m.value);
+    assert_eq!(rewritten, Some(1.0));
+    let out = check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out["outputs_unproved"], 0, "{out}");
+    assert_eq!(out["outputs_different"], 0, "{out}");
+    let (_, metrics) = c.env.events.take_sorted();
+    let metric = |n: &str| metrics.iter().find(|m| m.name == n).map(|m| m.value);
+    assert_eq!(metric("synth.check.booth_proved"), Some(1.0));
+    assert_eq!(metric("synth.check.booth_excluded"), Some(0.0));
+}

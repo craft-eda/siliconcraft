@@ -24,8 +24,8 @@ use sc_opt::datapath::tree::TreeArrival;
 use sc_opt::late_cofactor::LateCofactor;
 use sc_opt::relax_area::RelaxArea;
 use sc_synth::{
-    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandBooth, ExpandMul, ExpandShiftx,
-    ExpandXor, FfExtract, FlattenArrayReg, Gvn, Inline, InsertTies, LegalizeDff, LogicCommand,
+    Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandMul, ExpandShiftx, ExpandXor,
+    FfExtract, FlattenArrayReg, Gvn, Inline, InsertTies, LegalizeBooth, LegalizeDff, LogicCommand,
     Lower, MarkArrayReads, MemoryMap, MemoryShare, PortConstants, Predecode, RefineUndef,
     ResourceShare, RetypeArrayReg, Scan, Scorr, SeqConstprop, SplitHoldRuns, Sroa, Techmap,
     Uniquify, WidthReduce, netlist_codes, runner_codes, techmap_codes,
@@ -67,7 +67,7 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
         RefineUndef::META,
         CsaMerge::META,
         ExpandMul::META,
-        ExpandBooth::META,
+        LegalizeBooth::META,
         Lower::META,
         PortConstants::META,
         Inline::META,

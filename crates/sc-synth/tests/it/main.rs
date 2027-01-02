@@ -6,6 +6,7 @@
 
 mod aig_estimate;
 mod bit_objects;
+mod booth_prove;
 mod budget;
 mod canonicalize;
 mod canonicalize_compare;
@@ -29,7 +30,6 @@ mod delay;
 mod equiv_record;
 mod exact;
 mod expand_array_get;
-mod expand_booth;
 mod expand_shiftx;
 mod ff_extract;
 mod flat_sweep;
@@ -42,6 +42,9 @@ mod import;
 mod insert_ties;
 mod keep;
 mod keep_mark;
+mod legalize_booth;
+mod legalize_booth_choice;
+mod legalize_booth_map;
 mod legalize_dff;
 mod logic_command;
 mod logic_command_time;

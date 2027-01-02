@@ -468,18 +468,23 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of the pass `expand_booth`.
-    pub struct ExpandBoothKnobs in "synth.word.expand_booth" {
+    /// Knobs of the pass `legalize_booth`.
+    pub struct LegalizeBoothKnobs in "synth.word.legalize_booth" {
         /// Write a product of two factors that are no constants as the rows of its radix-4
-        /// Booth digits (MacSorley 1961), plain terms of a `macc`, where the choice of
-        /// `min_saved_stages` takes it. Off, the pass changes nothing and the lowering keeps
-        /// the AND rows of each product.
-        rows: bool = false, any, proposed, experimental, semantic;
-        /// The fewest stages of the Dadda tree of its sum (Dadda 1965) that a product must
-        /// save to be written as Booth rows: the stages of the height with the AND rows minus
-        /// the stages of the height with the digits and the row of their signs. 0 takes every
-        /// product.
-        min_saved_stages: i64 = 1, range(0, 16), proposed, experimental, semantic;
+        /// Booth digits (MacSorley 1961), plain terms of a `macc`, where `mode` takes it. Off,
+        /// the pass changes nothing and the lowering keeps the AND rows of each product.
+        rows: bool = true, any, proposed, experimental, semantic;
+        /// Which products become Booth rows: `auto` compares the delay of the sum with the AND
+        /// rows, `d(and2) + stages(h_and) * d_fa`, and with the Booth rows, `d(xor2) +
+        /// d(select) + stages(h_booth) * d_fa` (the stages of a Dadda tree, Dadda 1965; the
+        /// cells of the library: the full adder from its slowest input to the sum, the smallest
+        /// AND, XOR and AND-OR cells); `always` takes every product; `never` none, and the pass
+        /// changes nothing.
+        mode: String = "auto", one_of("auto", "always", "never"), proposed, experimental, semantic;
+        /// The share of the estimate with the AND rows, in percent, that the estimate with the
+        /// Booth rows must win by under `mode = auto`. 0 takes a product whose estimates are
+        /// equal.
+        margin_pct: f64 = 0.0, range(0.0, 100.0), proposed, experimental, semantic;
     }
 }
 
@@ -568,7 +573,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     v.extend(ExpandArrayGetKnobs::defs());
     v.extend(ExpandShiftxKnobs::defs());
     v.extend(CsaMergeKnobs::defs());
-    v.extend(ExpandBoothKnobs::defs());
+    v.extend(LegalizeBoothKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -593,7 +598,7 @@ mod tests {
         v.extend(ExpandArrayGetKnobs::defs());
         v.extend(ExpandShiftxKnobs::defs());
         v.extend(CsaMergeKnobs::defs());
-        v.extend(ExpandBoothKnobs::defs());
+        v.extend(LegalizeBoothKnobs::defs());
         v
     }
 
