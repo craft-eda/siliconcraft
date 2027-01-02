@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::R;
 use super::emit::Place;
 use super::expr::{Node, Val};
-use super::shape::{Entry, Shape};
+use super::shape::Shape;
 use super::unit::Body;
 use crate::vhdl::Dim;
 
@@ -66,8 +66,7 @@ impl Body<'_, '_> {
             }
         }
         let shape = self.typed(ty, base.shape.dim(), at)?;
-        let is_open = matches!(self.types.get(ty.index()), Some(Entry::Open { .. }));
-        let loose = is_open && base.loose;
+        let loose = base.loose && self.is_open(ty);
         let value = self.fit_to(&value, &inner.shape, at)?;
         if inner.shape.width() == 0 {
             let base = self.fit_to(&base, &shape, at)?;

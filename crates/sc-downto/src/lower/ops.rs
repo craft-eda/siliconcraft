@@ -197,10 +197,7 @@ impl Body<'_, '_> {
         }
         let word = self.operand(a, at)?;
         let word = self.ops.not(word, at)?;
-        Ok(Val {
-            loose: a.loose,
-            ..self.val(word, Rc::clone(&a.shape))
-        })
+        Ok(self.val(word, Rc::clone(&a.shape)))
     }
 
     pub(super) fn reduce(&mut self, (op, inverted): Logic, a: &Val, at: Place<'_>) -> R<Val> {
@@ -255,7 +252,7 @@ impl Body<'_, '_> {
     }
 
     /// `minimum` and `maximum` of two values that `<` compares, as numbers or in the predefined
-    /// order. The result is one of the operands, so its index range is that of either.
+    /// order.
     pub(super) fn extreme(
         &mut self,
         is_max: bool,
@@ -290,15 +287,11 @@ impl Body<'_, '_> {
                 _ => other.resized(width),
             },
         };
-        let loose = x.loose || y.loose || x.shape.dim() != y.shape.dim();
-        Ok(Val {
-            loose,
-            ..self.val(word, Rc::new(shape))
-        })
+        Ok(self.val(word, Rc::new(shape)))
     }
 
     /// `a op b`, with the bit of `b` for each element of `a` when `b` is a scalar and `a` is an
-    /// array, and the other way round. The result has the index range of the array on the left.
+    /// array, and the other way round.
     pub(super) fn logical(
         &mut self,
         (op, inverted): Logic,
@@ -339,10 +332,7 @@ impl Body<'_, '_> {
         if inverted {
             word = self.ops.not(word, at)?;
         }
-        Ok(Val {
-            loose: of.loose,
-            ..self.val(word, Rc::clone(&of.shape))
-        })
+        Ok(self.val(word, Rc::clone(&of.shape)))
     }
 
     /// `a relation b` on the numbers that the operands hold, at a width that holds both.
@@ -568,10 +558,7 @@ impl Body<'_, '_> {
                 forward
             }
         };
-        Ok(Val {
-            loose: val.loose,
-            ..Val::new(Node::Word(word), Rc::clone(&val.shape))
-        })
+        Ok(Val::new(Node::Word(word), Rc::clone(&val.shape)))
     }
 
     /// `a` after a shift by the unsigned number `amount`.
@@ -674,8 +661,7 @@ impl Body<'_, '_> {
         if len == 0 {
             return Ok(vals[1].clone());
         }
-        let own = self.first_range(ty, len, at)?;
-        let shape = self.typed(ty, own, at)?;
+        let shape = self.typed(ty, Some(Dim::down(len)), at)?;
         if shape.dim().map(|d| d.len) != Some(len) {
             return self.refuse(
                 at,
@@ -711,24 +697,6 @@ impl Body<'_, '_> {
     fn base(&self, id: ExprId) -> BaseType {
         let ty = self.word.exprs[id.index()].ty;
         self.word.ty(self.du, ty).base
-    }
-
-    /// The index range of a new value of an array type with an open range: it begins at the left
-    /// bound of the index subtype.
-    fn first_range(&mut self, ty: TypeId, len: u32, at: Place<'_>) -> R<Option<Dim>> {
-        let Some(Entry::Open {
-            first: (left, is_down),
-            ..
-        }) = self.types.get(ty.index())
-        else {
-            return Ok(None);
-        };
-        let last = i64::from(len) - 1;
-        let (left, right) = (*left, if *is_down { left - last } else { left + last });
-        match (i32::try_from(left), i32::try_from(right)) {
-            (Ok(left), Ok(right)) => Ok(Some(Dim { left, right, len })),
-            _ => self.refuse(at, "array with an index above 32 bits"),
-        }
     }
 
     /// An operator of an integer type at 32 bits, or at the width of a wider operand. A result
