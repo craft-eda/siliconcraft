@@ -259,7 +259,7 @@ note[RTL0247]: bits [3:0] of `shared` have 2 tri-state drivers; the enabled driv
 note: 1 more SYN0005 in the run record
 ```
 
-The note `RTL0247` names the bits and their drivers in source order: the enabled drivers drive the bus, and with no enable set, or two enabled drivers with different data, the value is a free value that `refine_undef` fixes and records. Check that the enables of your drivers never overlap with different data. `synthesize` does not take the merged driver: it stops in the stage `lower` with `SYN1004` or `SYN0105`.
+The note `RTL0247` names the bits and their drivers in source order: the enabled drivers drive the bus. With no enable set the value is a free value, and so is each bit in which two enabled drivers differ; the other bits keep their value. `refine_undef` fixes the free bits and records them. Check that the enables of your drivers never overlap with different data. `synthesize` does not take the merged driver: it stops in the stage `lower` with `SYN1004` or `SYN0105`.
 </GuideSection>
 
 ## Lowering to words
