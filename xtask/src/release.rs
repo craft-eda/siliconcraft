@@ -348,6 +348,7 @@ mod installer_tests {
 
     const TARGET: &str = "x86_64-unknown-linux-gnu";
     const BASE: &str = "https://github.com/craft-eda/siliconcraft/releases/download/v9.9.9/";
+    const LATEST: &str = "https://github.com/craft-eda/siliconcraft/releases/latest";
     /// The tools that `installer/install.sh` starts (the rest are shell built-ins).
     const TOOLS: [&str; 16] = [
         "cat",
@@ -501,6 +502,11 @@ fi
                 .unwrap();
             }
             Self { dir }
+        }
+
+        /// The redirect that `releases/latest` answers with.
+        fn latest(&self, location: &str) {
+            std::fs::write(self.dir.path().join("latest"), location).unwrap();
         }
 
         fn log(&self) -> Vec<String> {
@@ -675,5 +681,38 @@ fi
         assert!(!out.status.success());
         assert!(text(&out).contains("checksum"), "{}", text(&out));
         assert!(!f.is_installed());
+    }
+
+    #[test]
+    fn the_latest_release_is_the_one_its_redirect_names() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("siliconcraft", "from-new")]);
+            f.latest("https://github.com/craft-eda/siliconcraft/releases/tag/v9.9.9");
+            let out = f.run(tool, None, false);
+            assert!(out.status.success(), "{}", text(&out));
+            assert_eq!(f.installed(), "from-new");
+            assert!(f.log().contains(&LATEST.to_owned()), "{:?}", f.log());
+        }
+    }
+
+    #[test]
+    fn a_latest_redirect_that_names_no_release_is_an_error_and_installs_nothing() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("siliconcraft", "from-new")]);
+            f.latest("https://github.com/craft-eda/siliconcraft/releases");
+            let out = f.run(tool, None, false);
+            assert!(!out.status.success());
+            let msg = text(&out);
+            assert!(
+                msg.contains("no full release") && msg.contains("SILICONCRAFT_VERSION"),
+                "{msg}"
+            );
+            assert!(!f.is_installed());
+            assert!(
+                !f.log().iter().any(|u| u.contains("/download/")),
+                "{:?}",
+                f.log()
+            );
+        }
     }
 }

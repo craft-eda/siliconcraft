@@ -49,7 +49,9 @@ elif have wget; then
     [ "$code" = 404 ] && return 44
     return 1
   }
-  redirect() { wget -S --spider --max-redirect=0 "$1" 2>&1 | tr -d '\r' | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1; }
+  # The header line that -S echoes starts with spaces; the line of wget itself ("Location: URL
+  # [following]") does not, and is not the header.
+  redirect() { wget -S --spider --max-redirect=0 "$1" 2>&1 | tr -d '\r' | sed -n 's/^  *[Ll]ocation: *//p' | tail -n 1; }
 else die "curl or wget is needed"; fi
 
 tmp=$(mktemp -d)
@@ -66,10 +68,17 @@ if [ -n "${SILICONCRAFT_ARCHIVE:-}" ]; then
 else
   version=${SILICONCRAFT_VERSION:-}
   if [ -z "$version" ]; then
-    # The latest release redirects to .../releases/tag/<tag>.
-    version=$(redirect "https://github.com/$REPO/releases/latest")
-    version=${version##*/}
-    [ -n "$version" ] || die "cannot find the latest release of $REPO"
+    # The latest full release redirects to .../releases/tag/<tag>. With none (only pre-releases,
+    # or no release) it redirects to .../releases, and nothing is installed.
+    location=$(redirect "https://github.com/$REPO/releases/latest")
+    case $location in
+      */releases/tag/?*) version=${location##*/releases/tag/} ;;
+      *) version= ;;
+    esac
+    case $version in
+      */* | *[[:space:]]*) version= ;;
+    esac
+    [ -n "$version" ] || die "no full release of $REPO found (there are only pre-releases, or none). Set SILICONCRAFT_VERSION to the tag to install, for example SILICONCRAFT_VERSION=v0.1.0 (see https://github.com/$REPO/releases)"
   fi
   base="https://github.com/$REPO/releases/download/$version"
   echo "downloading siliconcraft $version for $target"
