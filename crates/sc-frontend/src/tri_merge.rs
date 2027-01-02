@@ -4,7 +4,8 @@
 //! A reader of RTL gives the nets of a module and their drivers by number, and the enable and
 //! the data of each driver as values of the Word IR. Like [`crate::pads`], this module reads
 //! neither the exchange nor anything else of slang: the lowering of the exchange
-//! (`lower::driver`, `lower::tristate`) uses it, and so can a reader that builds Word IR itself.
+//! (`lower::driver`, `lower::tristate`) uses it, and so does `sc-downto`, which builds Word IR
+//! itself.
 //!
 //! - [`groups`] takes the writes of the tri-state drivers and gives the drivers that share bits.
 //! - [`merge`] takes the enable and the data of each of them and gives the value of the net.
@@ -12,16 +13,18 @@
 //!   instance of it can be one of the drivers.
 //! - [`merged`] is the note and [`conflict`] the error for a net with several drivers.
 //!
-//! **The value.** A driver that is off leaves the net to the others, one driver on gives its
-//! data, two drivers on with the same data give that data, and two on with different data give x
-//! (IEEE 1800-2023 6.6.1, Table 6-2; the resolution function of `std_logic` of IEEE 1076 gives
-//! the same for the values '0', '1' and 'Z'). The result is one `word.tristate` whose enable is
-//! the `or` of the enables and whose data is a priority `mux` chain in driver order: the data of
-//! the first enabled driver, and a don't care when none is enabled. The x of two enabled drivers
-//! with different data is a free value in the two-state Word IR: one `undef`, selected where an
-//! enabled driver differs from the chain, and `refine_undef` gives it a value and a record. The
-//! chain is not a `onehot_mux`: that op makes two or more enables a don't care, which would also
-//! free the case of enabled drivers that agree, and their common value is the value of the net.
+//! **The value.** Each bit is resolved by itself. A driver that is off leaves the bit to the
+//! others, one driver on gives its data, two drivers on with the same data give that data, and two
+//! on with different data give x (IEEE 1800-2023 6.6.1, Table 6-2; the resolution function of
+//! `std_logic`, IEEE 1076-2008 6.3 and 16.7, gives the same for the values '0', '1' and 'Z'). The
+//! result is one `word.tristate` whose enable is the `or` of the enables and whose data is a
+//! priority `mux` chain in driver order: the data of the first enabled driver, and a don't care
+//! when none is enabled. The x of two enabled drivers with different data is a free value in the
+//! two-state Word IR: the bits of one `undef`, taken where an enabled driver differs from the
+//! chain, and `refine_undef` gives it a value and a record. The other bits keep their value, also
+//! when a bit beside them is free. The chain is not a `onehot_mux`: that op makes two or more
+//! enables a don't care, which would also free the case of enabled drivers that agree, and their
+//! common value is the value of the net.
 //!
 //! **The data.** The data of a driver may not be z itself: a z there is no data. The reader
 //! checks that before it merges.
@@ -98,11 +101,13 @@ pub fn groups(writes: impl Iterator<Item = (u32, u32, u32, u32)>) -> Vec<Group> 
     out
 }
 
-/// The value of several tri-state drivers of the same `width` bits: `tristate(or(en_i),
-/// mux(clash, undef, mux(en_0, d_0, mux(en_1, d_1, ... d_n))))`, where `clash` is true when an
-/// enabled driver carries data that differs from the chain. `drivers` are in driver order.
-/// `emit` adds an op to the module under construction and gives its value, or the value that the
-/// op folds to; the reader gives the ops their place.
+/// The value of several tri-state drivers of the same `width` bits: `tristate(or(en_i), data)`.
+/// `chain` is `mux(en_0, d_0, mux(en_1, d_1, ... d_n))`. For one bit, `data` is
+/// `mux(clash, undef, chain)`, where `clash` is true when an enabled driver carries data that
+/// differs from the chain. For several bits `clash` is a word with such a bit for each of them,
+/// and `data` is `chain xor (clash and undef)`. `drivers` are in driver order. `emit` adds an op to
+/// the module under construction and gives its value, or the value that the op folds to; the
+/// reader gives the ops their place.
 ///
 /// # Errors
 /// `RTL0252` for fewer than two drivers, and the errors of the ops.
@@ -127,16 +132,8 @@ pub fn merge(
     }
     // The first driver never differs from the chain where it is enabled.
     let mut clashes = Vec::with_capacity(init.len());
-    for d in drivers.iter().skip(1) {
-        let differs = emit(OpSpec::Icmp {
-            pred: Pred::Ne,
-            a: d.data,
-            b: chain,
-        })?;
-        clashes.push(emit(OpSpec::Nary {
-            kind: OpKind::And,
-            args: &[d.en, differs],
-        })?);
+    for d in drivers.iter().copied().skip(1) {
+        clashes.push(differs(d, chain, width, emit)?);
     }
     let clash = if let [one] = clashes.as_slice() {
         *one
@@ -147,17 +144,59 @@ pub fn merge(
         })?
     };
     let free = emit(OpSpec::Undef { width })?;
-    let data = emit(OpSpec::Mux {
-        sel: clash,
-        t: free,
-        f: chain,
-    })?;
+    let data = if width == 1 {
+        emit(OpSpec::Mux {
+            sel: clash,
+            t: free,
+            f: chain,
+        })?
+    } else {
+        let taken = emit(OpSpec::Nary {
+            kind: OpKind::And,
+            args: &[clash, free],
+        })?;
+        emit(OpSpec::Nary {
+            kind: OpKind::Xor,
+            args: &[chain, taken],
+        })?
+    };
     let ens: Vec<ValueId> = drivers.iter().map(|d| d.en).collect();
     let en = emit(OpSpec::Nary {
         kind: OpKind::Or,
         args: &ens,
     })?;
     emit(OpSpec::Tristate { en, data })
+}
+
+/// The bits, `width` of them, on which driver `d` is enabled and differs from `chain`.
+fn differs(
+    d: Driver,
+    chain: ValueId,
+    width: u32,
+    emit: &mut dyn FnMut(OpSpec<'_>) -> Result<ValueId, Diagnostic>,
+) -> Result<ValueId, Diagnostic> {
+    let (en, differs) = if width == 1 {
+        let differs = emit(OpSpec::Icmp {
+            pred: Pred::Ne,
+            a: d.data,
+            b: chain,
+        })?;
+        (d.en, differs)
+    } else {
+        let differs = emit(OpSpec::Nary {
+            kind: OpKind::Xor,
+            args: &[d.data, chain],
+        })?;
+        let en = emit(OpSpec::Replicate {
+            a: d.en,
+            count: width,
+        })?;
+        (en, differs)
+    };
+    emit(OpSpec::Nary {
+        kind: OpKind::And,
+        args: &[en, differs],
+    })
 }
 
 /// The enable of the tri-state value `v` of a module: the enable of its `tristate` op, or the
@@ -267,7 +306,8 @@ pub struct Site<'a> {
 
 impl Site<'_> {
     /// The words with the place: `<what> at <file>:<start>..<end>`.
-    fn words(&self) -> String {
+    #[must_use]
+    pub fn words(&self) -> String {
         match &self.at {
             Location::Span { file, start, end } => {
                 format!("{} at {file}:{start}..{end}", self.what)
@@ -282,7 +322,7 @@ impl Site<'_> {
 pub fn merged(net: &str, (lo, hi): (u32, u32), sites: &[Site<'_>]) -> Diagnostic {
     let words: Vec<String> = sites.iter().map(Site::words).collect();
     let message = format!(
-        "bits [{}:{lo}] of `{net}` have {} tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: {}",
+        "bits [{}:{lo}] of `{net}` have {} tri-state drivers; the enabled drivers give their data, and a bit is a free value when no driver is enabled or two enabled drivers differ in it: {}",
         hi - 1,
         sites.len(),
         words.join(", ")

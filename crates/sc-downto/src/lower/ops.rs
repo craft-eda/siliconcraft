@@ -174,7 +174,8 @@ impl Body<'_, '_> {
                     return Ok(self.decided(one, meta, at));
                 }
                 let (word, meta) = (self.word_of(a, at)?, self.has_meta_now(&[a], at)?);
-                let word = self.answer(word, (meta, false), at)?;
+                let word = self.ops.only(word, 0, at)?;
+                let word = self.verdict(word, (meta, false), at)?;
                 Ok(self.truth(word))
             }
             UnaryOp::Not => self.not(a, at),
@@ -197,10 +198,7 @@ impl Body<'_, '_> {
         }
         let word = self.operand(a, at)?;
         let word = self.ops.not(word, at)?;
-        Ok(Val {
-            loose: a.loose,
-            ..self.val(word, Rc::clone(&a.shape))
-        })
+        Ok(self.val(word, Rc::clone(&a.shape)))
     }
 
     pub(super) fn reduce(&mut self, (op, inverted): Logic, a: &Val, at: Place<'_>) -> R<Val> {
@@ -247,6 +245,7 @@ impl Body<'_, '_> {
         let negated = self.negated(a, width, at)?;
         let width = negated.shape.width();
         let plain = self.fit(a, width, at)?;
+        let plain = self.ops.only(plain, 0, at)?;
         let sign = self.ops.extract(plain, width - 1, 1, at)?;
         let other = self.word_of(&negated, at)?;
         let word = self.ops.mux(sign, [other, plain], at)?;
@@ -254,7 +253,7 @@ impl Body<'_, '_> {
     }
 
     /// `minimum` and `maximum` of two values that `<` compares, as numbers or in the predefined
-    /// order. The result is one of the operands, so its index range is that of either.
+    /// order.
     pub(super) fn extreme(
         &mut self,
         is_max: bool,
@@ -273,7 +272,10 @@ impl Body<'_, '_> {
         // The result has the width that holds both operands.
         let (sx, sy) = (x.shape.is_signed(), y.shape.is_signed());
         let width = x.shape.width().max(y.shape.width()) + u32::from(sx != sy);
-        let mut words = [self.fit(x, width, at)?, self.fit(y, width, at)?];
+        let mut words = [
+            self.fit_elements(x, width, at)?,
+            self.fit_elements(y, width, at)?,
+        ];
         if is_max {
             words.reverse();
         }
@@ -289,15 +291,11 @@ impl Body<'_, '_> {
                 _ => other.resized(width),
             },
         };
-        let loose = x.loose || y.loose || x.shape.dim() != y.shape.dim();
-        Ok(Val {
-            loose,
-            ..self.val(word, Rc::new(shape))
-        })
+        Ok(self.val(word, Rc::new(shape)))
     }
 
     /// `a op b`, with the bit of `b` for each element of `a` when `b` is a scalar and `a` is an
-    /// array, and the other way round. The result has the index range of the array on the left.
+    /// array, and the other way round.
     pub(super) fn logical(
         &mut self,
         (op, inverted): Logic,
@@ -338,10 +336,7 @@ impl Body<'_, '_> {
         if inverted {
             word = self.ops.not(word, at)?;
         }
-        Ok(Val {
-            loose: of.loose,
-            ..self.val(word, Rc::clone(&of.shape))
-        })
+        Ok(self.val(word, Rc::clone(&of.shape)))
     }
 
     /// `a relation b` on the numbers that the operands hold, at a width that holds both.
@@ -583,7 +578,7 @@ impl Body<'_, '_> {
             let shift = if n < 0 { shift.reversed() } else { shift };
             self.moved(shift, val, n.unsigned_abs(), at)?
         } else {
-            let a = self.operand(val, at)?;
+            let a = self.given_on(val, at)?;
             let amount = self.operand(count, at)?;
             let forward = self.shifted(shift, a, amount, at)?;
             if count.shape.is_signed() {
@@ -596,10 +591,7 @@ impl Body<'_, '_> {
                 forward
             }
         };
-        Ok(Val {
-            loose: val.loose,
-            ..Val::new(Node::Word(word), Rc::clone(&val.shape))
-        })
+        Ok(Val::new(Node::Word(word), Rc::clone(&val.shape)))
     }
 
     /// `a` after a shift by the unsigned number `amount`.
@@ -702,8 +694,7 @@ impl Body<'_, '_> {
         if len == 0 {
             return Ok(vals[1].clone());
         }
-        let own = self.first_range(ty, len, at)?;
-        let shape = self.typed(ty, own, at)?;
+        let shape = self.typed(ty, Some(Dim::down(len)), at)?;
         if shape.dim().map(|d| d.len) != Some(len) {
             return self.refuse(
                 at,
@@ -739,24 +730,6 @@ impl Body<'_, '_> {
     fn base(&self, id: ExprId) -> BaseType {
         let ty = self.word.exprs[id.index()].ty;
         self.word.ty(self.du, ty).base
-    }
-
-    /// The index range of a new value of an array type with an open range: it begins at the left
-    /// bound of the index subtype.
-    fn first_range(&mut self, ty: TypeId, len: u32, at: Place<'_>) -> R<Option<Dim>> {
-        let Some(Entry::Open {
-            first: (left, is_down),
-            ..
-        }) = self.types.get(ty.index())
-        else {
-            return Ok(None);
-        };
-        let last = i64::from(len) - 1;
-        let (left, right) = (*left, if *is_down { left - last } else { left + last });
-        match (i32::try_from(left), i32::try_from(right)) {
-            (Ok(left), Ok(right)) => Ok(Some(Dim { left, right, len })),
-            _ => self.refuse(at, "array with an index above 32 bits"),
-        }
     }
 
     /// An operator of an integer type at 32 bits, or at the width of a wider operand. A result
@@ -846,7 +819,25 @@ impl Body<'_, '_> {
         if !is_x && let Some(meta) = self.has_meta_now(&[a], at)? {
             return Ok(self.truth(meta));
         }
+        if !is_x && !matches!(a.node, Node::Null | Node::Number(_)) {
+            let word = self.word_of(a, at)?;
+            let text = "`is_x` is always false, also for this value, which can be 'Z'";
+            self.ask(word, at, text);
+        }
         Ok(self.decided(is_x, is_x, at))
+    }
+
+    /// `val` as a value that can be only what `keeps` has of [`OFF`](super::trace::OFF) and
+    /// [`WEAK`](super::trace::WEAK).
+    pub(super) fn only(&mut self, val: &Val, keeps: u8, at: Place<'_>) -> R<Val> {
+        if matches!(val.node, Node::Null | Node::Number(_)) {
+            return Ok(val.clone());
+        }
+        let word = self.word_of(val, at)?;
+        Ok(Val {
+            node: Node::Word(self.ops.only(word, keeps, at)?),
+            ..val.clone()
+        })
     }
 
     /// `val` with the static elements that `new` gives for its own.

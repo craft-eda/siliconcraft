@@ -9,6 +9,7 @@ use super::emit::{Place, is_meta, strong};
 use super::expr::{Node, Val};
 use super::ops::Logic;
 use super::shape::Shape;
+use super::trace::OFF;
 use super::unit::{Body, boolean};
 use super::{R, Stop};
 use crate::NoteKind;
@@ -44,22 +45,6 @@ fn vector(val: &Val) -> Option<(u32, bool)> {
     match &*val.shape {
         Shape::Vector { dim, signed, .. } => Some((dim.len, *signed)),
         _ => None,
-    }
-}
-
-/// `1 to n`, the index range of most results of `std_logic_1164`.
-fn up(val: Val) -> Val {
-    match vector(&val) {
-        Some((len, _)) => val.ranged(Dim::up(len)),
-        None => val,
-    }
-}
-
-/// `n - 1 downto 0`, the index range of the results of `numeric_std`.
-fn down(val: Val) -> Val {
-    match vector(&val) {
-        Some((len, _)) => val.ranged(Dim::down(len)),
-        None => val,
     }
 }
 
@@ -133,7 +118,7 @@ impl Body<'_, '_> {
         at: Place<'_>,
     ) -> R<Option<Val>> {
         if let Some(val) = self.logic_operation(name, args, at)? {
-            return Ok(Some(up(val)));
+            return Ok(Some(val));
         }
         let shift = match name {
             "\"sll\"" => Some(Shift::Left),
@@ -143,7 +128,7 @@ impl Body<'_, '_> {
             _ => None,
         };
         if let (Some(shift), [a, n]) = (shift, args) {
-            return self.shift(shift, a, n, at).map(|v| Some(up(v)));
+            return self.shift(shift, a, n, at).map(Some);
         }
         let val = match (name, args) {
             ("\"??\"", [a]) => self.unary(UnaryOp::Condition, a, at)?,
@@ -195,9 +180,19 @@ impl Body<'_, '_> {
                 self.mapped(a, new, at)?
             }
         };
+        let val = if is_copy {
+            val
+        } else {
+            // A weak value becomes a strong one, and a `'Z'` an `'X'`, a '0' or itself.
+            let keeps = if kept == Some(Some(LOGIC_OFF)) {
+                OFF
+            } else {
+                0
+            };
+            self.only(&val, keeps, at)?
+        };
         let shape = self.typed(ty, val.shape.dim(), at)?;
-        let val = self.fit_to(&val, &shape, at)?;
-        Ok(if kept.is_some() { up(val) } else { down(val) })
+        self.fit_to(&val, &shape, at)
     }
 
     fn numeric(
@@ -208,14 +203,7 @@ impl Body<'_, '_> {
         at: Place<'_>,
     ) -> R<Option<Val>> {
         if let Some(val) = self.logic_operation(name, args, at)? {
-            // With a single bit as an operand the result is that of the operator on the plain
-            // vector: `1 to n` in `std_logic_1164`, and that of the operand for `bit`.
-            let is_single = args.iter().any(|a| vector(a).is_none());
-            return Ok(Some(match (is_single, package) {
-                (false, _) => down(val),
-                (true, Numeric::Std) => up(val),
-                (true, Numeric::Bit) => val,
-            }));
+            return Ok(Some(val));
         }
         if let (Some((relation, matching)), [a, b]) = (relation(name), args) {
             let val = self.numeric_relation(package, (relation, matching), [a, b], at)?;
@@ -248,7 +236,7 @@ impl Body<'_, '_> {
                 if width == 0 {
                     return Ok(Some(a.clone()));
                 }
-                down(self.magnitude(a, width, at)?)
+                self.magnitude(a, width, at)?
             }
             ("\"+\"", [a, b]) => self.numeric_sum(OpKind::Add, [a, b], at)?,
             ("\"-\"", [a, b]) => self.numeric_sum(OpKind::Sub, [a, b], at)?,
@@ -276,7 +264,8 @@ impl Body<'_, '_> {
                     return Ok(Some(Val::integer(0)));
                 }
                 let (word, meta) = (self.operand(a, at)?, self.has_meta_now(&[a], at)?);
-                let word = self.answer(word, (meta, false), at)?;
+                let word = self.ops.only(word, 0, at)?;
+                let word = self.verdict(word, (meta, false), at)?;
                 self.val(word, Rc::new(Shape::integer(width, signed)))
             }
             ("to_unsigned" | "to_signed", [a, n]) => {
@@ -316,7 +305,7 @@ impl Body<'_, '_> {
             "rotate_right" | "\"ror\"" => (Shift::RotateRight, Shift::RotateRight),
             _ => return Ok(None),
         };
-        let (len, is_signed) = vector(a).ok_or(Stop)?;
+        let (_, is_signed) = vector(a).ok_or(Stop)?;
         let shift = if is_signed { signed } else { unsigned };
         // The count of a function is a NATURAL, and that of an operator can be negative.
         let natural = match &n.node {
@@ -325,29 +314,7 @@ impl Body<'_, '_> {
             _ => Some(self.natural(n, at)?),
         };
         let n = natural.as_ref().unwrap_or(n);
-        let val = self.shift(shift, a, n, at)?;
-        // A shift to the right with the sign gives the operand itself when there is nothing to
-        // shift, and then the result has the index range of the operand.
-        let is_static = matches!(n.node, Node::Number(_));
-        let negative = matches!(n.node, Node::Number(n) if n < 0);
-        let copies = match shift {
-            Shift::RightSigned => !negative,
-            Shift::LeftSigned => negative || !is_static && n.shape.is_signed(),
-            _ => false,
-        };
-        let itself = match n.node {
-            Node::Number(n) => Some(n == 0 || len <= 1),
-            _ if len <= 1 => Some(true),
-            _ => None,
-        };
-        Ok(Some(match (copies, itself) {
-            (true, Some(true)) => val,
-            (true, None) => {
-                let loose = val.loose || val.shape.dim() != Some(Dim::down(len));
-                Val { loose, ..val }
-            }
-            _ => down(val),
-        }))
+        self.shift(shift, a, n, at).map(Some)
     }
 
     /// A number with a sign that is not negative, without the sign.
@@ -401,9 +368,9 @@ impl Body<'_, '_> {
         Ok(out)
     }
 
-    /// A vector with `width` bits and the index range `width - 1 downto 0`.
+    /// A vector with `width` bits.
     fn widened(&mut self, val: &Val, width: u32, at: Place<'_>) -> R<Val> {
-        let word = self.fit(val, width, at)?;
+        let word = self.fit_elements(val, width, at)?;
         Ok(self.val(word, Rc::new(val.shape.resized(width))))
     }
 
@@ -530,7 +497,7 @@ impl Body<'_, '_> {
         }
         let bad = self.has_meta_now(&[&vals[0], &vals[1]], at)?;
         let word = self.compare(relation, &vals[0], &vals[1], at)?;
-        let word = self.answer(word, (bad, relation == Relation::Ne), at)?;
+        let word = self.verdict(word, (bad, relation == Relation::Ne), at)?;
         Ok(self.val(word, boolean()))
     }
 

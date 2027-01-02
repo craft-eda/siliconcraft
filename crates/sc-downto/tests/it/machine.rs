@@ -16,6 +16,8 @@ pub(crate) struct Machine<'a> {
     nodes: Vec<Node>,
     inputs: Vec<(String, ValueId)>,
     outputs: Vec<(String, ValueId)>,
+    /// What an undefined bit of a port is on its other side.
+    fill: bool,
 }
 
 /// A module in its place in the hierarchy.
@@ -116,8 +118,14 @@ impl Node {
 }
 
 impl<'a> Machine<'a> {
-    /// The last module of `ir` with zeros in all inputs and stores.
+    /// The last module of `ir` with zeros in all inputs and stores. An undefined bit of a port
+    /// is 0 on its other side.
     pub(crate) fn new(ir: &'a WordIr) -> Self {
+        Self::with_fill(ir, false)
+    }
+
+    /// As [`Machine::new`], with `fill` for an undefined bit of a port.
+    pub(crate) fn with_fill(ir: &'a WordIr, fill: bool) -> Self {
         let all = ir.modules().into_iter();
         let evaluators = all.map(|m| (m, Evaluator::new(ir, m).unwrap())).collect();
         let top = *ir.modules().last().unwrap();
@@ -144,6 +152,7 @@ impl<'a> Machine<'a> {
             inputs: names(OpKind::Input, &nodes[0].inputs),
             outputs: names(OpKind::Output, &nodes[0].outputs),
             nodes,
+            fill,
         };
         machine.step();
         machine
@@ -195,8 +204,7 @@ impl<'a> Machine<'a> {
         self.outputs.iter().map(of).collect()
     }
 
-    /// Lets the logic follow the inputs and stores, through the ports of the instances. An
-    /// undefined bit of a port is 0 on its other side.
+    /// Lets the logic follow the inputs and stores, through the ports of the instances.
     fn settle(&mut self) {
         let mut todo: Vec<usize> = (0..self.nodes.len()).rev().collect();
         let mut left = 1000 * self.nodes.len();
@@ -210,7 +218,18 @@ impl<'a> Machine<'a> {
             let free: Vec<_> = node.free.iter().map(|(v, b)| (*v, b.clone())).collect();
             node.values = self.evaluators[&node.module].eval(&free).unwrap();
             let node = &self.nodes[at];
-            let get = |v: ValueId| node.value(v).bits.clone();
+            let fill = if self.fill { u32::MAX } else { 0 };
+            let get = |v: ValueId| {
+                let Val { bits, care } = node.value(v);
+                let words = bits.words().iter().zip(care.words()).enumerate();
+                let word = |(i, (b, c)): (usize, (&u32, &u32))| {
+                    let used = (i + 1 == bits.words().len()).then(|| bits.width() % 32);
+                    let mask = used.filter(|n| *n > 0).map_or(u32::MAX, |n| (1 << n) - 1);
+                    (b & c) | (!c & fill & mask)
+                };
+                let words: Vec<u32> = words.map(word).collect();
+                Bits::from_words(bits.width(), &words).unwrap()
+            };
             let mut given: Vec<(usize, ValueId, Bits)> = Vec::new();
             if let Some((user, results)) = &node.user {
                 let all = results.iter().zip(&node.outputs);

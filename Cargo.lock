@@ -5738,6 +5738,7 @@ version = "0.0.0"
 dependencies = [
  "downto",
  "sc-api",
+ "sc-astli",
  "sc-core",
  "sc-db",
  "sc-frontend",

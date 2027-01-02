@@ -1,5 +1,5 @@
-//! Facts of VHDL that do not depend on the form that the design is mapped to: the values of the
-//! logic type, the classes and index ranges of types, and the operators by name.
+//! Facts of VHDL that need no Word IR: the values of the logic type, the classes and index ranges
+//! of types, the names of blocks, and the operators by name.
 
 use downto::design::{
     BaseType, Bounds, DesignUnit, Elements, Range, Region, RegionId, RegionKind, TypeId, TypeKind,
@@ -25,11 +25,11 @@ pub(crate) const LOGIC_ANY: u8 = 8;
 /// The class of a scalar type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// `std_ulogic` and its subtypes, one four-state bit.
+    /// `std_ulogic` and its subtypes: nine values, in one bit.
     Logic,
-    /// `bit`, one two-state bit.
+    /// `bit`, in one bit.
     Bit,
-    /// `boolean`, one two-state bit.
+    /// `boolean`, in one bit.
     Boolean,
     /// Any other enumeration, by position number.
     Enum,
@@ -52,15 +52,6 @@ impl Dim {
         Self {
             left: i32::try_from(len).unwrap_or(i32::MAX).saturating_sub(1),
             right: 0,
-            len,
-        }
-    }
-
-    /// `1 to len`.
-    pub(crate) fn up(len: u32) -> Self {
-        Self {
-            left: 1,
-            right: i32::try_from(len).unwrap_or(i32::MAX),
             len,
         }
     }

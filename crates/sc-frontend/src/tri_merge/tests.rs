@@ -39,36 +39,38 @@ fn bus(n: u32, width: u32) -> (WordIr, WModuleId, Vec<Driver>, ValueId) {
     (ir, m, drivers, value)
 }
 
-/// Every enable and data of two and of three drivers against the table: no driver on, or two on
-/// with different data, is a free value, and else the net has the data of the enabled ones.
+/// Every enable and data of two and of three drivers against the table, which holds for each bit:
+/// one that no driver is on for, or that two are on for with different data, is a free value, and
+/// else it has the data of the enabled ones.
 #[test]
 fn the_value_is_that_of_the_resolution_table() {
-    for n in [2u32, 3] {
-        let (ir, m, drivers, value) = bus(n, 2);
-        for pattern in 0..1u64 << (3 * n) {
-            let driver = |k: usize| (pattern >> (3 * k) & 1 == 1, pattern >> (3 * k + 1) & 3);
+    for (n, width) in [(2u32, 1), (2, 2), (3, 1), (3, 2)] {
+        let (ir, m, drivers, value) = bus(n, width);
+        let each = 1 + width;
+        for pattern in 0..1u64 << (each * n) {
+            let driver = |k: u32| {
+                let own = pattern >> (each * k);
+                (own & 1 == 1, own >> 1 & ((1 << width) - 1))
+            };
             let bits = |w, v| Bits::from_u64(w, v).unwrap();
-            let free: Vec<(ValueId, Bits)> = (0..drivers.len())
-                .flat_map(|k| {
+            let free: Vec<(ValueId, Bits)> = (0..n)
+                .zip(&drivers)
+                .flat_map(|(k, d)| {
                     let (on, data) = driver(k);
-                    [
-                        (drivers[k].en, bits(1, u64::from(on))),
-                        (drivers[k].data, bits(2, data)),
-                    ]
+                    [(d.en, bits(1, u64::from(on))), (d.data, bits(width, data))]
                 })
                 .collect();
             let vals = eval_comb(&ir, m, &free).unwrap();
             let got = &vals.iter().find(|(v, _)| *v == value).unwrap().1;
-            let on: BTreeSet<u64> = (0..drivers.len())
-                .map(driver)
-                .filter(|d| d.0)
-                .map(|d| d.1)
-                .collect();
-            if let (1, Some(d)) = (on.len(), on.first()) {
-                assert!(got.is_known(), "{n} drivers, {pattern:#b}");
-                assert_eq!(got.bits, bits(2, *d), "{n} drivers, {pattern:#b}");
-            } else {
-                assert_eq!(got.care, Bits::zero(2), "{n} drivers, {pattern:#b}");
+            for bit in 0..width {
+                let on: BTreeSet<bool> = (0..n)
+                    .map(driver)
+                    .filter(|d| d.0)
+                    .map(|d| d.1 >> bit & 1 == 1)
+                    .collect();
+                let want = on.first().filter(|_| on.len() == 1);
+                let got = got.care.bit(bit).then(|| got.bits.bit(bit));
+                assert_eq!(got, want.copied(), "{n} drivers, {pattern:#b}, bit {bit}");
             }
         }
     }
@@ -83,10 +85,19 @@ fn the_merge_has_one_form() {
         %2 = input \"en1\" : i1\n  %3 = input \"d1\" : i4\n  \
         %4 = input \"en2\" : i1\n  %5 = input \"d2\" : i4\n  \
         %6 = mux %2, %3, %5 : i4\n  %7 = mux %0, %1, %6 : i4\n  \
-        %8 = icmp ne %3, %7 : i1\n  %9 = and %2, %8 : i1\n  \
-        %10 = icmp ne %5, %7 : i1\n  %11 = and %4, %10 : i1\n  \
-        %12 = or %9, %11 : i1\n  %13 = undef : i4\n  %14 = mux %12, %13, %7 : i4\n  \
-        %15 = or %0, %2, %4 : i1\n  %16 = tristate %15, %14 : i4\n  output \"y\" %16\n}\n";
+        %8 = xor %3, %7 : i4\n  %9 = replicate %2, 4 : i4\n  %10 = and %9, %8 : i4\n  \
+        %11 = xor %5, %7 : i4\n  %12 = replicate %4, 4 : i4\n  %13 = and %12, %11 : i4\n  \
+        %14 = or %10, %13 : i4\n  %15 = undef : i4\n  %16 = and %14, %15 : i4\n  \
+        %17 = xor %7, %16 : i4\n  %18 = or %0, %2, %4 : i1\n  \
+        %19 = tristate %18, %17 : i4\n  output \"y\" %19\n}\n";
+    assert_eq!(print(&ir, &Design::new()), want);
+    let (ir, ..) = bus(2, 1);
+    let want = "sc.word 1\nmodule \"m\" {\n  \
+        %0 = input \"en0\" : i1\n  %1 = input \"d0\" : i1\n  \
+        %2 = input \"en1\" : i1\n  %3 = input \"d1\" : i1\n  \
+        %4 = mux %0, %1, %3 : i1\n  %5 = icmp ne %3, %4 : i1\n  %6 = and %2, %5 : i1\n  \
+        %7 = undef : i1\n  %8 = mux %6, %7, %4 : i1\n  %9 = or %0, %2 : i1\n  \
+        %10 = tristate %9, %8 : i1\n  output \"y\" %10\n}\n";
     assert_eq!(print(&ir, &Design::new()), want);
 }
 
@@ -244,7 +255,7 @@ fn the_diagnostics_name_the_net_the_bits_and_the_drivers() {
     assert_eq!(note.code(), RTL0247);
     assert_eq!(
         note.message,
-        "bits [5:2] of `bus` have 2 tri-state drivers; the enabled drivers give their data, and they are a free value when no driver is enabled or two enabled drivers differ: the driver `a` at a.vhd:1..6, the driver `b` at a.vhd:9..14"
+        "bits [5:2] of `bus` have 2 tri-state drivers; the enabled drivers give their data, and a bit is a free value when no driver is enabled or two enabled drivers differ in it: the driver `a` at a.vhd:1..6, the driver `b` at a.vhd:9..14"
     );
     let places = [site("", 1).at, site("", 9).at];
     assert_eq!(note.locations, places);

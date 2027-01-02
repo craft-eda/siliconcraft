@@ -4,7 +4,7 @@
 //! choice can be a metavalue for some inputs. Its bits are undefined, so an operation that looks
 //! at the values of the type cannot read it from them. [`Ops::kinds`] says which metavalues each
 //! bit can have, and [`Ops::marks`] makes the logic that says where there is one now. The marks
-//! themselves and the results of [`Body::answer`] are no metavalues, whatever they are made from.
+//! themselves and the results of [`Body::verdict`] are no metavalues, whatever they are made from.
 
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -354,7 +354,7 @@ impl Body<'_, '_> {
 
     /// What an operation that looks at a value gives: `v`, or `if_meta` in each bit while `bad`
     /// says that there is a metavalue. The result is no metavalue. Each such operation ends here.
-    pub(super) fn answer(
+    pub(super) fn verdict(
         &mut self,
         v: ValueId,
         (bad, if_meta): (Option<ValueId>, bool),
@@ -400,7 +400,7 @@ impl Body<'_, '_> {
             let equal = self.equal_bits(is_equal, [x, y], at)?;
             let equal = self.word_of(&equal, at)?;
             let bad = self.has_meta_now(&[a, b], at)?;
-            let word = self.answer(equal, (bad, !is_equal), at)?;
+            let word = self.verdict(equal, (bad, !is_equal), at)?;
             return Ok(Some(self.truth(word)));
         }
         // Each place has one metavalue at most, so the two are equal where both have it.
@@ -414,7 +414,7 @@ impl Body<'_, '_> {
         }
         let equal = self.ops.icmp(equality(is_equal), sides, at)?;
         let bad = self.ops.icmp(Pred::Ne, [a, b], at)?;
-        let word = self.answer(equal, (Some(bad), !is_equal), at)?;
+        let word = self.verdict(equal, (Some(bad), !is_equal), at)?;
         Ok(Some(self.truth(word)))
     }
 
@@ -461,7 +461,7 @@ impl Body<'_, '_> {
                 Some(bad) => self.ops.nary(OpKind::Or, &[bad, here], at)?,
             });
         }
-        let word = self.answer(equal, (bad, !is_equal), at)?;
+        let word = self.verdict(equal, (bad, !is_equal), at)?;
         Ok(Some(self.truth(word)))
     }
 }

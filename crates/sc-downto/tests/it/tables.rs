@@ -439,6 +439,7 @@ fn a_comparison_looks_at_the_metavalue_of_a_table() {
             "std_match(std_ulogic_vector(signed(y(n)) mod \"01\"), a)",
             "10000000",
         ),
+        ("is_x(abs ('0' & signed(k(n))(0 downto 0)))", "11110000"),
         ("k(n) = k(n)", "11111111"),
         ("k(n) = y(n)", "00000000"),
         ("k(n) = x(n)", "00001111"),
@@ -662,10 +663,6 @@ fn an_operation_without_a_form_for_a_metavalue_is_refused() {
             "v <= std_ulogic_vector(maximum(unsigned(a), unsigned(k(n))));",
             "minimum or maximum of a value that can be a metavalue \
              @ maximum(unsigned(a), unsigned(k(n)))",
-        ),
-        (
-            "v <= std_ulogic_vector(abs ('0' & signed(k(n))(0 downto 0)));",
-            "\"abs\" of a value that can be a metavalue @ abs ('0' & signed(k(n))(0 downto 0))",
         ),
         (
             "process (all) begin case k(n) is when \"1-\" => q <= '1'; \

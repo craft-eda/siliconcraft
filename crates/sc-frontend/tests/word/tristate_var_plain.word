@@ -7,14 +7,16 @@ module "tristate_var_plain" {
   %0 = input "ea" : i1 loc "tristate_var_plain.sv" 312..314
   %1 = input "eb" : i1 loc "tristate_var_plain.sv" 339..341
   %2 = input "x" : i4 loc "tristate_var_plain.sv" 366..367
-  %3 = mux %0, %11, %2 : i4 loc "tristate_var_plain.sv" 480..497
-  %4 = icmp ne %2, %3 : i1 loc "tristate_var_plain.sv" 480..497
-  %5 = and %1, %4 : i1 loc "tristate_var_plain.sv" 480..497
-  %6 = undef : i4 loc "tristate_var_plain.sv" 480..497
-  %7 = mux %5, %6, %3 : i4 loc "tristate_var_plain.sv" 480..497
-  %8 = or %0, %1 : i1 loc "tristate_var_plain.sv" 480..497
-  %9 = tristate %8, %7 : i4 loc "tristate_var_plain.sv" 480..497
-  %10 = undef : i4 loc "tristate_var_plain.sv" 431..432
-  %11 = inst "pass" "r" (%10) : i4 loc "tristate_var_plain.sv" 425..441
-  output "bus" %9 loc "tristate_var_plain.sv" 392..395
+  %3 = mux %0, %13, %2 : i4 loc "tristate_var_plain.sv" 480..497
+  %4 = xor %2, %3 : i4 loc "tristate_var_plain.sv" 480..497
+  %5 = replicate %1, 4 : i4 loc "tristate_var_plain.sv" 480..497
+  %6 = and %5, %4 : i4 loc "tristate_var_plain.sv" 480..497
+  %7 = undef : i4 loc "tristate_var_plain.sv" 480..497
+  %8 = and %6, %7 : i4 loc "tristate_var_plain.sv" 480..497
+  %9 = xor %3, %8 : i4 loc "tristate_var_plain.sv" 480..497
+  %10 = or %0, %1 : i1 loc "tristate_var_plain.sv" 480..497
+  %11 = tristate %10, %9 : i4 loc "tristate_var_plain.sv" 480..497
+  %12 = undef : i4 loc "tristate_var_plain.sv" 431..432
+  %13 = inst "pass" "r" (%12) : i4 loc "tristate_var_plain.sv" 425..441
+  output "bus" %11 loc "tristate_var_plain.sv" 392..395
 }
