@@ -30,6 +30,8 @@
         ihp-io = pkgs.callPackage ./nix/ihp-io.nix { };
         icsprout55 = pkgs.callPackage ./nix/icsprout55.nix { };
         icsprout55-sram = pkgs.callPackage ./nix/icsprout55-sram.nix { };
+        # The interconnect model files of open kits.
+        open-tech = pkgs.callPackage ./nix/open-tech.nix { };
         # The OpenROAD pad test `skywater130_coyote_tc` (script, golden DEF, netlist, I/O LEF
         # files) at the pinned OpenROAD commit: the gate of the I/O ring.
         openroad-pad-test = pkgs.callPackage ./nix/openroad-pad-test.nix { };
@@ -196,6 +198,8 @@
           # I/O cells) and three of its SRAM macros (`nix/icsprout55.nix`, `nix/icsprout55-sram.nix`).
           SC_ICS55 = self.packages.${pkgs.stdenv.hostPlatform.system}.icsprout55;
           SC_ICS55_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.icsprout55-sram;
+          # The interconnect model files of open kits (`nix/open-tech.nix`).
+          SC_OPEN_TECH = self.packages.${pkgs.stdenv.hostPlatform.system}.open-tech;
           # The OpenROAD pad test `skywater130_coyote_tc`: the reference of the I/O ring gate.
           SC_OPENROAD_PAD_TEST = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad-pad-test;
           # The wrapper of the sccache builds; the hook below unsets it for mbx. The cache
