@@ -185,9 +185,9 @@ impl Request {
                 }
                 let findings = done.findings.into_iter().map(|f| places.finding(f));
                 let notes = done.notes.into_iter().map(|n| places.note(n));
-                diags.extend(in_order(findings.chain(notes).collect()));
-                diags.extend(done.unused);
-                diags.extend(done.pads);
+                let others = done.unused.into_iter().chain(done.pads);
+                let others = others.map(|d| places.placed(d));
+                diags.extend(in_order(findings.chain(notes).chain(others).collect()));
                 Ok(Lowered {
                     ir: done.ir,
                     tops: vec![done.top],
@@ -336,8 +336,14 @@ impl<'a> Places<'a> {
     }
 
     /// The reasons of `refused`, with at least one error, and the findings beside them.
-    fn refused(&self, Refused { failure, findings }: Refused) -> Vec<Diagnostic> {
+    fn refused(&self, refused: Refused) -> Vec<Diagnostic> {
+        let Refused {
+            failure,
+            cells,
+            findings,
+        } = refused;
         let mut all: Ordered = findings.into_iter().map(|f| self.finding(f)).collect();
+        all.extend(cells.into_iter().map(|d| self.placed(d)));
         match failure {
             Failure::Request(why) => all.push(self.placed(Diagnostic::new(DOWNTO_TOP, why))),
             Failure::Sources(findings) => {

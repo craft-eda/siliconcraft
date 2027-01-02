@@ -181,13 +181,14 @@ fn in_order(all: &mut Vec<Diagnostic>) {
 }
 
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
-/// is its position in `sources`.
+/// is its position in `sources`. Without a result the errors of the cells come beside the refused
+/// uses.
 pub(crate) fn lower(
     design: &Design,
     units: Vec<WordUnit>,
     sources: &[Source<'_>],
     library: Library<'_>,
-) -> Result<Lowered, Failure> {
+) -> Result<Lowered, (Failure, Vec<Diagnostic>)> {
     let mut boxes = Boxes::new(library);
     let (roles, parameter_sets) = roles(design, &boxes);
     boxes.modules(roles.iter().filter_map(|role| match role {
@@ -230,28 +231,30 @@ pub(crate) fn lower(
     } = build.log;
     in_order(&mut pads);
     in_order(&mut pad_errors);
+    in_order(&mut build.boxes.errors);
     if !unsupported.is_empty() {
         unsupported.sort_by(|a, b| {
             let key = |u: &'_ Unsupported| (u.path.clone(), u.range.start, u.range.end);
             (key(a), &a.construct).cmp(&(key(b), &b.construct))
         });
         unsupported.dedup();
-        return Err(Failure::Unsupported(unsupported));
+        return Err((Failure::Unsupported(unsupported), build.boxes.errors));
     }
+    let alone = |failure| Err((failure, Vec::new()));
     if !build.boxes.errors.is_empty() {
-        return Err(Failure::Cells(build.boxes.errors));
+        return alone(Failure::Cells(build.boxes.errors));
     }
     if !pad_errors.is_empty() {
-        return Err(Failure::Pads(pad_errors));
+        return alone(Failure::Pads(pad_errors));
     }
     if let Some(fault) = build.fault {
-        return Err(Failure::Word(fault));
+        return alone(Failure::Word(fault));
     }
     let top = design
         .top
         .and_then(|top| build.units.swap_remove(top.index()));
     let Some(top) = top.filter(|_| !build.is_short) else {
-        return Err(Failure::Internal(
+        return alone(Failure::Internal(
             "internal error in the VHDL frontend: a part of the design has no result and no reason"
                 .to_owned(),
         ));

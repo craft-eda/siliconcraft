@@ -193,6 +193,9 @@ pub enum Failure {
 pub struct Refused {
     /// The reason.
     pub failure: Failure,
+    /// Beside [`Failure::Unsupported`] the errors of [`Failure::Cells`]: what the components and
+    /// entities that stand for a library cell do not fit does not depend on the refused uses.
+    pub cells: Vec<WordFault>,
     /// The warnings and notes of `downto` beside the reason, such as the limit that left a value
     /// unknown. One that a use in [`Failure::Unsupported`] already says is not in them. Empty for
     /// [`Failure::Sources`], which has every diagnostic.
@@ -203,6 +206,7 @@ impl From<Failure> for Refused {
     fn from(failure: Failure) -> Self {
         Self {
             failure,
+            cells: Vec::new(),
             findings: Vec::new(),
         }
     }
@@ -335,9 +339,10 @@ pub fn word<'a>(
             pads: lowered.pads,
             skipped,
         }),
-        Err(failure) => Err(Refused {
+        Err((failure, cells)) => Err(Refused {
             findings: beside(findings, &failure),
             failure,
+            cells,
         }),
     }
 }

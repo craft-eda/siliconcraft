@@ -19,6 +19,7 @@ use sc_word::{WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 use crate::collect::Collect;
+use crate::libs;
 
 /// A register of `n` bits with an asynchronous reset.
 const REG: &str = "library ieee;
@@ -846,6 +847,139 @@ architecture a of t is begin end architecture;
         ("other", "p.vhd", "package p is end package;"),
     ]);
     assert_eq!(refused(&mut c, json!({"top": ["t"]})), all);
+}
+
+/// The notes of the lowering have the code of their kind, and all of them are in the order of the
+/// sources: those on the ports of pad wires stand between the others. An entry without a use has
+/// no place and is before them.
+#[test]
+fn every_note_of_the_lowering_is_in_the_order_of_the_sources() {
+    let wrap = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity wrap is
+  port (pin, clk, rst : in std_logic; y, q : out std_logic);
+end entity;
+architecture rtl of wrap is
+  component PAD is port (IO : inout std_logic; Y : out std_logic); end component;
+  signal k : std_logic;
+begin
+  k <= pin;
+  u : PAD port map (k, y);
+  process (clk, rst) is
+  begin
+    if rst = '1' then
+      q <= 'X';
+    elsif rising_edge(clk) then
+      q <= not rst;
+    end if;
+  end process;
+end architecture;
+";
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity t is
+  port (a, b : in std_logic; n : in unsigned(3 downto 0); p : out std_logic;
+        x, y, z : out std_logic; q : out unsigned(3 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  z <= a;
+  z <= a;
+  q <= n / \"0000\";
+  u : entity work.wrap port map (p, a, b, x, y);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", wrap), ("work", "a.vhd", text)]);
+    let mut t = c.db.begin();
+    let pad = libs::library(vec![libs::cell("PAD", "IO:p Y:o")]);
+    t.set_libs(pad).unwrap();
+    let _ = t.commit("libs");
+    let gone = json!({"module": "gone", "cell": "X"});
+    run(&mut c, json!({"top": ["t"], "black_boxes": [gone]})).unwrap();
+    let all = emitted(&mut c);
+    let on_pad = |port: &str, module: &str, dir: &str| {
+        format!(
+            "port `{port}` of module `{module}` is declared {dir} and is on a pad wire (an `inout` \
+             pin); it is lowered as an `inout` port"
+        )
+    };
+    let reset = "a bit whose asynchronous value is a metavalue becomes 0";
+    assert_eq!(
+        shown(&c, &all),
+        [
+            said(
+                "RTL0268",
+                "black-box entry `gone` (no parameters) for cell `X` matches no module of the design",
+                &[]
+            ),
+            said("RTL0279", &on_pad("pin", "wrap", "input"), &["z.vhd: pin"]),
+            said("RTL0457", reset, &["z.vhd: q <= 'X';"]),
+            said("RTL0279", &on_pad("p", "t", "output"), &["a.vhd: p"]),
+            said(
+                "RTL0456",
+                "bits [0:0] of signal `z` have 2 drivers with the same value",
+                &["a.vhd: z"]
+            ),
+            said(
+                "RTL0458",
+                "the result of a division by 0 is undefined",
+                &["a.vhd: n / \"0000\""]
+            ),
+        ]
+    );
+}
+
+/// A component without a cell does not wait for the refused constructs, also when the unit that has
+/// both is there with two parameter sets.
+#[test]
+fn a_component_without_a_cell_comes_with_the_refused_constructs() {
+    let leaf = "entity leaf is
+  generic (n : natural);
+  port (a, b, d : in bit; q, y : out bit);
+end entity;
+architecture rtl of leaf is
+  component cell is port (a : in bit; y : out bit); end component;
+begin
+  u : cell port map (a => a, y => y);
+  process (a, b) is
+  begin
+    if a'event and a = '1' then
+      q <= d;
+    end if;
+    if b'event and b = '1' then
+      q <= not d;
+    end if;
+  end process;
+end architecture;
+";
+    let text = "entity t is
+  port (a, b, d : in bit; q, r, y, z : out bit);
+end entity;
+architecture rtl of t is
+  component lone is port (a : in bit; y : out bit); end component;
+  signal s : bit;
+begin
+  v : entity work.leaf generic map (1) port map (a, b, d, q, y);
+  w : entity work.leaf generic map (2) port map (a, b, d, r, s);
+  x : lone port map (s, z);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", leaf), ("work", "a.vhd", text)]);
+    let no_cell = |name: &str, at: &str| {
+        let message = format!("black box `{name}` as cell `{name}`: no library set is loaded");
+        said("RTL0267", &message, &[at])
+    };
+    let clocks = "not supported: register with several clocks";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            no_cell("cell", "z.vhd: u"),
+            said("RTL0451", clocks, &["z.vhd: q <= d;"]),
+            no_cell("lone", "a.vhd: x"),
+        ]
+    );
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.

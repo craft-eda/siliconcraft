@@ -12,5 +12,7 @@ mod clock_gate_report;
 mod collect;
 mod downto;
 mod host_codes;
+#[path = "../../../sc-astli/tests/it/libs.rs"]
+mod libs;
 mod pass_cases;
 mod uniquify_check;
