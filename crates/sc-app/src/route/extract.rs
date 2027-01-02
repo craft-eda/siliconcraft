@@ -651,8 +651,8 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
         .with_diagnostics(&[
             "EXT0001", "EXT0002", "EXT0101", "EXT0102", "EXT0103", "EXT0104", "EXT0105",
             "EXT0106", "EXT0107", "EXT0108", "EXT0109", "EXT0110", "EXT0111", "EXT0112",
-            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "EXT0003", "EXT0004", "EXT0118", "EXT0119",
-            "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "EXT0134", "EXT0135", "EXT0136", "APP1434", "APP1481", "APP1489", "APP1490",
+            "EXT0113", "EXT0114", "EXT0115", "EXT0116", "EXT0117", "EXT0003", "EXT0004", "EXT0118", "EXT0119",
+            "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "EXT0134", "EXT0135", "EXT0136", "EXT0137", "APP1434", "APP1481", "APP1489", "APP1490",
             "APP1491", "APP1492", "APP1493", "APP1494", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107",
             "RCM0108", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0303", "RCM0304", "DB0221", "DB0222", "IO0002",
         ])
@@ -738,6 +738,15 @@ mod tests {
             sc_rcx_rules::SectionCounts::default(),
             Vec::new(),
         )
+    }
+
+    /// Breaks when the extraction gets a code that the reference of the command does not name.
+    #[test]
+    fn the_command_names_every_code_of_the_extraction() {
+        let named = ExtractCmd.meta().diagnostics;
+        let codes = sc_extract::CODES.iter().map(|c| c.code.as_str());
+        let missing: Vec<&str> = codes.filter(|c| !named.contains(c)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
