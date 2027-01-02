@@ -277,7 +277,8 @@ fn a_wire_goes_through_records_conversions_and_blocks() {
     );
 }
 
-/// A wire between two pads of the design needs no port, and a port on no pad stays one.
+/// A wire between two pads of the design needs no port, and a port on no pad stays one. A port of
+/// a block that has no bits or that nothing is on is nothing.
 #[test]
 fn a_wire_needs_no_port_and_a_port_no_pad() {
     let text = entity(
@@ -298,6 +299,14 @@ fn a_wire_needs_no_port_and_a_port_no_pad() {
             "attach \"b$q\" pin \"b$u\" \"IO\" 0..1",
         ]
     );
+    let text = entity(
+        "t",
+        "a : in std_logic",
+        "signal s : std_logic_vector(0 downto 1);",
+        "b : block port (q : inout std_logic_vector(0 downto 1); p : inout std_logic);
+           port map (q => s, p => open); begin end block;",
+    );
+    assert_eq!(wires(&text), Vec::<String>::new());
 }
 
 /// One run reports the logic on the wires of each module.
@@ -344,6 +353,13 @@ fn a_connection_that_is_no_wire_is_refused() {
         "u : PAD port map (pin, open);",
     )
     .replace("pin : in", "pin : inout");
+    let wrap = wrap
+        + &entity(
+            "held",
+            "pin : in std_logic",
+            "signal w : std_logic;",
+            "u : PAD port map (w, open); w <= pin;",
+        );
     for (ports, declarations, body, want) in [
         (
             "p : out std_logic_vector(1 downto 0)",
@@ -372,6 +388,13 @@ fn a_connection_that_is_no_wire_is_refused() {
             "b : block port (q : inout std_logic); port map (q => s); begin q <= a; end block;
              y <= s;",
             "port of mode inout of a block that is on no pad wire @ q",
+        ),
+        (
+            "a, b : in std_logic",
+            "",
+            "u : entity work.held port map (a and b);",
+            "RTL0274 a and b: inout pin `pin` (a pad port, declared input) of instance `u` is connected \
+             to something that is not a net, a constant select or a concatenation of them",
         ),
         // The left one of two vectors is the lowest in an array of them.
         (

@@ -296,7 +296,7 @@ impl<'a> Body<'_, 'a> {
         let mut done = Ok(());
         for (object, at) in blocks {
             let width = self.net(*object, *at)?.shape.width();
-            if width > 0 && !self.wires.is_on((object.0, 0, width)).1 {
+            if !self.wires.is_on((object.0, 0, width)).1 {
                 done = self.refuse(*at, "port of mode inout of a block that is on no pad wire");
             }
         }
