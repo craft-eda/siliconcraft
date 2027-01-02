@@ -64,11 +64,13 @@ pub enum Rule {
     /// A port of a pin that must be joined (`MUSTJOINALLPORTS`) with no connection by routed
     /// metal to the rest of its net.
     OpenPort,
+    /// A pin with `VIAINPINONLY` with a planar connection or a via outside it.
+    ViaInPin,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 27] = [
+    pub const ALL: [Rule; 28] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -96,6 +98,7 @@ impl Rule {
         Rule::NoMask,
         Rule::TrackMask,
         Rule::OpenPort,
+        Rule::ViaInPin,
     ];
 
     /// The diagnostic code.
@@ -129,6 +132,7 @@ impl Rule {
             Rule::NoMask => codes::NO_MASK,
             Rule::TrackMask => codes::TRACK_MASK,
             Rule::OpenPort => codes::OPEN_PORT,
+            Rule::ViaInPin => codes::VIA_IN_PIN,
         }
     }
 
@@ -163,6 +167,7 @@ impl Rule {
             Rule::NoMask => "NoMask",
             Rule::TrackMask => "TrackMask",
             Rule::OpenPort => "OpenPort",
+            Rule::ViaInPin => "ViaInPin",
         }
     }
 
@@ -197,6 +202,7 @@ impl Rule {
             Rule::NoMask => "no_mask",
             Rule::TrackMask => "track_mask",
             Rule::OpenPort => "open_port",
+            Rule::ViaInPin => "via_in_pin",
         }
     }
 }

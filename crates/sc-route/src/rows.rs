@@ -112,7 +112,7 @@ pub const CLASSES: usize = 6;
 #[must_use]
 pub fn class_of(r: Rule) -> usize {
     match r {
-        Rule::Short | Rule::CutShort | Rule::CutJoin | Rule::OpenPort => 0,
+        Rule::Short | Rule::CutShort | Rule::CutJoin | Rule::OpenPort | Rule::ViaInPin => 0,
         Rule::MetalSpacing
         | Rule::NsMetal
         | Rule::EolSpacing

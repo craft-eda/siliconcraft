@@ -18,6 +18,7 @@
 //! - [`partition`]: the windows of a full check, sized by cost.
 //! - [`store`]: the shape store and the check by tiles ([`check_tiled`]), a full check without one
 //!   engine of every shape.
+//! - [`via_in_pin`]: a pin with `LEF58_VIAINPINONLY` is reached by a via inside it only.
 //! - [`violation`]: [`Violation`] and [`Rule`], one diagnostic code per rule kind.
 //! - [`codes`]: the diagnostic codes (`DRC`).
 //!
@@ -53,6 +54,7 @@ pub mod rules;
 pub mod shape;
 pub mod store;
 mod tables;
+pub mod via_in_pin;
 pub mod violation;
 
 pub use codes::CODES;

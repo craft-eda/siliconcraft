@@ -683,6 +683,7 @@ fn their_name(r: Rule) -> &'static str {
         Rule::NoMask => "(shape without a mask: not checked by the reference)",
         Rule::TrackMask => "(mask of the track: not checked by the reference)",
         Rule::OpenPort => "(open port: not checked by the reference)",
+        Rule::ViaInPin => "(via in pin: not checked by the reference)",
     }
 }
 
