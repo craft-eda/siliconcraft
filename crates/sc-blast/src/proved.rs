@@ -55,6 +55,14 @@ enum Gate {
     Maj(i32, i32, i32),
 }
 
+/// What a bitwise operator does with two bits.
+#[derive(Clone, Copy)]
+enum Bitwise {
+    And,
+    Or,
+    Xor,
+}
+
 /// A clause of up to three literals.
 #[derive(Clone, Copy)]
 pub struct Clause {
@@ -149,6 +157,68 @@ fn clause_of(gate: Gate, v: i32, k: u32) -> Option<Clause> {
             _ => None,
         },
     }
+}
+
+/// The highest bit, or [`FALSE`] for a word without bits.
+fn top(x: &[i32]) -> i32 {
+    if x.is_empty() { FALSE } else { x[x.len() - 1] }
+}
+
+/// The word with `high` above `low`.
+///
+/// # Errors
+///
+/// [`BlastError::Limit`] for an operand with more than [`MAX_VARS`] bits.
+pub fn concat(high: &[i32], low: &[i32]) -> Result<Vec<i32>, BlastError> {
+    if high.len() > MAX_VARS as usize || low.len() > MAX_VARS as usize {
+        return Err(BlastError::Limit);
+    }
+    let mut word = low.to_vec();
+    word.extend_from_slice(high);
+    Ok(word)
+}
+
+/// The `width` bits of `x` from the bit `low` on.
+///
+/// # Errors
+///
+/// [`BlastError::Width`] when `x` has not all of them.
+pub fn extract(x: &[i32], low: usize, width: usize) -> Result<Vec<i32>, BlastError> {
+    if low > x.len() || width > x.len() - low {
+        return Err(BlastError::Width);
+    }
+    Ok(x[low..low + width].to_vec())
+}
+
+/// `x` with copies of `fill` above it.
+fn extend(x: &[i32], width: usize, fill: i32) -> Result<Vec<i32>, BlastError> {
+    if width < x.len() {
+        return Err(BlastError::Width);
+    }
+    if width > MAX_VARS as usize {
+        return Err(BlastError::Limit);
+    }
+    let mut word = x.to_vec();
+    word.resize(width, fill);
+    Ok(word)
+}
+
+/// `x` with zeros above it.
+///
+/// # Errors
+///
+/// [`BlastError::Width`] when `x` is wider, and [`BlastError::Limit`] for more than [`MAX_VARS`] bits.
+pub fn zero_extend(x: &[i32], width: usize) -> Result<Vec<i32>, BlastError> {
+    extend(x, width, FALSE)
+}
+
+/// `x` with copies of its highest bit above it.
+///
+/// # Errors
+///
+/// As for [`zero_extend`].
+pub fn sign_extend(x: &[i32], width: usize) -> Result<Vec<i32>, BlastError> {
+    extend(x, width, top(x))
 }
 
 impl Gates {
@@ -377,7 +447,8 @@ impl Gates {
         Ok(word)
     }
 
-    /// The product of two words, modulo 2^width, by shift and add.
+    /// The product of two words, modulo 2^width, by shift and add. It has a row for each bit of `y`, and
+    /// a bit that is constant 0 needs no gate: a caller with one constant operand gives it as `y`.
     ///
     /// # Errors
     ///
@@ -394,6 +465,173 @@ impl Gates {
             i += 1;
         }
         Ok(sum)
+    }
+
+    fn bitwise_bit(&mut self, op: Bitwise, a: i32, b: i32) -> Result<i32, BlastError> {
+        match op {
+            Bitwise::And => self.and(a, b),
+            Bitwise::Or => self.or(a, b),
+            Bitwise::Xor => self.xor(a, b),
+        }
+    }
+
+    fn bitwise(&mut self, op: Bitwise, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        if x.len() != y.len() {
+            return Err(BlastError::Width);
+        }
+        let mut word = Vec::new();
+        let mut i = 0;
+        while i < x.len() {
+            let bit = self.bitwise_bit(op, x[i], y[i])?;
+            word.push(bit);
+            i += 1;
+        }
+        Ok(word)
+    }
+
+    /// The conjunction of two words, bit by bit.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn and_word(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        self.bitwise(Bitwise::And, x, y)
+    }
+
+    /// The disjunction of two words, bit by bit.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn or_word(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        self.bitwise(Bitwise::Or, x, y)
+    }
+
+    /// The exclusive disjunction of two words, bit by bit.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn xor_word(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        self.bitwise(Bitwise::Xor, x, y)
+    }
+
+    /// The negation of each bit. It makes no gate.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`].
+    pub fn not_word(&self, x: &[i32]) -> Result<Vec<i32>, BlastError> {
+        let mut word = Vec::new();
+        let mut i = 0;
+        while i < x.len() {
+            if !self.known(x[i]) {
+                return Err(BlastError::Literal);
+            }
+            word.push(-x[i]);
+            i += 1;
+        }
+        Ok(word)
+    }
+
+    /// The difference of two words, modulo 2^width.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn sub(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        let y = self.not_word(y)?;
+        self.add_carry(x, &y, TRUE)
+    }
+
+    /// The negative of a word, modulo 2^width.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`] and [`BlastError::Limit`].
+    pub fn neg(&mut self, x: &[i32]) -> Result<Vec<i32>, BlastError> {
+        let zero = vec![FALSE; x.len()];
+        self.sub(&zero, x)
+    }
+
+    /// Whether two words are equal.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn eq(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
+        if x.len() != y.len() {
+            return Err(BlastError::Width);
+        }
+        let mut equal = TRUE;
+        let mut i = 0;
+        while i < x.len() {
+            let differ = self.xor(x[i], y[i])?;
+            equal = self.ite(differ, FALSE, equal)?;
+            i += 1;
+        }
+        Ok(equal)
+    }
+
+    /// Whether `x` is less than `y` plus the bit `carry`, as numbers without sign.
+    fn less(&mut self, x: &[i32], y: &[i32], carry: i32) -> Result<i32, BlastError> {
+        if x.len() != y.len() {
+            return Err(BlastError::Width);
+        }
+        let mut less = carry;
+        let mut i = 0;
+        while i < x.len() {
+            if !self.known(x[i]) {
+                return Err(BlastError::Literal);
+            }
+            less = self.maj(-x[i], y[i], less)?;
+            i += 1;
+        }
+        Ok(less)
+    }
+
+    /// Whether `x < y` for numbers without sign.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn ult(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
+        self.less(x, y, FALSE)
+    }
+
+    /// Whether `x <= y` for numbers without sign.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn ule(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
+        self.less(x, y, TRUE)
+    }
+
+    /// Changes the answer of [`Self::less`] when the signs differ.
+    fn signed(&mut self, x: &[i32], y: &[i32], less: i32) -> Result<i32, BlastError> {
+        let signs = self.xor(top(x), top(y))?;
+        self.xor(signs, less)
+    }
+
+    /// Whether `x < y` for numbers in two's complement.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn slt(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
+        let less = self.ult(x, y)?;
+        self.signed(x, y, less)
+    }
+
+    /// Whether `x <= y` for numbers in two's complement.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn sle(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
+        let less = self.ule(x, y)?;
+        self.signed(x, y, less)
     }
 
     /// The clause number `k`, from 0, of the gate that defines the variable, or `None` when it has no

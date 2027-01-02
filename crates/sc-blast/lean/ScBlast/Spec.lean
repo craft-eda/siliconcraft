@@ -23,6 +23,18 @@ def word (a : Assignment) (n : Nat) (w : List I32) : BitVec n := BitVec.ofNat n 
 /-- What a call says about the literals that it returned. -/
 abbrev Fact := Assignment → Prop
 
+/-- The result `r` of an operator with two operands of the same width: the word has the value `f`. -/
+def Binary (x y : Slice I32) (r : core.result.Result (alloc.vec.Vec I32) blast.BlastError)
+    (f : (n : Nat) → BitVec n → BitVec n → BitVec n) : Fact := fun s =>
+  ∀ z, r = .Ok z → z.val.length = x.val.length ∧ y.val.length = x.val.length ∧
+    word s x.val.length z.val = f _ (word s x.val.length x.val) (word s x.val.length y.val)
+
+/-- The same for an operator whose result is one bit. -/
+def Compare (x y : Slice I32) (r : core.result.Result I32 blast.BlastError)
+    (f : (n : Nat) → BitVec n → BitVec n → Bool) : Fact := fun s =>
+  ∀ l, r = .Ok l → y.val.length = x.val.length ∧
+    bit s l = f _ (word s x.val.length x.val) (word s x.val.length y.val)
+
 /-- `Op g f g'`: a call of an operator changed `g` to `g'`, and `f` is what it promises. A call that
 was refused promises nothing: `r` is no `Ok` then. The operators on words are those of `BitVec` in Lean. The functions are the ones that Aeneas made from
 `src/proved.rs`; `ok` says that the call returns. -/
@@ -47,12 +59,43 @@ inductive Op : blast.Gates → Fact → blast.Gates → Prop
         word s x.val.length z.val =
           word s x.val.length x.val + word s x.val.length y.val +
             (BitVec.ofBool (bit s c)).setWidth x.val.length) g'
-  | add {g x y r g'} : blast.Gates.add g x y = ok (r, g') →
-      Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧ y.val.length = x.val.length ∧
-        word s x.val.length z.val = word s x.val.length x.val + word s x.val.length y.val) g'
-  | mul {g x y r g'} : blast.Gates.mul g x y = ok (r, g') →
-      Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧ y.val.length = x.val.length ∧
-        word s x.val.length z.val = word s x.val.length x.val * word s x.val.length y.val) g'
+  | add {g x y r g'} : blast.Gates.add g x y = ok (r, g') → Op g (Binary x y r fun _ a b => a + b) g'
+  | sub {g x y r g'} : blast.Gates.sub g x y = ok (r, g') → Op g (Binary x y r fun _ a b => a - b) g'
+  | mul {g x y r g'} : blast.Gates.mul g x y = ok (r, g') → Op g (Binary x y r fun _ a b => a * b) g'
+  | and_word {g x y r g'} : blast.Gates.and_word g x y = ok (r, g') →
+      Op g (Binary x y r fun _ a b => a &&& b) g'
+  | or_word {g x y r g'} : blast.Gates.or_word g x y = ok (r, g') →
+      Op g (Binary x y r fun _ a b => a ||| b) g'
+  | xor_word {g x y r g'} : blast.Gates.xor_word g x y = ok (r, g') →
+      Op g (Binary x y r fun _ a b => a ^^^ b) g'
+  | eq {g x y r g'} : blast.Gates.eq g x y = ok (r, g') → Op g (Compare x y r fun _ a b => a == b) g'
+  | ult {g x y r g'} : blast.Gates.ult g x y = ok (r, g') →
+      Op g (Compare x y r fun _ a b => a.ult b) g'
+  | ule {g x y r g'} : blast.Gates.ule g x y = ok (r, g') →
+      Op g (Compare x y r fun _ a b => a.ule b) g'
+  | slt {g x y r g'} : blast.Gates.slt g x y = ok (r, g') →
+      Op g (Compare x y r fun _ a b => a.slt b) g'
+  | sle {g x y r g'} : blast.Gates.sle g x y = ok (r, g') →
+      Op g (Compare x y r fun _ a b => a.sle b) g'
+  | neg {g x r g'} : blast.Gates.neg g x = ok (r, g') →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧
+        word s x.val.length z.val = -word s x.val.length x.val) g'
+  | not_word {g x r} : blast.Gates.not_word g x = ok r →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧
+        word s x.val.length z.val = ~~~word s x.val.length x.val) g
+  | concat {g x y r} : blast.concat x y = ok r →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length + y.val.length ∧
+        word s (x.val.length + y.val.length) z.val =
+          word s x.val.length x.val ++ word s y.val.length y.val) g
+  | extract {g x l n r} : blast.extract x l n = ok r →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = n.val ∧ l.val + n.val ≤ x.val.length ∧
+        word s n.val z.val = (word s x.val.length x.val).extractLsb' l.val n.val) g
+  | zero_extend {g x n r} : blast.zero_extend x n = ok r →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = n.val ∧ x.val.length ≤ n.val ∧
+        word s n.val z.val = (word s x.val.length x.val).setWidth n.val) g
+  | sign_extend {g x n r} : blast.sign_extend x n = ok r →
+      Op g (fun s => ∀ z, r = .Ok z → z.val.length = n.val ∧ x.val.length ≤ n.val ∧
+        word s n.val z.val = (word s x.val.length x.val).signExtend n.val) g
 
 /-- `Run I W P g`: the gates `g` come from `Gates.new` by calls of its public functions, in any
 order. `I` are the literals that `input` returned, `W` the clauses that `clause` returned, and `P` what

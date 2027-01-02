@@ -1,4 +1,4 @@
-import ScBlast.Words
+import ScBlast.Bits
 import ScBlast.Clauses
 import ScLrat.Theorems
 open Aeneas Aeneas.Std Result
@@ -53,6 +53,18 @@ theorem two_of_three (x y z : Bool) :
     (x && y || x && z || y && z) = decide (2 ≤ x.toNat + y.toNat + z.toNat) := by
   cases x <;> cases y <;> cases z <;> rfl
 
+theorem binary {r : Answer (alloc.vec.Vec I32) × blast.Gates} {g : blast.Gates} {x y : Slice I32}
+    {f : (n : Nat) → BitVec n → BitVec n → BitVec n}
+    (h : GivesWord g x.val.length (fun a z => y.val.length = x.val.length ∧ word a x.val.length z =
+      f _ (word a x.val.length x.val) (word a x.val.length y.val)) r) :
+    Grown g r.2 ∧ ∀ a, Fits r.2.gates.val a → Binary x y r.1 f a :=
+  h.imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
+
+theorem compare {r : Answer I32 × blast.Gates} {g : blast.Gates} {x y : Slice I32}
+    {f : (n : Nat) → BitVec n → BitVec n → Bool} (h : Tells g x y f r) :
+    Grown g r.2 ∧ ∀ a, Fits r.2.gates.val a → Compare x y r.1 f a :=
+  h.imp id fun h a ha l hl => ⟨(h l hl).1, (h l hl).2 a ha⟩
+
 /-- Each operator keeps the gates in order, and does what it promises. -/
 theorem Op.sound {g f g'} (h : Op g f g') (hg : Inv g.gates.val) :
     Grown g g' ∧ ∀ a, Fits g'.gates.val a → f a := by
@@ -88,6 +100,46 @@ theorem Op.sound {g f g'} (h : Op g f g') (hg : Inv g.gates.val) :
     obtain ⟨h1, h2⟩ := h z hz
     obtain ⟨h3, h4⟩ := h2 a ha
     exact ⟨h1, h3, by rw [word_eq a h4, BitVec.ofNat_mul]; rfl⟩
+  | sub e => exact binary (f := fun _ a b => a - b) (of_spec (sub_spec _ _ _ hg) e)
+  | and_word e => exact binary (f := fun _ a b => a &&& b) (of_spec (and_word_spec _ _ _ hg) e)
+  | or_word e => exact binary (f := fun _ a b => a ||| b) (of_spec (or_word_spec _ _ _ hg) e)
+  | xor_word e => exact binary (f := fun _ a b => a ^^^ b) (of_spec (xor_word_spec _ _ _ hg) e)
+  | eq e => exact compare (of_spec (eq_word _ _ _ hg) e)
+  | ult e => exact compare (of_spec (ult_word _ _ _ hg) e)
+  | ule e => exact compare (of_spec (ule_word _ _ _ hg) e)
+  | slt e => exact compare (of_spec (slt_word _ _ _ hg) e)
+  | sle e => exact compare (of_spec (sle_word _ _ _ hg) e)
+  | neg e =>
+    exact (of_spec (neg_spec' _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
+  | not_word e =>
+    have h := of_spec (not_word_word _ _ hg) e
+    exact ⟨Grown.refl hg, fun a _ z hz => ⟨(h z hz).1, (h z hz).2 a⟩⟩
+  | concat e =>
+    have h := of_spec (concat_spec _ _) e
+    exact ⟨Grown.refl hg, fun a _ z hz => by
+      rw [h z hz]; exact ⟨by simp [Nat.add_comm], concat_word a _ _⟩⟩
+  | extract e =>
+    have h := of_spec (extract_spec _ _ _) e
+    refine ⟨Grown.refl hg, fun a _ z hz => ?_⟩
+    obtain ⟨h1, h2⟩ := h z hz
+    rw [h2]
+    exact ⟨by simp; omega, h1, extract_word a _ _ _ h1⟩
+  | zero_extend e =>
+    have h := of_spec (extend_spec _ _ _) e
+    refine ⟨Grown.refl hg, fun a ha z hz => ?_⟩
+    obtain ⟨h1, h2⟩ := h z hz
+    rw [h2]
+    refine ⟨by simp; omega, h1, word_ext fun i hi => ?_⟩
+    rw [extend_word a _ _ _ i hi, BitVec.getLsbD_setWidth, getLsbD_word, bit_false ha hg]
+    split <;> simp [*]
+  | sign_extend e =>
+    have h := of_spec (sign_extend_spec _ _) e
+    refine ⟨Grown.refl hg, fun a ha z hz => ?_⟩
+    obtain ⟨t, ht, h1, h2⟩ := h z hz
+    rw [h2]
+    refine ⟨by simp; omega, h1, word_ext fun i hi => ?_⟩
+    rw [extend_word a _ _ _ i hi, BitVec.getLsbD_signExtend, getLsbD_word, msb_word a ha hg ht]
+    split <;> simp [*]
 
 /-- What `Run` keeps. -/
 structure Good (I : List I32) (W : List (List I32)) (P : List Fact) (g : blast.Gates) : Prop where
@@ -200,7 +252,18 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     (∀ c t e, ∃ r, blast.Gates.ite_word g c t e = ok r) ∧
     (∀ x y c, ∃ r, blast.Gates.add_carry g x y c = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.add g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.sub g x y = ok r) ∧
+    (∀ x, ∃ r, blast.Gates.neg g x = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.mul g x y = ok r) ∧
+    (∀ x, ∃ r, blast.Gates.not_word g x = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.and_word g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.or_word g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.xor_word g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.eq g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.ult g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.ule g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.slt g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.sle g x y = ok r) ∧
     (∃ r, blast.Gates.vars g = ok r) ∧
     (∀ v k, ∃ r, blast.Gates.clause g v k = ok r ∧
       ∀ c, r = some c → ∃ s, blast.Clause.literals c = ok s) :=
@@ -209,10 +272,23 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     fun a b => returns (or_spec g a b i), fun a b => returns (xor_spec g a b i),
     fun c t e => returns (ite_spec g c t e i), fun a b c => returns (maj_spec g a b c i),
     fun c t e => returns (ite_word_spec g c t e i), fun x y c => returns (add_carry_spec g x y c i),
-    fun x y => returns (add_spec g x y i), fun x y => returns (mul_spec g x y i),
+    fun x y => returns (add_spec g x y i), fun x y => returns (sub_spec g x y i),
+    fun x => returns (neg_spec' g x i), fun x y => returns (mul_spec g x y i),
+    fun x => returns (not_word_spec g x i), fun x y => returns (and_word_spec g x y i),
+    fun x y => returns (or_word_spec g x y i), fun x y => returns (xor_word_spec g x y i),
+    fun x y => returns (eq_spec g x y i), fun x y => returns (ult_word g x y i),
+    fun x y => returns (ule_word g x y i), fun x y => returns (slt_word g x y i),
+    fun x y => returns (sle_word g x y i),
     returns (vars_spec g i), fun v k => by
       obtain ⟨r, e⟩ := returns (clause_spec g v k i)
       exact ⟨r, e, fun c hc => returns (literals_spec c (of_spec (clause_spec g v k i) e c hc).1)⟩⟩
+
+/-- The functions without gates return. -/
+theorem wires_return :
+    (∀ x y, ∃ r, blast.concat x y = ok r) ∧ (∀ x l n, ∃ r, blast.extract x l n = ok r) ∧
+    (∀ x n, ∃ r, blast.zero_extend x n = ok r) ∧ (∀ x n, ∃ r, blast.sign_extend x n = ok r) :=
+  ⟨fun x y => returns (concat_spec x y), fun x l n => returns (extract_spec x l n),
+    fun x n => returns (extend_spec x n _), fun x n => returns (sign_extend_spec x n)⟩
 
 /-- `Gates.new` returns. -/
 theorem new_returns : ∃ g, blast.Gates.new = ok g := returns new_spec
@@ -293,3 +369,6 @@ end ScBlast
 
 /-- info: 'ScBlast.refuted_roots' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ScBlast.refuted_roots
+
+/-- info: 'ScBlast.wires_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ScBlast.wires_return
