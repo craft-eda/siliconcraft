@@ -1729,6 +1729,15 @@ issues = [224]
 note = "`route.pin_access` finds valid access points per pin on unique instances and picks a conflict-free choice per cluster of neighbours; no on-disk cache."
 
 [[capability]]
+guide = "routing/detailed-routing#pin-access"
+name = "Pins whose ports must all be connected"
+need = "Wire every port of a pin with LEF58_MUSTJOINALLPORTS and report a port that is left open"
+reference = "LEF/DEF 5.8 Must Join All Ports Rule"
+status = "done"
+issues = [2219]
+note = "The library keeps the ports of a pin with `LEF58_MUSTJOINALLPORTS`; pin access finds points for each port, `route.detailed` and `route.eco` reach each port as a target of the net, and `route.check` reports a port that no routed metal joins to the rest of its net. The antenna check takes the shapes of the pin as one, and extraction attaches the pin to one of its ports."
+
+[[capability]]
 guide = "finishing/physical-verification#design-rules-on-routed-shapes"
 name = "Design-rule data and checker on routed shapes"
 need = "Spacing, width, via, cut rules"
