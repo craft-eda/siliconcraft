@@ -53,79 +53,102 @@ pub(crate) fn clauses_of_cubes(cubes: &[Vec<Lit>]) -> Invariant {
 }
 
 /// The clauses of some cycles of a whole system, made here from the arrays of `Ts`: no cone, no
-/// part of the engine, no shared gate encoder. Each cycle has variables of its own, node `n` of
-/// cycle `c` is variable `c * num_nodes + n`.
+/// part of the engine, no shared gate encoder. Each cycle has variables of its own. A node of a
+/// cycle gets a variable when a constraint names it, and then its definition: the clauses of a
+/// gate, the link of a register to the next-state literal of the cycle before (from cycle 1 on),
+/// the initial value of a register of cycle 0 (when the cycles start in the initial states), and
+/// the constant. So the solver has the part of the system that the assumptions, the clauses of
+/// the invariant and the bad literal reach, through gates and registers, and nothing else: a
+/// node that no constraint reaches has no effect on whether the clauses are satisfiable.
 struct Cycles<'a, S> {
     ts: &'a Ts,
     sat: S,
+    /// For each cycle and node: 0 or the variable plus one.
+    slot: Vec<Vec<u32>>,
+    /// The nodes that have a variable and no definition yet, with their cycle.
+    pending: Vec<(u32, u32)>,
+    /// The registers of cycle 0 have their initial values.
+    start: bool,
 }
 
 impl<'a, S: SatSolver> Cycles<'a, S> {
     /// `count` cycles in a row, with the assumptions of the system in each of them, on a solver
     /// of `make` that is emptied first: a clause of another use would exclude cycles.
-    fn new(ts: &'a Ts, count: u32, make: &dyn Fn() -> S) -> Result<Self, InvariantError> {
+    fn new(
+        ts: &'a Ts,
+        count: u32,
+        start: bool,
+        make: &dyn Fn() -> S,
+    ) -> Result<Self, InvariantError> {
         let mut sat = make();
         sat.reset();
         if sat.num_vars() != 0 {
             return Err(InvariantError::SolverNotEmpty);
         }
-        while sat.num_vars() < count * ts.num_nodes() {
-            sat.new_var();
-        }
-        let mut s = Self { ts, sat };
-        let first_reg = 1 + ts.num_inputs();
-        let first_and = first_reg + ts.num_regs();
+        let mut s = Self {
+            ts,
+            sat,
+            slot: vec![vec![0; ts.num_nodes() as usize]; count as usize],
+            pending: Vec::new(),
+            start,
+        };
         for c in 0..count {
-            let constant = s.lit(c, TsLit::FALSE);
-            s.sat.add_clause(&[!constant]);
-            for node in first_and..ts.num_nodes() {
-                let Some([x, y]) = ts.and_fanins(node) else {
-                    continue;
-                };
-                let (o, x, y) = (s.lit(c, TsLit::new(node, false)), s.lit(c, x), s.lit(c, y));
-                s.sat.add_clause(&[x, !o]);
-                s.sat.add_clause(&[y, !o]);
-                s.sat.add_clause(&[!x, !y, o]);
-            }
             for &a in ts.assumptions() {
                 let a = s.lit(c, a);
                 s.sat.add_clause(&[a]);
-            }
-            if c > 0 {
-                for (r, &next) in (first_reg..).zip(ts.reg_nexts()) {
-                    let now = s.lit(c, TsLit::new(r, false));
-                    let before = s.lit(c - 1, next);
-                    s.equal(now, before);
-                }
             }
         }
         Ok(s)
     }
 
-    fn lit(&self, cycle: u32, l: TsLit) -> Lit {
-        Lit::new(Var(cycle * self.ts.num_nodes() + l.node()), !l.is_compl())
+    /// The literal of `l` in cycle `cycle`; a node that has no variable gets one and is to be
+    /// defined.
+    fn lit(&mut self, cycle: u32, l: TsLit) -> Lit {
+        let entry = &mut self.slot[cycle as usize][l.node() as usize];
+        if *entry == 0 {
+            let v = self.sat.new_var();
+            *entry = v.0 + 1;
+            self.pending.push((cycle, l.node()));
+        }
+        Lit::new(Var(*entry - 1), !l.is_compl())
+    }
+
+    /// The definitions of the nodes that have a variable and none yet, and of the nodes that
+    /// they name.
+    fn define(&mut self) {
+        let first_reg = 1 + self.ts.num_inputs();
+        while let Some((cycle, node)) = self.pending.pop() {
+            let o = self.lit(cycle, TsLit::new(node, false));
+            if node == 0 {
+                self.sat.add_clause(&[!o]);
+            } else if let Some([x, y]) = self.ts.and_fanins(node) {
+                let (x, y) = (self.lit(cycle, x), self.lit(cycle, y));
+                self.sat.add_clause(&[x, !o]);
+                self.sat.add_clause(&[y, !o]);
+                self.sat.add_clause(&[!x, !y, o]);
+            } else if node >= first_reg && node - first_reg < self.ts.num_regs() {
+                let r = (node - first_reg) as usize;
+                if cycle > 0 {
+                    let before = self.lit(cycle - 1, self.ts.reg_nexts()[r]);
+                    self.equal(o, before);
+                } else if self.start {
+                    match self.ts.reg_inits()[r] {
+                        Init::Zero => self.sat.add_clause(&[!o]),
+                        Init::One => self.sat.add_clause(&[o]),
+                        Init::Free => {}
+                        Init::Lit(l) => {
+                            let value = self.lit(0, l);
+                            self.equal(o, value);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn equal(&mut self, a: Lit, b: Lit) {
         self.sat.add_clause(&[!a, b]);
         self.sat.add_clause(&[a, !b]);
-    }
-
-    /// The registers of cycle 0 have initial values.
-    fn start(&mut self) {
-        let first_reg = 1 + self.ts.num_inputs();
-        for (r, &init) in (first_reg..).zip(self.ts.reg_inits()) {
-            let reg = self.lit(0, TsLit::new(r, false));
-            match init {
-                Init::Zero => self.sat.add_clause(&[!reg]),
-                Init::One => self.sat.add_clause(&[reg]),
-                Init::Free => {}
-                Init::Lit(l) => {
-                    let value = self.lit(0, l);
-                    self.equal(reg, value);
-                }
-            }
-        }
     }
 
     /// Every clause of `inv` is true in `cycle`.
@@ -153,6 +176,7 @@ impl<'a, S: SatSolver> Cycles<'a, S> {
 
     /// `refused` when the clauses are satisfiable. Only the answer "unsatisfiable" passes.
     fn excluded(mut self, refused: InvariantError, job: &Job) -> Result<(), InvariantError> {
+        self.define();
         match self.sat.solve(&[], Budget::UNLIMITED, job) {
             Ok(SatResult::Unsat(_)) => Ok(()),
             Ok(SatResult::Sat(_)) => Err(refused),
@@ -182,17 +206,16 @@ pub fn check_invariant<S: SatSolver>(
     if !inv.clauses.iter().flatten().all(|&l| ts.has_lit(l)) {
         return Err(InvariantError::NotANode);
     }
-    let mut first = Cycles::new(ts, 1, make)?;
-    first.start();
+    let mut first = Cycles::new(ts, 1, true, make)?;
     first.violates(0, inv);
     first.excluded(InvariantError::InitNotIncluded, job)?;
 
-    let mut step = Cycles::new(ts, 2, make)?;
+    let mut step = Cycles::new(ts, 2, false, make)?;
     step.satisfies(0, inv);
     step.violates(1, inv);
     step.excluded(InvariantError::NotInductive, job)?;
 
-    let mut last = Cycles::new(ts, 1, make)?;
+    let mut last = Cycles::new(ts, 1, false, make)?;
     last.satisfies(0, inv);
     let bad = last.lit(0, bad);
     last.sat.add_clause(&[bad]);

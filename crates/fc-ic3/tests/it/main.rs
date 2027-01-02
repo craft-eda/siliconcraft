@@ -14,6 +14,7 @@
 
 mod aiger;
 mod big;
+mod check_cone;
 mod common;
 mod dense;
 mod factory;
