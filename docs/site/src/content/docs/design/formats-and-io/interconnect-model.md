@@ -217,6 +217,7 @@ Shapes of one group that touch are one conductor without a wall. Shapes of two g
 
 - An unknown or a missing key in a record, at any depth, makes that record unusable, and this is reported. So does a list that is not as long as the axes say, and a value below 0 by more than `reached` times the total. Anywhere else, outside `notes`, an unknown key is an error that names it, and so is a missing one.
 - Every `resistivity`, `square`, `ohm` and `per_area` is above 0, and `per_edge` is not below it. Else the file is wrong.
+- The `layer` of a shape has a metal in the geometry set that is named by the capacitance set with the record, and so have the two layers of its `via`, but for the ground. Else the file is wrong.
 - **Nothing missing is zero.** What the file does not have gives no answer, with a reason, and takes away only the answers that need it.
 - With one corner a reader takes it. With more it asks, and lists them.
 - A result names the file with its hash, the corner, the rule, and the steps for extraction. A tool uses the newest rule in `checked` and another one only when the user asks. A released rule never changes.

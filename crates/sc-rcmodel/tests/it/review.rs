@@ -243,6 +243,88 @@ fn a_mask_needs_a_layer_with_masks() {
     refused(&v, RCM0107, "does not have one of these masks");
 }
 
+/// The made-up file with one more layer, which has no metal anywhere. It is right as long as no shape is on that layer.
+fn with_bare() -> Value {
+    let mut v = file();
+    v["layers"]["bare"] = v["layers"]["m2"].clone();
+    // The metal of most shapes in the set `low` is in the geometry that its own one is like.
+    assert!(v["geometry"]["low"]["metals"]["m2"].is_null());
+    let low = v["capacitance"]["low"]["patterns"].as_array().unwrap();
+    let on = |s: &Value| s["layer"] == "m2";
+    assert!(
+        low.iter()
+            .any(|r| r["shapes"].as_array().unwrap().iter().any(on))
+    );
+    read(&v).unwrap();
+    v
+}
+
+/// A shape of a layer without metal has no height. Each set answers for the records that it states.
+#[test]
+fn a_shape_needs_the_metal_of_its_layer() {
+    for set in ["nominal", "low"] {
+        let mut v = with_bare();
+        let all = v["capacitance"][set]["patterns"].as_array_mut().unwrap();
+        let mut shapes = all
+            .iter_mut()
+            .flat_map(|r| r["shapes"].as_array_mut().unwrap());
+        let shape = shapes.find(|s| s["layer"] == "m2").unwrap();
+        shape["layer"] = json!("bare");
+        let faults = read(&v).unwrap_err();
+        let [fault] = &faults[..] else {
+            panic!("{faults:#?}")
+        };
+        assert_eq!(fault.code, RCM0107);
+        assert!(
+            fault
+                .place
+                .starts_with(&format!("capacitance.{set}.patterns.")),
+            "{fault}"
+        );
+        assert!(fault.text.contains("no metal of `bare`"), "{fault}");
+    }
+}
+
+/// A cut fills the height between two metals.
+#[test]
+fn a_cut_needs_the_metal_of_both_layers() {
+    for side in ["lower", "upper"] {
+        let mut v = with_bare();
+        v["vias"]["v3"][side] = json!("bare");
+        refused(&v, RCM0107, "no metal of `bare`");
+    }
+}
+
+/// Patterns that are taken over are for the metals that they were solved for. A corner with fewer has no capacitance, and
+/// the file is right.
+#[test]
+fn a_corner_without_a_metal_has_no_capacitance() {
+    let mut v = file();
+    let mut less = v["geometry"]["nominal"].clone();
+    less["metals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("m5")
+        .unwrap();
+    v["geometry"]["less"] = less;
+    let mut taken = v["capacitance"]["low"].clone();
+    (taken["geometry"], taken["patterns"]) = (json!("less"), json!([]));
+    v["capacitance"]["less"] = taken;
+    let corner = |capacitance: &str| json!({"geometry": "less", "resistance": "nominal", "capacitance": capacitance});
+    v["corners"]["other"] = corner("nominal");
+    v["corners"]["taken"] = corner("less");
+    let kit = read(&v).unwrap();
+    for (name, has) in [("typical", true), ("other", false), ("taken", false)] {
+        let rule = Rule::new(&kit, Some(name)).unwrap();
+        let wire = Wire {
+            mask: Some(1),
+            ..plain(&rule, "m3")
+        };
+        let found = rule.prepare(&wire, &mut Prepared::default());
+        assert_eq!(found.is_ok(), has, "{name}: {found:?}");
+    }
+}
+
 /// Sizes that are not above 0, or no number.
 const NONE: [[f64; 2]; 3] = [[0.0, 0.0], [-0.1, 0.1], [f64::NAN, 0.1]];
 

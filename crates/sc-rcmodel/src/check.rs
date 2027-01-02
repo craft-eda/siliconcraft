@@ -8,6 +8,7 @@ use crate::content::{
     Quantity, Record, Shape, Sizes, Sum, Table, What, find,
 };
 use crate::fault::{Code, Fault, RCM0106, RCM0107};
+use crate::write::Geometry;
 
 /// Two lengths in um that differ by less are the same.
 pub(crate) const SAME: f64 = 1e-6;
@@ -263,6 +264,14 @@ impl Checker<'_> {
             self.add(RCM0107, place, format!("there is no `{name}`"));
         }
         there
+    }
+
+    /// A shape gets its height from the metal of its layer. Without a geometry set there is another fault.
+    fn has_metal(&mut self, geometry: Option<&Geometry>, layer: &str, place: &str) {
+        if geometry.is_some_and(|g| g.metal(layer).is_none()) {
+            let text = format!("the geometry set has no metal of `{layer}`");
+            self.add(RCM0107, place, text);
+        }
     }
 
     /// A resistance or a capacitance is above 0.
@@ -562,15 +571,24 @@ impl Checker<'_> {
             for k in &set.checked {
                 self.there(&c.layers, &k.layer, &format!("{place}.checked"));
             }
+            let geometry = Geometry::new(&c.geometry, &set.geometry);
             for r in &set.patterns {
                 let place = format!("{place}.patterns.{}", r.pattern);
                 for s in &r.shapes {
                     match &s.what {
                         What::Metal { layer, .. } | What::Times { layer, .. } => {
-                            self.there(&c.layers, layer, &place);
+                            if self.there(&c.layers, layer, &place) {
+                                self.has_metal(geometry.as_ref(), layer, &place);
+                            }
                         }
                         What::Cut { via, .. } => {
-                            self.there(&c.vias, via, &place);
+                            if let Some(v) = find(&c.vias, via) {
+                                for layer in v.lower.iter().chain([&v.upper]) {
+                                    self.has_metal(geometry.as_ref(), layer, &place);
+                                }
+                            } else {
+                                self.there(&c.vias, via, &place);
+                            }
                         }
                         What::Dielectric { .. } => {}
                     }

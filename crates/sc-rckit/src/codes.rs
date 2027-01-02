@@ -81,7 +81,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RCM0107,
         summary: "name without a target in the interconnect model file",
-        explanation: "A corner, a set, a via or a shape names a layer, a set, a source or a via that the file does not have. The message has the place and the name. Severity: error.",
+        explanation: "A corner, a set, a via or a shape names a layer, a set, a source or a via that the file does not have, or a shape of a solved pattern is of a layer that has no metal in the geometry that the pattern was solved for, so nothing says where it lies. The message has the place and the name. Severity: error.",
     },
     CodeInfo {
         code: RCM0108,
