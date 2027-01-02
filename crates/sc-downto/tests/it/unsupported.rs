@@ -279,6 +279,13 @@ fn a_value_that_is_too_wide_is_refused_before_it_is_made() {
         &format!("k <= to_integer({e});"),
         &[("value wider than 16777216 bits", e)],
     );
+    check(
+        &format!(
+            "{HEAD}entity top is port (a : in unsigned(8388608 downto 0); q : out std_ulogic); end;
+             architecture rtl of top is begin q <= xor (a * a); end;"
+        ),
+        &[("value wider than 16777216 bits", "a * a")],
+    );
 }
 
 /// The lowering has no limit of its own on the length of an expression, and the value is right.
