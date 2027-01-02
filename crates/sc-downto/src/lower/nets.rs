@@ -307,14 +307,15 @@ impl<'a> Body<'_, 'a> {
         Ok(value)
     }
 
-    /// What a placeholder stands for, if that is known by now, also one of [`Ops::only`]. A longer
-    /// chain of names than this is left to [`Body::settle`].
+    /// What a placeholder stands for, if that is known by now, also one of
+    /// [`Ops::only`](super::emit::Ops::only). A longer chain of names than this is left to
+    /// [`Body::settle`].
     pub(super) fn settled(&self, value: ValueId) -> ValueId {
         self.followed(value, true)
     }
 
-    /// As [`Body::settled`], but a placeholder of [`Ops::only`] stands for itself, since the
-    /// instances of the module have to see it.
+    /// As [`Body::settled`], but a placeholder of [`Ops::only`](super::emit::Ops::only) stands for
+    /// itself, since the instances of the module have to see it.
     fn renamed(&self, value: ValueId) -> ValueId {
         self.followed(value, false)
     }
