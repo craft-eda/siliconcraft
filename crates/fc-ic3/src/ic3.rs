@@ -87,7 +87,9 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) activity: Activity,
     pub(crate) statistic: Statistic,
     pub(crate) rng: Rng,
-    completed_depth: Option<usize>,
+    /// How many frames, from 0 on, have no bad state left. Frame `i` holds every state that an
+    /// allowed path of `i` steps reaches, so no failure is at a depth below this count.
+    clear_frames: usize,
     make: Rc<dyn Fn() -> S>,
 }
 
@@ -148,7 +150,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             pos: PoArena::default(),
             obligations: ProofObligationQueue::new(),
             statistic: Statistic::default(),
-            completed_depth: None,
+            clear_frames: 0,
             make,
         })
     }
@@ -203,7 +205,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.init_check.solve(cube)
     }
 
-    /// Runs to an answer.
+    /// Runs to an answer. A call after `Unknown` goes on with the frames there are; when the run
+    /// stopped at `max_frames`, it opens the next one. The counts of work go on as well.
     ///
     /// # Errors
     ///
@@ -235,7 +238,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                     Err(e) => Err(Ic3Error::InvariantRejected(e)),
                 }
             }
-            Done::Bound(d) => Ok(Outcome::Unknown { bound: Some(d) }),
+            Done::Bound => Ok(self.unknown()),
         })
     }
 
@@ -250,38 +253,43 @@ impl<S: SatSolver + 'static> Ic3<S> {
 
     fn unknown(&self) -> Outcome {
         Outcome::Unknown {
-            bound: self.completed_depth,
+            bound: self.clear_frames.checked_sub(1),
         }
     }
 
+    /// Blocks and propagates until an answer. It goes on from the frames of an earlier call, if
+    /// any.
     fn run(&mut self) -> R<Done> {
-        self.extend()?;
         loop {
+            if self.clear_frames == self.solvers.len() {
+                self.extend()?;
+                if self.level() > 0 {
+                    if self.propagate(None)? {
+                        return Ok(Done::Holds);
+                    }
+                    self.propagate_to_inf()?;
+                }
+            }
             loop {
                 match self.block()? {
                     BlockResult::Failure(po) => return Ok(Done::Fails(po)),
                     BlockResult::Proved => return Ok(Done::Holds),
                     BlockResult::Success => {}
                 }
-                if let Some((bad, input)) = self.get_bad()? {
-                    let state = crate::litvec::LitOrdVec::new(bad);
-                    let po = ProofObligation::new(self.level(), state, input, 0, None);
-                    let id = self.pos.alloc(po);
-                    self.add_obligation(id);
-                } else {
+                let Some((bad, input)) = self.get_bad()? else {
                     break;
-                }
+                };
+                let state = crate::litvec::LitOrdVec::new(bad);
+                let po = ProofObligation::new(self.level(), state, input, 0, None);
+                let id = self.pos.alloc(po);
+                self.add_obligation(id);
             }
-            let depth = self.level();
-            self.completed_depth = Some(depth);
-            if self.cfg.limits.max_frames.is_some_and(|m| depth >= m) {
-                return Ok(Done::Bound(depth));
+            self.clear_frames = self.solvers.len();
+            if let Some(highest) = self.cfg.limits.max_frames
+                && highest < self.clear_frames
+            {
+                return Ok(Done::Bound);
             }
-            self.extend()?;
-            if self.propagate(None)? {
-                return Ok(Done::Holds);
-            }
-            self.propagate_to_inf()?;
         }
     }
 
@@ -378,7 +386,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
 enum Done {
     Fails(PoId),
     Holds,
-    Bound(usize),
+    /// The blocking phase of the highest frame that the limits allow is done.
+    Bound,
 }
 
 /// The error of a stop while the solvers of a run are made.

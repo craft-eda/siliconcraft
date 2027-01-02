@@ -148,10 +148,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     pub(crate) fn block(&mut self) -> R<BlockResult> {
-        loop {
-            let Some(id) = self.obligations.pop(self.level()) else {
-                return Ok(BlockResult::Success);
-            };
+        while let Some(id) = self.obligations.pop(self.level()) {
             let state = self.pos.get(id).state.to_vec();
             if self.intersects_init(&state)? {
                 return Ok(BlockResult::Failure(id));
@@ -199,6 +196,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 self.add_obligation(id);
             }
         }
+        Ok(BlockResult::Success)
     }
 
     /// The generalisation of dynamic IC3: how hard to look for counterexamples to
