@@ -1,0 +1,6 @@
+// Cloudflare Workers deploy of the published docs-site branch: the branch root is the site.
+{
+  "name": "siliconcraft-docs",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "." }
+}
