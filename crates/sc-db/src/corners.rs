@@ -299,6 +299,7 @@ mod tests {
             sdf: None,
         };
         let pin = |name: &str, direction| crate::library::MasterPin {
+            must_join_ports: Vec::new(),
             name: name.to_owned(),
             direction,
             use_: crate::library::PinUse::Signal,
@@ -345,6 +346,7 @@ mod tests {
 
     fn mpin(name: &str, direction: crate::library::PinDirection) -> crate::library::MasterPin {
         crate::library::MasterPin {
+            must_join_ports: Vec::new(),
             name: name.to_owned(),
             direction,
             use_: crate::library::PinUse::Signal,

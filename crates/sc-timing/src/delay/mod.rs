@@ -234,6 +234,7 @@ pub(crate) mod testlib {
         fall: Option<f64>,
     ) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
             name: name.to_owned(),
             direction: dir,
             use_: PinUse::Signal,

@@ -289,6 +289,7 @@ mod tests {
 
     fn pin(name: &str, direction: sc_db::library::PinDirection, f: Option<Function>) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
             name: name.to_string(),
             direction,
             use_: Signal,

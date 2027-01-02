@@ -37,6 +37,7 @@ fn layer(name: &str, direction: Direction, pitch: i32, width: i32) -> Layer {
 
 fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: PinDirection::Inout,
         use_,

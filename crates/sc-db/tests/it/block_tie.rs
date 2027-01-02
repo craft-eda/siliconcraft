@@ -14,6 +14,7 @@ use sc_db::{Db, DbError, LibSet, LoadedLib, MasterRef, PortDir, ROOT_SCOPE};
 
 pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,

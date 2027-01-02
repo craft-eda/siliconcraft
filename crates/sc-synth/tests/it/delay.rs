@@ -53,6 +53,7 @@ pub(crate) fn pin(
     function: Option<Function>,
 ) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,

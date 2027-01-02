@@ -63,6 +63,7 @@ fn layer(name: &str, kind: LayerKind) -> Layer {
 
 fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: PinDirection::Inout,
         use_,

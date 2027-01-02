@@ -557,8 +557,9 @@ fn sky130_thresholds_and_units_are_read() {
 /// and with the routing spacing tables of the layer rules (an empty list on every sky130 layer),
 /// and with the area rules of the layer rules (again empty on every sky130 layer),
 /// and with the line end enclosure rules of the layer rules (again empty on every sky130 layer),
-/// and with the adjacent cut rules of the layer rules (again empty on every sky130 layer).
-const SKY130_BODY_DIGEST: &str = "c380968999cc2787d41beef9cc3f87815530402cb4b1cfe8ece18e468d72b201";
+/// and with the adjacent cut rules of the layer rules (again empty on every sky130 layer), and
+/// with the ports of pins that must be joined (an empty list on every sky130 pin).
+const SKY130_BODY_DIGEST: &str = "9fbc16d9cebcd50f5194489ae3b17d3e39fe37abf41c80d4702c31f7b09e5bbf";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

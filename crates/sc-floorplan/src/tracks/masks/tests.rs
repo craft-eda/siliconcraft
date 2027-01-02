@@ -23,6 +23,7 @@ fn p(x: i32, y: i32) -> Point {
 /// A pin with one shape on `met2` (layer 1), or on `met1` (layer 0) with `layer` 0.
 fn pin(name: &str, layer: u32, rect: (i32, i32, i32, i32), mask: u32) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,

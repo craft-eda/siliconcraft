@@ -23,6 +23,7 @@ type Loaded = Result<(LoadSummary, Vec<Diagnostic>), Vec<Diagnostic>>;
 
 fn pin(name: &str, dir: PinDirection) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.to_owned(),
         direction: dir,
         use_: PinUse::Signal,

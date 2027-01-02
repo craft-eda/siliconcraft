@@ -26,6 +26,7 @@ fn pin(text: &str) -> MasterPin {
         other => panic!("{other}"),
     };
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.to_owned(),
         direction,
         use_,

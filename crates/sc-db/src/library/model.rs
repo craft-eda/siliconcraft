@@ -869,6 +869,11 @@ pub struct MasterPin {
     pub three_state: Option<Function>,
     /// Pin geometry, with the cell origin applied.
     pub shapes: Vec<Shape>,
+    /// For a pin with the LEF property `MUSTJOINALLPORTS` and two ports or more: the end of
+    /// each port in [`MasterPin::shapes`], which then lists the shapes port by port. Every
+    /// port is connected on its own. Empty for every other pin: its shapes are one pin that is
+    /// connected inside the cell. A port can have no shape.
+    pub must_join_ports: Vec<u32>,
     /// The thresholds this pin sets, which override those of the library.
     pub thresholds: PinThresholds,
     /// Largest allowed fanout (`max_fanout`), if given.
@@ -894,6 +899,21 @@ pub struct MasterPin {
     pub low_power: PinLowPower,
     /// The `min_pulse_width` and `minimum_period` groups of the pin.
     pub pulse: PinPulse,
+}
+
+impl MasterPin {
+    /// The shapes that are connected inside the cell, one group each: the ports of a pin that
+    /// must be joined, else all shapes.
+    pub fn ports(&self) -> impl Iterator<Item = &[Shape]> {
+        let ends = &self.must_join_ports;
+        (0..ends.len().max(1)).map(move |k| {
+            if ends.is_empty() {
+                return self.shapes.as_slice();
+            }
+            let start = if k == 0 { 0 } else { ends[k - 1] as usize };
+            &self.shapes[start..ends[k] as usize]
+        })
+    }
 }
 
 /// One `internal_power` group of a pin: the energy per transition of the pin, as tables over

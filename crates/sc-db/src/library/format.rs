@@ -777,6 +777,24 @@ fn check_scan(
     )
 }
 
+/// The ports of a pin that must be joined: two or more, ends in order, the last one the end of
+/// the shapes.
+fn check_ports(p: &MasterPin, field: Arguments<'_>) -> Result<(), LibraryError> {
+    let ends = &p.must_join_ports;
+    if ends.is_empty() {
+        return Ok(());
+    }
+    if ends.len() < 2
+        || ends.windows(2).any(|w| w[0] > w[1])
+        || ends.last().is_some_and(|&e| e as usize != p.shapes.len())
+    {
+        return Err(invalid(format!(
+            "{field}.must_join_ports: not two or more ends in order, the last at the end of the shapes"
+        )));
+    }
+    Ok(())
+}
+
 fn check_shapes(
     shapes: &[Shape],
     layers: &[Layer],
@@ -1379,6 +1397,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
             format_args!("{pf}.three_state"),
         )?;
         check_shapes(&p.shapes, &lib.layers, pf)?;
+        check_ports(p, pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
         check_pin_pad(p, m, &pf)?;
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
@@ -1918,6 +1937,7 @@ mod tests {
 
     fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
             name: name.into(),
             direction: dir,
             use_: PinUse::Signal,
@@ -3880,6 +3900,22 @@ mod tests {
     }
 
     #[test]
+    fn the_ports_of_a_pin_round_trip_and_crafted_ends_are_rejected() {
+        let mut good = masked_lib();
+        let s = good.masters[0].pins[0].shapes[0];
+        good.masters[0].pins[0].shapes = vec![s, s];
+        good.masters[0].pins[0].must_join_ports = vec![1, 2];
+        let bytes = encode(&good, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, good);
+        for ends in [vec![2], vec![2, 1], vec![1, 3], vec![1, 1]] {
+            let mut l = good.clone();
+            l.masters[0].pins[0].must_join_ports.clone_from(&ends);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains("must_join_ports"), "{ends:?}: {e}");
+        }
+    }
+
+    #[test]
     fn route_rules_round_trip() {
         let l = route_lib();
         let bytes = encode(&l, [7; 32], &meta()).unwrap();
@@ -4672,7 +4708,8 @@ mod tests {
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
     /// conditions of the arcs and the pulse and period groups of the pins, and with the driver
-    /// waveforms of the arcs, and with the mask data. The format version stays 1 before the first
+    /// waveforms of the arcs, with the mask data and with the ports of pins that must be joined.
+    /// The format version stays 1 before the first
     /// release candidate.
     #[test]
     fn golden_bytes() {
@@ -4680,11 +4717,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "39a5faee25d657d04140ea0aaa4b61bd3bb1a10dcacba050e9f26bbfaac2d4dc"
+            "d3ebed623da31d5b95f1b487fdafa6ea4324be319f0491f906aaeddee7ae8460"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "52a1061e8c8b3adc2047d16c1b434cb9adcf9a26ed4024398c73b1a36a344ff5"
+            "7e4754e1f9bc6c62007afc8e82e61a797a23c2c717b1e9f6cae3b247eba1ddb7"
         );
     }
 

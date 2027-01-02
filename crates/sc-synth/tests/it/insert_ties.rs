@@ -22,6 +22,7 @@ use serde_json::json;
 
 fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,

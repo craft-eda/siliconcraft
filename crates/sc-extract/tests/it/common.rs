@@ -68,6 +68,7 @@ pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>
 /// A cell of 10 x 10 units with one pin `a` (or the given name) with one shape.
 fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
     let pin = MasterPin {
+        must_join_ports: Vec::new(),
         name: pin_name.into(),
         direction: PinDirection::Input,
         use_,

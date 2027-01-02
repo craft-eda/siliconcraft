@@ -155,6 +155,7 @@ mod tests {
 
     fn pin(name: &str, shapes: Vec<Rect>) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
             name: name.into(),
             direction: PinDirection::Input,
             use_: PinUse::Signal,

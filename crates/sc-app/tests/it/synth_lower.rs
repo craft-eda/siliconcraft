@@ -639,6 +639,7 @@ fn master_pin(
     function: Option<sc_db::library::Function>,
 ) -> sc_db::library::MasterPin {
     sc_db::library::MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: sc_db::library::PinUse::Signal,

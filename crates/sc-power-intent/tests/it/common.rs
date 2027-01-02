@@ -13,6 +13,7 @@ use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
 
 fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: match supply {

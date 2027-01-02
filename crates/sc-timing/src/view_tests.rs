@@ -35,6 +35,7 @@ use crate::{GainView, Timing};
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.to_owned(),
         direction: dir,
         use_: PinUse::Signal,

@@ -20,6 +20,7 @@ fn pin(
     x: i32,
 ) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_,

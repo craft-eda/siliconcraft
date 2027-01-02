@@ -24,6 +24,7 @@ use sc_timing::source::netlist::NetlistSource;
 
 pub(crate) fn pin(name: &str, dir: PinDirection) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,
