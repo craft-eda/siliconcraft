@@ -99,7 +99,7 @@ fn ports() -> Vec<(&'static str, &'static str, Rect)> {
     out
 }
 
-fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
+pub(crate) fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -133,11 +133,11 @@ fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
     ctx
 }
 
-fn step(ctx: &mut sc_kernel::Ctx, command: &str, params: Value) -> Value {
+pub(crate) fn step(ctx: &mut sc_kernel::Ctx, command: &str, params: Value) -> Value {
     run(&standard(), command, ctx, params).unwrap()
 }
 
-fn global(ctx: &mut sc_kernel::Ctx) {
+pub(crate) fn global(ctx: &mut sc_kernel::Ctx) {
     step(ctx, "floorplan.tracks", json!({}));
     step(
         ctx,
@@ -176,7 +176,7 @@ fn routed(dir: &Path, lib: &str, threads: usize) -> (sc_kernel::Ctx, Value, Vec<
 }
 
 /// The violations of `route.check` by code.
-fn check(ctx: &mut sc_kernel::Ctx, code: &str) -> u64 {
+pub(crate) fn check(ctx: &mut sc_kernel::Ctx, code: &str) -> u64 {
     let out = step(
         ctx,
         "route.check",

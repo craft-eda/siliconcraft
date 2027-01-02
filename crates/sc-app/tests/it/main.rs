@@ -110,6 +110,7 @@ mod route_repair_antennas;
 mod route_repair_setup;
 mod route_rows;
 mod route_supply;
+mod route_via_in_pin;
 mod rtl_library_cell;
 mod runner;
 mod scoped_round_digest;
