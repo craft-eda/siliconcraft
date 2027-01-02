@@ -376,8 +376,8 @@ pub const INVALID_NO_ERROR: Code = Code::error("RTL0447");
 pub const DOWNTO_ERROR: Code = Code::error("RTL0448");
 /// A warning that `downto` reports in the sources.
 pub const DOWNTO_WARNING: Code = Code::warning("RTL0449");
-/// A note that `downto` reports in the sources.
-pub const DOWNTO_NOTE: Code = Code::note("RTL0450");
+/// The relaxed rules of VHDL are on.
+pub const VHDL_RELAXED: Code = Code::note("RTL0450");
 /// A construct that the lowering of `downto` has no form for.
 pub const DOWNTO_UNSUPPORTED: Code = Code::error("RTL0451");
 /// A top entity or a generic that `downto` does not find or cannot set.
@@ -1434,9 +1434,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A warning that the VHDL library `downto` reports while it analyses or elaborates the sources, such as a form that the standard does not have and that the relaxed rules accept. The result does not depend on it, except for a limit of the library that leaves a value unknown: each use of such a value is an error. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Severity: warning.",
     },
     CodeInfo {
-        code: DOWNTO_NOTE,
-        summary: "downto note",
-        explanation: "A note that the VHDL library `downto` reports while it analyses or elaborates the sources. The location is the span in the source file, and the payload has the code of `downto`. There is one note per message, with the number of uses. Severity: note.",
+        code: VHDL_RELAXED,
+        summary: "relaxed VHDL rules are on",
+        explanation: "The knob `frontend.vhdl_relaxed` is on, so forms are accepted that IEEE Std 1076-2008 does not allow and other tools read. Some of them have a warning at their place (`RTL0449`), others have none. A design that the standard rejects is read as the other tools read it; check that the meaning is the intended one. Severity: note.",
     },
     CodeInfo {
         code: DOWNTO_UNSUPPORTED,
@@ -1456,7 +1456,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DOWNTO_FAULT,
         summary: "fault of the VHDL reader",
-        explanation: "The VHDL library `downto` or the lowering of its design stopped with an internal error, or gave no result and no reason. It says nothing about the sources, and the design is as it was. This is a bug of the reader. The message has its text. Severity: error.",
+        explanation: "The VHDL library `downto` or the lowering of its design stopped with an internal error, gave no result and no reason, or got no thread to run on. It says nothing about the sources, and the design is as it was. Unless the system has no thread left, this is a bug of the reader. The message has its text. Severity: error.",
     },
     CodeInfo {
         code: VHDL_UNDRIVEN,
@@ -1689,7 +1689,7 @@ mod tests {
             (ASTLI_NO_EFFECT, "note"),
             (DOWNTO_ERROR, "error"),
             (DOWNTO_WARNING, "warning"),
-            (DOWNTO_NOTE, "note"),
+            (VHDL_RELAXED, "note"),
             (DOWNTO_UNSUPPORTED, "error"),
             (DOWNTO_TOP, "error"),
             (DOWNTO_SETTING, "error"),

@@ -494,6 +494,10 @@ package body p is
   procedure step (n : integer := seed) is begin end procedure;
 end package body;
 ";
+/// The note of a run with the relaxed rules.
+const RELAXED: &str = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow are \
+                       accepted, some of them with a warning";
+
 /// What `downto` says of [`DEVIATION`].
 const NOT_STATIC: &str = "the default expression of an interface object is not static, as seed is \
                           an impure function: it must be static (LRM 6.5.2, 9.4)";
@@ -584,6 +588,7 @@ end architecture;
         refused(&mut c, json!({"top": ["t"]})),
         [
             said("RTL0267", message, &["a.vhd: u"]),
+            said("RTL0450", RELAXED, &[]),
             said("RTL0449", NOT_STATIC, &["z.vhd: seed"]),
             said("RTL0267", message, &["a.vhd: v"]),
         ]
@@ -681,7 +686,8 @@ fn a_setting_that_is_not_taken_stops_the_run() {
 }
 
 /// The knob `frontend.vhdl_relaxed` decides what becomes of a form outside the standard: the
-/// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is an error or a warning.
+/// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is an error or a warning. A note
+/// says that it is on.
 #[test]
 fn the_relaxed_rules_turn_an_error_into_a_warning() {
     let text = "entity t is
@@ -700,8 +706,9 @@ end architecture;
     c.env.knobs.insert(knob, KnobValue::Bool(true));
     run(&mut c, top).unwrap();
     let all = emitted(&mut c);
-    assert_eq!(shown(&c, &all), [of("RTL0449")]);
-    assert_eq!(all[0].payload, json!({"downto": "DT0902"}));
+    let on = said("RTL0450", RELAXED, &[]);
+    assert_eq!(shown(&c, &all), [on, of("RTL0449")]);
+    assert_eq!(all[1].payload, json!({"downto": "DT0902"}));
 }
 
 /// A cancel commits nothing, before the reading or after it.

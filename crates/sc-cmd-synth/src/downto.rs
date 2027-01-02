@@ -11,9 +11,9 @@ use sc_downto::{
     VhdlStd,
 };
 use sc_frontend::codes::{
-    DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_NOTE, DOWNTO_SETTING, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
-    DOWNTO_WARNING, RTL0301, VHDL_DIVISION, VHDL_DRIVERS_MERGED, VHDL_ENUM_BINARY, VHDL_METAVALUE,
-    VHDL_REGIONS_SKIPPED, VHDL_UNDRIVEN,
+    DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_TOP, DOWNTO_UNSUPPORTED, DOWNTO_WARNING,
+    RTL0301, VHDL_DIVISION, VHDL_DRIVERS_MERGED, VHDL_ENUM_BINARY, VHDL_METAVALUE,
+    VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
 };
 use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{Lowered, Peaks};
@@ -139,7 +139,8 @@ impl Request {
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
     /// `RTL0454`, or a code of a component or an entity that stands for a library cell. The warnings
-    /// of `downto` are among them (`RTL0449`).
+    /// of `downto` are among them (`RTL0449`), and the note of the relaxed rules (`RTL0450`) is
+    /// first.
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -162,9 +163,14 @@ impl Request {
             library,
         };
         let places = Places::new(&sources);
+        let mut diags = Vec::new();
+        if self.options.relaxed {
+            let message = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow \
+                           are accepted, some of them with a warning";
+            diags.push(Diagnostic::new(VHDL_RELAXED, message));
+        }
         match sc_downto::word(&sources, of, entity, options) {
             Ok(done) => {
-                let mut diags = Vec::new();
                 if done.skipped > 0 {
                     let regions = if done.skipped == 1 {
                         "region"
@@ -190,7 +196,10 @@ impl Request {
                     peaks: Peaks::default(),
                 })
             }
-            Err(refused) => Err(places.refused(refused)),
+            Err(refused) => {
+                diags.extend(places.refused(refused));
+                Err(diags)
+            }
         }
     }
 
@@ -309,8 +318,8 @@ impl<'a> Places<'a> {
         let d = finding.diagnostic;
         let code = match d.severity {
             Severity::Error => DOWNTO_ERROR,
-            Severity::Warning => DOWNTO_WARNING,
-            Severity::Note => DOWNTO_NOTE,
+            // `downto` has the severity of a note and gives it to nothing.
+            Severity::Warning | Severity::Note => DOWNTO_WARNING,
         };
         let mut message = d.message;
         let mut more: Vec<Location> = Vec::new();
@@ -431,6 +440,29 @@ mod tests {
             said(Failure::Sources(Vec::new())),
             [("RTL0454".to_owned(), message, vec![])]
         );
+    }
+
+    /// `downto` has a severity that it gives to nothing, which is no silence here.
+    #[test]
+    fn a_finding_that_is_no_error_is_a_warning() {
+        let bad = [Source {
+            text: "entity t is end; architecture a of t is begin x <= 1; end;",
+            ..SOURCES[0]
+        }];
+        let Err(Failure::Sources(mut all)) =
+            sc_downto::elaborate(&bad, "work", "t", Options::default())
+        else {
+            panic!("an unknown name is no error");
+        };
+        for (severity, code) in [
+            (Severity::Error, "RTL0448"),
+            (Severity::Warning, "RTL0449"),
+            (Severity::Note, "RTL0449"),
+        ] {
+            all[0].diagnostic.severity = severity;
+            let (_, diag) = Places::new(&SOURCES).finding(all[0].clone());
+            assert_eq!(diag.code().as_str(), code);
+        }
     }
 
     /// The order is that of the sources and not that of their paths, equal errors stay, and a place
