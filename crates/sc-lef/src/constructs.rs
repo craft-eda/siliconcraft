@@ -126,6 +126,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "MINWIDTH", "WRONGDIRECTION");
     Ignored("LEF58_MINWIDTH RIGHT DIRECTION", "minimum width of wires along the direction lost";
         "MINWIDTH");
+    Ignored("LEF58_MINWIDTH UNREAD", "minimum width lost: not in the known form, not above 0, or a second one for a direction";
+        "MINWIDTH");
     Supported("LEF58_TYPE", "the layer type"; "TYPE");
     Ignored("LEF58_TYPE", "layer type lost: the clause is not modelled"; "LAYER", "VIRTUAL",
         "BOUNDARYTAP", "RCBLOCKAGE");

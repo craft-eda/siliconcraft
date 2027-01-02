@@ -91,6 +91,7 @@ const CLOSED_BY_END: &[&str] = &[
     "LEF58_WIDTHTABLE",
     "LEF_CDN_WIDTHTABLE",
     "LEF58_ENCLOSURE",
+    "LEF58_MINWIDTH",
 ];
 
 /// The words and `;` of the text of a string token at `offset` in the file. Every byte of the
@@ -1195,27 +1196,21 @@ impl Reader<'_> {
     }
 
     /// `MINWIDTH minWidth [WRONGDIRECTION] ;` (`lefTechLayerMinWidthParser.cpp`). Without
-    /// `WRONGDIRECTION` the rule is lost.
+    /// `WRONGDIRECTION` the rule is lost. So is one in another form, without a width above 0, and a second one: no published
+    /// reference defines the property, so a file with it is no error.
     fn p_min_width(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
-        const CTX: &str = "LEF58_MINWIDTH";
-        self.first58(c, CTX, "MINWIDTH")?;
-        let width = self.c_num(c)?;
+        let at = c.span;
+        let lost = |ctx| Err(Self::lost_fail(ctx, "MINWIDTH", at));
+        let width = self.c_eat(c, "MINWIDTH").then(|| self.c_num(c));
+        let Some(Ok(width)) = width else {
+            return lost("LEF58_MINWIDTH UNREAD");
+        };
         if c.done() {
-            return Err(Self::lost_fail(
-                "LEF58_MINWIDTH RIGHT DIRECTION",
-                "MINWIDTH",
-                c.span,
-            ));
+            return lost("LEF58_MINWIDTH RIGHT DIRECTION");
         }
-        if !self.c_eat(c, "WRONGDIRECTION") {
-            return Err(self.stray58(c, CTX));
-        }
-        self.end58(c, CTX)?;
-        if r.wrong_way_min_width.is_some() {
-            return Err(bad("`LEF58_MINWIDTH` is given twice for a direction", c.span).into());
-        }
-        if width <= 0.0 {
-            return Err(bad("the width of `MINWIDTH` is not positive", c.span).into());
+        let read = self.c_eat(c, "WRONGDIRECTION") && c.done();
+        if !read || width <= 0.0 || r.wrong_way_min_width.is_some() {
+            return lost("LEF58_MINWIDTH UNREAD");
         }
         r.wrong_way_min_width = Some(width);
         Ok(())
