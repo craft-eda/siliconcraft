@@ -2,10 +2,10 @@
 //! `fc-oracle` and for larger ones made here, it runs the engine, writes the model and the
 //! witness of each proof and gives them to the `check` script of certifaiger.
 //!
-//! `./dev .#synth cargo run -p fc-ic3 --example certificates -- <check> <dir> <from> <to>`
+//! `./dev .#synth cargo run -p fc-ic3 --example certificates -- <check> <dir> <from> <to> [gip]`
 //!
 //! `<check>` is the path of the script (`tools.certifaiger.path` in the manifest
-//! `SC_EQUIV_TOOLS`), the numbers are a range of seeds. A system whose initial values are
+//! `SC_EQUIV_TOOLS`), the numbers are a range of seeds, and `gip` runs the engine on `GipSAT`. A system whose initial values are
 //! literals has no AIGER form and is counted apart. Each proof is checked as the engine gives
 //! it, and once more with the assumptions as clauses, which depend on inputs. A refusal is
 //! printed, and the exit code is then 1.
@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use fc_ic3::{Config, Limits, check, check_invariant, witness};
+use fc_ic3::{Config, Limits, SolverKind, check, check_invariant, witness};
 use fc_oracle::{Rng, generate};
 use fc_ts::{Init, Invariant, Lit, Outcome, Proof, Ts, TsBuilder};
 use sc_aiger::{Format, write};
@@ -75,8 +75,12 @@ fn large(seed: u64) -> Ts {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, tool, dir, from, to] = args.as_slice() else {
-        eprintln!("usage: certificates check-script dir from to");
+    let (solver, args) = match args.split_last() {
+        Some((last, rest)) if last == "gip" => (SolverKind::Gip, rest),
+        _ => (SolverKind::Bat, &args[..]),
+    };
+    let [_, tool, dir, from, to] = args else {
+        eprintln!("usage: certificates check-script dir from to [gip]");
         std::process::exit(2);
     };
     let (from, to): (u64, u64) = (from.parse().expect("from"), to.parse().expect("to"));
@@ -105,6 +109,7 @@ fn main() {
             let cfg = Config {
                 property: k as u32,
                 seed,
+                solver,
                 limits: Limits {
                     max_queries: Some(200_000),
                     ..Limits::default()
