@@ -126,7 +126,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
 
     /// The first frame above `frame` where `cube` is not inductive (or the level plus one),
     /// and the smaller cube that the last inductive call gave.
-    fn push_lemma(&mut self, frame: usize, mut cube: Vec<Lit>) -> R<(usize, Vec<Lit>)> {
+    pub(crate) fn push_lemma(&mut self, frame: usize, mut cube: Vec<Lit>) -> R<(usize, Vec<Lit>)> {
         for i in frame + 1..=self.level() {
             if self.solvers[i - 1].inductive(&cube, true)? {
                 cube = self.solvers[i - 1].inductive_core();

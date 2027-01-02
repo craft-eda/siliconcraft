@@ -193,15 +193,18 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         self.frame.inf.push(FrameLemma { lemma, po: None });
     }
 
-    /// Takes a clause over registers that was found elsewhere and is known to hold in every
-    /// allowed reachable state (a lemma of another engine). It is refused when it is over a
-    /// register outside the cone of the property, or when its cube has an initial state. It is
-    /// added at the highest frame, where it goes to every solver above 0. Every lemma that
-    /// comes from outside comes here.
+    /// Takes a clause over registers that was found elsewhere (a lemma of another engine). It is
+    /// taken as any lemma is: its cube must have no initial state and be relative inductive, and
+    /// it goes to the highest frame that the queries allow. So every frame stays relative
+    /// inductive to the one below, which a clause that is only true does not give, and a clause
+    /// that is not true does no harm. The result is false when the clause is not taken: a literal
+    /// is not over a register of the cone, a state after at most one cycle is outside the clause,
+    /// a limit is reached, or the run has no frame above 0 yet. Every lemma that comes from
+    /// outside comes here.
     ///
     /// # Errors
     ///
-    /// `Ic3Error::Job` when the job stops the check for the initial states.
+    /// `Ic3Error::Job` when the job stops a query.
     pub fn import_lemma(&mut self, clause: &[fc_ts::Lit]) -> Result<bool, crate::Ic3Error> {
         let mut cube = Vec::with_capacity(clause.len());
         for &l in clause {
@@ -214,14 +217,21 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         if self.frame.len() < 2 {
             return Ok(false);
         }
-        match self.intersects_init(&cube) {
-            Ok(true) | Err(Stop::Limit) => return Ok(false),
-            Ok(false) => {}
-            Err(Stop::Job(d)) => return Err(crate::Ic3Error::Job(d)),
-            Err(Stop::Solver) => return Err(crate::Ic3Error::SolverNotEmpty),
+        match self.import_cube(&cube) {
+            Ok(taken) => Ok(taken),
+            Err(Stop::Limit) => Ok(false),
+            Err(Stop::Job(d)) => Err(crate::Ic3Error::Job(d)),
+            Err(Stop::Solver) => Err(crate::Ic3Error::SolverNotEmpty),
         }
-        let top = self.level();
-        self.add_lemma(top, cube, true, None);
+    }
+
+    fn import_cube(&mut self, cube: &[Lit]) -> R<bool> {
+        if self.intersects_init(cube)? || !self.solvers[0].inductive(cube, true)? {
+            return Ok(false);
+        }
+        let core = self.solvers[0].inductive_core();
+        let (frame, cube) = self.push_lemma(1, core)?;
+        self.add_lemma(frame - 1, cube, true, None);
         Ok(true)
     }
 
