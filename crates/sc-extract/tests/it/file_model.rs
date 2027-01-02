@@ -317,7 +317,7 @@ fn a_wire_with_two_ends_is_a_stretch_of_the_file() {
     let patterns = &mut without.capacitance[0].1.patterns;
     patterns.retain(|p| !(p.per_box && p.pattern.starts_with("m1 ")));
     let (e, _) = ask(&w, ready(without), &names, &metal_of);
-    assert_eq!(codes(&e), ["EXT0124", "EXT0124", "EXT0137"]);
+    assert_eq!(codes(&e), ["EXT0124", "EXT0138", "EXT0137"]);
     assert!(e.lacks.ends > 0 && e.lacks.neighbours > 0, "{:?}", e.lacks);
     for (d, told) in e.diags.iter().zip([
         "net a and 1 more: layer m1: no patterns for ends",
@@ -617,7 +617,16 @@ fn an_end_without_a_length_keeps_its_charge_and_is_told() {
     let known = of(1);
     assert_eq!(known.lacks, Lacks::default());
     assert!(!codes(&known).contains(&"EXT0136"));
+    assert_eq!(known.too_small, 0);
     let open = of(2);
+    // Of `a` the charge on the missing length is not there. `b` has its lengths, and `c` is not extracted.
+    assert_eq!(open.too_small, 1);
+    let first = "of 1 of 2 extracted nets is too small, the first is a: ";
+    assert!(
+        open.diags.iter().any(|d| d.message.contains(first)),
+        "{:?}",
+        open.diags
+    );
     assert_eq!(
         open.lacks,
         Lacks {

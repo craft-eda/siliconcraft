@@ -974,7 +974,10 @@ pub fn extract_model(
                 couplings,
                 caps.cover,
                 caps.below,
-                (Lacks::of(issues), coupled::is_too_small(issues)),
+                (
+                    Lacks::of(issues),
+                    caps.end_without_length || coupled::is_too_small(issues),
+                ),
             ),
         )
     })?;
@@ -1044,7 +1047,7 @@ fn small_note(d: &Design, all: usize, (count, first): (u64, Option<NetId>)) -> O
         Diagnostic::new(
             codes::EXT0137,
             format!(
-                "the total capacitance of {count} of {all} extracted nets is too small, the first is {}: a piece of wire, an end or a cut of them has no value in the model and counts as 0; do not use the totals of these nets",
+                "the total capacitance of {count} of {all} extracted nets is too small, the first is {}: a piece of wire, an end, the length of an end or a cut of them has no value in the model and counts as 0; do not use the totals of these nets",
                 net_label(d, first)
             ),
         )
@@ -1292,7 +1295,7 @@ fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
             ),
         ),
         IssueKind::ModelNoPast => (
-            codes::EXT0124,
+            codes::EXT0138,
             format!(
                 "{who}: layer {what}; {} ends of neighbours act only as far as they are drawn",
                 issue.length

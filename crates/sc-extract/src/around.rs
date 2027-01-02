@@ -135,6 +135,8 @@ pub(crate) struct NetCaps {
     pub cover: BTreeMap<usize, Cover>,
     /// What the ends of its wires brought below 0.
     pub below: Below,
+    /// Whether the length of one of its ends is not known, so that the charge on it is missing.
+    pub end_without_length: bool,
 }
 
 /// The nearest wire on one side of a wire.
@@ -758,6 +760,8 @@ struct Net<'a> {
     no_length: BTreeMap<(usize, &'static str), i64>,
     /// The same for the ends of neighbours that act as drawn.
     no_past: BTreeMap<(usize, &'static str), i64>,
+    /// Whether the length of an end is not known.
+    end_without_length: bool,
     /// What the model has of the next layers for the strip that is asked for.
     taken: Option<Taken>,
     /// The ends that were asked for without the metal ahead of them.
@@ -796,6 +800,7 @@ pub(crate) fn net_caps(
         no_ends: BTreeMap::new(),
         no_length: BTreeMap::new(),
         no_past: BTreeMap::new(),
+        end_without_length: false,
         taken: None,
         no_front: BTreeMap::new(),
         scratch: Scratch::default(),
@@ -867,6 +872,7 @@ pub(crate) fn net_caps(
         couplings,
         cover: n.cover,
         below,
+        end_without_length: n.end_without_length,
     }
 }
 
@@ -957,6 +963,7 @@ impl Net<'_> {
             no_ends: BTreeMap::new(),
             no_length: BTreeMap::new(),
             no_past: BTreeMap::new(),
+            end_without_length: false,
             taken: None,
             no_front: BTreeMap::new(),
             scratch: self.run.scratch(),
@@ -1144,6 +1151,7 @@ impl Net<'_> {
         for (key, (first, len)) in other.gaps.0 {
             self.gaps.0.entry(key).or_insert_with(|| (first, 0)).1 += len;
         }
+        self.end_without_length |= other.end_without_length;
         let of = [
             (&mut self.no_ends, other.no_ends),
             (&mut self.no_length, other.no_length),
@@ -1542,6 +1550,8 @@ impl Net<'_> {
                     // An end without a number was counted with those of all strips.
                     if strip.strip.longer[k].is_some() {
                         self.longer((node, free), q, &tip, &per_um);
+                    } else {
+                        self.end_without_length = true;
                     }
                 }
             }

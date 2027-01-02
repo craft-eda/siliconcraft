@@ -147,7 +147,7 @@ pub struct Lacks {
     pub ends: u64,
     /// The ends of wires that are taken as if nothing were ahead of them (`EXT0133`).
     pub ahead: u64,
-    /// The ends of neighbours that act only as far as they are drawn (`EXT0124`).
+    /// The ends of neighbours that act only as far as they are drawn (`EXT0138`).
     pub neighbours: u64,
     /// The ends of metal, of every net with wires, that have no number for how much longer than drawn they are (`EXT0136`).
     /// They end as drawn, with the charge that the model has for the end.
@@ -165,6 +165,7 @@ pub(crate) fn is_too_small(issues: &[Issue]) -> bool {
             i.kind,
             IssueKind::ModelNoCap
                 | IssueKind::ModelNoEnd
+                | IssueKind::ModelNoLength
                 | IssueKind::ModelNoFront
                 | IssueKind::ModelNoCut
         )
@@ -222,8 +223,8 @@ pub struct Extraction {
     pub coverage: Vec<Coverage>,
     /// What the model had no answer for, beside lengths of wire.
     pub lacks: Lacks,
-    /// The nets whose total is too small, because a piece of wire, an end, the metal ahead of one or a cut has no value
-    /// and counts as 0 (`EXT0137`).
+    /// The nets whose total is too small, because a piece of wire, an end, its length, the metal ahead of it or a cut has
+    /// no value and counts as 0 (`EXT0137`).
     pub too_small: u64,
     /// The diagnostics, folded, in the order of the first net they occur on.
     pub diags: Vec<Diagnostic>,

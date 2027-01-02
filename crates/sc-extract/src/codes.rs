@@ -44,7 +44,7 @@ pub const EXT0121: Code = Code::warning("EXT0121");
 pub const EXT0122: Code = Code::warning("EXT0122");
 /// Nets that the ends of a wire took below 0.
 pub const EXT0123: Code = Code::note("EXT0123");
-/// A wire model has no number for the ends of the wires of a layer.
+/// A wire model has no number for what the ends of the wires of a layer add.
 pub const EXT0124: Code = Code::warning("EXT0124");
 /// Neighbours past their ends that are taken at the least gap of the layer.
 pub const EXT0125: Code = Code::note("EXT0125");
@@ -72,6 +72,8 @@ pub const EXT0135: Code = Code::note("EXT0135");
 pub const EXT0136: Code = Code::warning("EXT0136");
 /// The totals of some nets are too small, because what has no value counts as 0.
 pub const EXT0137: Code = Code::warning("EXT0137");
+/// A wire model does not know how far a neighbour acts past its end.
+pub const EXT0138: Code = Code::warning("EXT0138");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -224,8 +226,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EXT0124,
-        summary: "no number for wire ends in the model",
-        explanation: "The end of a wire has more capacitance than its length gives, and a neighbour acts a little past its end. The wire model has no numbers for that on a layer, or numbers that are not usable. The ends of the wires then add nothing, or the neighbours act only as far as they are drawn, so the capacitance is a little too low, most for short nets. The message says which of the two it is, and names the net (the first one and how many more), the layer, the reason of the model and the number of ends. Severity: warning.",
+        summary: "no capacitance for wire ends in the model",
+        explanation: "The end of a wire has more capacitance than its length gives. The wire model has no number for that on a layer, or one that is not usable, so the ends of the wires add nothing. The capacitance is too low, most for short nets. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends. The output `model.no_cap_ends` of `route.extract` has the number for all. Severity: warning.",
     },
     CodeInfo {
         code: EXT0125,
@@ -290,6 +292,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0137,
         summary: "totals of nets that are too small",
-        explanation: "The wire model has no value for a piece of wire (`EXT0118`), an end (`EXT0124`), the metal ahead of an end (`EXT0133`) or the cuts of a via (`EXT0131`) of some nets. What has no value counts as 0, so the total capacitance of these nets is too small, by an amount that nobody knows. Do not use their totals, nor delays from them. The message gives the number of these nets, the number of all extracted nets and the first of them. The output `model.too_small_nets` of `route.extract` has the number too, so a script can stop. Use a model file that covers the design in this corner. Severity: warning.",
+        explanation: "The wire model has no value for a piece of wire (`EXT0118`), an end (`EXT0124`), the metal ahead of an end (`EXT0133`), how much longer than drawn an end is (`EXT0136`) or the cuts of a via (`EXT0131`) of some nets. What has no value counts as 0, so the total capacitance of these nets is too small, by an amount that nobody knows. Do not use their totals, nor delays from them. The message gives the number of these nets, the number of all extracted nets and the first of them. The output `model.too_small_nets` of `route.extract` has the number too, so a script can stop. Use a model file that covers the design in this corner. Severity: warning.",
+    },
+    CodeInfo {
+        code: EXT0138,
+        summary: "no number for how far a neighbour acts past its end",
+        explanation: "A neighbour of a wire acts a little past its own end. The wire model has no number for that on a layer, or one that is not usable, so the neighbours act only as far as they are drawn. Beside such an end the wire couples a little less to the neighbour and a little more to other metal. Every end has its own charge, so this alone does not count for `EXT0137`. The message names the net (the first one and how many more), the layer, the reason of the model and the number of ends of neighbours. The output `model.no_past_ends` of `route.extract` has the number for all. Severity: warning.",
     },
 ];

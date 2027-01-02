@@ -482,7 +482,7 @@ fn a_neighbour_without_an_answer_for_its_end_acts_as_drawn() {
         };
         let e = go(&w, &m);
         close(to(&e, a, b), length * SIDE / 0.2);
-        let told = e.diags.iter().filter(|d| d.code().as_str() == "EXT0124");
+        let told = e.diags.iter().filter(|d| d.code().as_str() == "EXT0138");
         let told: Vec<&String> = told.map(|d| &d.message).collect();
         assert_eq!(told.len(), usize::from(no_past), "{told:?}");
         assert!(told.iter().all(|t| t.contains("no number for it")));
@@ -1872,11 +1872,14 @@ fn ends_without_a_number_are_reported() {
         // An end that adds nothing makes the total of its net too small. How far a neighbour acts only shifts it.
         assert_eq!(e.too_small > 0, told.contains(&wires));
         assert_eq!(codes(&e).contains(&"EXT0137"), told.contains(&wires));
-        let got = e.diags.iter().filter(|d| d.code().as_str() == "EXT0124");
+        let ends = ["EXT0124", "EXT0138"];
+        let got = e.diags.iter().filter(|d| ends.contains(&d.code().as_str()));
         let got: Vec<_> = got.map(|d| (d.code().as_str(), &d.message)).collect();
         assert_eq!(got.len(), told.len(), "{got:?}");
         for ((code, text), told) in got.into_iter().zip(told) {
-            assert_eq!(code, "EXT0124");
+            // One code for each of the two.
+            let of_wires = told == wires;
+            assert_eq!(code, if of_wires { "EXT0124" } else { "EXT0138" });
             assert!(
                 text.contains("net a") && text.contains("layer m1: "),
                 "{text}"
@@ -1885,7 +1888,9 @@ fn ends_without_a_number_are_reported() {
         }
         assert_eq!(e.nets, made(none).nets);
     }
-    assert!(!codes(&made(none)).contains(&"EXT0124"));
+    for code in ["EXT0124", "EXT0138"] {
+        assert!(!codes(&made(none)).contains(&code));
+    }
 }
 
 /// Breaks when the resistance has the metal of a joint twice, or loses the free end of a wire.

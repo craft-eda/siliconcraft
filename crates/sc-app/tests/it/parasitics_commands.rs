@@ -1375,6 +1375,7 @@ fn lacks_are_counted(out: &serde_json::Value, told: &str) {
     let lacks = |key: &str| out["model"][key].as_u64().unwrap();
     for (key, code) in [
         ("no_cap_ends", "EXT0124"),
+        ("no_past_ends", "EXT0138"),
         ("no_ahead_ends", "EXT0133"),
         ("no_cap_cuts", "EXT0131"),
         ("too_small_nets", "EXT0137"),
