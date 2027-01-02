@@ -21,8 +21,8 @@ use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, LitNets, LowerOpts, MapOpts,
-    check_golden, check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
+    BitRefinement, BitSubject, Checked, Dce, LitNets, LowerOpts, MapOpts, check_golden,
+    check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
     propagate_port_constants,
 };
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
@@ -205,7 +205,7 @@ fn check(golden: &WordIr, d: &Design, conflicts: u64) -> Result<Checked, Vec<Dia
         d,
         libs(),
         match_lib(),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         &opts(conflicts),
         &Job::default(),
     )
@@ -451,7 +451,7 @@ fn check_hinted(
         &golden.golden(),
         d,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         Some(subject),
         &opts(conflicts),
         &Job::default(),
@@ -2405,7 +2405,7 @@ fn check_flat(golden: &WordIr, d: &Design) -> Result<Checked, Vec<Diagnostic>> {
         &golden.golden(),
         d,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         None,
         (&opts(200_000), UNIT_COST, None),
         &Job::default(),
@@ -2492,13 +2492,13 @@ fn the_same_csa_merge_fault_on_both_sides_is_chk0001() {
     .0;
     let db = mapped(&bad);
     let snap = db.snapshot();
-    let mut golden_opts = LowerOpts::from(DatapathKnobs::default());
+    let mut golden_opts = LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default());
     golden_opts.csa_fault = fault;
     let errs = check_golden_with(
         &ir.golden(),
         &snap.design,
         (libs(), match_lib()),
-        golden_opts,
+        &golden_opts,
         None,
         &opts(200_000),
         &Job::default(),
@@ -2592,13 +2592,13 @@ fn the_same_wrong_join_on_both_sides_is_chk0001() {
     .0;
     let db = mapped(&bad);
     let snap = db.snapshot();
-    let mut golden_opts = LowerOpts::from(DatapathKnobs::default());
+    let mut golden_opts = LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default());
     golden_opts.csa_fault = fault;
     let errs = check_golden_with(
         &ir.golden(),
         &snap.design,
         (libs(), match_lib()),
-        golden_opts,
+        &golden_opts,
         None,
         &opts(200_000),
         &Job::default(),

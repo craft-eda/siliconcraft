@@ -10,8 +10,7 @@ use sc_db::{Design, MasterRef};
 use sc_kernel::Job;
 use sc_synth::codes::SYN0543;
 use sc_synth::{
-    Checked, DatapathKnobs, LowerOpts, MapOpts, check_golden_units, check_netlist_units, lower,
-    map_design,
+    Checked, LowerOpts, MapOpts, check_golden_units, check_netlist_units, lower, map_design,
 };
 use sc_word::{OpSpec, WordIr};
 
@@ -32,7 +31,7 @@ fn check_units_with(
         &golden.golden(),
         d,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         None,
         (o, unit_cost),
         &Job::default(),

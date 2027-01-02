@@ -1159,9 +1159,9 @@ fn lower_word(
     let datapath = DatapathKnobs::from_values(&env.knobs)?;
     let base = subject.regions.len();
     let mut opts = if marks {
-        LowerOpts::in_flow(datapath, base)
+        LowerOpts::in_flow(datapath.array_marks, base)
     } else {
-        LowerOpts::for_flow(datapath)
+        LowerOpts::for_flow()
     };
     opts.cast_fault = fault;
     let mut pass = Lower::new(libs, &lib, &subject.regions, base, opts);

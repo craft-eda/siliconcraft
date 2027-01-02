@@ -23,8 +23,8 @@ use sc_db::{Db, Design, LibSet, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
 use sc_synth::codes::{SYN0514, SYN1302, SYN1303, SYN1304};
 use sc_synth::{
-    DatapathKnobs, DontUse, LowerOpts, MapOpts, Mapped, MatchLib, NoScanTwin, ScanMap,
-    check_golden, import, lower, map_design, propagate_port_constants,
+    DontUse, LowerOpts, MapOpts, Mapped, MatchLib, NoScanTwin, ScanMap, check_golden, import,
+    lower, map_design, propagate_port_constants,
 };
 
 use crate::check::{design_ir, opts};
@@ -318,7 +318,7 @@ fn synth_check_proves_a_test_ready_netlist() {
             &snap.design,
             libs(),
             match_lib(),
-            DatapathKnobs::default(),
+            &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
             &opts(200_000),
             &Job::default(),
         )

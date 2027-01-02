@@ -12,9 +12,7 @@ use sc_sat::SatKnobs;
 use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
-use sc_synth::{
-    DatapathKnobs, DontUse, GoldBase, GoldMode, HoldInputs, LowerOpts, MatchLib, golden_bit,
-};
+use sc_synth::{DontUse, GoldBase, GoldMode, HoldInputs, LowerOpts, MatchLib, golden_bit};
 use sc_word::{WORD_GOLDEN, WordIr};
 
 /// The frozen Word IR lowered with the constants of the instances propagated and every instance
@@ -46,13 +44,12 @@ pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<GoldenSi
     };
     let dont_use = DontUse::from_knobs(&ctx.env.knobs).map_err(first)?;
     let lib = MatchLib::new(libs, &dont_use).map_err(first)?;
-    let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
     // The lowering of the stage `lower`, so the hold facts and the relations are asked of the same circuit.
     let proof = TreeProof::from_knobs(
         &SatKnobs::from_values(&ctx.env.knobs)?,
         &CheckKnobs::from_values(&ctx.env.knobs)?,
     );
-    let mut lower = LowerOpts::for_golden(datapath, proof);
+    let mut lower = LowerOpts::for_golden(proof);
     crate::check::csa_opts(design, &mut lower);
     let g = golden_bit(
         golden,

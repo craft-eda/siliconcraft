@@ -26,7 +26,7 @@ use sc_kernel::try_map_costed;
 use sc_synth::prefix_scan::{
     Aig, ModuleScans, PatternKind, Scan, ScanCounts, ScanKind, Sig, SigExt, analyse,
 };
-use sc_synth::{DatapathKnobs, LowerOpts, MapOpts, MatchLib, lower, map_design};
+use sc_synth::{LowerOpts, MapOpts, MatchLib, lower, map_design};
 use sc_word::{Bits, OpKind, OpSpec, WModuleId, WordIr};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -321,10 +321,9 @@ fn pattern_area(
     width: u32,
     libs: &LibSet,
     lib: &MatchLib,
-    datapath: &DatapathKnobs,
 ) -> Result<f64, Diagnostic> {
     let word = pattern_module(kind, width)?;
-    let opts = LowerOpts::for_flow(datapath.clone());
+    let opts = LowerOpts::for_flow();
     let lowered = lower(&word, libs, lib, &opts).map_err(|d| {
         Diagnostic::new(
             SCAN_AREA_FAILED,
@@ -338,7 +337,6 @@ fn pattern_area(
 pub(crate) struct AreaCtx<'a> {
     pub(crate) libs: &'a LibSet,
     pub(crate) lib: &'a MatchLib,
-    pub(crate) datapath: &'a DatapathKnobs,
 }
 
 /// Counts the scan structures of `word`; with `area`, also the area of what they cover.
@@ -421,7 +419,7 @@ pub(crate) fn probe(
     let mut total = 0.0;
     let mut ok = true;
     for ((kind, width), n) in kinds {
-        match pattern_area(kind, width, ctx.libs, ctx.lib, ctx.datapath) {
+        match pattern_area(kind, width, ctx.libs, ctx.lib) {
             Ok(a) => total += a * f64::from(n),
             Err(d) => {
                 notes.push(d);

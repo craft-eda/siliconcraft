@@ -17,8 +17,7 @@ use sc_db::{Db, LibSet};
 use sc_dft::{InsertOpts, RuleOpts, ScanRecord, TestConstants};
 use sc_kernel::Job;
 use sc_synth::{
-    DatapathKnobs, LowerOpts, NoScanTwin, check_golden, check_netlist, lower,
-    propagate_port_constants,
+    LowerOpts, NoScanTwin, check_golden, check_netlist, lower, propagate_port_constants,
 };
 
 use crate::check::{design_ir, opts};
@@ -78,7 +77,7 @@ fn synth_check_proves_a_stitched_netlist() {
             &snap.design,
             libs(),
             match_lib(),
-            DatapathKnobs::default(),
+            &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
             &opts(200_000),
             &Job::default(),
         )

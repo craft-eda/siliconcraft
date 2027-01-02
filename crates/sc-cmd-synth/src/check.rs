@@ -14,8 +14,7 @@ use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    DatapathKnobs, DontUse, LIT_NETS, LowerOpts, MatchLib, StoredLitNets, SynthKnobs,
-    check_golden_inlined,
+    DontUse, LIT_NETS, LowerOpts, MatchLib, StoredLitNets, SynthKnobs, check_golden_inlined,
 };
 use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
@@ -46,8 +45,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(CheckCmd));
 }
 
-/// The parameters of `synth.check`: none. The knobs `synth`, `datapath`, `check` and `sat`
-/// steer it.
+/// The parameters of `synth.check`: none. The knobs `synth`, `check` and `sat` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckParams {}
@@ -162,7 +160,6 @@ synth.check -label check
 
     #[allow(clippy::too_many_lines, reason = "one query in the order of its steps")]
     fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<Checking, Diagnostic> {
-        let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
         let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
@@ -253,10 +250,9 @@ synth.check -label check
             design,
             (libs, &lib),
             {
-                let mut o = LowerOpts::for_golden(
-                    datapath,
-                    sc_synth::lower::prove::TreeProof::from_knobs(&sat, &check),
-                );
+                let mut o = LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::from_knobs(
+                    &sat, &check,
+                ));
                 csa_opts(design, &mut o);
                 o
             },
@@ -266,7 +262,7 @@ synth.check -label check
         );
         let progress = LiveProgress(&ctx.env.live);
         let checked = match check_golden_inlined(
-            args.0, args.1, args.2, args.3, args.4, args.5, args.6, &progress,
+            args.0, args.1, args.2, &args.3, args.4, args.5, args.6, &progress,
         ) {
             Ok(c) => c,
             Err(diags) => return Err(fail(ctx, diags, "checking the netlist")),

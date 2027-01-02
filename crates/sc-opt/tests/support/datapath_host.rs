@@ -345,7 +345,7 @@ pub(crate) fn lower_into_db(
         onehot_conflicts: 1000,
     };
     let base = from.regions.len();
-    let opts = LowerOpts::in_flow(dp, base);
+    let opts = LowerOpts::in_flow(dp.array_marks, base);
     let mut lower = Lower::new(libs, &lib, &from.regions, base, opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(env, &mut lower, &from, &refinement);

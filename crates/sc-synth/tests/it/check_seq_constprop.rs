@@ -16,8 +16,8 @@ use sc_pass::run_pass;
 use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, Dce, HoldInputs, LowerOpts, MapOpts,
-    SeqConstprop, check_golden_hooked, lower, map_design, propagate_port_constants,
+    BitRefinement, BitSubject, Checked, Dce, HoldInputs, LowerOpts, MapOpts, SeqConstprop,
+    check_golden_hooked, lower, map_design, propagate_port_constants,
 };
 use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -268,7 +268,7 @@ fn check(
         &golden.golden(),
         &snap.design,
         (libs(), match_lib()),
-        DatapathKnobs::default(),
+        &LowerOpts::for_golden(sc_synth::lower::prove::TreeProof::default()),
         None,
         (&opts(200_000), UNIT_COST, hold, extra),
         &Job::default(),
