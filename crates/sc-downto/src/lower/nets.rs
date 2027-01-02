@@ -27,8 +27,15 @@ struct Piece {
 pub(super) struct Run {
     pub(super) low: u32,
     pub(super) width: u32,
-    /// The item, by its position.
+    /// The item by its position, or after the items the association of a port map.
     pub(super) item: usize,
+}
+
+/// A part of a signal.
+pub(super) struct Part {
+    pub(super) object: u32,
+    pub(super) low: u32,
+    pub(super) shape: Rc<Shape>,
 }
 
 /// A placeholder of a part of what an item drives: the lowest bit in the data of the item.
@@ -42,11 +49,11 @@ pub(super) struct Hole {
 /// A signal or port.
 pub(super) struct Net<'a> {
     /// How a message names it.
-    pub(super) name: &'a str,
+    pub(super) name: String,
     pub(super) shape: Rc<Shape>,
     pub(super) at: Place<'a>,
     /// The bits that nothing drives keep these, the lowest first.
-    initial: Vec<u8>,
+    pub(super) initial: Vec<u8>,
     /// From the lowest bit up without a gap, when it is closed.
     pieces: Vec<Piece>,
     drivers: Vec<Run>,
@@ -57,7 +64,13 @@ pub(super) struct Net<'a> {
 }
 
 impl<'a> Net<'a> {
-    pub(super) fn new(name: &'a str, shape: Rc<Shape>, at: Place<'a>, initial: Vec<u8>) -> Self {
+    pub(super) fn new(
+        name: impl Into<String>,
+        shape: Rc<Shape>,
+        at: Place<'a>,
+        initial: Vec<u8>,
+    ) -> Self {
+        let name = name.into();
         Self {
             name,
             shape,
@@ -83,6 +96,12 @@ impl<'a> Net<'a> {
         if run.width > 0 {
             self.drivers.push(run);
         }
+    }
+
+    /// Whether something drives a part of the bits and nothing the others.
+    pub(super) fn has_gap(&self) -> bool {
+        let is_driven = |p: &Piece| p.value.is_some();
+        self.pieces.iter().any(is_driven) && !self.pieces.iter().all(is_driven)
     }
 
     pub(super) fn cut(&mut self, low: u32, width: u32) {
@@ -121,15 +140,16 @@ impl<'a> Body<'_, 'a> {
         cycles.filter_map(|n| n.checked_sub(id(exprs))).collect()
     }
 
-    /// Gives every driven bit a placeholder and lists them for each item. A signal in `cyclic` is
-    /// cut where the reads of it begin and end, so that only a cycle through the same bits stays.
-    pub(super) fn close_nets(&mut self, cyclic: &BTreeSet<u32>) -> R<Vec<Vec<Hole>>> {
-        let mut holes = vec![Vec::new(); self.word.items.len()];
+    /// Gives every driven bit a placeholder and lists them for each of the `count` drivers. A
+    /// signal in `cyclic` is cut where the reads of it begin and end, so that only a cycle through
+    /// the same bits stays.
+    pub(super) fn close_nets(&mut self, cyclic: &BTreeSet<u32>, count: usize) -> R<Vec<Vec<Hole>>> {
+        let mut holes = vec![Vec::new(); count];
         for object in 0..self.nets.len() {
             let Ok(Some(net)) = &mut self.nets[object] else {
                 continue;
             };
-            let (width, at, name) = (net.shape.width(), net.at, net.name);
+            let (width, at) = (net.shape.width(), net.at);
             let mut drivers = std::mem::take(&mut net.drivers);
             drivers.sort_unstable();
             let cuts = std::mem::take(&mut net.cuts);
@@ -156,9 +176,10 @@ impl<'a> Body<'_, 'a> {
                 end = run.low + run.width;
                 let mut low = run.low;
                 // A store ends every cycle, and has a value for each of its registers.
-                let item = &self.word.items[run.item];
-                let inner: Vec<u32> = if assignment(item).is_none() {
-                    let starts = self.starts(item).into_iter();
+                let item = self.word.items.get(run.item);
+                let inner: Vec<u32> = if let Some(store) = item.filter(|i| assignment(i).is_none())
+                {
+                    let starts = self.starts(store).into_iter();
                     starts.map(|low| run.low + low).collect()
                 } else if is_cut {
                     cuts.range(run.low + 1..end).copied().collect()
@@ -188,11 +209,11 @@ impl<'a> Body<'_, 'a> {
                     value: None,
                 });
             }
-            if is_several {
-                let text = format!("signal `{name}` with several drivers");
-                self.log.report(at, text);
-            }
             if let Ok(Some(net)) = &mut self.nets[object] {
+                if is_several {
+                    let text = format!("signal `{}` with several drivers", net.name);
+                    self.log.report(at, text);
+                }
                 net.pieces = pieces;
             }
         }
@@ -265,10 +286,13 @@ impl<'a> Body<'_, 'a> {
         let Some(Ok(Some(net))) = self.nets.get(object as usize) else {
             return Err(Stop);
         };
-        let (at, name) = (net.at, net.name);
+        let at = net.at;
         let cells = net.initial[from as usize..to as usize].to_vec();
         if cells.iter().any(|c| is_meta(*c)) {
-            let text = format!("signal `{name}` is read and has bits that nothing drives");
+            let text = format!(
+                "signal `{}` is read and has bits that nothing drives",
+                net.name
+            );
             self.log.note(NoteKind::Undriven, at, text);
         }
         // The value of a signal is not static, so its cells are bits of the hardware.
@@ -300,10 +324,11 @@ impl<'a> Body<'_, 'a> {
         let m = self.ops.m;
         let ops = self.ops.ir.ops_of(m).into_iter();
         let logic = ops.filter(|op| {
-            !matches!(
-                self.ops.ir.op_kind(*op),
-                sc_word::OpKind::Input | sc_word::OpKind::Output
-            )
+            !self.ops.ir.op_keep(*op)
+                && !matches!(
+                    self.ops.ir.op_kind(*op),
+                    sc_word::OpKind::Input | sc_word::OpKind::Output | sc_word::OpKind::Inst
+                )
         });
         let logic = logic.collect();
         let done = self.ops.ir.kill_unread_among(m, logic);

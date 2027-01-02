@@ -72,6 +72,7 @@ Other refusals: `-model`, `-models` and `-lib` on a command where they select el
 ## Names, expressions and lists
 
 - A name is a simple name or a hierarchical name with `/` as the separator, rooted or relative to the scope [@ieee1801-2018, p. 61]. A name that is not a hierarchical name is `UPF0020`.
+- A scope is an instance. In a flattened design one instance name may have several segments (`u_core/alu`, read from an escaped identifier): the name is written as any path, and the parent of that scope is the scope that holds the instance, not `u_core`. The longest instance name is tried first, and a shorter one when the rest of the path is not found below it. Before `design.flatten` such an instance name is refused (`PWI0006`), as are a leaf cell and an instance below a kept instance with such a name in a flattened design.
 - Expressions of power states and of strategies use the grammar of 5.4 and 6.5.2: `||`, `&&`, `|`, `^`, `&`, `==` and `!=`, the relations, `!` and `~`, parentheses, names, literals and interval functions. A malformed expression is `UPF0056` with the column; nesting over 64 levels is `UPF0057`.
 - An element list is kept as written: include and exclude roots, not leaves. An absent list and an empty list differ [@ieee1801-2018, p. 76].
 - `-update` follows 5.10 [@ieee1801-2018, p. 79]: `UPF0029` (the first command has it), `UPF0030` (a later command lacks it), `UPF0031` (a value conflicts) and `UPF0072` (from another scope).

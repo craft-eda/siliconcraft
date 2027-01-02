@@ -46,6 +46,7 @@
 //! clauses are not applied and a line end gap condition with `MASK` is never met.
 
 use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::mask::Mask;
 use sc_db::library::{
     EnclosureSide, EolKeepOut, KeepOutEdge, KeepOutLineEnd, KeepOutMask, KeepOutWay, LineEndGap,
 };
@@ -56,7 +57,7 @@ use crate::eol_enclosure::{Seen, seen, unseen};
 use crate::lef58::sliver;
 use crate::poly::{Dir, Edge};
 use crate::rules::{LayerTech, Tech};
-use crate::shape::{Masks, Owner, number_bit};
+use crate::shape::{Masks, Owner, mask_bit, number_bit};
 use crate::violation::{Rule, Violation};
 
 /// Whether the rule reads more than its window: it has a clause beyond `EXTENSION`,
@@ -132,11 +133,39 @@ impl Tech {
     /// of a rule with `CORNERONLY` is left to the checker. `None` without such a rule.
     #[must_use]
     pub fn line_end_clear(&self, l: usize, across: i64) -> Option<(Dbu, Dbu)> {
-        self.layers
-            .get(l)?
-            .line_end_rooms
+        self.room(l, across, None)
+    }
+
+    /// [`Tech::line_end_clear`] for a line end of the mask `end` and other metal of the mask
+    /// `other`: on a layer whose masks are read, a rule with a mask clause counts only when
+    /// the clause judges such a pair, as in the check. An unknown mask meets no clause that
+    /// asks for it.
+    #[must_use]
+    pub fn line_end_clear_of(
+        &self,
+        l: usize,
+        across: i64,
+        end: Mask,
+        other: Mask,
+    ) -> Option<(Dbu, Dbu)> {
+        self.room(l, across, Some((mask_bit(end), mask_bit(other))))
+    }
+
+    fn room(&self, l: usize, across: i64, masks: Option<(Masks, Masks)>) -> Option<(Dbu, Dbu)> {
+        let t = self.layers.get(l)?;
+        let judged = |r: &Room| {
+            let Some((mine, other)) = masks.filter(|_| t.masks > 1 && r.mask.is_some()) else {
+                return true;
+            };
+            let ends = match r.mask {
+                Some(KeepOutMask::Number { mask, .. }) => mine & number_bit(mask) != 0,
+                _ => mine != 0,
+            };
+            ends && Clause { mask: r.mask, mine }.admits(other)
+        };
+        t.line_end_rooms
             .iter()
-            .filter(|r| (r.widths.0..r.widths.1).contains(&across))
+            .filter(|r| (r.widths.0..r.widths.1).contains(&across) && judged(r))
             .map(|r| (r.along, r.beside))
             .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
     }
@@ -149,6 +178,8 @@ pub struct Room {
     widths: (i64, i64),
     along: Dbu,
     beside: Dbu,
+    /// The mask clause of the rule.
+    mask: Option<KeepOutMask>,
 }
 
 /// The rooms of the rules with a clause that the end of a wire can trigger. A router asks for
@@ -168,6 +199,7 @@ pub(crate) fn rooms(rules: &[EolKeepOut]) -> Vec<Room> {
             ),
             along: r.forward.max(r.clauses.exact_aligned.unwrap_or(0)),
             beside: if r.corner_only { 0 } else { r.side },
+            mask: r.mask,
         })
         .collect()
 }

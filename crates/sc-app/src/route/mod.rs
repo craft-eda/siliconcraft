@@ -14,6 +14,7 @@ mod extract;
 mod global;
 mod guides;
 pub mod map;
+mod masks;
 mod pin_access;
 mod read_guides;
 pub mod served;

@@ -10,10 +10,10 @@ use sc_frontend::exchange::model::{Assign, Inst, ParamValue, Port, PortDir, Var,
 use std::collections::BTreeSet;
 
 use super::expr::Val;
-use super::shape::{Shape, positions, standard_resolution};
+use super::shape::{Shape, standard_resolution};
 use super::{Adapter, R, Stop, index};
 use crate::LINKAGE;
-use crate::vhdl::prefix;
+use crate::vhdl::{literal, prefix};
 
 /// The port of a callee as the port map sees it.
 struct Formal {
@@ -34,45 +34,20 @@ impl Adapter<'_> {
             };
             let object = &du.unit.objects[object.index()];
             let value = match (&object.init, object.ty.known()) {
-                (Some(Init::Value(Known::Known(value))), Some(ty)) => {
-                    self.value_text(value, ty.index())
-                }
+                (Some(Init::Value(Known::Known(value))), Some(ty)) => literal(&du.unit, value, *ty)
+                    .unwrap_or_else(|| {
+                        let is_array = matches!(
+                            (value, &du.unit.types[ty.index()].kind),
+                            (Value::Array(_), TypeKind::Array { .. })
+                        );
+                        if is_array { "<array>" } else { "<value>" }.to_owned()
+                    }),
                 _ => "<value>".to_owned(),
             };
             self.module.params.push(ParamValue {
                 name: generic.name.to_string(),
                 value,
             });
-        }
-    }
-
-    fn value_text(&self, value: &Value, ty: usize) -> String {
-        let unit = &self.du().unit;
-        let literal = |ty: usize, p: i64| match &unit.types[ty].kind {
-            TypeKind::Enumeration { literals, .. } => usize::try_from(p)
-                .ok()
-                .and_then(|p| literals.get(p))
-                .map(ToString::to_string),
-            _ => None,
-        };
-        match (value, &unit.types[ty].kind) {
-            (Value::Integer(p), TypeKind::Integer { .. }) => p.to_string(),
-            (Value::Integer(p), TypeKind::Enumeration { .. }) => {
-                literal(ty, *p).unwrap_or_else(|| "<value>".to_owned())
-            }
-            (Value::Array(_), TypeKind::Array { element, .. }) => {
-                let text = positions(value).and_then(|elements| {
-                    elements
-                        .iter()
-                        .map(|&p| {
-                            let name = literal(element.index(), p)?;
-                            Some(name.strip_prefix('\'')?.strip_suffix('\'')?.to_owned())
-                        })
-                        .collect::<Option<String>>()
-                });
-                text.map_or_else(|| "<array>".to_owned(), |t| format!("\"{t}\""))
-            }
-            _ => "<value>".to_owned(),
         }
     }
 

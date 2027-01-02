@@ -1,0 +1,46 @@
+# RUN: bit(legalize_dff{flops=["plain"], gating=true, holds=2})
+# MUTATE: legalize_dff.hold_and_not_read
+# MUTATE: legalize_dff.hold_and_const_flipped
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "flush" 0
+  %3 = input "we" 0
+  %4 = input "x" 0
+  %5 = input "x" 1
+  %6 = and %3, %4
+  %7 = and ~%3, %14
+  %8 = and ~%6, ~%7
+  %9 = and ~%2, ~%8
+  %10 = and %3, %5
+  %11 = and ~%3, %15
+  %12 = and ~%10, ~%11
+  %13 = and ~%2, ~%12
+  %14 = dff "q[0]" clk %1 d %9
+  %15 = dff "q[1]" clk %1 d %13
+  output "q" 0 %14
+  output "q" 1 %15
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "flush" 0
+# CHECK-NEXT:   %3 = input "we" 0
+# CHECK-NEXT:   %4 = input "x" 0
+# CHECK-NEXT:   %5 = input "x" 1
+# CHECK-NEXT:   %6 = and %3, %4
+# CHECK-NEXT:   %7 = and ~%3, %14
+# CHECK-NEXT:   %8 = and ~%6, ~%7
+# CHECK-NEXT:   %9 = and ~%2, ~%8
+# CHECK-NEXT:   %10 = and %3, %5
+# CHECK-NEXT:   %11 = and ~%3, %15
+# CHECK-NEXT:   %12 = and ~%10, ~%11
+# CHECK-NEXT:   %13 = and ~%2, ~%12
+# CHECK-NEXT:   %14 = dff "q[0]" clk %1 d %17 en ~%16
+# CHECK-NEXT:   %15 = dff "q[1]" clk %1 d %18 en ~%16
+# CHECK-NEXT:   %16 = and ~%2, ~%3
+# CHECK-NEXT:   %17 = and ~%2, %4
+# CHECK-NEXT:   %18 = and ~%2, %5
+# CHECK-NEXT:   output "q" 0 %14
+# CHECK-NEXT:   output "q" 1 %15
+# CHECK-NEXT: }

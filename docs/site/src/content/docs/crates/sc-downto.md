@@ -18,6 +18,8 @@ All take `Options`:
 | `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-ghdl](/crates/sc-ghdl/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
 | `relaxed` | on | Accept the forms outside the text of the standard that `downto` lists as its deviations (`DT0900` and up), some with a warning. When it is off, which is the strict mode of `downto`, each is an error. |
 | `translate_off` | off | Skip the regions between two comment directives. |
+| `generics` | none | Values of generic constants of the top entity, by name without case. A value of a scalar type is a literal as the attribute `value` reads it (IEEE 1076-2008, 16.2.2); one of a string or bit vector is its characters without quotes. |
+| `library` | none | The library cells, the entries of `black_boxes` and where each comes from, the `Library` of [sc-frontend](/crates/sc-frontend/). Only `word` reads it. |
 
 A region is the text from `-- synthesis translate_off` to `-- synthesis translate_on`. The first word is `synthesis`, `synopsys` or `pragma`, and the second is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same first word, and `_on`. With `translate_off` on:
 
@@ -30,9 +32,10 @@ All return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. |
+| `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
+| `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
 | `Adapter` | The exchange breaks a rule of its format, or the lowering has no result and no reason; a fault of this crate. |
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
@@ -103,11 +106,15 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 
 | VHDL | Word IR |
 | --- | --- |
-| Design entity with its generics | One module with the name of the entity, after those it instantiates |
+| Design entity with its generics | One module with the name of the entity, after those it instantiates. An entity with several generic values has one module for each: the first in the order of elaboration has its name, and the others are copies of it, named by `sc_core::copy_name`. `Elaborated::parameter_sets` has the pairs of these names and the first one |
+| Instance of a design entity | `inst` of its module. Blocks and generate statements put a prefix on its name, as in `exchange` |
+| Instance of a component without a design entity | `inst` of a library cell (below) |
+| Port map | Each association drives the port or the actual, in parts and through conversions of types and of `std_logic_1164` and `numeric_std`. An open input has the default value of its port. An expression as an actual is a signal without a name |
+| Block with ports | No op: a port is a signal of the same module |
 | Port of mode `in`; `out` or `buffer` | `input`; `output` |
 | Port of a record or of an array of vectors | One port for each packed part, with `.field` and `[index]` in the name |
 | Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
-| Types | Flat bits with the widths of `exchange`. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
+| Types | Flat bits with the widths of `exchange`. A null array has none. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
 | Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
@@ -117,6 +124,7 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
+| Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note). What a package, a subprogram or a protected type declares has no register or latch: one note for each name |
 
 The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
 
@@ -132,26 +140,49 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
 - In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
 
+An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
+
 A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, unless another element decides it, also where every branch gives the same constant of `'0'`, `'1'`, `'L'` and `'H'`.
 
 A division by a constant 0 has an undefined result (note). The wait before the first run of a process has no effect (note).
 
 A register or latch starts unknown, so a given initial value of one has no effect (note). One that no path assigns keeps its initial value and is a constant. A metavalue as an asynchronous value is 0 (note). A clock that the design drives has a note: simulation orders it after the signal that it is made from, by delta cycles, and the logic does not.
 
-The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of two stores with one name the first in the order of elaboration keeps it, and the other one is a copy: `gen_0$q_1[7:0]`.
+The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. The name of an instance is its label with those of the blocks around it. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of several with one name the first keeps it, and each other one is a copy: `gen_0$q_1[7:0]`. Registers and latches come first, then the instances, each in the order of elaboration.
 
 In the order of elaboration the processes of a block, with their variables, come before the blocks in it, wherever they are in the text.
+
+### Library cells
+
+Two things stand for a library cell, by the rules and the code of the other readers ([RTL lowering](/design/frontend-and-synthesis/rtl-lowering/)):
+
+| In the design | Cell |
+| --- | --- |
+| Component without a design entity | The cell of the entry of `black_boxes` that has the values of its generics, or the cell of its name when it has no generics and no entry |
+| Entity that an entry of `black_boxes` names | The cell of the entry. What is in the entity is not lowered |
+
+- A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
+- A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
+- A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
+- A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.
+
+`Elaborated::unused` has a warning for each entry that names nothing of the design.
+
+### What it refuses
 
 `word` refuses, with the construct and its place:
 
 - three-state drivers
-- registers with several clocks, with an asynchronous value that is not constant, and with branches that set and clear the same bit
+- registers with several clocks, with an asynchronous value that is not constant, such as an input port of the entity (a port of a block with a constant is one), and with branches that set and clear the same bit
 - latches that keep a part of their value while they are open, as after an assignment at an index that is not static
-- instances, blocks with ports, `inout` ports, drivers of signals of a package, signals that an external name drives
+- `inout` ports, also of components and blocks; drivers of signals of a package, signals that an external name drives
+- a user function as the conversion of a port map, an instance that `downto` does not bind
+- generic types, subprograms and packages of a component or entity that stands for a library cell
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
-- signals with several drivers, with a resolution function of the user, forced signals, the attributes `keep` and `foreign`
+- signals with several drivers, with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
+- `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
 - slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
 - `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - the types that `exchange` refuses

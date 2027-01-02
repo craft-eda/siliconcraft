@@ -448,7 +448,7 @@ fn wire_shape(kit: &Kit<'_>, w: &RoutedWire, id: u32) -> Shape {
             },
         },
         class: Class::Routed,
-        mask: None,
+        mask: kit.masks.wire(kit.layers[l].lib, w.a, w.b),
     }
 }
 
@@ -637,7 +637,7 @@ fn via_shapes(input: &DetailedInput, v: &RoutedVia, id: u32, out: &mut Vec<Shape
             owner: Owner::Net(id),
             rect: moved(p.rect, v.at),
             class: Class::Routed,
-            mask: None,
+            mask: input.masks.pad(p.layer, v.at),
         });
     }
 }
@@ -2901,7 +2901,10 @@ fn mark_member(
             && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
             && touches(near, r)
         {
-            router.graph.mark_metal(kit, usize::from(t.layer), r, owner);
+            let mask = kit.masks.pad(kit.layers[usize::from(t.layer)].lib, t.at);
+            router
+                .graph
+                .mark_metal_of(kit, usize::from(t.layer), r, mask, owner);
         }
     };
     let (wires, vias) = &current[j];
@@ -6007,6 +6010,7 @@ mod tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         f(&kit)
     }
@@ -8247,6 +8251,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let nets: Vec<DetailedNet> = specs.iter().map(|s| net(s.net, s.terms.clone())).collect();
         let inp = input(nets);
@@ -8773,6 +8778,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let shape = |net, x0, y0, x1, y1| Shape {
             layer: 0,
@@ -9047,6 +9053,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let metal = rect(300, 500, 700, 600);
         let shapes = vec![
@@ -9133,6 +9140,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let on = |net, r| Shape {
             layer: 0,
@@ -9308,6 +9316,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let on = |net, r, class| Shape {
             layer: 0,
@@ -9417,6 +9426,7 @@ mod queue_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let on = |layer, net, r| Shape {
             layer,
@@ -10695,6 +10705,7 @@ mod scope_tests {
             pitch: 200,
             tech: &tech,
             extent: 0,
+            masks: &crate::masks::NO_MASKS,
         };
         let mut n_vias = ViaBy::new(&input);
         let mut shapes: Vec<Shape> = Vec::new();

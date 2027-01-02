@@ -12,7 +12,7 @@ use sc_core::id::{NetId, PinId};
 use sc_db::{Csr, Design};
 
 use crate::codes::{NOT_A_TREE, TRACE_LOOP};
-use crate::netlist::{View, net_name, obj_name, pin_net};
+use crate::netlist::{Load, View, net_name, obj_name, pin_net};
 use crate::record::{NONE, NodeData, Obj, Role, Stage, Tree, TreeMeta};
 
 /// Where the trace finds the pins on a net.
@@ -57,11 +57,47 @@ impl Loads for AllLoads {
     }
 }
 
-/// A traced tree: the tree, and the gates it ends in with their output pins.
+/// A gate that a traced tree ends in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct GateEnd {
+    /// The input pin on the tree.
+    pub pin: PinId,
+    pub out: Option<PinId>,
+    /// A plain gate, which is a gate only where it leads to a clock pin.
+    pub plain: bool,
+}
+
+/// A traced tree: the tree, and the gates it ends in.
 pub(crate) struct Traced {
     pub tree: Tree,
-    /// (gate input pin, gate output pin), in node order.
-    pub gates: Vec<(PinId, Option<PinId>)>,
+    /// In the order of the trace.
+    pub gates: Vec<GateEnd>,
+}
+
+impl Traced {
+    /// Makes sinks of the gates for which `data` holds.
+    pub fn end_where(&mut self, data: impl Fn(&GateEnd) -> bool) {
+        let mut pins = Vec::new();
+        self.gates.retain(|g| {
+            let d = data(g);
+            if d {
+                pins.push(g.pin);
+            }
+            !d
+        });
+        if pins.is_empty() {
+            return;
+        }
+        pins.sort_unstable();
+        for i in 0..self.tree.len() {
+            if let Obj::Pin(p) = self.tree.obj(i)
+                && self.tree.role(i) == Role::Gate
+                && pins.binary_search(&p).is_ok()
+            {
+                self.tree.gate_to_sink(i);
+            }
+        }
+    }
 }
 
 /// Why a trace stopped.
@@ -126,7 +162,8 @@ impl Keep {
     }
 }
 
-/// Traces the tree of `root`, which drives `root_net`.
+/// Traces the tree of `root`, which drives `root_net`. Every plain gate is a gate of it: the
+/// caller decides which of them lead to a clock pin (`lead.rs`).
 pub(crate) fn trace(
     v: &View<'_>,
     loads: &dyn Loads,
@@ -193,7 +230,11 @@ pub(crate) fn trace(
                     drive_pin.push(out);
                 }
                 Role::Gate => {
-                    gates.push((p, out));
+                    gates.push(GateEnd {
+                        pin: p,
+                        out,
+                        plain: matches!(v.load(p), Load::Plain(_)),
+                    });
                     nodes.push(node(role, obj, None, parent));
                     drive_pin.push(None);
                 }

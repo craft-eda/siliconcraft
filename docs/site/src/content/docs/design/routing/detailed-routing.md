@@ -324,6 +324,45 @@ The phase `loops` (`phases.json`) cost 0.90, 0.87 and 0.64 s of CPU and 0.29, 0.
 
 **Revisit when:** a net has a loop the check cannot judge (`loops_kept` above 0 on a design that matters), or the removal costs more violations than the loops cost.
 
+## Masks
+
+A layer with several masks (`MASK` of the technology LEF) gets masks from the router when all its tracks in the preferred direction have one ([tracks](/design/floorplan/routing-tracks/)). On every other layer the router gives no mask and reads the rules of the layer for every mask; a routing layer with several masks and no track masks is the warning `RTE0086`. Cut layers get no masks.
+
+**Decision: the mask is a function of the line, not a state of the search.** A wire in the preferred direction takes the mask of its track, as DEF `TRACKS ... MASK` gives it and as `CHECKMASK` asks of a wire of the default width [@lefdef58nov24]. The search keeps its states; only the marks change: metal of mask `a` asks of a line of mask `b` what the rules ask of that pair, by the queries of `sc-drc`. So a `SAMEMASK` or `MASK n` table, a keep-out with a mask clause and a line end enclosure of one mask block the lines they are for and no others. Routers that choose colours during the path search, with stitches as a cost, decide more [@chobp08]; with tracks that have masks the choice is made before routing. Revisit when: a technology lets a wire change mask along a track to win room, or wider wires need the other mask.
+
+**Other lines and shapes.** Every mask below is a pure function of the design and the position (`sc_route::masks`), so the marks, the check of the repair, the written wiring and the ECO agree, at any thread count.
+
+| Shape | Mask | Why |
+|---|---|---|
+| Wire or patch on a track | The track | The rule above |
+| Wire on a line that is no track (the line of an access point) | The pin metal the line lands on; without one, or with two masks on that position, the nearest track, the lower on a tie | Joining a pin in its own mask needs no stitch |
+| Wrong-way wire | The line at its lower end | It joins lines of different masks, and touching shapes of one net may differ in mask ([rule checker](/design/routing/rule-checker/#masks)); DEF gives a mask to each shape [@lefdef58nov24] |
+| Via pad | The line of its layer at the origin of the via | The pad is part of the wire of that layer |
+| Via pad below the routing range | The pin metal under the via; else as above | The pin is the wire of that layer |
+
+Wires of non-default widths are given masks as default wires; the router makes none.
+
+**The judge.** The marks of a wrong-way step are those of the mask of its lower line. Fixed shapes are marked twice on a masked layer: their maximal rectangles for the rules that hold for every mask, and each shape with a mask for the rest. Where a mark is coarser than the rule (a union of one mask, a long jog), the check of the repair, which is `sc-drc` on shapes with masks, decides. A shape of the design without a mask asks nothing of a mask clause, as in `route.check`, and the missing mask of a shape the router does not own is no violation of the router (its scope is the regular wiring).
+
+**Not judged by mask.** Pin access chooses access points and patterns without masks, so the repair meets a conflict of masks at a pin. Track assignment reads no masks; it only gives the repair a start. The antenna repair gives its hops masks and keeps the mask of the wire it splits, but its legality check reads none (`RTE0087`); the ECO route of the repair rounds judges the hops.
+
+**ECO.** `route.eco` reads kept wiring as geometry and gives it the masks of its lines. A net whose wiring has no mask or another one is written again with them (`RTE0088`).
+
+**Cost.** One mask per line of a window on a masked layer, and one more pass over the shapes with a mask in the marks. A design without masked layers keeps its routes byte for byte.
+
+**Own metal.** The marks ask nothing of a net about its own metal, and no patch fills a notch between two of its shapes. A same-mask spacing wider than the notch between two via pads and the wire that joins them therefore stays a violation of that net. Revisit when: a technology has such a spacing.
+
+**Evidence.** Ibex placed on sky130 by our flow, `route.global` on tiles of 6.9 um over `met1` to `met5`, `route.detailed` with default knobs, one 16-slot batch host with a load average of 10 to 27 from other jobs, runs back to back. The two-mask variants are the public kit with `MASK 2` added to `met1` and `met2`, invented `SPACINGTABLE PARALLELRUNLENGTH SAMEMASK` values, and the tracks of `floorplan.tracks`. "Without the rules" is a build whose router reads no mask and still writes the masks of the tracks. Violations are those of `route.check` on the routed design.
+
+| Run | Violations without the rules | Violations with them | Wall at 8 threads | CPU | Peak RSS |
+|---|---|---|---|---|---|
+| The kit as it is, before and with masks in the router | 0 | 0 | 43.8, 44.6 s and 44.3, 45.3 s | 288, 291 s and 290, 295 s | 1.4 GB both |
+| Two masks, no same-mask table | 0 | 0 | 47.3 s and 48.8 s | 312 and 321 s | 1.4 GB both |
+| Same-mask spacing 0.15 um on both layers | 5 768 | 7 | 45.4 s and 63.5 s | 299 and 399 s | 1.4 GB both |
+| 0.28 um on `met1`, 0.40 um on `met2` | 64 447 | 10 886 | 47 s and 4 514 s | 309 and 9 793 s | 1.4 and 6.0 GB |
+
+The kit as it is gives the same DEF and violation files, byte for byte, before and with masks in the router, and at 1 and 8 threads (273 s and 274 s, 0.48 GB at 1 thread). The variant of 0.15 um gives the same DEF at 1 and 8 threads (362 s at 1). Its 7 violations and 9 353 of the 10 886 of the last row are between shapes of one net. The last row also ends by the stall rule: its spacing is wider than the notches that pads and wires of one net make on these pitches, and the repair spends its rows on them.
+
 ## The rule checker (sc-drc)
 
 The router asks [`sc-drc`](/design/routing/rule-checker/) for rule values during the search and for violations of a region after each pass; there is no second implementation of a rule. It also runs alone, as `route.check`, and its page has its rules, windows and gate.

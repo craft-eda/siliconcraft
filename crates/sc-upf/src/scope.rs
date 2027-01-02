@@ -6,6 +6,8 @@
 
 use sc_core::hier_name::{Form, HierPath};
 
+use crate::view::DesignView;
+
 /// Where the reader is in the design.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
@@ -83,13 +85,14 @@ impl Scope {
         Ok(base.concat(&rel))
     }
 
-    /// The parent of the current scope, `None` at the design top instance.
+    /// The parent of the current scope in the design `view`, `None` at the design top
+    /// instance.
     #[must_use]
-    pub fn parent(&self) -> Option<HierPath> {
+    pub fn parent(&self, view: &dyn DesignView) -> Option<HierPath> {
         if self.current == self.top_instance {
             return None;
         }
-        self.current.split_leaf().map(|(p, _)| p)
+        view.split_name(&self.current).map(|(p, _)| p)
     }
 }
 

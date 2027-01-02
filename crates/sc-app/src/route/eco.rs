@@ -261,7 +261,7 @@ route.eco -label eco
         )]})
         .with_see_also(&["route.detailed", "route.check", "route.global"])
         .with_diagnostics(&[
-            "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0060", "RTE0061", "RTE0062", "RTE0012", "RTE0013",
+            "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0060", "RTE0061", "RTE0062", "RTE0086", "RTE0088", "RTE0012", "RTE0013",
             "RTE0014", "RTE0020", "RTE0021", "RTE0022", "RTE0024", "IO0002", "KRN0002", "KRN0003",
             "DRC0090",
         ])
@@ -541,9 +541,9 @@ pub(super) fn run_held(
     ) {
         ctx.env.emit(n);
     }
-    let replace = replace_of(&input, &r, &wiring, &gone);
+    let replace = replace_with_masks(ctx, d, &input, &r, &wiring, &gone);
     let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
-    let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Ignore)?;
+    let (_, _, _, violations) = check_design(ctx, Scope::Routed, Masks::Router)?;
     let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
     // The hops a released net keeps: the shapes of the hops that went are no violation of a hold.
     let (held_now, left) = held_after(&libs, &input, hops, &r.report.held_released);
@@ -729,6 +729,91 @@ fn replace_of(
     }
 }
 
+/// [`replace_of`] with the nets of kept wiring that [`remask`] adds, and their note.
+fn replace_with_masks(
+    ctx: &mut Ctx,
+    d: &Design,
+    input: &DetailedInput,
+    r: &sc_route::detailed::eco::EcoResult,
+    wiring: &BTreeMap<u32, Wiring>,
+    gone: &[u32],
+) -> Replace {
+    let mut replace = replace_of(input, r, wiring, gone);
+    let remasked = remask(d, input, wiring, &mut replace);
+    if remasked > 0 {
+        ctx.env.emit(Diagnostic::new(
+            sc_route::codes::ECO_MASKS_GIVEN,
+            format!("{remasked} nets with kept wiring got the masks of their lines"),
+        ));
+    }
+    replace
+}
+
+/// Adds to `replace` the nets of kept wiring with a wire or via whose mask is not that of its
+/// line, on the layers that have masks, so the commit writes them again with their masks.
+/// Returns their number. One pass over the wiring.
+fn remask(
+    d: &Design,
+    input: &DetailedInput,
+    wiring: &BTreeMap<u32, Wiring>,
+    replace: &mut Replace,
+) -> u64 {
+    if input.masks == sc_route::masks::NO_MASKS {
+        return 0;
+    }
+    let differs =
+        |want: sc_core::mask::Mask, has: sc_core::mask::Mask| want.is_some() && want != has;
+    let lib_of = |layer: usize| u16::try_from(layer).unwrap_or(u16::MAX);
+    let via_name = |r: u32| match *d.vias.via.get(r) {
+        ViaRef::Lib(i) => d
+            .libs
+            .as_ref()
+            .and_then(|l| l.vias().get(i as usize))
+            .map(|v| v.name.clone()),
+        ViaRef::Design(id) => Some(d.names.get(d.via_defs.name.get(id.raw()).raw()).to_string()),
+    };
+    let mut count = 0;
+    let mut nets = replace.nets.clone();
+    for (k, n) in input.nets.iter().enumerate() {
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        let (Err(_), Some(w)) = (replace.nets.binary_search(&k), wiring.get(&n.id)) else {
+            continue;
+        };
+        let wire = w.segs.iter().any(|&r| {
+            *d.segs.form.get(r) != SegForm::Virtual
+                && differs(
+                    input.masks.wire(
+                        lib_of(d.segs.layer.get(r).index()),
+                        *d.segs.a.get(r),
+                        *d.segs.b.get(r),
+                    ),
+                    *d.segs.mask.get(r),
+                )
+        });
+        let via = w.vias.iter().any(|&r| {
+            let name = via_name(r);
+            input
+                .vias
+                .iter()
+                .find(|v| name.as_ref() == Some(&v.name))
+                .is_some_and(|v| {
+                    let want = input.masks.via(v.bottom, v.top, *d.vias.at.get(r));
+                    let has = *d.vias.mask.get(r);
+                    differs(want.top(), has.top()) || differs(want.bottom(), has.bottom())
+                })
+        });
+        if wire || via {
+            nets.push(k);
+            replace.segs.extend(&w.segs);
+            replace.vias.extend(&w.vias);
+            count += 1;
+        }
+    }
+    nets.sort_unstable();
+    replace.nets = nets;
+    count
+}
+
 /// The metrics of the step; `changed` is the number of nets found changed.
 #[allow(clippy::cast_precision_loss, reason = "counts")]
 fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &RouteEcoOut, changed: u64) {
@@ -903,6 +988,7 @@ mod tests {
         // Two hops of net 4 on layer 6 (library layer 6 is layer 0 of the input): the one that
         // went has its shape out of the held shapes, the one that is left keeps its shape.
         let input = DetailedInput {
+            masks: sc_route::masks::WireMasks::default(),
             layers: vec![DetailedLayer {
                 lib: 6,
                 horizontal: true,

@@ -223,6 +223,10 @@ pub(super) fn design_has(view: &dyn DesignView, path: &HierPath, kinds: &[Object
     let Some((parent, leaf)) = path.split_leaf() else {
         return false;
     };
+    // A scope is an instance, also when its name has several segments.
+    if kinds.contains(&ObjectKind::Instance) && view.scope(path).is_some() {
+        return true;
+    }
     let Some(s) = view.scope(&parent) else {
         return false;
     };

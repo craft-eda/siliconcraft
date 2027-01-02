@@ -37,7 +37,7 @@ pub use load::{FileError, Files, MAX_LOAD_DEPTH, ReadOpts, read};
 pub use model::{CommandKind, Model, Recorded};
 pub use resolve::{resolve, strategies_of};
 pub use scope::Scope;
-pub use view::{DesignView, EmptyView, LibAttr, Name, ObjectKind, ScopeId, SupplyPin};
+pub use view::{DesignView, EmptyView, LibAttr, Name, ObjectKind, ScopeId, SupplyPin, walk_scopes};
 pub use write::{Unwritable, write};
 
 /// The names of the commands the reader registers: the commands of the standard and the

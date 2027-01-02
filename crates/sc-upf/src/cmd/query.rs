@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_core::hier_name::HierPath;
+use sc_core::hier_name::{Form, HierPath};
 use sc_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::strategy::shown;
@@ -439,6 +439,16 @@ fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
             });
         if is_instance {
             let mut props = common(h, &path, &[], None, None);
+            // The name and the parent of a scope whose name has several segments.
+            if let Some((parent, name)) = h.view.split_name(&path) {
+                for (k, v) in &mut props {
+                    match *k {
+                        "upf_name" => *v = Prop::Str(name.to_owned()),
+                        "upf_parent" => *v = Prop::Str(handle_text(top, &parent, &[])),
+                        _ => {}
+                    }
+                }
+            }
             if path.is_root() {
                 props.retain(|(k, _)| *k != "upf_parent");
                 props[0] = ("upf_name", Prop::Str(top.to_owned()));
@@ -686,11 +696,6 @@ const QUERY_UPF: Spec = Spec {
     ],
 };
 
-fn at_or_below(p: &HierPath, root: &HierPath) -> bool {
-    let mut a = p.segments();
-    root.segments().all(|r| a.next() == Some(r))
-}
-
 /// The roots of the extent of a domain: its elements and the elements of its subdomains.
 fn extent(
     ds: &[Domain],
@@ -826,7 +831,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
                 Err(e) => return Err(name_error(h, &first, &e)),
             }
         };
-        if !at_or_below(&abs, &cur) {
+        if !h.view.at_or_below(&abs, &cur) {
             let msg = format!(
                 "`{cmd}`: `{first}` is neither a power domain nor `.` or an instance below the current scope"
             );
@@ -883,7 +888,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
                 continue;
             }
             for (start, rel, rooted_names) in &starts {
-                if !at_or_below(&path, start) || path == *start {
+                if !h.view.at_or_below(&path, start) || path == *start {
                     continue;
                 }
                 let below: Vec<&str> = path.segments().skip(start.segments().count()).collect();
@@ -951,9 +956,11 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
             let abs = h.scope.top_instance.concat_flat(&sc_core::hier_name::join(
                 sc_core::hier_name::split(n).skip_while(|s| s.is_empty()),
             ));
+            let path = HierPath::parse(Form::Flat, &abs);
             !excludes.iter().any(|e| {
                 let ef = e.as_flat();
-                abs == ef || (!ef.is_empty() && sc_core::hier_name::below(ef, &abs).is_some())
+                abs == ef
+                    || (!ef.is_empty() && path.as_ref().is_ok_and(|p| h.view.at_or_below(p, e)))
             })
         });
     }

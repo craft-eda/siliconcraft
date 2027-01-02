@@ -129,8 +129,63 @@ fn repeater(name: &str, bits: u64) -> Master {
     m
 }
 
+/// A multiplexer: `X` is `A1` where `S` is high, else `A0`.
+fn mux(name: &str) -> Master {
+    let mut m = master(
+        name,
+        vec![
+            pin("A0", PinDirection::Input, PinUse::Signal, None, 0),
+            pin("A1", PinDirection::Input, PinUse::Signal, None, 2),
+            pin("S", PinDirection::Input, PinUse::Signal, None, 4),
+            pin(
+                "X",
+                PinDirection::Output,
+                PinUse::Signal,
+                Some(table(&[0, 1, 2], 0b1100_1010)),
+                6,
+            ),
+        ],
+    );
+    m.arcs = vec![
+        arc(0, 3, ArcKind::Combinational, Sense::Positive),
+        arc(1, 3, ArcKind::Combinational, Sense::Positive),
+        arc(2, 3, ArcKind::Combinational, Sense::Non),
+    ];
+    m
+}
+
+/// A cell with two outputs: `CO` is `A` and `B`, `S` is `A` xor `B`.
+fn half_adder() -> Master {
+    let mut ha = master(
+        "HA",
+        vec![
+            pin("A", PinDirection::Input, PinUse::Signal, None, 0),
+            pin("B", PinDirection::Input, PinUse::Signal, None, 2),
+            pin(
+                "CO",
+                PinDirection::Output,
+                PinUse::Signal,
+                Some(table(&[0, 1], 0b1000)),
+                4,
+            ),
+            pin(
+                "S",
+                PinDirection::Output,
+                PinUse::Signal,
+                Some(table(&[0, 1], 0b0110)),
+                6,
+            ),
+        ],
+    );
+    ha.arcs = [(0, 2), (1, 2), (0, 3), (1, 3)]
+        .map(|(a, y)| arc(a, y, ArcKind::Combinational, Sense::Non))
+        .to_vec();
+    ha
+}
+
 /// The cells: `BUF`, `BUF2` (buffers), `INV` (inverter), `DFF` (`CLK`, `D`, `Q`), `ICG`
-/// (`CLK`, `GATE`, `GCLK`), `AND2` (`A`, `B`, `X`).
+/// (`CLK`, `GATE`, `GCLK`), `AND2` (`A`, `B`, `X`), `MUX2`, `MUX2B` (`A0`, `A1`, `S`, `X`), `HA`
+/// (`A`, `B`, `CO`, `S`).
 fn cells() -> Vec<Master> {
     let mut dff = master(
         "DFF",
@@ -152,6 +207,10 @@ fn cells() -> Vec<Master> {
         clock_gate: None,
         scan: None,
     });
+    dff.arcs = vec![
+        arc(0, 1, ArcKind::SetupRising, Sense::Non),
+        arc(0, 2, ArcKind::RisingEdge, Sense::Non),
+    ];
     let mut icg = master(
         "ICG",
         vec![
@@ -182,6 +241,10 @@ fn cells() -> Vec<Master> {
         }),
         scan: None,
     });
+    icg.arcs = vec![
+        arc(0, 1, ArcKind::SetupRising, Sense::Non),
+        arc(0, 2, ArcKind::Combinational, Sense::Positive),
+    ];
     let mut and2 = master(
         "AND2",
         vec![
@@ -201,6 +264,9 @@ fn cells() -> Vec<Master> {
         arc(1, 2, ArcKind::Combinational, Sense::Positive),
     ];
     let mut v = vec![
+        mux("MUX2"),
+        mux("MUX2B"),
+        half_adder(),
         repeater("BUF", 0b10),
         repeater("BUF2", 0b10),
         repeater("INV", 0b01),

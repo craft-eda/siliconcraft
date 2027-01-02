@@ -9,7 +9,7 @@ use downto::design::{DesignUnit, ExprId, ObjectId, ProcessOrigin, TypeId};
 use downto::word::{
     Arm, Clock, Driven, Edge, EdgeDirection, ExprKind, Initial, Item, ItemKind, StateId, WordUnit,
 };
-use sc_core::copy_name::fresh_copy_name;
+use sc_core::copy_name::distinct_names;
 use sc_word::{
     Bits, NameStep, OpKind, OpSpec, Reset, ResetKind, ValueId, name_of_bits, quote_name,
 };
@@ -136,9 +136,9 @@ pub(super) fn used(item: &Item) -> Vec<(ExprId, Copied)> {
 }
 
 impl<'a> Body<'_, 'a> {
-    /// Adds the nets of the states, and names what stores.
+    /// Adds the nets of the states, and names what stores and the instances.
     pub(super) fn declare_states(&mut self) {
-        self.stores.names = self.store_names();
+        self.name_cells();
         self.stores.first = id(self.nets.len());
         for state in &self.word.states {
             let name = self.word.object(self.du, state.variable).name.as_str();
@@ -155,11 +155,11 @@ impl<'a> Body<'_, 'a> {
         }
     }
 
-    /// A signal has the labels of the blocks around it before its name, and a variable the number
-    /// of its process. A label can read as another one or as such a number, so of several stores
-    /// with one name the first in the order of elaboration has it, and each other one that of a
-    /// copy.
-    fn store_names(&self) -> BTreeMap<ObjectId, String> {
+    /// A signal and an instance have the labels of the blocks around them before the name, and a
+    /// variable the number of its process. A label can read as another one or as such a number,
+    /// so of several stores and instances with one name the first has it, and each other one that
+    /// of a copy. The stores come first, then the instances, each in the order of elaboration.
+    fn name_cells(&mut self) {
         let mut own: BTreeMap<ObjectId, String> = BTreeMap::new();
         for item in &self.word.items {
             if !matches!(
@@ -186,20 +186,50 @@ impl<'a> Body<'_, 'a> {
                 format!("{blocks}{}", of.name)
             });
         }
-        let mut taken: BTreeSet<String> = own.values().cloned().collect();
-        let mut copies: BTreeMap<String, u32> = BTreeMap::new();
-        for name in own.values_mut() {
-            match copies.get_mut(name) {
-                None => {
-                    copies.insert(name.clone(), 1);
-                }
-                Some(next) => {
-                    *name = fresh_copy_name(name, next, |n| taken.contains(n));
-                    taken.insert(name.clone());
-                }
-            }
+        let placed = &mut self.links.placed;
+        let all: Vec<&str> = (own.values().map(String::as_str))
+            .chain(placed.iter().map(|p| p.name.as_str()))
+            .collect();
+        let mut names = distinct_names(&all, |_| false).into_iter();
+        for (name, new) in own.values_mut().zip(names.by_ref()) {
+            *name = new;
         }
-        own
+        for (placed, new) in placed.iter_mut().zip(names) {
+            placed.name = new;
+        }
+        self.stores.names = own;
+    }
+
+    /// Gives `q`, a register or latch of `item`, the flag when what it holds has the attribute
+    /// `keep`.
+    fn keep(&mut self, item: &Item, q: ValueId) -> R<()> {
+        let Some((_, held)) = self.holder(item).and_then(|o| self.kept.get_mut(&o)) else {
+            return Ok(());
+        };
+        *held += self.ops.ir.value_width(q);
+        let done = self.ops.ir.set_op_keep(self.ops.ir.value_op(q), true);
+        self.ops.done(done)
+    }
+
+    /// Notes each signal and variable with the attribute `keep` that no register or latch holds,
+    /// or only a part of it.
+    pub(super) fn note_kept(&mut self) {
+        for (&object, &(at, held)) in &self.kept {
+            let object = self.word.object(self.du, object);
+            let shape = object.ty.known().and_then(|ty| self.types.get(ty.index()));
+            let name = &object.name;
+            let text = match shape {
+                Some(Entry::Known(shape)) if held > 0 && held >= shape.width() => continue,
+                _ if held > 0 => format!(
+                    "a register or latch holds only a part of `{name}`, so its attribute `keep` has \
+                     no effect on the rest"
+                ),
+                _ => format!(
+                    "no register or latch holds `{name}`, so its attribute `keep` has no effect"
+                ),
+            };
+            self.log.note(NoteKind::Ignored, at, text);
+        }
     }
 
     /// The lowest bit of each register of an item but the first one.
@@ -315,7 +345,9 @@ impl<'a> Body<'_, 'a> {
         let (en, d) = (self.word_of(&en, at)?, self.bits_of(&d, shape, at)?);
         let name = self.stored_name(item, 0, shape.width(), None, at)?;
         let name = name.as_str();
-        self.ops.value(OpSpec::Latch { name, en, d }, at)
+        let q = self.ops.value(OpSpec::Latch { name, en, d }, at)?;
+        self.keep(item, q)?;
+        Ok(q)
     }
 
     /// `if c1 then s := v1; elsif EDGE then s := data; end if;`
@@ -516,6 +548,7 @@ impl<'a> Body<'_, 'a> {
             reset,
         };
         let q = self.ops.value(spec, at)?;
+        self.keep(control.item, q)?;
         match elem {
             Some(_) => self.ops.flat(q, at),
             None => Ok(q),
@@ -635,14 +668,19 @@ impl<'a> Body<'_, 'a> {
         name.ok_or(Stop)
     }
 
+    /// The signal or variable that an item drives.
+    fn holder(&self, item: &Item) -> Option<ObjectId> {
+        match item.target.of {
+            Driven::Object(object) => Some(object),
+            Driven::State(state) => Some(self.word.states[state.index()].variable),
+            Driven::Global(_) => None,
+        }
+    }
+
     /// What the source calls that which an item drives.
-    fn called(&self, item: &Item) -> &'a str {
-        let object = match item.target.of {
-            Driven::Object(object) => object,
-            Driven::State(state) => self.word.states[state.index()].variable,
-            Driven::Global(_) => return "",
-        };
-        self.word.object(self.du, object).name.as_str()
+    fn called(&self, item: &Item) -> &str {
+        let object = self.holder(item);
+        object.map_or("", |o| self.word.object(self.du, o).name.as_str())
     }
 }
 

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
-use sc_core::hier_name::{self, HierPath};
+use sc_core::hier_name;
 use sc_core::id::{LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Master, SpecialRole};
@@ -737,18 +737,6 @@ impl DesignView for DesignViewOf {
 
     fn scope_name(&self, s: ScopeId) -> &str {
         &self.scopes[s.0 as usize].name
-    }
-
-    fn scope(&self, path: &HierPath) -> Option<ScopeId> {
-        let mut at = ScopeId(0);
-        for seg in path.segments() {
-            let kids = &self.scopes[at.0 as usize].children;
-            let i = kids
-                .binary_search_by(|k| self.scopes[k.0 as usize].name.as_ref().cmp(seg))
-                .ok()?;
-            at = kids[i];
-        }
-        Some(at)
     }
 
     fn module_of(&self, s: ScopeId) -> &str {

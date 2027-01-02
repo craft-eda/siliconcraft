@@ -1,7 +1,10 @@
 //! Facts of VHDL that do not depend on the form that the design is mapped to: the values of the
 //! logic type, the classes and index ranges of types, and the operators by name.
 
-use downto::design::{BaseType, Bounds, DesignUnit, Range, Region, RegionId, RegionKind};
+use downto::design::{
+    BaseType, Bounds, DesignUnit, Elements, Range, Region, RegionId, RegionKind, TypeId, TypeKind,
+    Unit, Value,
+};
 use std::collections::BTreeMap;
 
 /// The position numbers of `std_ulogic` that have the value 0 or 1 of a driven bit.
@@ -138,6 +141,50 @@ pub(crate) fn base_name(du: &DesignUnit, base: BaseType) -> String {
         BaseType::Declared(d) => du.unit.expanded_name(d),
         BaseType::UniversalInteger => "universal integer".to_owned(),
         BaseType::UniversalReal => "universal real".to_owned(),
+    }
+}
+
+/// The position numbers of a scalar value or of the elements of an array of scalars.
+pub(crate) fn positions(value: &Value) -> Option<Vec<i64>> {
+    match value {
+        Value::Integer(p) => Some(vec![*p]),
+        Value::Array(a) => match &a.elements {
+            Elements::Positions(p) => Some(p.iter().map(|&p| i64::from(p)).collect()),
+            Elements::Integers(p) => Some(p.clone()),
+            Elements::Values(v) => v
+                .iter()
+                .map(|v| match v {
+                    Value::Integer(p) => Some(*p),
+                    _ => None,
+                })
+                .collect(),
+            Elements::Reals(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The literal of an integer, an enumeration or a string that has the value `value` of the type
+/// `ty`; `None` for a value of another type.
+pub(crate) fn literal(unit: &Unit, value: &Value, ty: TypeId) -> Option<String> {
+    let of_enumeration = |ty: TypeId, p: i64| match &unit.types.get(ty.index())?.kind {
+        TypeKind::Enumeration { literals, .. } => literals.get(usize::try_from(p).ok()?),
+        _ => None,
+    };
+    match (value, &unit.types.get(ty.index())?.kind) {
+        (Value::Integer(p), TypeKind::Integer { .. }) => Some(p.to_string()),
+        (Value::Integer(p), TypeKind::Enumeration { .. }) => {
+            of_enumeration(ty, *p).map(ToString::to_string)
+        }
+        (Value::Array(_), TypeKind::Array { element, .. }) => {
+            let character = |p: &i64| {
+                let name = of_enumeration(*element, *p)?.as_str();
+                name.strip_prefix('\'')?.strip_suffix('\'')
+            };
+            let text: Option<String> = positions(value)?.iter().map(character).collect();
+            text.map(|t| format!("\"{t}\""))
+        }
+        _ => None,
     }
 }
 

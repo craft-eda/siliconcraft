@@ -1,7 +1,7 @@
 //! The options: the language standard, the relaxed rules and the regions that are skipped; and
 //! the refusal of ports of mode `linkage`.
 
-use sc_downto::{Failure, Mode, Options, Severity, Source, VhdlStd, elaborate, exchange};
+use sc_downto::{Failure, Library, Mode, Options, Severity, Source, VhdlStd, elaborate, exchange};
 
 fn work(text: &str) -> Source<'_> {
     Source {
@@ -11,10 +11,15 @@ fn work(text: &str) -> Source<'_> {
     }
 }
 
-const SKIP: Options = Options {
+const SKIP: Options<'_> = Options {
     std: VhdlStd::Vhdl2008,
     relaxed: true,
     translate_off: true,
+    generics: &[],
+    library: Library {
+        libs: None,
+        black_boxes: &[],
+    },
 };
 
 /// Checks that `result` is a refusal for the constructs `want`, each with the text at its place.

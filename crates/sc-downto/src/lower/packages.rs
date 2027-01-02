@@ -63,6 +63,12 @@ fn down(val: Val) -> Val {
     }
 }
 
+/// Whether an operand is a null array. The arithmetic of the packages gives a null array then.
+fn has_null<'a>(vals: impl IntoIterator<Item = &'a Val>) -> bool {
+    let mut lengths = vals.into_iter().filter_map(vector);
+    lengths.any(|(len, _)| len == 0)
+}
+
 /// The shape of a result of `width` bits: that of the operand which is a vector.
 fn result([a, b]: [&Val; 2], width: u32) -> Rc<Shape> {
     let vector = if vector(a).is_some() { a } else { b };
@@ -210,6 +216,15 @@ impl Body<'_, '_> {
         if let Some(val) = self.numeric_shift(name, args, at)? {
             return Ok(Some(val));
         }
+        let arithmetic = [
+            "\"+\"", "\"-\"", "\"*\"", "\"/\"", "\"rem\"", "\"mod\"", "minimum", "maximum",
+        ];
+        if let [a, b] = args
+            && arithmetic.contains(&name)
+            && has_null(args)
+        {
+            return Ok(Some(Val::new(Node::Null, result([a, b], 0))));
+        }
         let val = match (name, args) {
             ("\"-\"", [a]) => {
                 let width = vector(a).ok_or(Stop)?.0;
@@ -264,6 +279,7 @@ impl Body<'_, '_> {
                 let word = self.fit(a, width, at)?;
                 self.val(word, shape)
             }
+            ("std_match", [_, _]) if has_null(args) => self.decided(false, false, at),
             ("std_match", [a, b]) => self.matching(true, [a, b], at)?,
             ("to_01" | "to_x01" | "to_x01z" | "to_ux01", [a, ..]) => {
                 self.same_bits(name, a, ty, at)?
@@ -458,7 +474,8 @@ impl Body<'_, '_> {
 
     /// The relations compare numbers, whatever the lengths. A matching one of `numeric_std`
     /// takes an integer at the length of the vector first; the others do not. A metavalue makes
-    /// `=` false and `/=` true, and an order with one is an error (IEEE 1076-2008 16.8.2.4.4).
+    /// `=` false and `/=` true, and an order with one is an error (IEEE 1076-2008 16.8.2.4.4). The
+    /// bodies of the packages give FALSE for a null array, and TRUE for `/=`.
     fn numeric_relation(
         &mut self,
         package: Numeric,
@@ -466,6 +483,9 @@ impl Body<'_, '_> {
         vals: [&Val; 2],
         at: Place<'_>,
     ) -> R<Val> {
+        if !matching && has_null(vals) {
+            return Ok(self.decided(relation == Relation::Ne, false, at));
+        }
         let lengths = self.lengths(vals, at)?;
         let is_equality = matches!(relation, Relation::Eq | Relation::Ne);
         let mut vals = vals.map(Clone::clone);

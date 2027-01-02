@@ -315,6 +315,8 @@ impl<'a> Shared<'a> {
         let (left, right) = b.along(h);
         // Each side of `b` is read as a whole edge; the side of the other shape is not known.
         let pair = Beside {
+            // Track assignment reads no masks.
+            mask: [None, None],
             edge: [
                 [line_end(i64::from(right - left)), FacingEdge::Unknown],
                 [

@@ -5,7 +5,7 @@
 //! interpreter context is `'static`. Names are sorted, so a lookup bisects. Scope ids are dense
 //! from 0 to [`DesignView::scope_count`], so a table per scope is a vector.
 
-use sc_core::hier_name::HierPath;
+use sc_core::hier_name::{self, Form, HierPath};
 
 use crate::model::Direction;
 
@@ -54,6 +54,42 @@ pub struct LibAttr {
     pub value: String,
 }
 
+/// Walks the scopes whose names spell a start of the flat path `path`, and gives the first
+/// value that `visit` gives for a scope and the part of `path` below it (the top scope first,
+/// with all of `path`).
+///
+/// The name of an instance may have several segments (`u_core/alu`, read from an escaped
+/// identifier), so at each scope the longest child name is tried first, and the walk goes back
+/// to a shorter one when `visit` found nothing below: a path that the design has is reached.
+/// The walk has its own stack. `design.flatten` refuses an instance name that reads as a path
+/// into another scope, so in its design each start of the path names at most one scope: a path
+/// of `n` segments visits at most `n + 1` scopes and costs at most `n (n + 1) / 2` bisections.
+pub fn walk_scopes<'p, V: DesignView + ?Sized, T>(
+    view: &V,
+    path: &'p str,
+    mut visit: impl FnMut(ScopeId, &'p str) -> Option<T>,
+) -> Option<T> {
+    let mut stack = vec![(ScopeId(0), path)];
+    while let Some((at, rest)) = stack.pop() {
+        if let Some(found) = visit(at, rest) {
+            return Some(found);
+        }
+        if rest.is_empty() {
+            continue;
+        }
+        let children = view.children(at);
+        let first = stack.len();
+        for (name, below) in std::iter::once((rest, "")).chain(hier_name::scopes(rest)) {
+            if let Ok(i) = children.binary_search_by(|c| view.scope_name(*c).cmp(name)) {
+                stack.push((children[i], below));
+            }
+        }
+        // The longest name was pushed first, and has to be taken first.
+        stack[first..].reverse();
+    }
+    None
+}
+
 /// The design as the reader sees it. The slices are sorted by name.
 pub trait DesignView: Send + Sync {
     /// The module at the top of the design.
@@ -63,8 +99,48 @@ pub trait DesignView: Send + Sync {
     /// The name of the instance of scope `s` in its parent; empty for the top scope.
     fn scope_name(&self, s: ScopeId) -> &str;
     /// The scope at `path`, from the top of the design; the root path is the top scope. `None`
-    /// if there is no such scope (a leaf cell instance is no scope).
-    fn scope(&self, path: &HierPath) -> Option<ScopeId>;
+    /// if there is no such scope (a leaf cell instance is no scope). The name of one scope may
+    /// take several segments of the path ([`walk_scopes`]).
+    fn scope(&self, path: &HierPath) -> Option<ScopeId> {
+        walk_scopes(self, path.as_flat(), |s, rest| rest.is_empty().then_some(s))
+    }
+    /// The scope that holds the object at `path`, and the name of the object in it; `None` for
+    /// the top. The name of a scope is all the segments of its instance name, so the parent of
+    /// the scope `u_core/alu` may be the top. The name of any other object is the last segment.
+    fn split_name<'p>(&self, path: &'p HierPath) -> Option<(HierPath, &'p str)> {
+        let (parent, leaf) = path.split_leaf()?;
+        let Some(s) = self.scope(path) else {
+            return Some((parent, leaf));
+        };
+        let flat = path.as_flat();
+        let (above, name) = flat.split_at(flat.len().saturating_sub(self.scope_name(s).len()));
+        let above = above.strip_suffix(hier_name::SEP).unwrap_or(above);
+        match HierPath::parse(Form::Flat, above) {
+            Ok(p) => Some((p, name)),
+            Err(_) => Some((parent, leaf)),
+        }
+    }
+    /// Whether `path` is `root` or below it in the design. `design.flatten` refuses a name
+    /// that reads as a path into a scope, so a scope holds every path that starts with its
+    /// own. A leaf cell holds its pins, and no scope: `u_core/VDD` is below the leaf cell
+    /// `u_core`, the scope `u_core/alu` and what is in it are not.
+    fn at_or_below(&self, path: &HierPath, root: &HierPath) -> bool {
+        if path == root {
+            return true;
+        }
+        let (flat, root_flat) = (path.as_flat(), root.as_flat());
+        if hier_name::below(root_flat, flat).is_none() {
+            return false;
+        }
+        // The length of the longest start of the path that is a scope.
+        let mut scope_len = 0;
+        walk_scopes(self, flat, |_, rest| {
+            let above = flat.len() - rest.len();
+            scope_len = scope_len.max(above - usize::from(above > 0 && !rest.is_empty()));
+            None::<()>
+        });
+        scope_len <= root_flat.len() || self.scope(root).is_some()
+    }
     /// The module of the instance of scope `s`.
     fn module_of(&self, s: ScopeId) -> &str;
     /// The child scopes of `s`, sorted by [`DesignView::scope_name`].
@@ -109,9 +185,6 @@ impl EmptyView {
 impl DesignView for EmptyView {
     fn top_module(&self) -> &str {
         &self.top
-    }
-    fn scope(&self, path: &HierPath) -> Option<ScopeId> {
-        path.is_root().then_some(ScopeId(0))
     }
     fn module_of(&self, _: ScopeId) -> &str {
         &self.top

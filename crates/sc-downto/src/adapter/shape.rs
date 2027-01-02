@@ -118,26 +118,6 @@ pub(super) fn hex(bits: &[Bit], on: Bit) -> String {
     text
 }
 
-/// The position numbers of a scalar value or of the elements of an array of scalars.
-pub(super) fn positions(value: &Value) -> Option<Vec<i64>> {
-    match value {
-        Value::Integer(p) => Some(vec![*p]),
-        Value::Array(a) => match &a.elements {
-            Elements::Positions(p) => Some(p.iter().map(|&p| i64::from(p)).collect()),
-            Elements::Integers(p) => Some(p.clone()),
-            Elements::Values(v) => v
-                .iter()
-                .map(|v| match v {
-                    Value::Integer(p) => Some(*p),
-                    _ => None,
-                })
-                .collect(),
-            Elements::Reals(_) => None,
-        },
-        _ => None,
-    }
-}
-
 /// The value of the element or field at `position` of a composite value with one dimension.
 pub(super) fn part(value: &Value, position: usize) -> Option<Value> {
     match value {

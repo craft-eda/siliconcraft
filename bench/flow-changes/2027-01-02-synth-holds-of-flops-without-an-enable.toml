@@ -1,0 +1,4 @@
+subject = "feat(synth): the rule holds reads the shared graph, flops without an enable and constant arms"
+date = "2027-01-02"
+text = "legalize_dff takes the hold of a flop that has no enable out of its data and makes it the enable, so tables that are written by row and field get a clock gate for each row and field. On cva6.narrow the clock gates go from 234 to about 390, the gated flops from 19,977 to about 21,600 of 23,371, and the standard cells of the design after the clock tree take 3.4 % less area; the clock tree has 12 % more buffers. ibex.minimal and cv32e40p.default change by at most 0.2 % in area."
+stages = ["synth", "placement", "cts", "routing"]

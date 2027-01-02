@@ -159,7 +159,7 @@ impl<'a> Body<'_, 'a> {
                         self.types.get(expr.ty.index()),
                         Some(Entry::Known(shape)) if shape.width() != val.shape.width()
                     );
-                matches!(val.node, Node::Net { .. }) && !is_other
+                matches!(val.node, Node::Net { .. } | Node::Null) && !is_other
             });
             let is_static = match kind {
                 DesignKind::Index { indexes, .. } => indexes.iter().all(|i| {

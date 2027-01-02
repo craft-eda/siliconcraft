@@ -74,6 +74,7 @@ pub(super) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
         pin_layers: Vec::new(),
         vias: vec![via("v12", 0, 1, 2), via("v23", 2, 3, 4)],
         nets,
+        masks: crate::masks::WireMasks::default(),
     }
 }
 

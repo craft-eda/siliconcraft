@@ -237,7 +237,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_MASK,
         summary: "shape without a mask on a layer with several masks",
-        explanation: "A layer has several masks (`MASK` of the layer) and a shape on it has none: a regular or special wire, a via rectangle (the digit of its `MASK` for the layer is 0 or left out), a pin or an obstruction of a cell. A routing blockage, and a shape of a cut obstruction that is not of the size of a cut, are keep-outs and not reported; neither are I/O pins (`DRC0110`). A rule with a mask clause says nothing about such a shape. The rectangle is the shape. The detailed router gives no masks and does not count this kind. Severity: error.",
+        explanation: "A layer has several masks (`MASK` of the layer) and a shape on it has none: a regular or special wire, a via rectangle (the digit of its `MASK` for the layer is 0 or left out), a pin or an obstruction of a cell. A routing blockage, and a shape of a cut obstruction that is not of the size of a cut, are keep-outs and not reported; neither are I/O pins (`DRC0110`). A rule with a mask clause says nothing about such a shape. The rectangle is the shape. The detailed router gives its wires masks on the routing layers whose tracks have them, and counts this kind for regular wiring there only. Severity: error.",
     },
     CodeInfo {
         code: TRACK_MASK,
@@ -277,17 +277,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: AREA_MASK_UNKNOWN,
         summary: "area rules with a mask checked as the strictest mask",
-        explanation: "A layer has `LEF58_AREA` rules with `MASK`, and masks are not read for it: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. A polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+        explanation: "A layer has `LEF58_AREA` rules with `MASK`, and masks are not read for it: pin access and the antenna repair give their shapes none, so does the router on a routing layer whose tracks have no masks, and a layer with one mask has no other to tell apart. A polygon may be on any of the masks: each mask is evaluated with its rules and the largest area counts. No rule is dropped; a polygon that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ENCLOSURE_MASK_UNKNOWN,
         summary: "line end enclosure rules with a mask checked on every mask",
-        explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`, and masks are not read for it: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. Each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
+        explanation: "A layer has `LEF58_ENCLOSUREWITHEOL` rules with `MASK`, and masks are not read for it: pin access and the antenna repair give their shapes none, so does the router on a routing layer whose tracks have no masks, and a layer with one mask has no other to tell apart. Each such rule holds for metal of every mask. No rule is dropped; metal that is legal on its own mask only may be reported. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: ADJACENT_MASK_UNKNOWN,
         summary: "adjacent cut rules of a mask held for every mask",
-        explanation: "A layer has an `ADJACENTCUTS` rule with `METALMASK`, and the masks of the metal beside it are not read: the detailed router and pin access give their shapes none, and a layer with one mask has no other to tell apart. The rule holds whatever the mask of the metal is, which is stricter than the reference. The message names the layer. Severity: note.",
+        explanation: "A layer has an `ADJACENTCUTS` rule with `METALMASK`, and the masks of the metal beside it are not read: pin access and the antenna repair give their shapes none, so does the router on a routing layer whose tracks have no masks, and a layer with one mask has no other to tell apart. The rule holds whatever the mask of the metal is, which is stricter than the reference. The message names the layer. Severity: note.",
     },
     CodeInfo {
         code: IO_PIN_MASK_UNKNOWN,
