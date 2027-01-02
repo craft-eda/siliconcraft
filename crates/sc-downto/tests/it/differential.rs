@@ -10,7 +10,7 @@ use sc_frontend::exchange::model::SlangDiag;
 use sc_frontend::exchange::{self, Exchange};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_frontend::mixed::{Fragment, Lang, join};
-use sc_word::{OpKind, StrId, ValueId, WModuleId, WordIr};
+use sc_word::{Bits, OpKind, StrId, Val, ValueId, WModuleId, WordIr, eval_comb, reg_next};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -190,7 +190,36 @@ fn the_recorded_state_machine_differs_only_for_a_state_that_it_has_not() {
     for reference in references("vhdl", name) {
         let differs = ["fsm_enum: next state[0]", "fsm_enum: next state[1]"];
         check(&reference, &found.ir, &differs);
+        for state in 0..3 {
+            for inputs in 0..8 {
+                let [want, got] = [&reference, &found.ir].map(|ir| in_state(ir, state, inputs));
+                assert_eq!(want, got, "state {state}, inputs {inputs:03b}");
+            }
+        }
     }
+}
+
+/// What the one register of the top module takes next and the value of the output, in the state
+/// `state` with the bits of `inputs` for the inputs but the clock.
+fn in_state(ir: &WordIr, state: u64, inputs: u64) -> [Val; 2] {
+    let m = *ir.modules().last().unwrap();
+    let ops = ir.ops_of(m);
+    let of = |kind| {
+        ops.iter()
+            .copied()
+            .filter(move |op| ir.op_kind(*op) == kind)
+    };
+    let [register, output] = [OpKind::Reg, OpKind::Output].map(|kind| of(kind).next().unwrap());
+    let result = |op| ValueId::new(ir.op_results(op).start);
+    let free = of(OpKind::Input).enumerate().map(|(i, op)| {
+        let bit = inputs << 1 >> i & 1;
+        (result(op), Bits::from_u64(1, bit).unwrap())
+    });
+    let free = free.chain([(result(register), Bits::from_u64(2, state).unwrap())]);
+    let values = eval_comb(ir, m, &free.collect::<Vec<_>>()).unwrap();
+    let output = ir.op_args(output)[0];
+    let output = values.iter().find(|(v, _)| *v == output).unwrap();
+    [reg_next(ir, register, &values).unwrap(), output.1.clone()]
 }
 
 /// The rule for the signals that a concurrent assignment waits for goes into the expressions of an

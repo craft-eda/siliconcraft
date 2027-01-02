@@ -95,6 +95,45 @@ fn an_aggregate_has_its_elements_by_place_by_name_and_by_others() {
     });
 }
 
+/// The elements of an aggregate without choices are from the left, those of a slice included
+/// (IEEE 1076-2008 9.3.3.3).
+#[test]
+fn an_aggregate_of_slices_has_their_elements_from_the_left() {
+    let text = top(
+        "a : in std_ulogic_vector(3 downto 0); q : out std_ulogic_vector(3 downto 0);
+         r : out std_ulogic_vector(0 to 4)",
+        "",
+        "q <= (a(1 downto 0), a(3 downto 2)); r <= (a(2 downto 1), a(0), a(3 downto 2));",
+    );
+    check(&text, patterns([16]), |[a]| {
+        [
+            a << 2 & 0b1100 | a >> 2,
+            (a >> 1 & 3) << 3 | (a & 1) << 2 | a >> 2,
+        ]
+    });
+}
+
+/// The last index of an array of several dimensions changes first in the value of a constant.
+#[test]
+fn a_constant_of_several_dimensions_has_its_elements_by_their_indexes() {
+    let text = top(
+        "i : in natural range 0 to 1; j : in natural range 1 to 3; k : in natural range 0 to 1;
+         q : out std_ulogic; v : out std_ulogic_vector(2 downto 0); n : out natural range 0 to 15",
+        "type grid is array (0 to 1, 3 downto 1) of std_ulogic;
+         type rows is array (1 downto 0, 1 to 3) of std_ulogic_vector(2 downto 0);
+         type cube is array (0 to 1, 1 to 3, 0 to 1) of natural range 0 to 15;
+         constant g : grid := (\"001\", \"011\");
+         constant r : rows := ((\"000\", \"001\", \"010\"), (\"011\", \"100\", \"101\"));
+         constant c : cube := (((0, 1), (2, 3), (4, 5)), ((6, 7), (8, 9), (10, 11)));",
+        "q <= g(i, j); v <= r(i, j); n <= c(i, j, k);",
+    );
+    let inputs = patterns([2, 3, 2]).map(|[i, j, k]| [i, j + 1, k]);
+    check(&text, inputs, |[i, j, k]| {
+        let q = u64::from(if i == 0 { j == 1 } else { j < 3 });
+        [q, (1 - i) * 3 + j - 1, i * 6 + (j - 1) * 2 + k]
+    });
+}
+
 #[test]
 fn records_and_enumerations_are_compared_and_chosen() {
     let text = with_types(

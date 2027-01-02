@@ -780,6 +780,32 @@ fn an_operation_without_a_form_is_named_at_its_place() {
 }
 
 #[test]
+fn a_function_or_an_array_without_a_mapping_is_named_at_its_place() {
+    check_refused(&[
+        (
+            "",
+            "k <= find_leftmost(u, '1');",
+            "subprogram numeric_std.find_leftmost @ find_leftmost(u, '1')",
+        ),
+        (
+            "",
+            "v <= ieee.numeric_std_unsigned.\"+\"(a, a);",
+            "subprogram numeric_std_unsigned.\"+\" @ ieee.numeric_std_unsigned.\"+\"(a, a)",
+        ),
+        (
+            "type t is array (std_ulogic) of bit; constant x : t := \"011111111\";",
+            "q <= to_stdulogic(x(clk));",
+            "array indexed by std_ulogic @ x(clk)",
+        ),
+        (
+            "type t is array (std_ulogic range <>) of std_ulogic; signal x : t('0' to '1');",
+            "x <= (a(0), a(1)); q <= x(clk);",
+            "signal `x`: array indexed by std_ulogic @ x(clk)",
+        ),
+    ]);
+}
+
+#[test]
 fn a_signal_or_block_whose_drivers_are_not_plain_is_named_at_its_place() {
     check_refused(&[
         (

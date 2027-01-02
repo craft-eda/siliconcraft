@@ -631,25 +631,26 @@ fn a_dont_care_of_a_constant_matches_every_bit() {
 }
 
 /// Checks the expressions in both packages of numbers, for the edges of the values. A divisor
-/// is never 0. `rem` and `mod` of a natural number and a vector with fewer elements than the number
-/// needs have no value: the package body assigns a result of the length of the vector to a longer
-/// variable, which is an error (IEEE 1076-2008 10.6.2.1).
+/// is never 0. In `numeric_std` the `rem` of a natural number that needs more bits than the vector
+/// has is an error: the body of that function (A.30) assigns a result of the length of the vector
+/// to a longer variable (IEEE 1076-2008 10.6.2.2). The bodies of `mod` and of `numeric_bit` resize
+/// it.
 fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
     let group = |ops: &[&str]| -> Vec<(String, Out, u32)> {
         let all = results.iter();
         let of = all.filter(|r| ops.iter().any(|op| r.0.contains(op)));
         of.cloned().collect()
     };
-    let (quotients, remainders) = (group(&["/ b"]), group(&["rem b", "mod b"]));
+    let (divisions, remainders) = (group(&["/ b", "mod b"]), group(&["rem b"]));
     let mut others = results.to_vec();
-    others.retain(|r| !quotients.contains(r) && !remainders.contains(r));
-    let end = match (a, b) {
-        (Natural(_), Unsigned(n)) => 1 << n,
-        _ => u64::MAX,
-    };
+    others.retain(|r| !divisions.contains(r) && !remainders.contains(r));
     for package in [Package::Std, Package::Bit] {
+        let end = match (package, a, b) {
+            (Package::Std, Natural(_), Unsigned(n)) => 1 << n,
+            _ => u64::MAX,
+        };
         for (results, from, end) in [
-            (&quotients, 1, u64::MAX),
+            (&divisions, 1, u64::MAX),
             (&remainders, 1, end),
             (&others, 0, u64::MAX),
         ] {
