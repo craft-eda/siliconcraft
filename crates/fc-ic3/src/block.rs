@@ -86,6 +86,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
         };
         let (state, input) = self.lift.lift(solver.model(), &target, order)?;
         if self.cfg.self_check {
+            assert!(
+                state.iter().chain(&input).all(|l| solver.reads(l.var())),
+                "a lifted state has a variable that the query did not decide on"
+            );
             self.check_lift(&state, &input, &assump, &assumptions)?;
         }
         Ok((state, input))

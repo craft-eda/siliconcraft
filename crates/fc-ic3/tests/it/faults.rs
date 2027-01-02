@@ -301,6 +301,23 @@ fn the_engine_without_a_fault_is_never_caught() {
 }
 
 #[test]
+fn a_domain_without_the_registers_that_the_query_needs() {
+    for self_check in [true, false] {
+        planted(Fault::DomainMissesRegisters, self_check, SEEDS);
+    }
+}
+
+#[test]
+fn a_partial_state_taken_for_a_full_one_in_the_initial_test() {
+    planted(Fault::PartialStateIsFull, true, SEEDS);
+}
+
+#[test]
+fn a_core_of_a_limited_query_without_its_assumptions() {
+    planted(Fault::DomainCoreWithoutAssumptions, true, SEEDS);
+}
+
+#[test]
 fn a_gate_missing_from_the_cone_of_the_engine_and_of_the_replay() {
     // The engine and the replay read a system in which the gate of the bad literal is a free
     // input; only the last check over the whole system refuses the trace.

@@ -255,6 +255,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// Whether the cube has an initial state in it: the test of every place that keeps a
     /// lemma away from the initial states. With initial values that are literals it is a query.
     pub(crate) fn intersects_init(&mut self, cube: &[Lit]) -> R<bool> {
+        if self.fault(Fault::PartialStateIsFull) {
+            let named: std::collections::BTreeSet<_> = cube.iter().map(|l| l.var()).collect();
+            let free = self.ctx.regs.iter().filter(|r| !named.contains(r));
+            let full: Vec<Lit> = free.map(|&r| Lit::neg(r)).chain(cube.to_vec()).collect();
+            if !self.ctx.cube_subsume_init(&full) {
+                return Ok(false);
+            }
+        }
         if !self.ctx.cube_subsume_init(cube) {
             return Ok(false);
         }

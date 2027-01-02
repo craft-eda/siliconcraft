@@ -24,6 +24,7 @@ use sc_sat::{Lit, Model, SatSolver, Var, gates};
 
 use crate::config::Fault;
 use crate::ctx::{Ctx, InitVal, NO_GATE, NOT_A_REGISTER};
+use crate::domain::Gates;
 
 /// The inputs and the states of the cycles of a model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub(crate) struct Unroll {
     pub(crate) max_var: u32,
     /// For each variable, its positive literal in each cycle.
     next_map: Vec<Vec<Lit>>,
+    made_by: Vec<Option<(usize, usize)>>,
     /// The clauses of the simple path, for each cycle from 1.
     simple_path: Option<Vec<Vec<Vec<Lit>>>>,
     /// The activation variable of an optional connection or constraint.
@@ -63,6 +65,7 @@ impl Unroll {
             num_unroll: 0,
             max_var: ctx.num_vars - 1,
             next_map,
+            made_by: Vec::new(),
             simple_path: None,
             opt: BTreeMap::new(),
             connect: None,
@@ -155,6 +158,15 @@ impl Unroll {
         }
     }
 
+    /// For each variable of a cycle above 0 that is the output of a gate: the cycle and the gate.
+    fn note_gates(&mut self, k: usize) {
+        self.made_by.resize(self.max_var as usize + 1, None);
+        for (g, &(out, _, _)) in self.ctx.gates.iter().enumerate() {
+            let at = self.var_next(out.var(), k);
+            self.made_by[at.0 as usize] = Some((k, g));
+        }
+    }
+
     /// Adds a cycle.
     pub(crate) fn unroll(&mut self) {
         let k = self.num_unroll;
@@ -199,6 +211,7 @@ impl Unroll {
             }
         }
         self.num_unroll += 1;
+        self.note_gates(k + 1);
         if self.simple_path.is_some() {
             self.simple_path();
         }
@@ -328,6 +341,7 @@ impl Unroll {
             ctx.gates
                 .push((copy, self.lit_next(a, 1), self.lit_next(b, 1)));
         }
+        ctx.index_regs();
         ctx
     }
 
@@ -352,6 +366,23 @@ impl Unroll {
             );
         }
         cex
+    }
+}
+
+/// The gates of every cycle. An optional connection is not a gate: a register of a later cycle
+/// that is a variable of its own is a leaf.
+impl Gates for Unroll {
+    fn gate(&self, v: Var) -> Option<(Lit, Lit, Lit)> {
+        if v.0 < self.ctx.num_vars {
+            return self.ctx.gate(v);
+        }
+        let &(k, g) = self.made_by.get(v.0 as usize)?.as_ref()?;
+        let (out, a, b) = self.ctx.gates[g];
+        Some((
+            self.lit_next(out, k),
+            self.lit_next(a, k),
+            self.lit_next(b, k),
+        ))
     }
 }
 

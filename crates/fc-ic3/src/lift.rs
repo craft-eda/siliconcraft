@@ -1,12 +1,22 @@
 //! Lifting of a state found by a solver: the fewest literals of the state that still force the
 //! target, by the core of one more call.
 //!
-//! Source: `src/transys/lift.rs` (`TsLift`) of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`), for one
-//! cycle. The solver of the lift has the gates only. The assumptions are the inputs and the
-//! literals of the state of the model; the clause is the negation of the target. It is
-//! unsatisfiable (the inputs and the state fix the cycle) and the core has the literals of the
-//! state that matter. The target has the assumptions of the system too: every state of the
-//! lifted cube must be allowed under the inputs.
+//! Source: `src/transys/lift.rs` (`TsLift`) of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). The
+//! solver of the lift has gates only. The assumptions are the inputs and the literals of the
+//! state of the model; the clause is the negation of the target. It is unsatisfiable (the
+//! inputs and the state fix the cycle) and the core has the literals of the state that matter.
+//! The target has the assumptions of the system too: every state of the lifted cube must be
+//! allowed under the inputs.
+//!
+//! Only the cone of the target is read: its gates are the ones that the solver has, its
+//! variables the ones decided on, and its registers and inputs the ones taken from the model.
+//! The query that gave the model had this cone in its domain, since the target is made of what it
+//! assumed and of the assumptions of the system. The model is partial: a register outside the
+//! cone has no value that means anything, and the lifted state says nothing of it. The state
+//! is a cube and never a full state.
+//!
+//! The literals that do not matter go by the core only. The test of rIC3 that frees a register in
+//! the model of its solver (`flip_to_none`) needs the inside of a solver and is not ported.
 //!
 //! With an unrolling (`with_unroll`) the solver has every cycle of it, the state is that of
 //! cycle 0 and the inputs are those of every cycle (`complex_lift` of rIC3 with `num_unroll`
@@ -14,18 +24,49 @@
 
 use std::rc::Rc;
 
-use sc_sat::{Lit, Model, SatResult, SatSolver};
+use sc_sat::{Lit, Model, SatResult, SatSolver, Var};
 
 use crate::ctx::Ctx;
+use crate::domain::{Domain, Gates};
 use crate::solver::{R, Shared, Stop};
 use crate::unroll::Unroll;
 
+/// What a variable of the solver is, when its value comes from the model.
+#[derive(Clone, Copy)]
+enum Leaf {
+    /// A gate, or the constant.
+    None,
+    State,
+    /// An input of the system in a cycle.
+    Input(Var, u32),
+}
+
+/// The gates of the lift: those of one cycle, or of every cycle of an unrolling.
+enum Circuit {
+    Cycle(Rc<Ctx>),
+    Cycles(Unroll),
+}
+
+impl Gates for Circuit {
+    fn gate(&self, v: Var) -> Option<(Lit, Lit, Lit)> {
+        match self {
+            Circuit::Cycle(ctx) => ctx.gate(v),
+            Circuit::Cycles(unroll) => unroll.gate(v),
+        }
+    }
+}
+
 pub(crate) struct Lifter<S: SatSolver> {
     sat: S,
-    ctx: Rc<Ctx>,
+    circuit: Circuit,
     sh: Rc<Shared<S>>,
     acts: u32,
-    unroll: Option<Unroll>,
+    /// For each variable of the solver.
+    leaf: Vec<Leaf>,
+    /// The cone of the target.
+    domain: Domain,
+    /// The variables whose cone is in the solver (`Gates::load_cone`).
+    loaded: Vec<bool>,
 }
 
 impl<S: SatSolver> Lifter<S> {
@@ -39,41 +80,58 @@ impl<S: SatSolver> Lifter<S> {
     }
 
     fn build(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Option<Unroll>) -> R<Self> {
+        let num_vars = unroll.as_ref().map_or(ctx.num_vars, |u| u.max_var + 1);
+        let mut leaf = vec![Leaf::None; num_vars as usize];
+        for &r in &ctx.regs {
+            leaf[r.0 as usize] = Leaf::State;
+        }
+        for k in 0..=unroll.as_ref().map_or(0, |u| u.num_unroll) {
+            for &i in &ctx.inputs {
+                let at = unroll.as_ref().map_or(i, |u| u.var_next(i, k));
+                leaf[at.0 as usize] = Leaf::Input(i, u32::try_from(k).unwrap_or(u32::MAX));
+            }
+        }
         let mut s = Self {
             sat: sh.solver()?,
-            ctx: ctx.clone(),
+            circuit: unroll.map_or_else(|| Circuit::Cycle(ctx.clone()), Circuit::Cycles),
             sh: sh.clone(),
             acts: 0,
-            unroll,
+            leaf,
+            domain: Domain::new(num_vars),
+            loaded: vec![false; num_vars as usize],
         };
-        s.load();
+        s.load_vars();
         Ok(s)
     }
 
-    fn load(&mut self) {
-        if let Some(u) = &self.unroll {
-            for k in 0..=u.num_unroll {
-                u.load_trans(&mut self.sat, k, false);
-            }
-        } else {
-            self.ctx.load_trans(&mut self.sat);
+    fn load_vars(&mut self) {
+        while (self.sat.num_vars() as usize) < self.loaded.len() {
+            self.sat.new_var();
         }
+        self.sat.add_clause(&[Lit::neg(Var(0))]);
+        self.loaded.fill(false);
     }
 
-    fn renew(&mut self) {
+    /// The gates of the cone of `target` go to the solver, and the search decides on the cone.
+    fn enter(&mut self, target: &[Lit]) {
+        let roots = target.iter().map(|l| l.var());
+        self.circuit
+            .load_cone(&mut self.sat, &mut self.loaded, roots.clone());
+        self.domain.reset();
+        self.domain.extend(&self.circuit, roots);
+        self.sat.restrict_decisions(self.domain.vars());
+    }
+
+    fn renew(&mut self, target: &[Lit]) {
         self.sat.reset();
-        self.load();
+        self.load_vars();
+        self.enter(target);
         self.acts = 0;
     }
 
-    /// The literal of `l` in cycle `k`.
-    fn at(&self, l: Lit, k: usize) -> Lit {
-        self.unroll.as_ref().map_or(l, |u| u.lit_next(l, k))
-    }
-
     /// The fewest literals of the state of `model` that force `target`, and the inputs of
-    /// `model`. `order(i, state)` reorders the state before the `i`-th call and says whether
-    /// to go on.
+    /// `model` in the cone of the target. `order(i, state)` reorders the state before the
+    /// `i`-th call and says whether to go on.
     pub(crate) fn lift(
         &mut self,
         model: &Model,
@@ -96,25 +154,30 @@ impl<S: SatSolver> Lifter<S> {
             return Ok((Vec::new(), Vec::new()));
         }
         self.sh.lifted.set(self.sh.lifted.get() + 1);
-        let cycles = self.unroll.as_ref().map_or(1, |u| u.num_unroll + 1);
-        let mut inputs: Vec<Vec<Lit>> = Vec::with_capacity(cycles);
+        self.enter(target);
+        let cycles = match &self.circuit {
+            Circuit::Cycle(_) => 1,
+            Circuit::Cycles(u) => u.num_unroll + 1,
+        };
+        let mut inputs: Vec<Vec<Lit>> = vec![Vec::new(); cycles];
         let mut given: Vec<Lit> = Vec::new();
-        for k in 0..cycles {
-            let mut cycle = Vec::with_capacity(self.ctx.inputs.len());
-            for &v in &self.ctx.inputs {
-                let at = self.at(Lit::pos(v), k);
-                let value = model.lit_value(at);
-                cycle.push(Lit::new(v, value));
-                given.push(if value { at } else { !at });
+        let mut state: Vec<Lit> = Vec::new();
+        for &v in self.domain.vars() {
+            let value = model.value(v);
+            match self.leaf[v.0 as usize] {
+                Leaf::None => {}
+                Leaf::State => state.push(Lit::new(v, value)),
+                Leaf::Input(input, k) => {
+                    inputs[k as usize].push(Lit::new(input, value));
+                    given.push(Lit::new(v, value));
+                }
             }
-            inputs.push(cycle);
         }
-        let mut state: Vec<Lit> = self
-            .ctx
-            .regs
-            .iter()
-            .map(|&v| Lit::new(v, model.value(v)))
-            .collect();
+        // The orders of the caller are stable sorts: they start from the order of the variables.
+        state.sort_unstable();
+        for cycle in &mut inputs {
+            cycle.sort_unstable();
+        }
         let clause: Vec<Lit> = target.iter().map(|&l| !l).collect();
         for i in 0.. {
             if state.is_empty() || !order(i, &mut state) {
@@ -122,7 +185,7 @@ impl<S: SatSolver> Lifter<S> {
             }
             let olen = state.len();
             if self.acts >= self.sh.limits.renew_after {
-                self.renew();
+                self.renew(target);
             }
             let a = Lit::pos(self.sat.new_var());
             self.acts += 1;

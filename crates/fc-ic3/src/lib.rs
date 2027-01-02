@@ -23,6 +23,7 @@ mod block;
 mod certify;
 mod config;
 mod ctx;
+mod domain;
 mod frame;
 mod ic3;
 mod lift;

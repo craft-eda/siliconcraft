@@ -102,6 +102,15 @@ pub enum Fault {
     WrongGate,
     /// A call that ends without an answer counts as unsatisfiable.
     ExhaustedIsUnsat,
+    /// The search does not decide on the registers that a query needs: one that nothing implies
+    /// reads false in the model, and a lemma over such registers may be unsatisfied. (One
+    /// variable alone may be missing: when the rest is assigned, propagation gives it its value.)
+    DomainMissesRegisters,
+    /// The test for the initial states takes a state for a full one: a register that the cube
+    /// does not name counts as false.
+    PartialStateIsFull,
+    /// The core of a call with a domain is read without the assumptions of the call.
+    DomainCoreWithoutAssumptions,
     /// The gate of the bad literal is missing from the cone, in the engine and in the replay
     /// of its trace alike: only the last check, over the whole system, can refuse the trace.
     ConeMissesGate,

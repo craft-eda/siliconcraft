@@ -16,6 +16,7 @@ use sc_sat::{Lit, SatResult, SatSolver};
 
 use crate::config::Fault;
 use crate::ctx::Ctx;
+use crate::domain::Domain;
 use crate::ic3::Ic3;
 use crate::lift::Lifter;
 use crate::litvec::LitOrdVec;
@@ -31,6 +32,9 @@ pub(crate) struct PredProp<S: SatSolver> {
     ctx: Rc<Ctx>,
     unroll: Unroll,
     sat: S,
+    /// The cone of the bad literal of the second cycle and, as the fixed part, those of the
+    /// assumptions of both cycles, of the bad literal of the first and of the lemmas.
+    domain: Domain,
     lift: Lifter<S>,
     sh: Rc<Shared<S>>,
     /// The second cycle has no assumption: only a planted mistake.
@@ -45,6 +49,7 @@ impl<S: SatSolver> PredProp<S> {
         let mut s = Self {
             ctx: ctx.clone(),
             lift: Lifter::with_unroll(ctx, sh, unroll.clone())?,
+            domain: Domain::new(unroll.max_var + 1),
             unroll,
             sat: sh.solver()?,
             sh: sh.clone(),
@@ -61,11 +66,15 @@ impl<S: SatSolver> PredProp<S> {
         self.unroll
             .load_trans(&mut self.sat, 1, !self.free_second_cycle);
         self.sat.add_clause(&[!self.ctx.bad]);
+        self.domain = Domain::new(self.unroll.max_var + 1);
+        let held = self.target().into_iter().skip(1).map(Lit::var);
+        self.domain.fix(&self.unroll, held);
         if frame0 {
+            self.domain.fix(&self.unroll, self.ctx.init_roots());
             self.ctx.load_init(&mut self.sat);
         }
         for c in clauses {
-            self.sat.add_clause(c);
+            self.add_lemma(c);
         }
     }
 
@@ -77,7 +86,16 @@ impl<S: SatSolver> PredProp<S> {
     }
 
     pub(crate) fn add_lemma(&mut self, clause: &[Lit]) {
+        self.domain
+            .fix(&self.unroll, clause.iter().map(|l| l.var()));
         self.sat.add_clause(clause);
+    }
+
+    /// The variables of the next query: the bad literal of the second cycle.
+    fn enter(&mut self, bad: Lit) {
+        self.domain.reset();
+        self.domain.extend(&self.unroll, [bad.var()]);
+        self.sat.restrict_decisions(self.domain.vars());
     }
 
     /// The target of the lift and of its check: the bad literal in the second cycle, the
@@ -103,11 +121,13 @@ impl<S: SatSolver + 'static> Ic3<S> {
         if !self.fault(Fault::PredPropNoBase) {
             let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Init, Vec::new())?;
             if slv.solve(&[self.ctx.bad])? {
+                // The state is a cube: the registers that the query does not need are not in it.
                 let model = slv.model();
                 let state = self
                     .ctx
                     .regs
                     .iter()
+                    .filter(|&&v| slv.reads(v))
                     .map(|&v| Lit::new(v, model.value(v)))
                     .collect();
                 let input = InputBits::from_lits(
@@ -151,6 +171,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             panic!("no predicate property");
         };
         let bad = pp.unroll.lit_next(pp.ctx.bad, 1);
+        pp.enter(bad);
         let SatResult::Sat(model) = self.sh.solve(&mut pp.sat, &[bad])? else {
             return Ok(None);
         };

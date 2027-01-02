@@ -1,9 +1,9 @@
 //! The minimal inductive clause: dropping the literals of a cube one by one (`down`), with
 //! counterexamples to generalisation (`ctg_down`).
 //!
-//! Source: `src/ic3/mic.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). Differences: a model
-//! is total, so `flip_to_none` is not available and the literals of a counterexample state are
-//! all the literals true in the model; the test for the initial states is a call of
+//! Source: `src/ic3/mic.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). Differences: the
+//! literals of a counterexample state are all those of the cube that are true in the model, since
+//! `flip_to_none` is not available; the test for the initial states is a call of
 //! `intersects_init`.
 
 use std::collections::BTreeSet;
@@ -208,7 +208,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     fn set_cube_domain(&mut self, frame: usize, cube: &[Lit]) {
         let mut lits = self.ctx.lits_next(cube);
         lits.extend_from_slice(cube);
-        self.solvers[frame - 1].set_domain(lits);
+        self.solvers[frame - 1].set_domain(&lits);
     }
 
     fn mic_by_drop_var(

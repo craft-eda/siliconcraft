@@ -8,6 +8,8 @@
 use fc_ts::{Cone, Init, NodeKind, Roots, Ts, TsBuilder};
 use sc_sat::{Lit, SatSolver, Var, gates};
 
+use crate::domain::Gates;
+
 /// The solver literal of a literal of the system.
 pub(crate) fn sat_lit(l: fc_ts::Lit) -> Lit {
     Lit::new(Var(l.node()), !l.is_compl())
@@ -84,6 +86,8 @@ pub(crate) enum InitVal {
 pub(crate) struct Ctx {
     /// The registers of the cone (nodes), sorted.
     pub(crate) regs: Vec<Var>,
+    /// The index in `regs` of each variable, or `NOT_A_REGISTER`.
+    reg_at: Vec<u32>,
     /// The next-state literal of each register of `regs`.
     pub(crate) next: Vec<Lit>,
     pub(crate) init: Vec<InitVal>,
@@ -104,8 +108,6 @@ pub(crate) struct Ctx {
     /// Whether an initial value is a literal or the state has internal signals: the cube test
     /// for the initial states is then not a syntactic one.
     pub(crate) has_lit_init: bool,
-    /// The variables in the cone of the assumptions, through the gates, sorted.
-    assume_cone: Vec<Var>,
 }
 
 impl Ctx {
@@ -151,6 +153,7 @@ impl Ctx {
             inputs: cone.input_nodes().iter().map(|&n| Var(n)).collect(),
             num_vars: cone.nodes().last().map_or(1, |&n| n + 1),
             regs,
+            reg_at: Vec::new(),
             next,
             init,
             reg_of,
@@ -160,7 +163,6 @@ impl Ctx {
             assumptions,
             bad,
             has_lit_init,
-            assume_cone: Vec::new(),
         };
         ctx.num_vars = ctx.num_vars.max(ctx.bad.var().0 + 1).max(
             ctx.assumptions
@@ -173,8 +175,16 @@ impl Ctx {
         for (i, &(out, _, _)) in ctx.gates.iter().enumerate() {
             ctx.gate_of[out.var().0 as usize] = i as u32;
         }
-        ctx.assume_cone = ctx.cone_of(ctx.assumptions.iter().map(|l| l.var()));
+        ctx.index_regs();
         Some(ctx)
+    }
+
+    /// Makes `reg_index` follow `regs`.
+    pub(crate) fn index_regs(&mut self) {
+        self.reg_at = vec![NOT_A_REGISTER; self.num_vars as usize];
+        for (i, &r) in self.regs.iter().enumerate() {
+            self.reg_at[r.0 as usize] = i as u32;
+        }
     }
 
     /// A planted mistake: every third gate reads the complement of its second operand.
@@ -186,7 +196,8 @@ impl Ctx {
 
     /// The local index of a register variable.
     pub(crate) fn reg_index(&self, v: Var) -> Option<usize> {
-        self.regs.binary_search(&v).ok()
+        let i = *self.reg_at.get(v.0 as usize)?;
+        (i != NOT_A_REGISTER).then_some(i as usize)
     }
 
     /// The register of the system (its index in the system) of a register variable.
@@ -262,7 +273,6 @@ impl Ctx {
     /// Adds an assumption.
     pub(crate) fn assume(&mut self, l: Lit) {
         self.assumptions.push(l);
-        self.assume_cone = self.cone_of(self.assumptions.iter().map(|l| l.var()));
     }
 
     /// The variables and the constant.
@@ -281,55 +291,28 @@ impl Ctx {
         }
     }
 
-    /// The clauses of the gates in the cones of `roots` that `loaded` does not have yet, and
-    /// marks them. A gate is marked only with the gates below it, so a marked variable has its
-    /// whole cone in the solver. Returns how many gates were added. The order is that of a
-    /// depth first walk from the roots in the order given.
-    pub(crate) fn load_cone<S: SatSolver + ?Sized>(
-        &self,
-        sat: &mut S,
-        loaded: &mut [bool],
-        roots: impl IntoIterator<Item = Var>,
-    ) -> usize {
-        let mut added = 0;
-        let mut stack: Vec<Var> = roots.into_iter().collect();
-        stack.reverse();
-        while let Some(v) = stack.pop() {
-            let Some(done) = loaded.get_mut(v.0 as usize) else {
-                continue;
-            };
-            if *done {
-                continue;
-            }
-            *done = true;
-            let g = self.gate_of[v.0 as usize];
-            if g != NO_GATE {
-                let (out, a, b) = self.gates[g as usize];
-                gates::add_and(sat, out, a, b);
-                added += 1;
-                stack.push(b.var());
-                stack.push(a.var());
-            }
-        }
-        added
-    }
-
     pub(crate) fn load_assumptions<S: SatSolver + ?Sized>(&self, sat: &mut S) {
         for &a in &self.assumptions {
             sat.add_clause(&[a]);
         }
     }
 
-    /// The variables that an initial value reads: the literals of the registers that start at a
-    /// literal.
-    pub(crate) fn init_lits(&self) -> Vec<Var> {
-        self.init
-            .iter()
-            .filter_map(|i| match i {
-                InitVal::Lit(l) => Some(l.var()),
-                _ => None,
-            })
-            .collect()
+    /// The variables of the clauses of the initial values that a domain must have: a register that
+    /// starts at a literal with that literal, and an internal signal with a fixed value, whose
+    /// gate the value constrains. The fixed value of a register is a unit that no gate drives:
+    /// the search has nothing to decide there.
+    pub(crate) fn init_roots(&self) -> Vec<Var> {
+        let mut out = Vec::new();
+        for (i, &r) in self.regs.iter().enumerate() {
+            match self.init[i] {
+                InitVal::Lit(l) => out.extend([r, l.var()]),
+                InitVal::Zero | InitVal::One if self.gate_of[r.0 as usize] != NO_GATE => {
+                    out.push(r);
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// The initial values: units for a fixed value, equivalences for a literal.
@@ -346,39 +329,12 @@ impl Ctx {
             }
         }
     }
+}
 
-    /// The variables of the cones of `roots` through the gates (registers are leaves), with all
-    /// registers and the cone of the assumptions: the variables a restricted search decides on.
-    pub(crate) fn domain(&self, roots: impl IntoIterator<Item = Var>) -> Vec<Var> {
-        let mut vars = self.cone_of(roots);
-        vars.extend(self.regs.iter().copied());
-        vars.extend(self.assume_cone.iter().copied());
-        vars.sort_unstable();
-        vars.dedup();
-        vars
-    }
-
-    pub(crate) fn cone_of(&self, roots: impl IntoIterator<Item = Var>) -> Vec<Var> {
-        let mut seen = vec![false; self.num_vars as usize];
-        let mut stack: Vec<Var> = roots.into_iter().collect();
-        let mut out = Vec::new();
-        while let Some(v) = stack.pop() {
-            let Some(s) = seen.get_mut(v.0 as usize) else {
-                continue;
-            };
-            if *s {
-                continue;
-            }
-            *s = true;
-            out.push(v);
-            let g = self.gate_of[v.0 as usize];
-            if g != NO_GATE {
-                let (_, a, b) = self.gates[g as usize];
-                stack.push(a.var());
-                stack.push(b.var());
-            }
-        }
-        out
+impl Gates for Ctx {
+    fn gate(&self, v: Var) -> Option<(Lit, Lit, Lit)> {
+        let g = *self.gate_of.get(v.0 as usize)?;
+        (g != NO_GATE).then(|| self.gates[g as usize])
     }
 }
 
