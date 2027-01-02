@@ -4,6 +4,7 @@
 //! The file and the rule that answers for it are `sc_rcmodel`, which knows nothing of this tool.
 //!
 //! - [`Corner::read`] reads a file and makes one corner of it ready.
+//! - [`Rule`] answers for the sizes of a design, also where the process shrinks them.
 //! - [`metals::metals`] finds the metals of a design in it.
 //! - [`expected`] has the mean resistance and capacitance of wires, and [`vias`] the capacitance of via
 //!   stacks, from how full the tracks are.
@@ -16,6 +17,7 @@ mod constructs;
 mod corner;
 pub mod expected;
 pub mod metals;
+mod rule;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod vias;
@@ -23,3 +25,4 @@ pub mod vias;
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, WRITES};
 pub use corner::{Corner, Pads};
+pub use rule::Rule;

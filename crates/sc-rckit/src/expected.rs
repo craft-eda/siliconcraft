@@ -13,12 +13,11 @@
 //! one it then has.
 
 use sc_rcmodel::rule::{
-    Around, At, Beside, First, Lack, LayerId, PerUm, Prepared, Rule, Scratch, Second, Stop, Third,
-    Wire,
+    Around, At, Beside, First, Lack, LayerId, PerUm, Prepared, Scratch, Second, Stop, Third, Wire,
 };
 
-use crate::Corner;
 use crate::metals::Metal;
+use crate::{Corner, Rule};
 
 /// The tracks within which a wire is a neighbour.
 pub const TRACKS: usize = 10;

@@ -6,11 +6,11 @@ use sc_rckit::testing::{
     ABOVE, BELOW, CUT, CUT_ALONE, CUTS, END, END_REACH, FAR_REACH, GROUND, LEAST, REACH, SIDE,
     Second, bytes, content, corner, ready,
 };
-use sc_rckit::{CODES, Corner};
+use sc_rckit::{CODES, Corner, Rule};
 use sc_rcmodel::content::{Content, Range, Sizes, Term, ThicknessChange};
 use sc_rcmodel::rule::{
-    Around, AroundCut, At, Beside, First, LayerId, NeighbourEnd, Prepared, Rect, Scratch, Side,
-    Stop, Wire,
+    Ahead, Around, AroundCut, At, Beside, First, Lack, LayerId, NeighbourEnd, Pin, Prepared, Rect,
+    Scratch, Second as Far, Shape, Side, Stop, Third, Wire,
 };
 
 fn close(a: f64, b: f64) {
@@ -183,9 +183,6 @@ fn what_is_wrong_is_said() {
     let (code, message) = error(more.as_bytes(), "test", &[]);
     assert!(matches!(&*code, "RCM0104" | "RCM0105"), "{code}");
     assert!(message.contains("name"), "{message}");
-    let scaled = text.replacen("\"drawn_scale\": 1", "\"drawn_scale\": 0.9", 1);
-    let (code, message) = error(scaled.as_bytes(), "test", &[]);
-    assert_eq!(code, "RCM0304", "{message}");
     for (names, why) in [(["a", "a"], "twice"), (["a", "x"], "coefficients")] {
         let mut c = content(&["a", "b"], Second::Plates);
         for w in &mut c.resistance[0].1.wires {
@@ -322,10 +319,8 @@ fn a_file_that_is_not_whole_says_so() {
 /// makes it another one, or when a set that is like another one cannot replace its records.
 #[test]
 fn two_records_of_one_set_are_an_error_and_a_set_replaces_those_it_is_like() {
-    let mut file: serde_json::Value =
+    let file: serde_json::Value =
         serde_json::from_str(include_str!("../../../sc-rcmodel/tests/data/made-up.json")).unwrap();
-    // Another scale is refused here (`RCM0304`).
-    file["drawn_scale"] = 1.into();
     let read = |file: &serde_json::Value| {
         let bytes = serde_json::to_vec(file).unwrap();
         sc_rckit::Corner::read("made-up", &bytes, "low", &[]).map(|_| ())
@@ -352,4 +347,241 @@ fn two_records_of_one_set_are_an_error_and_a_set_replaces_those_it_is_like() {
         }
     }
     with("low", &again).unwrap();
+}
+
+/// The answers about a design whose lengths are `long` times those in the file, for lengths and values as the file has them.
+struct Asked {
+    long: f64,
+    found: Vec<Result<f64, &'static str>>,
+}
+
+impl Asked {
+    fn ums(&self, um: [f64; 2]) -> [f64; 2] {
+        um.map(|v| v * self.long)
+    }
+
+    fn number(&mut self, r: Result<f64, Lack>) {
+        self.found.push(r.map_err(|lack| lack.why));
+    }
+
+    fn length(&mut self, r: Result<f64, Lack>) {
+        let long = self.long;
+        self.number(r.map(|um| um / long));
+    }
+
+    fn lengths(&mut self, r: Result<[f64; 2], Lack>) {
+        for k in [0, 1] {
+            self.length(r.map(|um| um[k]));
+        }
+    }
+
+    fn shape(&self, across: [f64; 2], along: [f64; 2], mask: u32) -> Shape {
+        Shape {
+            across: self.ums(across),
+            along: self.ums(along),
+            mask: Some(mask),
+        }
+    }
+
+    /// A wire with a neighbour on the left.
+    fn wire(&self, layer: LayerId) -> Wire {
+        let beside = Beside {
+            spacing: 0.2 * self.long,
+            width: 0.4 * self.long,
+            mask: Some(2),
+        };
+        Wire {
+            layer,
+            width: 0.25 * self.long,
+            mask: Some(1),
+            sides: [Some(beside), None],
+        }
+    }
+
+    /// What needs no metal around.
+    fn layer(&mut self, c: &Corner, layer: LayerId) {
+        let (rule, long) = (c.rule(), self.long);
+        let least = rule.info(layer).map(|l| (l.spacing, l.width[0]));
+        let (gap, width) = least.unwrap_or_default();
+        self.length(Ok(gap));
+        self.length(Ok(width.unwrap_or_default()));
+        let ohm = c.kohm_per_um(&self.wire(layer), 25.0);
+        self.found.push(ohm.map(|r| r * long));
+        self.length(rule.ahead_reach(layer));
+        self.length(rule.furthest_neighbour(layer));
+        for side in [Side::Below, Side::Above] {
+            self.lengths(rule.end_rows(layer, side));
+            self.length(rule.end_reach(layer, side));
+            self.length(rule.third_reach(layer, side));
+        }
+    }
+
+    /// A piece of a wire, and then its end and that of its neighbour. The metal comes as it is, or in a window.
+    fn piece(&mut self, c: &Corner, layer: LayerId, window: bool) {
+        let (rule, long, wire) = (c.rule(), self.long, self.wire(layer));
+        let (mut ready, mut memory) = (Prepared::default(), Scratch::default());
+        let made = rule.prepare(&wire, &mut ready);
+        self.number(made.map(|()| 0.0));
+        if made.is_err() {
+            return;
+        }
+        let metal = [-0.6, 0.1, 0.7].map(|at| self.shape([-2.0, 1.0], [at, at + 0.2], 1));
+        let far = [Rect {
+            across: self.ums([-0.3, 2.0]),
+            along: self.ums([0.2, 0.9]),
+        }];
+        let next = rule.next(layer);
+        for (side, on) in [Side::Below, Side::Above].into_iter().zip(next) {
+            if window && on.is_some() {
+                let taken = rule.next_metal(layer, side, &metal, &mut memory);
+                self.number(taken.map(|()| 0.0));
+            }
+            self.lengths(rule.next_reach(&mut ready, side));
+            self.lengths(rule.second_reach(&ready, side));
+        }
+        let second = |on: Option<LayerId>| on.map_or(Far::NoLayer, |_| Far::Metal(&far));
+        let third = Third::Wires {
+            width: 0.3 * long,
+            spacing: 0.5 * long,
+        };
+        let around = Around {
+            first: next.map(|on| match on {
+                None => First::Nothing,
+                Some(_) if window => First::Window(0.0),
+                Some(_) => First::Metal(&metal),
+            }),
+            second: rule.second(layer).map(second),
+            third: rule
+                .third(layer)
+                .map(|on| on.map_or(Third::NoLayer, |_| third)),
+        };
+        let found = rule.per_um(&mut ready, &around, long, &mut memory);
+        self.number(found.map(|_| 0.0));
+        let found = found.unwrap_or_default();
+        for v in found.beside.iter().chain(found.planes.iter().flatten()) {
+            self.found.push(Ok(v * long));
+        }
+        for v in memory.parts.iter().chain(&memory.next).flatten() {
+            self.found.push(Ok(*v));
+        }
+        self.ends(rule, &wire, &around, (&mut ready, &mut memory));
+    }
+
+    /// The end of the piece that was asked for last, and that of its neighbour.
+    fn ends(
+        &mut self,
+        rule: &Rule,
+        wire: &Wire,
+        around: &Around,
+        (ready, memory): (&mut Prepared, &mut Scratch),
+    ) {
+        let long = self.long;
+        let stop = Stop {
+            at: At::End,
+            width: wire.width,
+            run: long,
+            ahead: Some(Ahead {
+                gap: 0.15 * long,
+                width: 0.25 * long,
+                mask: Some(2),
+            }),
+            metal: &[self.shape([-0.1, 0.1], [1.2, 1.4], 2)],
+            stops: [false; 2],
+        };
+        self.length(rule.longer(wire.layer, wire.mask, &stop));
+        let end = rule.end(ready, wire.mask, &stop, memory);
+        self.number(end.map(|_| 0.0));
+        let end = end.unwrap_or_default();
+        for v in end.beside.iter().chain(end.planes.iter().flatten()) {
+            self.found.push(Ok(*v));
+        }
+        self.found.extend(memory.ahead.iter().map(|v| Ok(*v)));
+        let of_other = NeighbourEnd {
+            side: 0,
+            first: around.first,
+            wire: self.ums([-0.5, 1.5]),
+            half: Some(0.1 * long),
+        };
+        self.length(rule.neighbour_reach(ready, &of_other, memory));
+    }
+
+    /// The vias to another layer, and what two plates have.
+    fn vias(&mut self, c: &Corner, [lower, upper]: [LayerId; 2]) {
+        let (rule, long) = (c.rule(), self.long);
+        let plates = rule.plates(lower, upper);
+        self.length(plates.map(|p| p.height));
+        self.number(plates.map(|p| p.per_area * long * long));
+        for size in [[0.06, 0.08], [0.1, 0.1], [0.2, 0.2]].map(|s| self.ums(s)) {
+            let pads = [[self.ums([-0.1, 0.2]); 2]; 2];
+            self.found
+                .push(c.via_kohm([lower, upper], size, pads, 25.0));
+            let Some(via) = rule.via(Some(lower), upper, size) else {
+                self.found.push(Err("no via"));
+                continue;
+            };
+            let none = f64::INFINITY;
+            let around = AroundCut {
+                gaps: [self.ums([0.1, 0.3]), self.ums([0.2, none])],
+                ahead: [self.ums([0.15, none]), [none; 2]],
+                pin: Some(Pin {
+                    above: false,
+                    covers: 0.8,
+                    frame: 0.9,
+                    width: 0.3 * long,
+                    past: self.ums([0.03, 0.15]),
+                }),
+            };
+            self.number(rule.cut(via, size, &around).map(|c| c.0));
+            self.lengths(rule.cut_reach(via));
+        }
+    }
+}
+
+/// Breaks when a size of a question does not go in times `drawn_scale`, or a length or a value for each um does not come
+/// out for the design: the same file with the scale 1 has the same answers about the wires as they are in the end.
+#[test]
+fn a_design_that_the_process_shrinks_has_the_answers_of_the_shrunk_one() {
+    let text = include_str!("../../../sc-rcmodel/tests/data/made-up.json");
+    let of = |scale: &str| {
+        let text = text.replacen(
+            "\"drawn_scale\": 0.9",
+            &format!("\"drawn_scale\": {scale}"),
+            1,
+        );
+        Corner::read("made-up", text.as_bytes(), "typical", &[]).unwrap()
+    };
+    let (shrunk, whole) = (of("0.9"), of("1"));
+    assert_eq!(shrunk.content().drawn_scale.to_bits(), 0.9_f64.to_bits());
+    let mut values = 0;
+    for (layer, info) in whole.rule().layers() {
+        let ask = |c: &Corner, long: f64| {
+            let mut out = Asked {
+                long,
+                found: Vec::new(),
+            };
+            out.layer(c, layer);
+            out.piece(c, layer, false);
+            out.piece(c, layer, true);
+            for upper in c.rule().next(layer).into_iter().flatten() {
+                out.vias(c, [layer, upper]);
+            }
+            out.found
+        };
+        let (a, b) = (ask(&shrunk, 1.0 / 0.9), ask(&whole, 1.0));
+        assert_eq!(a.len(), b.len(), "{}", info.name);
+        for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+            match (a, b) {
+                (Ok(a), Ok(b)) => {
+                    assert!(
+                        (a - b).abs() <= 1e-9 * b.abs().max(1e-3),
+                        "{} {i}: {a} {b}",
+                        info.name
+                    );
+                    values += usize::from(*b != 0.0);
+                }
+                _ => assert_eq!(a, b, "{} {i}", info.name),
+            }
+        }
+    }
+    assert!(values > 100, "{values}");
 }

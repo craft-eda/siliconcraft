@@ -1,6 +1,8 @@
 //! The metals of a design in a file.
 
-use sc_rcmodel::rule::{LayerId, Rule, Side};
+use sc_rcmodel::rule::{LayerId, Side};
+
+use crate::Rule;
 
 /// A metal of a design in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

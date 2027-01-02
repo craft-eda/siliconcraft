@@ -16,6 +16,7 @@ use sc_rckit::testing::{
 use sc_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
 
 use crate::common::*;
+use crate::model::padded;
 
 const LAYERS: [&str; 5] = ["sub", "m1", "m2", "m3", "top"];
 
@@ -879,5 +880,55 @@ fn a_gap_that_the_process_closes_has_a_value() {
     for pair in couplings.windows(2) {
         let less = 1.0 - pair[1] / pair[0];
         assert!((0.0..0.05).contains(&less), "{couplings:?}");
+    }
+}
+
+/// Breaks when a size of the design reaches the file without its `drawn_scale`, or a length of an answer stays as it is in
+/// silicon: 1000 units for each um in a process that shrinks to 0.8 are 1250 units for each um in one that does not.
+#[test]
+fn a_process_that_shrinks_the_design_gives_the_values_of_the_shrunk_one() {
+    let made = |dbu: u32, scale: f64| {
+        let mut w = World::with(pt(340, 340), dbu);
+        w.route(["a", "b", "c", "d"], |t, [a, b, c, d]| {
+            t.add_seg(wire(a, M1, pt(70, 0), pt(5_000, 0), 140))
+                .unwrap();
+            padded(t, a, pt(5_000, 0), (100, 90), (110, 80));
+            t.add_seg(wire(a, M2, pt(5_000, 0), pt(5_000, 3_000), 140))
+                .unwrap();
+            t.add_seg(wire(b, M1, pt(0, -340), pt(2_500, -340), 140))
+                .unwrap();
+            for x in [300, 1_200, 4_100] {
+                t.add_seg(wire(c, M2, pt(x, -2_000), pt(x, 2_000), 140))
+                    .unwrap();
+            }
+            t.add_seg(wire(d, M3, pt(-1_000, 200), pt(9_000, 200), 140))
+                .unwrap();
+        });
+        let mut file = testing::content(&LAYERS, Second::Wires);
+        file.drawn_scale = scale;
+        ask(&w, ready(file), &["m1", "m2", "m3"], &metal_of).0
+    };
+    let (shrunk, whole) = (made(1000, 0.8), made(1250, 1.0));
+    assert_eq!(codes(&shrunk), codes(&whole));
+    assert_eq!(shrunk.nets.len(), 4);
+    for (x, y) in shrunk.nets.iter().zip(&whole.nets) {
+        let (c, d) = (
+            x.couplings.by_node().unwrap(),
+            y.couplings.by_node().unwrap(),
+        );
+        assert_eq!(c.len(), d.len());
+        assert_ne!(c.len(), 0);
+        for (c, d) in c.iter().zip(d) {
+            assert_eq!((c.node, c.net), (d.node, d.net));
+            close(c.ff, d.ff);
+        }
+        assert_eq!(x.rc.gnd.len(), y.rc.gnd.len());
+        for (c, d) in x.rc.gnd.iter().zip(&y.rc.gnd) {
+            close(*c, *d);
+        }
+        assert_eq!(x.rc.res.len(), y.rc.res.len());
+        for (c, d) in x.rc.res.iter().zip(&y.rc.res) {
+            close(c.2, d.2);
+        }
     }
 }

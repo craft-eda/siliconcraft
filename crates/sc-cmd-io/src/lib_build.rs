@@ -155,7 +155,7 @@ impl Command<Ctx> for LibBuildCmd {
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0174", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159", "LB0165", "LB0173", "LB0175", "LB0176", "LB0177", "LB0178", "LB0179", "LB0180", "LB0181", "LB0182", "LB0183", "LB0184", "LB0185", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107", "RCM0108", "RCM0109", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0302", "RCM0303", "RCM0304", "RCM0305"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0174", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159", "LB0165", "LB0173", "LB0175", "LB0176", "LB0177", "LB0178", "LB0179", "LB0180", "LB0181", "LB0182", "LB0183", "LB0184", "LB0185", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107", "RCM0108", "RCM0109", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0302", "RCM0303", "RCM0305"])
         .with_outputs(&["out"])
         .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer", "vt_classes", "rc_model.corner", "rc_model.layer_map", "rc_model.nominal_resistance"])
     }
