@@ -320,7 +320,21 @@ fn drivers_without_a_form_are_refused_at_their_place() {
           y : out std_logic_vector(3 downto 0)); end;
         architecture rtl of merge is begin y <= c when e else \"ZZZZ\"; y <= d when f else \"ZZZZ\"; end;
         library ieee; use ieee.std_logic_1164.all;";
-    let sub = format!("{sub} {DRIVER}");
+    // The data of their outputs is a bus of their own that can be off.
+    let fed = |name: &str, body: &str| {
+        format!(
+            "entity {name} is port (e, f : in std_logic; d : in std_logic_vector(3 downto 0);
+               y : out std_logic_vector(3 downto 0)); end;
+             architecture rtl of {name} is signal s : std_logic_vector(3 downto 0); begin
+               s <= d when f else \"ZZZZ\"; {body} end;
+             library ieee; use ieee.std_logic_1164.all;"
+        )
+    };
+    let sub = format!(
+        "{sub} {DRIVER}\n{HEAD}{}{}",
+        fed("fed", "y <= s when e else \"ZZZZ\";"),
+        fed("below", "u : entity work.drv port map (e, s, y);")
+    );
     let s = "signal s : std_logic_vector(3 downto 0);";
     for (declarations, text, want) in [
         // Of two drivers that are on, the value of no one is taken.
@@ -383,6 +397,20 @@ fn drivers_without_a_form_are_refused_at_their_place() {
         (
             "",
             "u : entity work.halves port map (e0, e1, d0, y); y <= d2 when e2 else \"ZZZZ\";",
+            "bits [3:0] of `y` have more than one tri-state driver: *; this one has no single \
+             enable @ y"
+                .to_owned(),
+        ),
+        (
+            "",
+            "u : entity work.fed port map (e0, e1, d0, y); y <= d2 when e2 else \"ZZZZ\";",
+            "bits [3:0] of `y` have more than one tri-state driver: *; this one has no single \
+             enable @ y"
+                .to_owned(),
+        ),
+        (
+            "",
+            "u : entity work.below port map (e0, e1, d0, y); y <= d2 when e2 else \"ZZZZ\";",
             "bits [3:0] of `y` have more than one tri-state driver: *; this one has no single \
              enable @ y"
                 .to_owned(),
@@ -461,6 +489,42 @@ fn a_value_that_can_be_off_is_found_behind_what_moves_it() {
             let all = refused(&design("", &declarations, &body), "top");
             assert!(all.len() == 1 && all[0].contains(want), "{body}\n{all:#?}");
         }
+    }
+}
+
+/// A weak value without a three-state driver: the initial value of a signal that nothing drives,
+/// and one that a choice gives where the bits of both branches are equal.
+#[test]
+fn a_weak_value_is_found_where_its_bits_do_not_say_it() {
+    for (declarations, text, data) in [
+        (
+            "signal s : std_logic_vector(3 downto 0) := \"HHHH\";",
+            "",
+            "s",
+        ),
+        (
+            "signal s : std_logic_vector(3 downto 0) := \"1H11\";",
+            "",
+            "d0(3) & s(2 downto 0)",
+        ),
+        (
+            "signal s : std_logic_vector(3 downto 0);",
+            "s <= \"HHHH\" when e2 else \"1111\";",
+            "s",
+        ),
+        (
+            "signal s : std_logic_vector(3 downto 0);",
+            "s <= \"1H11\" when e2 else \"1111\";",
+            "d0(3 downto 1) & s(2)",
+        ),
+    ] {
+        let body =
+            format!("{text} y <= {data} when e0 else \"ZZZZ\"; y <= d1 when e1 else \"ZZZZ\";");
+        let all = refused(&design("", declarations, &body), "top");
+        assert!(
+            all.len() == 1 && all[0].contains("can be 'L' or 'H'"),
+            "{body}\n{all:#?}"
+        );
     }
 }
 
