@@ -45,6 +45,27 @@ fn built(text: &str, black_boxes: &[BlackBox]) -> Elaborated {
     run(text, black_boxes).unwrap_or_else(|e| panic!("{text}\n{e:#?}"))
 }
 
+/// The dot of an entry is the end of a library, and a component has none.
+#[test]
+fn a_component_with_a_dot_in_its_name_has_no_entry() {
+    let text = "entity top is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of top is
+  component \\lib.leaf\\ is
+    port (A : in bit; Y : out bit);
+  end component;
+begin
+  u : \\lib.leaf\\ port map (a, y);
+end architecture;
+";
+    let Err(Failure::Cells(all)) = run(text, &[entry("lib.leaf", &[], &[], "leaf")]) else {
+        panic!("a cell for another entity");
+    };
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].message.contains("`lib.leaf`"), "{all:?}");
+}
+
 /// The instances and the library modules, without their places.
 fn lines(found: &Elaborated) -> Vec<String> {
     let text = print(&found.ir);

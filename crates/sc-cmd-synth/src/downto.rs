@@ -1,7 +1,5 @@
 //! `elaborate` of a VHDL design with `craft-downto`, in this process: the sources read by `downto`,
 //! and what it says of them as diagnostics.
-//!
-//! No command calls it: the VHDL of a design is read by the GHDL worker.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +11,7 @@ use craft_downto::{
 use craft_frontend::codes::{
     DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_SIZE, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
     DOWNTO_WARNING, RTL0301, VHDL_ARCHITECTURE, VHDL_DIVISION, VHDL_DRIVERS_MERGED,
-    VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
+    VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_UNDRIVEN,
 };
 use craft_frontend::exchange::bundle::SlangOptions;
 use craft_frontend::lower::{Lowered, Peaks};
@@ -23,7 +21,7 @@ use craft_kernel::Ctx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::elaborate::{ElaborateParams, Elaborated, is_identifier, sources};
+use super::elaborate::{ElaborateParams, Elaborated, ModuleNames, is_identifier, sources};
 use super::reader::{finish, folded, span};
 
 /// The `format` member of every request.
@@ -139,8 +137,8 @@ impl Request {
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
     /// `RTL0454`, `RTL0467`, or a code of a component or an entity that stands for a library cell.
-    /// The warnings of `downto` are among them (`RTL0449`), and the notes of the relaxed rules
-    /// (`RTL0450`) and of the skipped regions (`RTL0459`) are first.
+    /// The warnings of `downto` are among them (`RTL0449`), and the note of the skipped regions
+    /// (`RTL0459`) is first.
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -164,11 +162,6 @@ impl Request {
         };
         let places = Places::new(&sources);
         let mut diags = Vec::new();
-        if self.options.relaxed {
-            let message = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow \
-                           are accepted, some of them with a warning";
-            diags.push(Diagnostic::new(VHDL_RELAXED, message));
-        }
         let read = craft_downto::word(&sources, of, entity, options);
         let skipped = read
             .as_ref()
@@ -237,8 +230,11 @@ impl Request {
 /// the passes after the reading. The design is then as it was.
 pub fn elaborate(ctx: &mut Ctx, p: &ElaborateParams) -> Result<Elaborated, Diagnostic> {
     // An entry names an entity as `top` does: `entity` or `library.entity`.
-    let is_entity = |name: &str| name.splitn(2, '.').all(is_identifier);
-    let (generics, black_boxes) = p.checked(is_entity)?;
+    let entity = ModuleNames {
+        is_one: |name| name.splitn(2, '.').all(is_identifier),
+        what: "`entity` or `library.entity`",
+    };
+    let (generics, black_boxes) = p.checked(entity)?;
     let snap = ctx.db.snapshot();
     let design = &snap.design;
     let rtl = sources(design)?;
@@ -353,10 +349,11 @@ impl<'a> Places<'a> {
             failure,
             cells,
             findings,
+            unused,
             skipped: _,
         } = refused;
         let mut all: Vec<_> = findings.into_iter().map(|f| self.finding(f)).collect();
-        all.extend(cells.into_iter().map(|d| self.placed(d)));
+        all.extend(cells.into_iter().chain(unused).map(|d| self.placed(d)));
         match failure {
             Failure::Request(why) => all.push(self.placed(Diagnostic::new(DOWNTO_TOP, why))),
             Failure::Size(why) => all.push(self.placed(Diagnostic::new(DOWNTO_SIZE, why))),

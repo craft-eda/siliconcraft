@@ -9,12 +9,12 @@ use craft_api::diag::{Diagnostic, Location};
 use craft_core::id::LibCellId;
 use craft_core::names::split_bus_bit;
 use craft_frontend::cells::{
-    BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Library, Standing,
+    BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Library, Standing, parameter_twice,
 };
 use craft_frontend::link::plain;
 use downto::design::{
-    BlackBoxGeneric, BlackBoxGenericKind, DesignUnit, GenericKind, Init, Known, Mode, SpanId,
-    TypeId, TypeKind, Value,
+    Binding, BlackBoxGeneric, BlackBoxGenericKind, DeclarationId, Design, DesignUnit, GenericKind,
+    Init, Known, Mode, Region, RegionKind, Segment, SpanId, TypeId, TypeKind, Value,
 };
 use downto::word::WordUnit;
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,19 +70,27 @@ impl<'a> Boxes<'a> {
         self.units.extend(names.map(str::to_owned));
     }
 
-    /// The name of the entries for the component or entity `name`.
-    fn entry(&self, name: &str) -> Option<&'a str> {
+    /// The names of the entries with a library, or of those without one. The dot of an entry is
+    /// always the end of a library, so no extended identifier with a dot has one.
+    fn names(&self, has_library: bool) -> impl Iterator<Item = &'a str> + Clone {
         let all = self.library.black_boxes.iter().map(|b| b.module.as_str());
-        spelled(name, all)
+        all.filter(move |name| name.contains('.') == has_library)
     }
 
-    /// The name of the entries for the entity `name` of `library`, and whether it has the library.
-    pub(super) fn entry_of(&self, library: &str, name: &str) -> Option<(&'a str, bool)> {
-        let all = self.library.black_boxes.iter().map(|b| b.module.as_str());
+    /// The names of the entries for the entity `name` of `library`, or for a component, which has
+    /// no library. An entry with the library comes before one without it. There are several names
+    /// when they differ in their case only and none is equal to `name`.
+    pub(super) fn entries_of(&self, library: Option<&str>, name: &str) -> Vec<&'a str> {
         let (name, is_extended) = plain(name);
-        let whole = (format!("{}.{name}", plain(library).0), is_extended);
-        let whole = only(&whole, all.clone()).map(|entry| (entry, true));
-        whole.or_else(|| Some((only(&(name, is_extended), all)?, false)))
+        let library = library.map(|library| plain(library).0);
+        if let Some(library) = library.filter(|library| !library.contains('.')) {
+            let whole = (format!("{library}.{name}"), is_extended);
+            let found = fitting(&whole, self.names(true));
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        fitting(&(name, is_extended), self.names(false))
     }
 
     pub(super) fn is_cell(&self, name: &str) -> bool {
@@ -91,6 +99,35 @@ impl<'a> Boxes<'a> {
 
     pub(super) fn unused(&self) -> Vec<Diagnostic> {
         self.entries.unused()
+    }
+
+    /// The entries of [`Self::unused`] that are sure for a design that is refused, where a unit
+    /// with an error can hide what it instantiates: those whose name no unit and no component has.
+    pub(super) fn absent(&self, design: &Design) -> Vec<Diagnostic> {
+        let mut names = BTreeSet::new();
+        for du in &design.units {
+            let unit = &du.unit;
+            // A statement that is not elaborated hides its instances.
+            let is_hidden = |region: &Region| matches!(region.kind, RegionKind::Unknown(_));
+            if unit.regions.iter().any(is_hidden) {
+                return Vec::new();
+            }
+            names.extend(self.entries_of(Some(unit.library.as_str()), unit.entity.as_str()));
+            for instance in &unit.instances {
+                match instance.binding {
+                    Binding::Unit { .. } => {}
+                    Binding::BlackBox { component, .. } => {
+                        if let Some(name) = component_name(du, component) {
+                            names.extend(self.entries_of(None, name));
+                        }
+                    }
+                    // Nothing says what it would be.
+                    Binding::Unknown(_) => return Vec::new(),
+                }
+            }
+        }
+        self.entries
+            .unused_where(|b| !names.contains(b.module.as_str()))
     }
 
     /// The library cell of the name `name`.
@@ -102,24 +139,30 @@ impl<'a> Boxes<'a> {
         })
     }
 
-    /// The cell of the entry of `module` that fits the generics of `of`. `names` has them with the
-    /// names of all entries. An entry that fits `names` comes first, and then one that fits with
-    /// names that are its own without case.
+    /// The cell of the entry with a name of `entries` that fits the generics of `of`, and none
+    /// without a name. `names` has the generics with the names of all entries. An entry that fits
+    /// `names` comes first, and then one that fits with names that are its own without case.
     fn cell_of(
         &mut self,
         of: &Standin<'_, 'a>,
-        module: &str,
+        entries: &[&str],
         names: &[(String, String)],
         at: &Location,
     ) -> Result<Option<&'a str>, Diagnostic> {
+        let Some(module) = entries.first() else {
+            return Ok(None);
+        };
         let pairs = texts(names);
-        let mut all = self.library.black_boxes.iter();
-        if all.any(|b| b.matches(module, &pairs)) {
-            return self.entries.cell_of(module, &pairs, of.is_top, at);
+        let fits = |b: &BlackBox, pairs: &[(&str, &str)]| {
+            entries.contains(&b.module.as_str()) && b.matches(&b.module, pairs)
+        };
+        let is_equal = |b: &BlackBox| fits(b, &pairs);
+        if self.library.black_boxes.iter().any(is_equal) {
+            return (self.entries).cell_by(module, &pairs, of.is_top, at, is_equal);
         }
         self.entries.cell_by(module, &pairs, of.is_top, at, |b| {
             let own = renamed(&of.generics, std::iter::once(b));
-            b.matches(module, &texts(&own))
+            fits(b, &texts(&own))
         })
     }
 
@@ -178,24 +221,52 @@ fn in_library_order(
 /// The one of `all` that the name `name` of VHDL stands for: the equal one, or else the only one
 /// that is equal without case.
 fn spelled<'n>(name: &str, all: impl Iterator<Item = &'n str> + Clone) -> Option<&'n str> {
-    only(&plain(name), all)
+    match fitting(&plain(name), all).as_slice() {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
-/// [`spelled`] for what [`plain`] gives for the name.
-fn only<'n>(
+/// Those of `all` that what [`plain`] gives for a name of VHDL can stand for, each once: the equal
+/// one, or else all that are equal without case.
+fn fitting<'n>(
     (name, is_extended): &(String, bool),
     all: impl Iterator<Item = &'n str> + Clone,
-) -> Option<&'n str> {
+) -> Vec<&'n str> {
     if let Some(same) = all.clone().find(|n| *n == name) {
-        return Some(same);
+        return vec![same];
     }
-    let mut found = None;
+    let mut found = Vec::new();
     for other in all.filter(|n| !is_extended && n.eq_ignore_ascii_case(name)) {
-        if *found.get_or_insert(other) != other {
-            return None;
+        if !found.contains(&other) {
+            found.push(other);
         }
     }
     found
+}
+
+/// The name of the component with the declaration `component` of `du`.
+pub(super) fn component_name(du: &DesignUnit, component: DeclarationId) -> Option<&str> {
+    match du.unit.declarations[component.index()].path.last() {
+        Some(Segment::Name { name, .. }) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// The error for the entry `b` that names one of `generics` twice, which a name without case
+/// allows in a text with case.
+fn named_twice(b: &BlackBox, generics: &[(String, String)], at: &Location) -> Option<Diagnostic> {
+    let names = b.parameters.iter().map(|(name, _)| name).chain(&b.ignore);
+    let (first, again) = names.clone().enumerate().find_map(|(i, name)| {
+        let mut others = names.clone().skip(i + 1);
+        let again = others.find(|other| other.eq_ignore_ascii_case(name))?;
+        // A generic for each of them is there when one has an extended identifier.
+        let of = generics
+            .iter()
+            .filter(|(g, _)| plain(g).0.eq_ignore_ascii_case(name));
+        (of.count() == 1).then_some((name, again))
+    })?;
+    Some(parameter_twice(b, first, again).at(at.clone()))
 }
 
 /// The generics with the names of the parameters of `entries`, and those that none has as they are.
@@ -227,18 +298,19 @@ pub(super) fn location(at: Place<'_>) -> Location {
 impl<'a> Build<'a> {
     /// The library module of the cell that `of` stands for.
     pub(super) fn cell(&mut self, of: Standin<'_, 'a>) -> R<Interface> {
-        let entry = match of.library {
-            Some(library) => self
-                .boxes
-                .entry_of(library, of.name)
-                .map(|(entry, _)| entry),
-            None => self.boxes.entry(of.name),
-        };
-        let module = entry.map_or_else(|| plain(of.name).0, str::to_owned);
+        let entries = self.boxes.entries_of(of.library, of.name);
+        let module = entries.first();
+        let module = module.map_or_else(|| plain(of.name).0, |entry| (*entry).to_owned());
         let at = location(of.at);
-        let entries = self.boxes.library.black_boxes.iter();
-        let generics = renamed(&of.generics, entries.filter(|b| b.module == module));
-        let cell = match self.boxes.cell_of(&of, &module, &generics, &at) {
+        let own = self.boxes.library.black_boxes.iter();
+        let own = own.filter(|b| entries.contains(&b.module.as_str()));
+        let twice = own.clone().find_map(|b| named_twice(b, &of.generics, &at));
+        if let Some(d) = twice {
+            self.boxes.errors.push(d);
+            return Err(Stop);
+        }
+        let generics = renamed(&of.generics, own);
+        let cell = match self.boxes.cell_of(&of, &entries, &generics, &at) {
             Ok(Some(cell)) => cell.to_owned(),
             Ok(None) if !generics.is_empty() => {
                 let given: Vec<_> = generics.iter().map(|(n, v)| format!("{n}={v}")).collect();

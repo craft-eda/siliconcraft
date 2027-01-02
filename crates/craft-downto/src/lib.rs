@@ -211,6 +211,9 @@ pub struct Refused {
     /// unknown. One that a use in [`Failure::Unsupported`] already says is not in them. Empty for
     /// [`Failure::Sources`], which has every diagnostic.
     pub findings: Vec<Finding>,
+    /// A warning for each entry of the black boxes whose name no unit and no component of the
+    /// design has. An entry that the reason can hide is not in them.
+    pub unused: Vec<WordFault>,
     /// The regions that [`Options::translate_off`] skipped.
     pub skipped: usize,
 }
@@ -221,6 +224,7 @@ impl From<Failure> for Refused {
             failure,
             cells: Vec::new(),
             findings: Vec::new(),
+            unused: Vec::new(),
             skipped: 0,
         }
     }
@@ -366,10 +370,11 @@ pub fn word<'a>(
             pads: lowered.pads,
             skipped,
         }),
-        Err((failure, cells)) => Err(Refused {
-            findings: beside(findings, &failure),
-            failure,
-            cells,
+        Err(left) => Err(Refused {
+            findings: beside(findings, &left.failure),
+            failure: left.failure,
+            cells: left.cells,
+            unused: left.unused,
             skipped,
         }),
     }

@@ -35,10 +35,10 @@ mod wires;
 
 use craft_api::diag::{Diagnostic, Location};
 use craft_core::copy_name::module_names;
-use craft_frontend::cells::several_libraries;
+use craft_frontend::cells::{several_entities, several_libraries};
 use craft_word::{WModuleId, WordIr};
 use downto::api::UnitInfo;
-use downto::design::{Design, SourceSpan};
+use downto::design::{Binding, Design, SourceSpan};
 use downto::word::WordUnit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -62,6 +62,15 @@ pub(crate) struct Lowered {
     pub(crate) notes: Vec<Note>,
     pub(crate) unused: Vec<Diagnostic>,
     pub(crate) pads: Vec<Diagnostic>,
+}
+
+/// Why there is no Word IR, with what else is known.
+pub(crate) struct Left {
+    pub(crate) failure: Failure,
+    /// The errors of the cells beside the refused uses.
+    pub(crate) cells: Vec<Diagnostic>,
+    /// A warning for each entry of the black boxes that surely names nothing of the design.
+    pub(crate) unused: Vec<Diagnostic>,
 }
 
 /// What the units share while they are built.
@@ -162,7 +171,7 @@ fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)
         }
         let du = &design.units[i];
         let (library, entity) = (du.unit.library.as_str(), du.unit.entity.as_str());
-        if boxes.entry_of(library, entity).is_some() {
+        if !boxes.entries_of(Some(library), entity).is_empty() {
             roles[i] = Role::Cell;
             continue;
         }
@@ -182,29 +191,72 @@ fn roles(design: &Design, boxes: &Boxes<'_>) -> (Vec<Role>, Vec<(String, String)
     (roles, links)
 }
 
-/// Reports each entry of the black boxes without a library whose entities are of several. They
-/// stand for no cell then.
-fn check_libraries<'a>(build: &mut Build<'a>, design: &'a Design, roles: &mut [Role]) {
-    let mut named: BTreeMap<&str, BTreeMap<&str, Vec<usize>>> = BTreeMap::new();
+/// Reports each entry of the black boxes that names several entities. They stand for no cell then.
+/// A component with the name of the entity is the same thing, and one with another name is not.
+fn check_entries<'a>(build: &mut Build<'a>, design: &'a Design, roles: &mut [Role]) {
+    // The library, which a component has not, and the name, with the first place.
+    type Names<'a> = BTreeMap<(Option<&'a str>, &'a str), SourceSpan>;
+    let mut named: BTreeMap<&str, Names<'a>> = BTreeMap::new();
+    let mut cells = Vec::new();
     for (i, du) in design.units.iter().enumerate() {
-        let (library, entity) = (du.unit.library.as_str(), du.unit.entity.as_str());
-        if matches!(roles[i], Role::Cell)
-            && let Some((entry, false)) = build.boxes.entry_of(library, entity)
-        {
-            let of = named.entry(entry).or_default().entry(library);
-            of.or_default().push(i);
+        match roles[i] {
+            Role::Cell => {
+                let name = (Some(du.unit.library.as_str()), du.unit.entity.as_str());
+                let entries = build.boxes.entries_of(name.0, name.1);
+                for entry in &entries {
+                    let of = named.entry(entry).or_default();
+                    of.entry(name).or_insert(du.span(du.unit.entity_span));
+                }
+                cells.push((i, entries));
+            }
+            Role::Module(_) => {
+                for instance in &du.unit.instances {
+                    if let Binding::BlackBox { component, .. } = instance.binding
+                        && let Some(name) = cells::component_name(du, component)
+                    {
+                        for entry in build.boxes.entries_of(None, name) {
+                            let of = named.entry(entry).or_default();
+                            of.entry((None, name)).or_insert(du.span(instance.span));
+                        }
+                    }
+                }
+            }
+            Role::Unused => {}
         }
     }
-    for (entry, libraries) in named.into_iter().filter(|(_, of)| of.len() > 1) {
-        let places = libraries.iter().filter_map(|(library, units)| {
-            let du = &design.units[*units.first()?];
-            let at = build.log.place(du.span(du.unit.entity_span))?;
-            Some((*library, cells::location(at)))
+    let is_extended = |name: &str| name.starts_with('\\');
+    for (entry, mut of) in named {
+        let entities: Vec<_> = of.keys().filter(|(library, _)| library.is_some()).collect();
+        let kinds: BTreeSet<bool> = entities.iter().map(|(_, e)| is_extended(e)).collect();
+        let libraries: BTreeSet<_> = entities.iter().map(|(library, _)| *library).collect();
+        let is_by_library = libraries.len() == entities.len();
+        of.retain(|(library, name), _| library.is_some() || !kinds.contains(&is_extended(name)));
+        if kinds.is_empty() || of.len() < 2 {
+            continue;
+        }
+        let places = of.iter().filter_map(|(name, span)| {
+            let at = build.log.place(*span)?;
+            Some((*name, cells::location(at)))
         });
-        let error = several_libraries(entry, &places.collect::<Vec<_>>());
+        let libraries = places
+            .clone()
+            .map(|((library, _), at)| Some((library?, at)));
+        let error = match libraries.collect::<Option<Vec<_>>>() {
+            Some(libraries) if is_by_library => several_libraries(entry, &libraries),
+            _ => {
+                let several = places.map(|((library, name), at)| {
+                    let what = library.map_or_else(
+                        || format!("the component {name}"),
+                        |library| format!("the entity {library}.{name}"),
+                    );
+                    (what, at)
+                });
+                several_entities(entry, &several.collect::<Vec<_>>())
+            }
+        };
         build.boxes.errors.push(error);
-        for i in libraries.into_values().flatten() {
-            roles[i] = Role::Unused;
+        for (i, _) in cells.iter().filter(|(_, all)| all.contains(&entry)) {
+            roles[*i] = Role::Unused;
         }
     }
 }
@@ -223,15 +275,14 @@ fn in_order(all: &mut Vec<Diagnostic>) {
 }
 
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
-/// is its position in `sources`, and `index` has the design units of them. Without a result the
-/// errors of the cells come beside the refused uses.
+/// is its position in `sources`, and `index` has the design units of them.
 pub(crate) fn lower(
     design: &Design,
     units: Vec<WordUnit>,
     index: &[UnitInfo],
     sources: &[Source<'_>],
     library: Library<'_>,
-) -> Result<Lowered, (Failure, Vec<Diagnostic>)> {
+) -> Result<Lowered, Left> {
     let mut boxes = Boxes::new(library);
     let (mut roles, parameter_sets) = roles(design, &boxes);
     boxes.modules(roles.iter().filter_map(|role| match role {
@@ -255,7 +306,7 @@ pub(crate) fn lower(
         units: Vec::with_capacity(design.units.len()),
         enables: BTreeMap::new(),
     };
-    check_libraries(&mut build, design, &mut roles);
+    check_entries(&mut build, design, &mut roles);
     build.log.note_choices(index, &roles);
     for (i, ((du, word), role)) in design.units.iter().zip(units).zip(&roles).enumerate() {
         let is_top = design.top.is_some_and(|top| top.index() == i);
@@ -283,9 +334,20 @@ pub(crate) fn lower(
             (key(a), &a.construct).cmp(&(key(b), &b.construct))
         });
         unsupported.dedup();
-        return Err((Failure::Unsupported(unsupported), build.boxes.errors));
+        return Err(Left {
+            failure: Failure::Unsupported(unsupported),
+            unused: build.boxes.absent(design),
+            cells: build.boxes.errors,
+        });
     }
-    let alone = |failure| Err((failure, Vec::new()));
+    let absent = build.boxes.absent(design);
+    let alone = |failure| {
+        Err(Left {
+            failure,
+            cells: Vec::new(),
+            unused: absent,
+        })
+    };
     if !build.boxes.errors.is_empty() {
         return alone(Failure::Cells(build.boxes.errors));
     }

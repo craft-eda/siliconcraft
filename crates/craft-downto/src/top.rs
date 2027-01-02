@@ -31,10 +31,18 @@ pub(crate) fn library<'a>(
         [only] => return Ok(only),
         _ => {}
     }
-    // A name that is declared twice is there, and the run says so.
+    let is_top = |kind| matches!(kind, UnitKind::Entity | UnitKind::Configuration);
+    // A top that is declared twice is there, and the run says so.
+    let is_declared = |library: &str| {
+        session.units().units.iter().any(|info| {
+            is_top(info.id.kind)
+                && folded(info.id.library.as_str()) == folded(library)
+                && folded(info.id.primary.as_str()) == folded(entity)
+        })
+    };
     let has = |library: &&str| match session.lookup(library, entity) {
-        Lookup::Found(unit) => matches!(unit.kind, UnitKind::Entity | UnitKind::Configuration),
-        Lookup::Ambiguous(_) => true,
+        Lookup::Found(unit) => is_top(unit.kind),
+        Lookup::Ambiguous(_) => is_declared(library),
         Lookup::Missing | Lookup::WrongKind(_) => false,
     };
     let found: Vec<&str> = all.iter().copied().filter(has).collect();

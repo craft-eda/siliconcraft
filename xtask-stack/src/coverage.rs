@@ -226,7 +226,7 @@ pub const FORMATS: &[Format] = &[
         source: "craft_frontend::VHDL_CONSTRUCTS",
         versions: craft_frontend::VHDL_VERSIONS,
         writes: &[],
-        reference: "IEEE Std 1076-2008 (VHDL Language Reference Manual) and IEEE Std 1076.6-2004 (VHDL Register Transfer Level Synthesis).",
+        reference: "IEEE Std 1076-2008 (VHDL Language Reference Manual) and IEEE Std 1076.6-2004 (VHDL Register Transfer Level Synthesis). The table is for the VHDL of a mixed design, which the GHDL worker reads; [craft-downto](/crates/craft-downto/) has the one for a design of VHDL alone.",
         edition: "IEEE 1076-2008 / 1076.6-2004",
     },
     Format {

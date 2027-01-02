@@ -8,13 +8,13 @@ use crate::lower::LowerOptions;
 craft_api::knobs! {
     /// Knobs of the RTL frontend.
     pub struct FrontendKnobs in "frontend" {
-        /// The storage above which lowering warns, in bits: an unpacked array variable (`RTL0212`) and a constant table (an unpacked parameter) that a computed index reads (`RTL0250`). The measured default comes from variable arrays only.
+        /// The storage above which lowering warns, in bits: an unpacked array variable (`RTL0212`) and a constant table (an unpacked parameter) that a computed index reads (`RTL0250`). The measured default comes from variable arrays only. It has no effect on VHDL.
         array_warn_bits: i64 = 4096, range(0, i64::MAX), measured("Ibex and EPFL, docs/design/frontend-and-synthesis/rtl-frontend"), experimental, semantic;
         /// What reads SystemVerilog and Verilog: `slang` is the slang worker, `astli` the library `astli`, linked in-process, which needs no worker. `astli` does not read every construct yet (`RTL0441`) and refuses a design that also has VHDL sources (`RTL0443`). `frontend.compat` and `frontend.allow_use_before_declare` have no effect on it (`RTL0446`). It reads neither `frontend.unroll_limit` nor `frontend.array_warn_bits`. A design of VHDL sources alone does not depend on this knob.
         sv_reader: String = "slang", one_of("slang", "astli"), proposed, experimental, semantic;
         /// The most loop iterations, and the most inlined subroutine calls, that one procedure
         /// unrolls. The loops of a procedure count together, nested loops included, and so do
-        /// the loops of the subroutines that it calls.
+        /// the loops of the subroutines that it calls. It has no effect on VHDL.
         unroll_limit: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
     }
 }

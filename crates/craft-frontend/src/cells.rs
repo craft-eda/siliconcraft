@@ -16,7 +16,8 @@ use craft_db::library::{ArcKind, FnVar, Function, Master, MasterPin, PinDirectio
 use craft_word::{OpSpec, ValueId, WModuleId, WordIr};
 
 use crate::codes::{
-    RTL0226, RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0278, VHDL_BLACK_BOX_LIBRARY,
+    BLACK_BOX_DUPLICATE, RTL0226, RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0278,
+    VHDL_BLACK_BOX_LIBRARY,
 };
 
 /// A module definition of the RTL that stands for a library cell: each module of definition
@@ -159,7 +160,15 @@ impl<'a> BlackBoxes<'a> {
     /// One warning `RTL0268` for each entry that matched no module, in the order of the entries.
     #[must_use]
     pub fn unused(&self) -> Vec<Diagnostic> {
-        let unused = self.entries.iter().zip(&self.used).filter(|(_, u)| !**u);
+        self.unused_where(|_| true)
+    }
+
+    /// [`Self::unused`] for the entries for which `is_sure` holds, such as in a design that is
+    /// refused and not read as a whole.
+    #[must_use]
+    pub fn unused_where(&self, is_sure: impl Fn(&BlackBox) -> bool) -> Vec<Diagnostic> {
+        let unused = self.entries.iter().zip(&self.used);
+        let unused = unused.filter(|(b, is_used)| !**is_used && is_sure(b));
         unused
             .map(|(b, _)| {
                 let parameters: Vec<(&str, &str)> = b
@@ -222,6 +231,36 @@ pub fn several_libraries(entity: &str, libraries: &[(&str, Location)]) -> Diagno
         Diagnostic::new(VHDL_BLACK_BOX_LIBRARY, message),
         Diagnostic::at,
     )
+}
+
+/// The error `RTL0465` for the entry `entry` that names each of `of`, entities and components of
+/// VHDL with their names and places, where a library does not say which one it means.
+#[must_use]
+pub fn several_entities(entry: &str, of: &[(String, Location)]) -> Diagnostic {
+    let names: Vec<&str> = of.iter().map(|(name, _)| name.as_str()).collect();
+    let message = format!(
+        "black-box entry `{entry}` names {}, and an entry stands for one of them; give the others another name",
+        names.join(" and ")
+    );
+    let places = of.iter().map(|(_, at)| at.clone());
+    places.fold(
+        Diagnostic::new(VHDL_BLACK_BOX_LIBRARY, message),
+        Diagnostic::at,
+    )
+}
+
+/// The error `RTL0012` for the entry `of`, which names a parameter twice: as `name` and as
+/// `again`, which differ in their case only, or not at all.
+#[must_use]
+pub fn parameter_twice(of: &BlackBox, name: &str, again: &str) -> Diagnostic {
+    let mut message = format!(
+        "black-box entry `{}` for cell `{}` names the parameter `{name}` twice",
+        of.module, of.cell
+    );
+    if again != name {
+        let _ = write!(message, ", also as `{again}`: a name of VHDL has no case");
+    }
+    Diagnostic::new(BLACK_BOX_DUPLICATE, message)
 }
 
 /// The direction of a port of a cell.
