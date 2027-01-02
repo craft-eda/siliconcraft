@@ -25,6 +25,10 @@ A-opt	f7e101	Area: timing optimisation (sizing, buffering, skew)
 A-cts	f7e101	Area: clock tree synthesis
 A-route	f7e101	Area: global and detailed routing, design rules, extraction
 A-release	f7e101	Area: packaging, release and format stability
+A-equiv	1d76db	Area: formal equivalence checking (sc-equiv crates)
+A-formal	f7e101	Area: formal property checking and formally proved checkers
+A-ml	f7e101	Area: machine learning in the flow
+A-power	f7e101	Area: power analysis and power recovery
 C-bug	f5f1fd	Category: something is wrong
 C-feature	f5f1fd	Category: new capability
 C-enhancement	f5f1fd	Category: improvement to an existing capability

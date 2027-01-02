@@ -8,8 +8,8 @@
 //!
 //! In words: when the checker says that the problem is refuted, the clauses that it was given as the
 //! problem have no satisfying assignment. `lean/ScLrat/Theorems.lean` has this theorem and the
-//! others, `lean/ScLrat/Spec.lean` defines each word in them, and `cargo xtask lrat prove` checks them
-//! against `src/proved.rs`.
+//! others, `lean/ScLrat/Spec.lean` defines each word in them, and `cargo xtask proof prove sc-lrat`
+//! checks them against `src/proved.rs`.
 //!
 //! The proved part ends at the functions of [`proved`]. The module [`reader`] is not proved. It needs
 //! no trust either: it only calls [`proved::Checker::add_derived`] and [`proved::Checker::delete`],

@@ -136,10 +136,10 @@ jobs:
       - if: ${{ !cancelled() }}
         run: nix develop .#synth -c cargo xtask bench corpus manifest --check
 
-  # The formal proof of `sc-lrat`: the translation of its source is current, and Lean accepts the
+  # The formally proved crates: the translation of each source is current, and Lean accepts the
   # theorems. A job of its own: it builds Aeneas and fetches Mathlib (about 25 GB and an hour) and
   # holds back nothing else. `cargo xtask ci` compares the digests of the proved files.
-  lrat-proof:
+  proof:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -150,7 +150,7 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           diagnostic-endpoint: ""
-      - run: nix develop .#proof -c sh -c 'cargo xtask lrat extract && cargo xtask lrat prove'
+      - run: nix develop .#proof -c sh -c 'cargo xtask proof extract && cargo xtask proof prove'
 
   # The write token never reaches a VM: the site is pushed from a hosted runner.
   publish:

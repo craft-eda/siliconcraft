@@ -771,35 +771,34 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 ✓ legalize  place.lg.disp.max 3 988.88  place.hpwl.dbu 17 261 640
 ✓ detailed  place.dp.gain.dbu 330 070  place.hpwl.dbu 16 931 570
-✓ setup  optimize   WNS −0.597 → −0.159 ns   TNS −8.27 → −1.30 ns   violators 20 → 15   area +11.07 %   339 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.597 → −0.179 ns   TNS −8.27 → −1.34 ns   violators 20 → 14   area +9.03 %   243 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.597    −8.27          20      8 835
-      37          1   −0.284    −3.26          18      9 281
-      75          0   −0.192    −1.74          16      9 498   upsize 1
-     112          1   −0.178    −1.74          16      9 624   upsize 1
-     150          0   −0.187    −2.02          15      9 774   upsize 1
-     187          0   −0.278    −2.53          18      9 768
-     225          0   −0.264    −2.12          16      9 738
-     262          0   −0.240    −2.27          16      9 943   upsize 1
-     300          0   −0.457    −4.96          18      9 874
-     339          0   −0.159    −1.30          15      9 813   upsize 1
-    10 of 340 rows; all of them are in the run record
+       0          0   −0.597    −8.27          20      8 842
+      27          1   −0.399    −4.68          19      9 090
+      54          1   −0.204    −1.96          16      9 444   upsize 1
+      81          0   −0.336    −2.79          16      9 548
+     108          0   −0.192    −1.89          16      9 668   upsize 1
+     135          0   −0.258    −2.77          18      9 592
+     162          0   −0.292    −3.02          18      9 724
+     189          0   −0.256    −2.37          17      9 614
+     216          0   −0.333    −3.21          16      9 728
+     243          0   −0.179    −1.34          14      9 640   upsize 1
+    10 of 244 rows; all of them are in the run record
 note[OPT0270]: pass 1 of the band sizing: 11 endpoints below the top of the band, 173 moves offered, 0 refused by a design rule, 0 with no estimate, 28 with an estimated gain, 16 cones, 14 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 3 left out next to a pick), 14 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 56.304 um2 added; worst setup slack -775.560 ps after -844.771 ps, total negative slack -11684.482 ps after -12581.517 ps
 note[OPT0270]: pass 2 of the band sizing: 10 endpoints below the top of the band, 187 moves offered, 0 refused by a design rule, 0 with no estimate, 30 with an estimated gain, 18 cones, 15 picked (0 of two cells, 0 splits of a net, 0 left out for a cone that found no gain before, 6 left out next to a pick), 15 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 37.536 um2 added; worst setup slack -701.451 ps after -775.560 ps, total negative slack -10152.502 ps after -11684.482 ps
 note[OPT0270]: pass 3 of the band sizing: 13 endpoints below the top of the band, 230 moves offered, 0 refused by a design rule, 0 with no estimate, 25 with an estimated gain, 14 cones, 13 picked (0 of two cells, 0 splits of a net, 3 left out for a cone that found no gain before, 3 left out next to a pick), 13 resizes and 0 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 67.565 um2 added; worst setup slack -689.375 ps after -701.451 ps, total negative slack -9588.838 ps after -10152.502 ps
 note[OPT0044]: 30 of 86 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 4.6 um (`g1002`)
 note[OPT0271]: the band sizing kept 104 resizes and 0 splits of a net in 9 passes and added 251.491 um2: worst setup slack -597.081 ps after -844.771 ps, total negative slack -8271.776 ps after -12581.517 ps; slew bound 132.938 ps, 4887.856 ps of slew above it at the pins of the last pass, 4867.043 ps at those of the first pass before it; it ended when its last passes raised the worst slack by less than their floor
-note[OPT0149]: the main phase left the worst endpoint stuck at pass 164, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
-note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0149]: the main phase left the worst endpoint stuck at pass 121, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
 note[OPT0125]: 3 endpoints were left after 51 passes that did not improve, the first is endpoint 1
-note[OPT0148]: the main phase went back to a worst endpoint it had left stuck 1 times, after its slack moved by more than the band of 6.000 ps; 1 of them raised the worst slack
-note[OPT0153]: the main phase left 13 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -159.0893907546997 ps at the end of the phase
-note[OPT0153]: the last gasp left 12 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -159.0893907546997 ps at the end of the phase
-note[OPT0044]: 101 of 139 cells the repair inserted or resized moved to the nearest free sites: median 1.5 um, largest 24.8 um (`g927`)
+note[OPT0148]: the main phase went back to a worst endpoint it had left stuck 1 times, after its slack moved by more than the band of 6.000 ps; 0 of them raised the worst slack
+note[OPT0153]: the main phase left 12 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -179.41420555114746 ps at the end of the phase
+note[OPT0153]: the last gasp left 11 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -179.41420555114746 ps at the end of the phase
+note[OPT0044]: 75 of 106 cells the repair inserted or resized moved to the nearest free sites: median 1.5 um, largest 15.0 um (`g1574`)
 note[OPT0296]: the joint sizing does not run in a step that places its cells (`legalize_changed`): it changes many cells in an iteration and reads the timer with each cell at the place of the cell it replaces
 note: 6 more OPT0270 in the run record
-note[APP1316]: sized up 75, loads split 1, pins swapped 21
-note[APP1316]: rounds kept 86, undone 11, stop: no_gain
+note[APP1316]: sized up 52, loads split 0, pins swapped 4
+note[APP1316]: rounds kept 75, undone 11, stop: no_gain
 37 repeated diagnostics not shown; all are in the run record
 ```
 

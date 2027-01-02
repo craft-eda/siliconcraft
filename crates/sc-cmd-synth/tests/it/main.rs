@@ -9,6 +9,8 @@
 mod case_checks;
 
 mod clock_gate_report;
+mod collect;
+mod downto;
 mod host_codes;
 mod pass_cases;
 mod uniquify_check;

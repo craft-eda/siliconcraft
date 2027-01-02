@@ -1905,6 +1905,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_sat::CODES],
         },
         CrateCodes {
+            krate: "sc-bv",
+            about: "The bit-vector solver (`SBV`).",
+            codes: &[sc_bv::cadical::CODES, sc_bv::solve::CODES],
+        },
+        CrateCodes {
             krate: "sc-check",
             about: "The simulation and SAT self-checks (`CHK`).",
             codes: &[sc_check::CODES],

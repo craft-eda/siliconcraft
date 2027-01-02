@@ -495,7 +495,9 @@ fn lower(text: &str) -> Result<WordIr, Failure> {
         path: "top.vhd",
         text,
     };
-    word(&[source], "work", "top", Options::default()).map(|e| e.ir)
+    word(&[source], "work", "top", Options::default())
+        .map(|e| e.ir)
+        .map_err(|e| e.failure)
 }
 
 /// Runs the design of `seed`; `false` if it is refused.

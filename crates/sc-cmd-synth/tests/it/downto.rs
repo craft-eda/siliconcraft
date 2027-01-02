@@ -1,0 +1,825 @@
+//! `elaborate` of VHDL sources through `sc-downto`: what it stores, what it says, and that a run
+//! with an error leaves the design as it was.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use sc_api::diag::{Diagnostic, Location};
+use sc_api::knob::KnobValue;
+use sc_cmd_synth::downto::{Request, elaborate};
+use sc_cmd_synth::elaborate::{ElaborateParams, Elaborated};
+use sc_db::{Db, LibSet, LoadedLib};
+use sc_downto::Library;
+use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
+use sc_frontend::rtl::Rtl;
+use sc_kernel::Ctx;
+use sc_libbuild::{LibInputs, SourceFile};
+use sc_word::{WORD, WORD_GOLDEN, WordIr};
+use serde_json::{Value, json};
+
+use crate::collect::Collect;
+
+/// A register of `n` bits with an asynchronous reset.
+const REG: &str = "library ieee;
+use ieee.std_logic_1164.all;
+entity reg is
+  generic (n : positive := 1);
+  port (clk, rst : in std_ulogic;
+        d : in std_ulogic_vector(n - 1 downto 0);
+        q : out std_ulogic_vector(n - 1 downto 0));
+end entity;
+architecture rtl of reg is
+begin
+  process (clk, rst) is
+  begin
+    if rst = '1' then
+      q <= (others => '0');
+    elsif rising_edge(clk) then
+      q <= d;
+    end if;
+  end process;
+end architecture;
+";
+
+/// A counter of `width` bits in two registers of different width, with a cell for its carry.
+const TOP: &str = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity top is
+  generic (width : positive := 5);
+  port (clk, rst : in std_ulogic;
+        count : out std_ulogic_vector(width - 1 downto 0);
+        low_is_0, even : out std_ulogic);
+end entity;
+architecture rtl of top is
+  component \\sky130_fd_sc_hd__inv_2\\ is
+    port (A : in std_ulogic; Y : out std_ulogic);
+  end component;
+  signal now, later : std_ulogic_vector(width - 1 downto 0);
+begin
+  later <= std_ulogic_vector(unsigned(now) + 1);
+  low : entity work.reg generic map (n => 2)
+    port map (clk, rst, later(1 downto 0), now(1 downto 0));
+  high : entity work.reg generic map (n => width - 2)
+    port map (clk, rst, later(width - 1 downto 2), now(width - 1 downto 2));
+  inv : component \\sky130_fd_sc_hd__inv_2\\ port map (A => now(0), Y => even);
+  low_is_0 <= '1' when now(1 downto 0) = \"00\" else '0';
+  count <= now;
+end architecture;
+";
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static SET: OnceLock<LibSet> = OnceLock::new();
+    SET.get_or_init(|| {
+        let dir = sc_testdata::sky130_hd();
+        let cells = std::fs::read_dir(dir.join("cells")).unwrap();
+        let mut cells: Vec<_> = cells
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+/// A context whose design has the VHDL `sources`, each as library, path and text.
+fn with(sources: &[(&str, &str, &str)]) -> Ctx {
+    let sources = sources.iter();
+    let sources = sources.map(|(l, p, t)| ((*l).to_owned(), (*p).to_owned(), (*t).to_owned()));
+    of(Rtl::new_vhdl(sources.collect()).unwrap())
+}
+
+fn of(rtl: Rtl) -> Ctx {
+    let mut c = Collect::standard().ctx(Db::new());
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(rtl)).unwrap();
+    let _ = t.commit("read");
+    c
+}
+
+fn add_cells(c: &mut Ctx) {
+    let mut t = c.db.begin();
+    t.set_libs(sky130().clone()).unwrap();
+    let _ = t.commit("libs");
+}
+
+fn params(value: Value) -> ElaborateParams {
+    serde_json::from_value(value).unwrap()
+}
+
+fn run(c: &mut Ctx, value: Value) -> Result<Elaborated, Diagnostic> {
+    elaborate(c, &params(value))
+}
+
+/// The diagnostics emitted since the last call.
+fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
+    let all = c.env.events.take_sorted().0;
+    all.into_iter().map(|(_, _, d)| d).collect()
+}
+
+/// Each diagnostic as its code, its message, and the file with the text of each place.
+fn shown(c: &Ctx, diags: &[Diagnostic]) -> Vec<(String, String, Vec<String>)> {
+    let design = c.db.snapshot().design;
+    let rtl = design.ext::<Rtl>(&sc_frontend::rtl::RTL);
+    let place = |at: &Location| match at {
+        Location::Span { file, start, end } => {
+            let text = rtl.unwrap().text(file).unwrap();
+            let bytes = sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end);
+            format!("{file}: {}", &text[bytes])
+        }
+        other @ Location::Object { .. } => panic!("{other:?}"),
+    };
+    let one = |d: &Diagnostic| {
+        let places = d.locations.iter().map(place).collect();
+        (d.code().as_str().to_owned(), d.message.clone(), places)
+    };
+    diags.iter().map(one).collect()
+}
+
+/// Everything that a failed run says, after the check that it changed nothing.
+#[track_caller]
+fn refused(c: &mut Ctx, value: Value) -> Vec<(String, String, Vec<String>)> {
+    let before = c.db.snapshot().epoch;
+    let error = run(c, value).unwrap_err();
+    assert_eq!(
+        c.db.snapshot().epoch,
+        before,
+        "a failed run changed the design"
+    );
+    assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
+    let mut all = vec![error];
+    all.extend(emitted(c));
+    shown(c, &all)
+}
+
+fn said(code: &str, message: &str, places: &[&str]) -> (String, String, Vec<String>) {
+    let places = places.iter().map(|p| (*p).to_owned()).collect();
+    (code.to_owned(), message.to_owned(), places)
+}
+
+fn word(c: &Ctx) -> String {
+    let design = c.db.snapshot().design;
+    sc_word::print(design.ext::<WordIr>(&WORD).unwrap(), &design)
+}
+
+/// The smallest design: what the command stores, and that the recorded request gives the same Word
+/// IR again.
+#[test]
+fn a_design_is_stored_with_its_request() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    let out = run(&mut c, json!({"top": ["Reg"], "parameters": ["N=3"]})).unwrap();
+    assert_eq!((out.modules, out.instances), (1, 0));
+    assert_eq!(out.tops, ["reg"]);
+    assert!(word(&c).contains("reg \"q[2:0]\""), "{}", word(&c));
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+
+    let design = c.db.snapshot().design;
+    let golden = design.ext::<WordIr>(&WORD_GOLDEN);
+    assert!(golden.is_some());
+    let bytes = design.ext::<ElabBundle>(&ELAB_BUNDLE).unwrap().bytes();
+    let request = Request::parse(&bytes).unwrap();
+    assert_eq!(request.bytes(), bytes);
+    let shape: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        shape,
+        json!({
+            "format": "sc-downto-request",
+            "version": 1,
+            "sources": [{"library": "work", "path": "reg.vhd", "text": REG}],
+            "top": ["Reg"],
+            "generics": [{"name": "N", "value": "3"}],
+            "options": {"std": "vhdl-2008", "relaxed": false, "translate_off": true},
+        })
+    );
+    let print = |r: &Request| {
+        let lowered = r.read(Library::default()).unwrap();
+        sc_word::print(&lowered.ir, &design)
+    };
+    let rtl = design.ext::<Rtl>(&sc_frontend::rtl::RTL).unwrap();
+    let generics = [("N".to_owned(), "3".to_owned())];
+    let options = sc_frontend::vhdl::VhdlOptions::default();
+    let first = Request::new(rtl, &["Reg".to_owned()], &generics, options, true);
+    assert_eq!(first, request);
+    assert!(print(&request).contains("module \"reg\""));
+    assert_eq!(print(&request), print(&first));
+}
+
+fn shown_codes(c: &mut Ctx) -> Vec<String> {
+    let all = emitted(c);
+    all.iter().map(|d| d.code().as_str().to_owned()).collect()
+}
+
+#[test]
+fn bytes_that_are_no_request_are_refused() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    run(&mut c, json!({"top": ["reg"]})).unwrap();
+    let design = c.db.snapshot().design;
+    let bytes = design.ext::<ElabBundle>(&ELAB_BUNDLE).unwrap().bytes();
+    let text = String::from_utf8(bytes).unwrap();
+    let later = text.replace("\"version\":1", "\"version\":2");
+    assert_eq!(
+        Request::parse(later.as_bytes()).unwrap_err(),
+        "the format `sc-downto-request` of version 2 is not `sc-downto-request` of version 1"
+    );
+    let other = text.replace("sc-downto-request", "sc-ghdl-request");
+    assert!(Request::parse(other.as_bytes()).is_err());
+    assert!(Request::parse(&text.as_bytes()[1..]).is_err());
+}
+
+/// A hierarchy with two parameter sets of one entity and a library cell goes through the passes
+/// after the reading to the netlist, which is proved equal to the Word IR.
+#[test]
+fn a_hierarchy_with_a_cell_reaches_the_gate_level() {
+    let mut c = with(&[("work", "reg.vhd", REG), ("work", "top.vhd", TOP)]);
+    add_cells(&mut c);
+    let out = run(&mut c, json!({"top": ["top"], "parameters": ["width=7"]})).unwrap();
+    assert_eq!((out.modules, out.instances), (4, 3));
+    assert_eq!(out.tops, ["top"]);
+    let design = c.db.snapshot().design;
+    let hierarchy = design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    assert_eq!(hierarchy.parameter_sets(), [("reg_1", "reg")]);
+    let text = word(&c);
+    for part in [
+        "inst \"sky130_fd_sc_hd__inv_2\" \"inv\"",
+        "library \"sky130_fd_sc_hd__inv_2\"",
+        "reg \"q[1:0]\"",
+        "reg \"q[4:0]\"",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let reg = Collect::standard();
+    let mut call = |id: &str, params: Value| reg.commands[id].run_json(&mut c, params).unwrap();
+    call("synthesize", json!({"from": "lower", "to": "map"}));
+    let checked = call("synth.check", json!({}));
+    let counts = ["registers", "outputs_unproved", "outputs_different"];
+    assert_eq!(
+        counts.map(|name| checked[name].clone()),
+        [7, 0, 0],
+        "{checked}"
+    );
+}
+
+/// An entry of `black_boxes` with the generics of an entity makes its instances the cell, an entry
+/// that names nothing is a warning, and a cell that does not fit is an error that changes nothing.
+#[test]
+fn an_entity_stands_for_the_cell_of_its_entry() {
+    let text = "entity delay is
+  generic (stages : positive; named : string := \"x\");
+  port (A : in bit; X : out bit);
+end entity;
+architecture empty of delay is
+begin
+end architecture;
+entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  u : entity work.delay generic map (stages => 4) port map (a, y);
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    add_cells(&mut c);
+    let entry = |module: &str, stages: u32, cell: &str| {
+        let parameters = [format!("stages={stages}")];
+        json!({"module": module, "parameters": parameters, "ignore": ["named"], "cell": cell})
+    };
+    let boxes = |entries: &[Value]| json!({"top": ["t"], "black_boxes": entries});
+    let all = refused(
+        &mut c,
+        boxes(&[entry("delay", 5, "sky130_fd_sc_hd__buf_2")]),
+    );
+    let message = "module `delay` is a black box, but no black-box entry matches its parameters: \
+                   stages=4, named=\"x\"";
+    assert_eq!(all, [said("RTL0266", message, &["t.vhd: delay"])]);
+    let all = refused(
+        &mut c,
+        boxes(&[entry("delay", 4, "sky130_fd_sc_hd__inv_2")]),
+    );
+    let message = "black box `delay` as cell `sky130_fd_sc_hd__inv_2`: port `x` needs the pin \
+                   `x[0]`, which the cell lacks";
+    assert_eq!(all, [said("RTL0267", message, &["t.vhd: delay"])]);
+    let good = entry("delay", 4, "sky130_fd_sc_hd__buf_2");
+    let out = run(&mut c, boxes(&[good, entry("gone", 1, "X")])).unwrap();
+    assert_eq!((out.modules, out.instances), (2, 1));
+    let part = "inst \"sky130_fd_sc_hd__buf_2\" \"u\"";
+    assert!(word(&c).contains(part), "{}", word(&c));
+    let all = emitted(&mut c);
+    let message = "black-box entry `gone` (stages=1) for cell `X` matches no module of the design";
+    assert_eq!(shown(&c, &all), [said("RTL0268", message, &[])]);
+}
+
+/// Warnings and notes do not fail the run. They come in the order of the sources, whichever part of
+/// the reader gives them, and equal ones are one.
+#[test]
+fn warnings_and_notes_do_not_fail_the_run() {
+    let first = "library ieee;
+use ieee.std_logic_1164.all;
+entity leaf is
+  port (a : in std_ulogic; y : out std_ulogic);
+end entity;
+architecture rtl of leaf is
+  type state is (idle, busy, done);
+  signal open_bit : std_ulogic;
+  signal now : state;
+begin
+  -- synthesis translate_off
+  assert false report \"on\";
+  -- synthesis translate_on
+  now <= busy after 1 ns when a = '1' else done after 1 ns;
+  y <= open_bit when now = done else a;
+end architecture;
+";
+    let second = "library ieee;
+use ieee.std_logic_1164.all;
+entity t is
+  port (a : in std_ulogic; y, z : out std_ulogic);
+end entity;
+architecture rtl of t is
+begin
+  -- pragma translate_off
+  assert false;
+  -- pragma translate_on
+  u : entity work.leaf port map (a, y);
+  z <= '1' after 1 ns when a = 'X' else '0' after 1 ns;
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", first), ("work", "a.vhd", second)]);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    assert_eq!(
+        shown(&c, &all),
+        [
+            said(
+                "RTL0459",
+                "text between a start and an end comment is skipped: 2 regions skipped",
+                &[]
+            ),
+            said(
+                "RTL0430",
+                "enumeration type `state` uses binary encoding (2 bits, 3 literals)",
+                &["z.vhd: state"]
+            ),
+            said(
+                "RTL0455",
+                "signal `open_bit` is read and has bits that nothing drives",
+                &["z.vhd: open_bit"]
+            ),
+            said(
+                "RTL0301",
+                "the delay of an assignment has no effect on the logic (2 uses)",
+                &["z.vhd: now <= busy after 1 ns when a = '1' else done after 1 ns;"]
+            ),
+            said(
+                "RTL0457",
+                "a comparison with a metavalue is always false",
+                &["a.vhd: a = 'X'"]
+            ),
+        ]
+    );
+}
+
+/// An error stops the run with each one, its code of `downto` and every place that it names, in the
+/// order of the sources.
+#[test]
+fn errors_come_with_their_places_and_change_nothing() {
+    let bad = "entity b is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of b is
+  signal s : bit;
+  signal s : bit;
+begin
+  y <= nowhere;
+end architecture;
+";
+    let top = "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  y <= a and 3;
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", bad), ("work", "a.vhd", top)]);
+    let top = json!({"top": ["t"]});
+    let code = "RTL0448";
+    assert_eq!(
+        refused(&mut c, top.clone()),
+        [
+            said(
+                code,
+                "s is already declared in this declarative region; first declared here",
+                &["z.vhd: s", "z.vhd: s"]
+            ),
+            said(code, "nowhere is not declared", &["z.vhd: nowhere"]),
+            said(
+                code,
+                "no visible operator \"and\" accepts bit, universal_integer",
+                &["a.vhd: a and 3"]
+            ),
+        ]
+    );
+    let error = run(&mut c, top).unwrap_err();
+    assert_eq!(error.payload, json!({"downto": "DT0208"}));
+}
+
+/// What the lowering has no form for is an error at each place, and so is a directive without its
+/// other half.
+#[test]
+fn refusals_come_with_their_places_and_change_nothing() {
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+entity t is
+  port (a, b, d : in std_ulogic; q : out std_ulogic);
+end entity;
+architecture rtl of t is
+begin
+  process (a, b) is
+  begin
+    if rising_edge(a) then
+      q <= d;
+    end if;
+    if rising_edge(b) then
+      q <= not d;
+    end if;
+  end process;
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let message = "not supported: register with several clocks";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [said("RTL0451", message, &["t.vhd: q <= d;"])]
+    );
+    let off = format!("{text}-- pragma translate_off\n");
+    let mut c = with(&[("work", "t.vhd", &off)]);
+    let message = "not supported: translate_off directive without a translate_on after it";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [said(
+            "RTL0451",
+            message,
+            &["t.vhd: -- pragma translate_off"]
+        )]
+    );
+}
+
+/// A package with the default of a parameter that is not static (IEEE 1076-2008 6.5.2), which the
+/// relaxed rules take with a warning.
+const DEVIATION: &str = "package p is
+  impure function seed return integer;
+  procedure step (n : integer := seed);
+end package;
+package body p is
+  impure function seed return integer is begin return 1; end function;
+  procedure step (n : integer := seed) is begin end procedure;
+end package body;
+";
+/// The note of a run with the relaxed rules.
+const RELAXED: &str = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow are \
+                       accepted, some of them with a warning";
+
+/// What `downto` says of [`DEVIATION`].
+const NOT_STATIC: &str = "the default expression of an interface object is not static, as seed is \
+                          an impure function: it must be static (LRM 6.5.2, 9.4)";
+
+/// A limit of the static evaluation leaves a value unknown, and the error at its use does not say
+/// why. The warning that does comes with it, once, where it is in the sources.
+#[test]
+fn a_refusal_comes_with_the_limit_that_led_to_it() {
+    let package = "package p is
+  function f (n : integer) return integer;
+end package;
+package body p is
+  function f (n : integer) return integer is
+    variable i : integer := 0;
+  begin
+    while true loop
+      i := n;
+    end loop;
+    return i;
+  end function;
+end package body;
+";
+    let text = "entity t is
+  port (a, b : in bit; q : out bit; y, z : out integer);
+end entity;
+architecture rtl of t is
+  constant c : integer := work.p.f(1);
+begin
+  process (a, b) is
+  begin
+    if a'event and a = '1' then
+      q <= '0';
+    end if;
+    if b'event and b = '1' then
+      q <= '1';
+    end if;
+  end process;
+  process is
+  begin
+    wait for 1 ns;
+    y <= 1;
+  end process;
+  z <= c;
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", package), ("work", "a.vhd", text)]);
+    let unknown = "the value of constant c is not evaluated (limit) (in work.t(rtl))";
+    let limit = "evaluation stopped: more than 10000000 steps, in the call of f";
+    let wait = "not supported: the process waits for a time (DT0707)";
+    let used = format!(
+        "not supported: the design does not know the value of constant c (DT0700): {unknown}"
+    );
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            said(
+                "RTL0451",
+                "not supported: register with several clocks",
+                &["a.vhd: q <= '0';"]
+            ),
+            said("RTL0449", unknown, &["a.vhd: c"]),
+            said("RTL0449", limit, &["a.vhd: work.p.f(1)"]),
+            said("RTL0451", wait, &["a.vhd: wait for 1 ns;"]),
+            said("RTL0451", &used, &["a.vhd: c"]),
+        ]
+    );
+}
+
+/// The warnings come with every kind of error, here with that of a component that has no cell.
+#[test]
+fn a_component_without_a_cell_comes_with_the_warnings_before_it() {
+    let text = "entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+  component cell is port (a : in bit; y : out bit); end component;
+begin
+  u : cell port map (a => a, y => y);
+  v : cell port map (a => a, y => z);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", DEVIATION), ("work", "a.vhd", text)]);
+    let knob = "frontend.vhdl_relaxed".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(true));
+    let message = "black box `cell` as cell `cell`: no library set is loaded";
+    // The first error is the one that the command returns, and the others follow in their order.
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            said("RTL0267", message, &["a.vhd: u"]),
+            said("RTL0450", RELAXED, &[]),
+            said("RTL0449", NOT_STATIC, &["z.vhd: seed"]),
+            said("RTL0267", message, &["a.vhd: v"]),
+        ]
+    );
+}
+
+/// With the knob `frontend.translate_off` off, a region is refused and not read.
+#[test]
+fn a_region_is_refused_without_the_knob() {
+    let text = format!("-- pragma translate_off\n-- pragma translate_on\n{REG}");
+    let mut c = with(&[("work", "reg.vhd", &text)]);
+    let knob = "frontend.translate_off".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(false));
+    let message = "not supported: translate_off directive: not in downto";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["reg"]})),
+        [said(
+            "RTL0451",
+            message,
+            &["reg.vhd: -- pragma translate_off"]
+        )]
+    );
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    let knob = "frontend.translate_off".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(false));
+    run(&mut c, json!({"top": ["reg"]})).unwrap();
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+}
+
+/// A top or a generic that is not there, and a value that does not fit.
+#[test]
+fn a_top_or_a_generic_that_does_not_fit_is_refused() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    for (params, message) in [
+        (json!({"top": ["gone"]}), "no unit work.gone"),
+        (json!({"top": ["other.reg"]}), "no unit other.reg"),
+        (
+            json!({"top": ["reg"], "parameters": ["k=1"]}),
+            "the root has no generic k",
+        ),
+        (
+            json!({"top": ["reg"], "parameters": ["n=x"]}),
+            "generic n: x is no value of its type",
+        ),
+        (
+            json!({"top": ["reg"], "parameters": ["n=0"]}),
+            "generic n=0: value 0 is outside the range 1 to 2147483647 of positive",
+        ),
+        (
+            json!({"top": ["reg"], "parameters": ["n=1", "N=2"]}),
+            "generic N has two values",
+        ),
+    ] {
+        assert_eq!(refused(&mut c, params), [said("RTL0452", message, &[])]);
+    }
+}
+
+/// The checks of the command for its parameters are those of every reader.
+#[test]
+fn the_parameters_of_the_command_are_checked() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    for (params, code) in [
+        (json!({"top": []}), "RTL0008"),
+        (json!({"top": [""]}), "RTL0008"),
+        (json!({"top": ["reg"], "parameters": ["n"]}), "RTL0009"),
+        (
+            json!({"top": ["reg"], "black_boxes": [{"module": "1", "cell": "X"}]}),
+            "RTL0011",
+        ),
+    ] {
+        assert_eq!(refused(&mut c, params)[0].0, code);
+    }
+    let mut c = Collect::standard().ctx(Db::new());
+    let error = run(&mut c, json!({"top": ["reg"]})).unwrap_err();
+    assert_eq!(error.code().as_str(), "RTL0010");
+}
+
+/// What the settings ask for and `downto` does not do stops the run.
+#[test]
+fn a_setting_that_is_not_taken_stops_the_run() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    let message = "`downto` elaborates one top entity, and `top` names 2: reg, reg2";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["reg", "reg2"]})),
+        [said("RTL0453", message, &[])]
+    );
+    let knob = "frontend.vhdl_std".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Str("vhdl-2019".into()));
+    let message = "`downto` reads IEEE Std 1076-2008 only: set `frontend.vhdl_std` to \
+                   `vhdl-2008`, not to `vhdl-2019`";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["reg"]})),
+        [said("RTL0453", message, &[])]
+    );
+}
+
+/// The knob `frontend.vhdl_relaxed` decides what becomes of a form outside the standard: the
+/// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is an error or a warning. A note
+/// says that it is on.
+#[test]
+fn the_relaxed_rules_turn_an_error_into_a_warning() {
+    let text = "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  y <= a;
+end architecture;
+";
+    let mut c = with(&[("work", "p.vhd", DEVIATION), ("work", "t.vhd", text)]);
+    let top = json!({"top": ["t"]});
+    let of = |code| said(code, NOT_STATIC, &["p.vhd: seed"]);
+    assert_eq!(refused(&mut c, top.clone()), [of("RTL0448")]);
+    let knob = "frontend.vhdl_relaxed".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(true));
+    run(&mut c, top).unwrap();
+    let all = emitted(&mut c);
+    let on = said("RTL0450", RELAXED, &[]);
+    assert_eq!(shown(&c, &all), [on, of("RTL0449")]);
+    assert_eq!(all[1].payload, json!({"downto": "DT0902"}));
+}
+
+/// A cancel commits nothing, before the reading or after it.
+#[test]
+fn a_cancelled_run_changes_nothing() {
+    let mut c = with(&[("work", "reg.vhd", REG)]);
+    c.env.job.cancel();
+    assert_eq!(refused(&mut c, json!({"top": ["reg"]}))[0].0, "KRN0003");
+}
+
+#[test]
+fn a_design_without_vhdl_sources_has_no_top() {
+    let mut c = with(&[]);
+    assert_eq!(
+        refused(&mut c, json!({"top": ["reg"]})),
+        [said("RTL0452", "no unit work.reg", &[])]
+    );
+}
+
+/// Two libraries have an entity of one name in files of one name. The top says which one it means,
+/// and without a library it must be clear.
+#[test]
+fn libraries_keep_their_units_apart() {
+    let unit = |op: &str| {
+        format!(
+            "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  y <= {op} a;
+end architecture;
+"
+        )
+    };
+    let (plain, inverted) = (unit(""), unit("not"));
+    let mut c = with(&[
+        ("one", "one/t.vhd", &plain),
+        ("two", "two/t.vhd", &inverted),
+    ]);
+    let message = "the top `t` names no library, and the sources have several: one, two; name it \
+                   as `library.entity`";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [said("RTL0452", message, &[])]
+    );
+    run(&mut c, json!({"top": ["one.t"]})).unwrap();
+    assert!(!word(&c).contains(" not %"), "{}", word(&c));
+    run(&mut c, json!({"top": ["Two.T"]})).unwrap();
+    assert!(word(&c).contains(" not %"), "{}", word(&c));
+}
+
+/// The name of a top can be an extended identifier, and a dot in it is no end of a library.
+#[test]
+fn the_top_can_be_an_extended_identifier() {
+    let text = REG.replace("entity reg is", "entity \\A.b\\ is");
+    let text = text.replace("of reg is", "of \\A.b\\ is");
+    let mut c = with(&[("lib", "t.vhd", &text)]);
+    for top in ["\\A.b\\", "lib.\\A.b\\"] {
+        run(&mut c, json!({"top": [top]})).unwrap();
+    }
+    assert_eq!(refused_top(&mut c, "\\a.b\\"), "RTL0452");
+}
+
+fn refused_top(c: &mut Ctx, top: &str) -> String {
+    let error = run(c, json!({"top": [top]})).unwrap_err();
+    error.code().as_str().to_owned()
+}
+
+/// A syntax error that hides the top is what the run says, not that the top is missing.
+#[test]
+fn a_syntax_error_in_the_top_is_not_a_missing_top() {
+    let text = REG.replace("entity reg is", "entity reg iz");
+    let mut c = with(&[("work", "reg.vhd", &text)]);
+    let all = refused(&mut c, json!({"top": ["reg"]}));
+    assert_eq!(all[0].0, "RTL0448", "{all:?}");
+}
+
+/// `read` takes UTF-8 only, and a source that has letters beyond ASCII has its places in bytes.
+#[test]
+fn places_are_bytes_of_the_utf8_text() {
+    let text = "-- \u{e9}\u{2192}\nentity t is\n  port (y : out bit);\nend entity;
+architecture rtl of t is\nbegin\n  y <= nowhere;\nend architecture;\n";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let all = refused(&mut c, json!({"top": ["t"]}));
+    assert_eq!(all[0].2, ["t.vhd: nowhere"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.vhd");
+    std::fs::write(&path, b"-- \xe9\nentity t is end entity;\n").unwrap();
+    let reg = Collect::standard();
+    let mut c = reg.ctx(Db::new());
+    let params = json!({"sources": [path], "roots": [format!("T={}", dir.path().display())]});
+    let error = reg.commands["read"].run_json(&mut c, params).unwrap_err();
+    assert_eq!(error.code().as_str(), "RTL0001", "{error:?}");
+}
+
+/// A design with `SystemVerilog` beside its VHDL needs both readers.
+#[test]
+fn a_design_with_systemverilog_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sv, vhd) = (dir.path().join("t.sv"), dir.path().join("reg.vhd"));
+    std::fs::write(&sv, "module t; endmodule\n").unwrap();
+    std::fs::write(&vhd, REG).unwrap();
+    let reg = Collect::standard();
+    let mut c = reg.ctx(Db::new());
+    let params = json!({"sources": [sv, vhd], "compilation_unit": "single", "roots": [format!("T={}", dir.path().display())]});
+    reg.commands["read"].run_json(&mut c, params).unwrap();
+    let message = "`downto` does not take a design with SystemVerilog or Verilog sources";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["reg"]})),
+        [said("RTL0453", message, &[])]
+    );
+}

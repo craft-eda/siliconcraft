@@ -11,6 +11,7 @@
 "sc-testdata" = 0
 "sc-lit" = 0
 "sc-lrat" = 0
+"sc-blast" = 0
 "sc-bdd" = 0
 "sc-db" = 1
 "sc-def" = 1
@@ -60,6 +61,7 @@
 "sc-sat" = 2
 "sc-netlist-logic" = 2
 "sc-prove" = 2
+"sc-bv" = 3
 "sc-tiles" = 3
 "sc-check" = 3
 "sc-dft" = 3
@@ -306,6 +308,7 @@ build-allow = []
 "sc-sim" = ["sc-core", "sc-kernel"]
 "sc-alloc-probe" = []
 "sc-lrat" = []
+"sc-blast" = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
 "sc-lef" = ["sc-api", "sc-format", "sc-text"]

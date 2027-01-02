@@ -65,5 +65,5 @@ endmodule
 # CHECK:   sky130_fd_sc_hd__buf_8 d (
 # CHECK:   sky130_fd_sc_hd__buf_2 b (
 # CHECK:   sky130_fd_sc_hd__buf_2 g0 (
-# CHECK: // diag OPT0125: 1 endpoints were left after 51 passes that did not improve, the first is endpoint 2
-# CHECK-NEXT: // diag OPT0126: 5 endpoints have no move at any driver of their worst path, the first is endpoint 1
+# CHECK: // diag OPT0125: 1 endpoints were left after 51 passes that did not improve, the first is endpoint 1
+# CHECK: // diag OPT0126: 5 endpoints have no move at any driver of their worst path, the first is endpoint 3

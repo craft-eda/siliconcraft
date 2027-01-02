@@ -1,5 +1,7 @@
 name = "ScLrat"
 defaultTargets = ["ScLrat"]
+# One folder for all proved crates: Mathlib takes 8 GB.
+packagesDir = "../../../target/lean-packages"
 
 # The models of the Rust library that the extraction (`ScLrat/Proved.lean`) uses. The commit is the
 # one of `nix/aeneas.nix`.

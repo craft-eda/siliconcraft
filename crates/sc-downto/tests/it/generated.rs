@@ -812,7 +812,7 @@ fn a_generated_comparison_with_a_weak_value_has_its_value_or_is_refused() {
             path: "top.vhd",
             text: &case.text,
         };
-        let ir = match word(&[source], "work", "top", Options::default()) {
+        let ir = match word(&[source], "work", "top", Options::default()).map_err(|e| e.failure) {
             Ok(found) => found.ir,
             Err(Failure::Unsupported(all)) => {
                 let is_comparison = |u: &Unsupported| u.construct.starts_with("comparison ");

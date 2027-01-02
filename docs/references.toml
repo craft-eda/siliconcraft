@@ -2151,6 +2151,19 @@ year = 2021
 doi = "10.1007/978-3-030-72013-1_12"
 summary = "A checker for LRAT and for a stronger proof system, verified down to the machine code with the CakeML compiler. The LRAT checker of the equivalence check follows its approach of a small proved core, and trusts more tools than it does."
 
+[lean4-bitblast]
+authors = ["Lean FRO"]
+title = "Lean 4 source: Init/Data/BitVec/Bitblast.lean and Std/Tactic/BVDecide/Bitblast"
+edition = "v4.38.0-rc2, Apache-2.0"
+url = "https://github.com/leanprover/lean4/tree/v4.38.0-rc2/src/Std/Tactic/BVDecide/Bitblast"
+summary = "The bit-blaster of the tactic bv_decide with its proofs: a circuit for each operator of BitVec, among them a multiplier that adds one row for each bit of an operand. The product of our bit-blaster has the same shape."
+
+[ordeal-repo]
+title = "ordeal"
+edition = "0.39.3, commit 96865da, Apache-2.0"
+url = "https://github.com/pulseengine/ordeal/tree/96865da"
+summary = "An SMT solver for bit-vectors whose bit-blaster and LRAT checker are translated by Aeneas and proved in Lean. Our bit-blaster is compared with it in scope and in the size of the proof."
+
 [lrat-trim-repo]
 authors = ["Armin Biere"]
 title = "LRAT Trimmer (lrat-trim)"
@@ -2174,7 +2187,6 @@ pages = "133-152"
 doi = "10.1007/978-3-031-65627-9_7"
 url = "https://cca.informatik.uni-freiburg.de/papers/BiereFallerFazekasFleuryFroleyksPollitt-CAV24.pdf"
 summary = "Describes the architecture and the features of the SAT solver CaDiCaL 2.0, including incremental solving with assumptions, inprocessing and proof output. The equivalence check uses it as an external solver that writes an LRAT proof for every unsatisfiable instance."
-uncited = true
 
 [slang-ast-json]
 authors = ["Michael Popoloski"]
@@ -5349,6 +5361,58 @@ authors = ["Fabio Somenzi"]
 title = "CUDD: CU Decision Diagram Package, release 3.0.0"
 year = 2015
 note = "C source as packaged by nixpkgs (cudd-3.0.0.tar.gz); BSD-3-Clause, Regents of the University of Colorado. The BDD core is ported to crates/sc-bdd."
+
+[bitwuzla-cav23]
+authors = ["Aina Niemetz", "Mathias Preiner"]
+title = "Bitwuzla"
+venue = "Computer Aided Verification (CAV 2023), Part II, LNCS 13965"
+year = 2023
+pages = "3-17"
+doi = "10.1007/978-3-031-37703-7_1"
+summary = "Describes the SMT solver Bitwuzla for bit-vectors, floating-points and arrays: its rewriter, preprocessing passes, bit-blaster to an and-inverter graph and the local search that runs beside the SAT solver. `sc-bv` ports its word-level rewriter, its preprocessing passes and its circuits for the bit-vector operators; the sources are the files of release 0.9.1."
+
+[bitwuzla-repo]
+authors = ["Aina Niemetz", "Mathias Preiner", "et al."]
+title = "Bitwuzla: an SMT solver for bit-vectors, floating-points, arrays and uninterpreted functions"
+url = "https://github.com/bitwuzla/bitwuzla"
+edition = "MIT"
+note = "Ported files are named in the code of crates/sc-bv (release 0.9.1): rewriter.cpp, rewrites_bv.cpp, rewrites_core.cpp, rewrites_bool.cpp, normalize.cpp, abstraction_lemmas.cpp, abstraction_module.cpp, ls.cpp, bitvector_node.cpp, AigManager and the bit-blaster."
+
+[bitwuzla-abstraction24]
+authors = ["Aina Niemetz", "Mathias Preiner", "Yoni Zohar"]
+title = "Scalable Bit-Blasting with Abstractions"
+venue = "Computer Aided Verification (CAV 2024), LNCS 14681"
+year = 2024
+pages = "178-200"
+doi = "10.1007/978-3-031-65627-9_9"
+summary = "Replaces wide multiplications, divisions and remainders by fresh bits and adds lemmas about the operator when a model of the abstraction is wrong, and at last the operator itself. `sc-bv` ports the lemmas and the refinement loop, and keeps them off by default."
+
+[pbls17]
+authors = ["Aina Niemetz", "Mathias Preiner", "Armin Biere"]
+title = "Propagation based local search for bit-precise reasoning"
+venue = "Formal Methods in System Design"
+volume = "51(3)"
+pages = "608-636"
+year = 2017
+doi = "10.1007/s10703-017-0295-6"
+summary = "Gives a local search for bit-vector formulas that moves a target value from a false assertion down to a variable through inverse and consistent values of each operator, without scores or restarts. The search of `sc-bv` that runs with a small limit before the circuits is this method."
+
+[pbls-ternary20]
+authors = ["Aina Niemetz", "Mathias Preiner"]
+title = "Ternary Propagation-Based Local Search for More Bit-Precise Reasoning"
+venue = "Formal Methods in Computer-Aided Design (FMCAD 2020)"
+year = 2020
+pages = "214-224"
+doi = "10.34727/2020/isbn.978-3-85448-042-6_29"
+summary = "Extends the propagation-based local search to ternary values so that constant bits of the circuit are used, and adds operators. `sc-bv` follows the code of Bitwuzla 0.9.1 that descends from it, without constant bits and bounds."
+
+[simba22]
+authors = ["Benjamin Reichenwallner", "Peter Meerwald-Stadler"]
+title = "Efficient Deobfuscation of Linear Mixed Boolean-Arithmetic Expressions"
+venue = "arXiv:2209.06335"
+year = 2022
+url = "https://arxiv.org/abs/2209.06335"
+summary = "Shows that a linear combination of bitwise expressions has one form in the basis of conjunctions, with the Moebius transform of the truth table as coefficients. The decision of equalities with bitwise operators in `sc-bv` uses this basis for trees of up to 8 variables."
 
 [chobp08]
 authors = ["Minsik Cho", "Yongchan Ban", "David Z. Pan"]

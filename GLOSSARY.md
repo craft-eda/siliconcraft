@@ -12,7 +12,9 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 
 | Term | Definition | Code |
 |---|---|---|
+| Abstraction of wide operators | A wide product, quotient or remainder gets fresh bits instead of a circuit; a model that is wrong for the operator gets a lemma, then an instance for its values, then the operator itself. It is off by default. | `sc_bv::abstraction::Refiner` |
 | Action key | A state key and a checked logical command revision that together authorize a whole-command Session action. | `session::ActionKey` |
+| Arena | The term store of a bit-vector formula: flat rows, each distinct term once, operands before the terms that use them. | `sc_bv::Arena` |
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
 | Band sizing | The sizing of the cells on the worst paths of the endpoints in a band above the worst setup slack, many at a time, judged on the slack of that band: the pass `size_band` that the placed optimisation runs before its setup search. The band is `opt.sizing.band_pct` percent of the shortest clock period. | `sc_opt::size::SizeBand` |
 | Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
@@ -25,9 +27,11 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Build id | The tool version: the crate version plus the git commit and a dirty flag, or `+unknown` when the commit is not known. `cargo xtask` passes the commit and flag to the cargo builds it runs. | `app::BuildId` |
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |
+| Caps | The limits of the counts that must fit 32 bits: terms, limbs of constants, nodes of the graph and bits of terms. A count over its limit is the error `SBV0004`. | `sc_bv::limits::Caps` |
 | Case analysis | A constant 0 or 1 that `set_case_analysis` gives to a port or pin. The timer carries it, and the constants of tie cells and tied nets, through combinational cells by their Liberty function and disables the arcs they make false. | `sc_timing::constants` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
 | Certificate | The evidence that an equivalence proof is correct: the register map, the facts about flops and the steps of the proof (`cones.cert`), which a separate checker repeats against claims that it makes itself from `step.aig` and `step.claims`. A verdict `equivalent` exists only with an accepted certificate. | `sc_equiv_cert::cones` |
+| Certified | The trait of a SAT engine that writes proofs: it says whether the last unsatisfiable answer had its proof accepted by a checker. | `sc_bv::cadical::Certified` |
 | Change log | The dirty sets of the epochs a database published last (commits, undo and redo), so that a reader can ask what changed since its epoch. Compaction, a step boundary and loading a checkpoint start it again. | `db::Db::changes_since` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
@@ -110,10 +114,13 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Layer range | The routing layers a kind of net (signal or clock) is assumed to use: from a lowest to a highest routing layer named by the technology LEF, both included. None is every routing layer for a mean, and the routing layers above the pin layer for the resistance per segment. The knobs `wire.signal_layer_range` and `wire.clock_layer_range`. | `sc_timing::wire::unit_rc::routing_layers` |
 | Lean export | The Lean 4 file that `io.write_lean` writes from the Word IR: one namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`. One step is one clock period. | `sc_word_lean::export` |
 | Left-out cell | In the equivalence check: a library cell instance that is not compared because it cannot change a logic value. It has no signal pin, or it is in Impl only and has inputs only and no state. The result counts them. | `sc_equiv_model::left_out` |
+| Lemma (abstraction) | A clause about an abstracted operator that a wrong model violates. The proof takes it as given, so its tests carry its soundness. | `sc_bv::abstraction` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
+| Limb | A 64-bit word of the value of a bit-vector constant. | `sc_bv::Bv` |
 | Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The caller turns the literals of a region into the nets that the timer view `sc_timing::Timing` is asked about. | `sc_synth::LitNets` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
+| Local search (propagation-based) | A search for a model of a bit-vector formula that moves a target value from a false assertion down to a variable through inverse and consistent values of the operators. It can only answer satisfiable and runs with a fixed limit before the circuits. | `sc_bv::sls` |
 | Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file; the stage `logic_opt` exports the whole module as one job to count its gates. | `sc_bit::aiger::module_job` |
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Mask number | The mask of multi-patterning a shape is assigned to (LEF `MASK maskNum`), from 1 to the mask count of its layer. A shape without one has no mask, which is not mask 1. | `db::library::Shape` |
@@ -137,6 +144,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Placement model | The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command. | `place::PlaceModel` |
 | Placement overlay | Die, rows, I/O pins and instance positions that live beside a design and never in it, so a trial placement changes no epoch and sets no `placed` fact. Made for one generation of a design. | `sc_db::PlacementOverlay` |
 | Placement view | A source of instance positions and I/O pins with an ID, a version that only goes up and a bounded log of the instances that moved (`moved_since`); `None` tells the reader the log no longer reaches back and it derives again. A rollback of the design never lowers it. A reader's cursor is the ID and the version. The placement overlay and the committed placement of a snapshot (`DesignPlacement`) are views. | `sc_db::PlacementView` |
+| Polynomial normal form | Sums, products, complements and shifts by a constant written as a polynomial over atoms with coefficients modulo 2^w, so that equal terms have equal forms. | `sc_bv::normalize` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Proof engine | The untrusted engine that decides claims about small AND/XOR graphs by SAT sweeping. It answers proved, refuted with an assignment, or open. | `sc_prove::prove` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |

@@ -90,6 +90,9 @@ pub enum EngineFault {
     /// The rebuffer move plans a net with the wire of a net of one sink, whatever its sinks
     /// (`engine.rebuf_one_sink`).
     RebufOneSink,
+    /// The rebuffer move reads the input pin of a buffer at the place of its cell: a buffer
+    /// size has no wire to its pin in its capacitance (`engine.rebuf_pin_at_cell`).
+    RebufPinAtCell,
     /// The removal of a buffer reads the slews of the two nets and of the joined net with the
     /// wire of a net of one sink (`engine.unbuffer_one_sink`).
     UnbufferOneSink,
@@ -1358,6 +1361,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_crit_window",
     "engine.rank_no_wire",
     "engine.rebuf_one_sink",
+    "engine.rebuf_pin_at_cell",
     "engine.unbuffer_one_sink",
     "remap.corrupt_splices",
     "remap.band_of_slack",

@@ -5215,6 +5215,7 @@ dependencies = [
  "sc-bookshelf",
  "sc-buffer",
  "sc-bundle",
+ "sc-bv",
  "sc-check",
  "sc-cmd-base",
  "sc-cmd-blocks",
@@ -5330,6 +5331,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-blast"
+version = "0.0.0"
+
+[[package]]
 name = "sc-blif"
 version = "0.0.0"
 dependencies = [
@@ -5384,6 +5389,23 @@ dependencies = [
  "sc-api",
  "sc-core",
  "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "sc-bv"
+version = "0.0.0"
+dependencies = [
+ "hashbrown 0.17.1",
+ "nix",
+ "num-bigint",
+ "rustc-hash 2.1.3",
+ "sc-api",
+ "sc-core",
+ "sc-kernel",
+ "sc-lrat",
+ "sc-sat",
  "serde_json",
  "tempfile",
 ]
@@ -5545,6 +5567,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-dft",
+ "sc-downto",
  "sc-equiv",
  "sc-format",
  "sc-frontend",
@@ -5565,6 +5588,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5932,7 +5956,6 @@ dependencies = [
 name = "sc-ghdl"
 version = "0.0.0"
 dependencies = [
- "sc-api",
  "sc-worker",
  "schemars 1.2.3",
  "serde",

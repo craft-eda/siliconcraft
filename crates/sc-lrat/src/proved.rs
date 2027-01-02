@@ -1,9 +1,9 @@
 //! The checker. **This file is formally proved, and no other code of the crate is.** The theorems are
-//! in `lean/ScLrat/Theorems.lean`; `cargo xtask lrat prove` checks them.
+//! in `lean/ScLrat/Theorems.lean`; `cargo xtask proof prove sc-lrat` checks them.
 //!
 //! Aeneas translates this file to Lean, so it has plain loops, vectors and slices only, and no text.
-//! A change here needs `cargo xtask lrat prove --write`, which translates the file again and records
-//! its digest when the proof still holds. `cargo xtask ci` fails on a file without its digest.
+//! A change here needs `cargo xtask proof prove --write sc-lrat`, which translates the file again and
+//! records its digest when the proof still holds. `cargo xtask ci` fails on a file without its digest.
 //!
 //! How it works: [`Checker::add_derived`] assumes that each literal of the new clause is false. Each
 //! hint names a clause that has at most one literal that is not false yet. With one, that literal has

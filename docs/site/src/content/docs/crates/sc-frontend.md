@@ -9,6 +9,7 @@ Layer 2. It may use `sc-ghdl`, `sc-kernel`, `sc-slang` and `sc-worker`, its same
 
 - the `rtl` checkpoint extension, which holds the SystemVerilog/Verilog or VHDL source texts,
 - the canonical exchange that the workers write, and the runs of the workers on the requests of [sc-slang](/crates/sc-slang/) and [sc-ghdl](/crates/sc-ghdl/),
+- the settings that say how VHDL is read, with their knobs (`vhdl`),
 - the SystemVerilog and VHDL construct tables,
 - the lowering to the Word IR,
 - the rules that the readers of RTL share on Word IR values: pad wires (`pads`) and several tri-state drivers of one net (`tri_merge`).

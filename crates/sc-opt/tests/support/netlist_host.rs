@@ -293,6 +293,7 @@ fn engine_fault_of(name: &str) -> Option<EngineFault> {
         "engine.no_crit_window" => EngineFault::NoCritWindow,
         "engine.rank_no_wire" => EngineFault::RankNoWire,
         "engine.rebuf_one_sink" => EngineFault::RebufOneSink,
+        "engine.rebuf_pin_at_cell" => EngineFault::RebufPinAtCell,
         "engine.unbuffer_one_sink" => EngineFault::UnbufferOneSink,
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer,
         "engine.keep_worse_stall" => EngineFault::KeepWorseStall,

@@ -1,7 +1,9 @@
 //! The options: the language standard, the relaxed rules and the regions that are skipped; and
 //! the refusal of ports of mode `linkage`.
 
-use sc_downto::{Failure, Library, Mode, Options, Severity, Source, VhdlStd, elaborate, word};
+use sc_downto::{
+    Failure, Library, Mode, Options, Refused, Severity, Source, VhdlStd, elaborate, word,
+};
 
 use crate::word::print;
 
@@ -26,7 +28,12 @@ const SKIP: Options<'_> = Options {
 
 /// Checks that `result` is a refusal for the constructs `want`, each with the text at its place.
 #[track_caller]
-fn refused<T: std::fmt::Debug>(text: &str, result: Result<T, Failure>, want: &[(&str, &str)]) {
+fn refused<T: std::fmt::Debug>(
+    text: &str,
+    result: Result<T, impl Into<Refused>>,
+    want: &[(&str, &str)],
+) {
+    let result = result.map_err(|e| e.into().failure);
     let Err(Failure::Unsupported(all)) = result else {
         panic!("{result:#?}");
     };
@@ -60,7 +67,7 @@ fn only_the_standard_of_2008_is_read() {
         let top = elaborate(&sources, "work", "top", options);
         assert_eq!(top, Err(failure.clone()));
         let design = word(&sources, "work", "top", options);
-        assert_eq!(design.err(), Some(failure));
+        assert_eq!(design.err(), Some(failure.into()));
     }
 }
 

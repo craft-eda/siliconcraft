@@ -367,3 +367,39 @@ path = "crates/sc-app/src/cts/build.rs"
 kind = "not a path"
 count = 1
 reason = "a pair of counts `a/b` (a fraction) in a message"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/import.rs"
+kind = "file-system path"
+count = 1
+reason = "the name of a test folder becomes the name of a benchmark family"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/procfs.rs"
+kind = "file-system path"
+count = 2
+reason = "files of a process under `/proc`"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/report.rs"
+kind = "not a path"
+count = 1
+reason = "solved files of all files, `a/b`, in a report"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/run.rs"
+kind = "not a path"
+count = 1
+reason = "finished files of all files, `a/b`, in a progress line"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/sample.rs"
+kind = "file-system path"
+count = 1
+reason = "the path of a benchmark file below the folder of the release"
+
+[[allow]]
+path = "crates/sc-bv/src/bin/bench/sat.rs"
+kind = "not a path"
+count = 1
+reason = "solved runs of all runs, `a/b`, in a report"
