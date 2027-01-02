@@ -44,7 +44,7 @@ fn cuts(all: impl Iterator<Item = [f64; 2]>) -> Vec<f64> {
 }
 
 /// Each place by itself: to the metal, and the changes of the planes. The metal is cut first.
-fn plain(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
+fn plain(tip: &Near, metal: &[Shape], up_to: fn(f64) -> f64) -> (Vec<f64>, [f64; 2]) {
     let reach = tip.tips.reach();
     let [low, high] = [tip.at - reach, tip.at + reach].map(crate::rule::strips::on_grid);
     let cut = |m: &Shape| Shape {
@@ -62,7 +62,7 @@ fn plain(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
     );
     let along = cuts(metal.iter().map(|m| m.along));
     for at in across.windows(2) {
-        let worth = at[1] - at[0];
+        let worth = up_to(at[1]) - up_to(at[0]);
         let has = |m: &Shape, x: f64| {
             let y = f64::midpoint(at[0], at[1]);
             m.across[0] < y && y < m.across[1] && m.along[0] < x && x < m.along[1]
@@ -140,8 +140,35 @@ fn metal() -> impl Strategy<Value = Vec<Shape>> {
     proptest::collection::vec(one, 0..24)
 }
 
+/// What places up to one are worth.
+struct Of<'a>(&'a mut Worth, &'a Metal, fn(f64) -> f64);
+
+impl Weigh for Of<'_> {
+    fn of(&mut self, at: [u32; 2]) -> f64 {
+        self.0.between(self.1, at, |x, _| [self.2(x); TERMS])[0]
+    }
+
+    fn counts(&self, [from, to]: [u32; 2]) -> bool {
+        let all = self.1.edges().skip(from as usize);
+        let mut all = all.take((to - from) as usize + 1).map(|e| self.2(e.at));
+        let first = all.next();
+        all.any(|x| Some(x.to_bits()) != first.map(f64::to_bits))
+    }
+}
+
+/// All places worth the same.
+fn even(x: f64) -> f64 {
+    Even.up_to(x)
+}
+
+/// Places worth more and less than nothing, as they are where sides act out differently far. Many of them together are
+/// worth nothing.
+fn mixed(x: f64) -> f64 {
+    0.2 * (70.0 * x.clamp(-1.0, 1.0)).round().rem_euclid(5.0)
+}
+
 /// What an end of a wire gives to some metal and takes from the planes.
-fn charges(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
+fn charges(tip: &Near, metal: &[Shape], worth: fn(f64) -> f64) -> (Vec<f64>, [f64; 2]) {
     let rects: Vec<Rect> = metal
         .iter()
         .map(|m| Rect {
@@ -156,7 +183,7 @@ fn charges(tip: &Near, metal: &[Shape]) -> (Vec<f64>, [f64; 2]) {
     Walk::default().rows(&strips, &Even, &mut rows);
     places.set(&rows);
     let mut out = vec![0.0; metal.len()];
-    let mut of = |at: [u32; 2]| places.between(&rows, at, |x, _| [Even.up_to(x); TERMS])[0];
+    let mut of = Of(&mut places, &rows, worth);
     let mut silicon = |size, masks| Ok(silicon(size, masks));
     let change = tip
         .charges(&rows, &mut of, (metal, &mut silicon), (&mut work, &mut out))
@@ -168,7 +195,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
 
     #[test]
-    fn an_end_is_the_plain_way(metal in metal(), start: bool, up: bool, at in -4..4_i32) {
+    fn an_end_is_the_plain_way(metal in metal(), start: bool, up: bool, at in -4..4_i32, by: bool) {
         let kit = Kit::read(
             include_bytes!("../../tests/data/made-up.json"),
             &Limits::default(),
@@ -183,14 +210,15 @@ proptest! {
             start,
             at: f64::from(at) * 0.1,
         };
-        let (out, change) = charges(&tip, &metal);
-        let (wanted, planes) = plain(&tip, &metal);
+        let worth = if by { even } else { mixed };
+        let (out, change) = charges(&tip, &metal, worth);
+        let (wanted, planes) = plain(&tip, &metal, worth);
         let most = wanted.iter().chain(&planes).fold(1e-3, |m: f64, x| m.max(x.abs()));
         for (a, b) in out.iter().zip(&wanted).chain(change.iter().zip(&planes)) {
             prop_assert!((a - b).abs() < 1e-11 * most, "{out:?} {change:?} {wanted:?} {planes:?}");
         }
         // Not everything may be nothing.
-        prop_assert!(metal.len() < 20 || wanted.iter().any(|x| x.abs() > 1e-6));
+        prop_assert!(!by || metal.len() < 20 || wanted.iter().any(|x| x.abs() > 1e-6));
     }
 
     /// Metal further away than an end sees changes no bit: rows of its own, what stands in front of a long row, and what
@@ -225,7 +253,7 @@ proptest! {
             let to = if past { tip.at + reach + 1.0 } else { tip.at - reach - 1.0 };
             m.along = [m.along[0].min(to), m.along[1].max(to)];
         }
-        let (wanted, planes) = charges(&tip, &metal);
+        let (wanted, planes) = charges(&tip, &metal, even);
         let count = metal.len();
         let edge = if past { tip.at + reach } else { tip.at - reach };
         metal.extend(far.iter().map(|m| {
@@ -235,7 +263,7 @@ proptest! {
             let along = if past { [edge + from, edge + from + size] } else { [edge - from - size, edge - from] };
             Shape { along, across: m.across.map(|x| x + 0.03), ..*m }
         }));
-        let (out, change) = charges(&tip, &metal);
+        let (out, change) = charges(&tip, &metal, even);
         let bits = |x: &[f64]| x.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         prop_assert_eq!(bits(&out[..count]), bits(&wanted));
         prop_assert_eq!(bits(&change), bits(&planes));

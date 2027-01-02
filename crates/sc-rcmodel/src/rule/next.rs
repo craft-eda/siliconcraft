@@ -461,6 +461,69 @@ impl Places {
             self.terms[t].up_to(e.at + e.out * side)
         })
     }
+
+    /// Where a side is for the first term: before the places that count, among them, or after them.
+    fn first(&self, e: &Edge) -> std::cmp::Ordering {
+        let side = e.most.min(self.reach * FALLS[0].side(e.part));
+        let (x, far) = (e.at + e.out * side, FAR * self.terms[0].apart);
+        if x <= -far {
+            std::cmp::Ordering::Less
+        } else if x >= far {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    }
+}
+
+/// What the places across a wire are worth for an end, which is what they are for the first term.
+struct Weights<'a> {
+    worth: &'a mut Worth,
+    rows: &'a Rows,
+    places: Places,
+    /// The first place that is not before those that count, and the last one that is not after them.
+    range: [usize; 2],
+}
+
+impl<'a> Weights<'a> {
+    fn new(worth: &'a mut Worth, rows: &'a Rows, places: Places) -> Self {
+        let mut all = rows.edges().map(|e| places.first(e));
+        let first = all
+            .position(std::cmp::Ordering::is_ge)
+            .unwrap_or(usize::MAX);
+        let mut all = rows.edges().map(|e| places.first(e));
+        let last = all.rposition(std::cmp::Ordering::is_le).unwrap_or(0);
+        Self {
+            worth,
+            rows,
+            places,
+            range: [first, last],
+        }
+    }
+}
+
+impl tip::Weigh for Weights<'_> {
+    fn of(&mut self, at: [u32; 2]) -> f64 {
+        let Self {
+            worth,
+            rows,
+            places,
+            ..
+        } = self;
+        worth.between(rows, at, |_, e| places.up_to(e))[0]
+    }
+
+    fn counts(&self, at: [u32; 2]) -> bool {
+        let [from, to] = at.map(|i| i as usize);
+        let [first, last] = self.range;
+        if to < first || from > last {
+            return false;
+        }
+        // Sides act out differently far, so a place that counts can be between two that do not.
+        let mut all = self.rows.edges().skip(from).take(to - from + 1);
+        let side = all.next().map(|e| self.places.first(e));
+        side.is_some_and(|s| s.is_eq() || all.any(|e| self.places.first(e) != s))
+    }
 }
 
 /// The metal on the next layer of a side around some pieces of a wire, with its rows.
@@ -600,8 +663,7 @@ impl Memory {
             ends,
             ..
         } = self;
-        let places = Places::new(near);
-        let mut worth = |at: [u32; 2]| worth.between(rows, at, |_, e| places.up_to(e))[0];
+        let mut worth = Weights::new(worth, rows, Places::new(near));
         tip.charges(rows, &mut worth, (metal, silicon), (ends, out))
     }
 }

@@ -591,6 +591,11 @@ impl Rows {
         self.places.len()
     }
 
+    /// What changes at each place, in order.
+    pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = &Edge> + ExactSizeIterator {
+        self.places.iter().map(|(_, e)| e)
+    }
+
     /// The parts of a row along the wire.
     pub(crate) fn parts(&self, row: &Row) -> &[Part] {
         &self.parts[span(row.parts)]

@@ -643,6 +643,14 @@ fn cut(
     });
 }
 
+/// What the places across a wire are worth.
+pub(crate) trait Weigh {
+    /// What all places between two are worth. It can be 0 or less than that, also where single ones are worth something.
+    fn of(&mut self, places: [u32; 2]) -> f64;
+    /// Whether one of the places between two lies where places count.
+    fn counts(&self, places: [u32; 2]) -> bool;
+}
+
 /// What the process makes of a piece of metal of a length with a gap in front of its end, with the masks of both.
 pub(crate) type Silicon<'a> = dyn FnMut([f64; 2], [Mask; 2]) -> Result<[f64; 2], Lack> + 'a;
 
@@ -676,12 +684,12 @@ impl Near<'_> {
 
     /// The charge of the end to each rectangle on a next layer, and the changes of the planes below and above. At each
     /// place across the wire the metal is a row of wires that cross. What the planes get there comes from the wire
-    /// that is nearest to the end, the one that begins first along the wire when two are as near. `worth`
-    /// tells what the places between two are worth.
+    /// that is nearest to the end, the one that begins first along the wire when two are as near. It
+    /// has the place also when all of its places together are worth nothing.
     pub(crate) fn charges(
         &self,
         rows: &Metal,
-        worth: &mut dyn FnMut([u32; 2]) -> f64,
+        worth: &mut dyn Weigh,
         (metal, silicon): (&[Shape], &mut Silicon),
         (work, out): (&mut Work, &mut [f64]),
     ) -> Result<[f64; 2], Lack> {
@@ -698,10 +706,10 @@ impl Near<'_> {
         // To the metal by its own places, and how far the last row is that has anything.
         let (mut all, mut most) = (0.0, 0.0_f64);
         for row in seen.iter() {
-            let worth = worth(row.places);
-            if worth.abs() <= 0.0 {
+            if !worth.counts(row.places) {
                 continue;
             }
+            let worth = worth.of(row.places);
             let middle = self.beyond(f64::midpoint(row.along[0], row.along[1]));
             let of = &parts[row.parts[0]..row.parts[1]];
             let adds = self.row(row, of, worth, silicon, out)?;
@@ -736,7 +744,7 @@ impl Near<'_> {
                 }
                 let [_, more @ ..] = b.adds;
                 if more.iter().any(|x| x.abs() > 0.0) {
-                    let worth = worth([begin, at]);
+                    let worth = worth.of([begin, at]);
                     change
                         .iter_mut()
                         .zip(more)

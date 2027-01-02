@@ -320,7 +320,7 @@ A via: the `ohm` of its size, or `per_area` over its drawn area, times `F` at th
 
 ## 9. Check
 
-`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 224 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
+`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 227 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
 
 ## 10. One question with its numbers
 
