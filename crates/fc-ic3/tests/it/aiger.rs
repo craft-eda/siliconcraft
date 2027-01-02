@@ -83,12 +83,11 @@ fn the_invariant_check_refuses_a_wrong_invariant() {
         check_invariant(&t, 0, &wrong, &make, &job),
         Err(fc_ic3::InvariantError::InitNotIncluded)
     );
-    // A clause over an input or an AND is not over a register.
-    let t2 = ts("aag 2 1 1 0 0 1 1\n2\n4 2\n4\n3\n");
-    let odd = Invariant { clauses: vec![vec![fc_ts::Lit::new(1, true)]] };
+    // A clause over a node that the system does not have.
+    let odd = Invariant { clauses: vec![vec![fc_ts::Lit::new(99, true)]] };
     assert_eq!(
-        check_invariant(&t2, 0, &odd, &make, &job),
-        Err(fc_ic3::InvariantError::NotARegister)
+        check_invariant(&t, 0, &odd, &make, &job),
+        Err(fc_ic3::InvariantError::NoSuchNode)
     );
 }
 

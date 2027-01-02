@@ -1,14 +1,15 @@
 //! The check of an invariant by three queries on a fresh solver, written apart from the
 //! engine: it does not use `Ctx`, the cone or any solver of the run.
 //!
-//! An invariant `I` (clauses over registers) is accepted when
+//! An invariant `I` (clauses over the nodes of the system, registers, inputs and gates) is
+//! accepted when
 //!
-//! 1. every initial state is in `I` (no assumption is used: an initial state that no input
-//!    allows is still in `I`),
-//! 2. `I`, the assumptions and one cycle give `I` in the next state,
-//! 3. `I` and the assumptions exclude the bad literal, for every input.
+//! 1. an allowed first cycle from an initial state is in `I`,
+//! 2. an allowed cycle in `I`, followed by any allowed cycle, gives a cycle in `I`,
+//! 3. an allowed cycle in `I` has the bad literal false.
 //!
-//! Then every allowed reachable state is in `I` and no allowed cycle in `I` is bad.
+//! Then every allowed reachable cycle, state and inputs, is in `I` and no allowed cycle in `I`
+//! is bad.
 //! The role of `src/transys/certify.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`).
 
 use fc_ts::{Init, Invariant, Lit as TsLit, NodeKind, Ts};
@@ -21,8 +22,8 @@ use crate::ctx::{sat_lit, ts_lit};
 /// Why an invariant is refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InvariantError {
-    /// A literal of a clause is not a register of the system.
-    NotARegister,
+    /// A literal of a clause is not a node of the system.
+    NoSuchNode,
     /// The safety property does not exist.
     NoProperty,
     /// An initial state is not in the invariant.
@@ -81,7 +82,16 @@ fn any_of<S: SatSolver>(sat: &mut S, sets: &[Vec<Lit>]) {
 }
 
 /// Checks `inv` for safety property `property` of `ts` by three queries, each on a fresh
-/// solver of `make`.
+/// solver of `make`. A literal of a clause may name any node of `ts`; the rule is that of
+/// `fc_ts::Invariant`:
+///
+/// 1. an allowed first cycle from an initial state satisfies every clause,
+/// 2. an allowed cycle that satisfies every clause, followed by any allowed cycle, gives a cycle
+///    that satisfies every clause (the assumptions of the second cycle hold),
+/// 3. an allowed cycle that satisfies every clause has the bad literal false.
+///
+/// By induction over the cycles of an allowed path, every clause holds in every allowed
+/// reachable cycle, state and inputs, and no such cycle is bad.
 ///
 /// # Errors
 ///
@@ -98,26 +108,24 @@ pub fn check_invariant<S: SatSolver>(
             .get(property as usize)
             .ok_or(InvariantError::NoProperty)?,
     );
-    let mut cur: Vec<Vec<Lit>> = Vec::new();
-    let mut nxt: Vec<Vec<Lit>> = Vec::new();
-    for clause in &inv.clauses {
-        let mut c = Vec::new();
-        let mut n = Vec::new();
-        for &l in clause {
-            let Some(NodeKind::Reg(r)) = ts.kind(l.node()) else {
-                return Err(InvariantError::NotARegister);
-            };
-            c.push(sat_lit(l));
-            let next: TsLit = ts.reg_nexts()[r as usize];
-            n.push(sat_lit(next.not_if(l.is_compl())));
-        }
-        cur.push(c);
-        nxt.push(n);
+    if inv.clauses.iter().flatten().any(|l| l.node() >= ts.num_nodes()) {
+        return Err(InvariantError::NoSuchNode);
     }
-    // 1. init and not clause j, for some j.
+    let cur: Vec<Vec<Lit>> = inv
+        .clauses
+        .iter()
+        .map(|c| c.iter().map(|&l| sat_lit(l)).collect())
+        .collect();
+    let violated = |clauses: &[Vec<Lit>]| -> Vec<Vec<Lit>> {
+        clauses.iter().map(|c| c.iter().map(|&l| !l).collect()).collect()
+    };
+    // 1. init, the assumptions, and not clause j, for some j.
     {
         let mut sat = make();
         load_nodes(ts, &mut sat);
+        for &a in ts.assumptions() {
+            sat.add_clause(&[sat_lit(a)]);
+        }
         for r in 0..ts.num_regs() {
             let reg = Lit::pos(Var(ts.reg_node(r)));
             match ts.reg_inits()[r as usize] {
@@ -130,13 +138,13 @@ pub fn check_invariant<S: SatSolver>(
                 }
             }
         }
-        let violated: Vec<Vec<Lit>> = cur.iter().map(|c| c.iter().map(|&l| !l).collect()).collect();
-        any_of(&mut sat, &violated);
+        any_of(&mut sat, &violated(&cur));
         if solve(&mut sat, &[], job)? {
             return Err(InvariantError::InitNotIncluded);
         }
     }
-    // 2. the invariant and the assumptions, and not clause j in the next state.
+    // 2. the invariant and the assumptions in a cycle, the assumptions in the next cycle, and
+    // not clause j in the next cycle.
     {
         let mut sat = make();
         load_nodes(ts, &mut sat);
@@ -146,8 +154,37 @@ pub fn check_invariant<S: SatSolver>(
         for c in &cur {
             sat.add_clause(c);
         }
-        let violated: Vec<Vec<Lit>> = nxt.iter().map(|c| c.iter().map(|&l| !l).collect()).collect();
-        any_of(&mut sat, &violated);
+        // The next cycle: a register is its next-state literal, an input and an AND are new.
+        let mut next: Vec<Lit> = Vec::with_capacity(ts.num_nodes() as usize);
+        let first_and = 1 + ts.num_inputs() + ts.num_regs();
+        for node in 0..ts.num_nodes() {
+            let l = if node == 0 {
+                Lit::pos(Var(0))
+            } else if let Some(NodeKind::Reg(r)) = ts.kind(node) {
+                sat_lit(ts.reg_nexts()[r as usize])
+            } else {
+                Lit::pos(sat.new_var())
+            };
+            next.push(l);
+        }
+        let map = |l: TsLit| -> Lit {
+            let n = next[l.node() as usize];
+            if l.is_compl() { !n } else { n }
+        };
+        for node in first_and..ts.num_nodes() {
+            if let Some([a, b]) = ts.and_fanins(node) {
+                gates::add_and(&mut sat, next[node as usize], map(a), map(b));
+            }
+        }
+        for &a in ts.assumptions() {
+            sat.add_clause(&[map(a)]);
+        }
+        let nxt: Vec<Vec<Lit>> = inv
+            .clauses
+            .iter()
+            .map(|c| c.iter().map(|&l| map(l)).collect())
+            .collect();
+        any_of(&mut sat, &violated(&nxt));
         if solve(&mut sat, &[], job)? {
             return Err(InvariantError::NotInductive);
         }
@@ -179,8 +216,7 @@ pub fn check_invariant<S: SatSolver>(
 ///
 /// # Errors
 ///
-/// A diagnostic when `ts` has no such property, a clause is over something that is not a
-/// register, or the system cannot be built (an initial value that is a literal has no AIGER
+/// A diagnostic when `ts` has no such property, a clause is over a node that `ts` does not have, or the system cannot be built (an initial value that is a literal has no AIGER
 /// form).
 pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic> {
     use fc_ts::TsBuilder;
@@ -209,8 +245,8 @@ pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic
     for clause in &inv.clauses {
         let mut cube = fc_ts::Lit::TRUE;
         for &l in clause {
-            if !matches!(ts.kind(l.node()), Some(NodeKind::Reg(_))) {
-                return Err(err("a clause is over something that is not a register"));
+            if l.node() >= ts.num_nodes() {
+                return Err(err("a clause is over a node that the system does not have"));
             }
             cube = b.and(cube, !l);
         }

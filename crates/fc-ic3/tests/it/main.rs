@@ -18,3 +18,4 @@ mod faults;
 mod hand;
 mod options;
 mod random;
+mod rule;
