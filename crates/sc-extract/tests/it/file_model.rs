@@ -500,7 +500,7 @@ fn a_neighbour_has_its_own_width() {
             mask: Some(1),
             sides: [
                 None,
-                Some(craft_rcmodel::rule::Beside {
+                Some(sc_rcmodel::rule::Beside {
                     spacing: 0.15,
                     width: width_um,
                     mask: Some(2),

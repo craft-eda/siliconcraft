@@ -8,6 +8,22 @@ xtask = "repository tooling, the driver; depends on no platform crate"
 xtask-cloud = "repository tooling for the cloud runner"
 xtask-stack = "repository tooling that needs the platform crates"
 
+# The families: `craft-*` is shared, `sc-*` is implementation, `fc-*` is verification. A shared crate
+# uses shared crates only; implementation and verification never use each other. A name says what a
+# crate is, not who uses it. These edges are left, each with what removes it. The list only shrinks:
+# an entry whose edge is gone fails the check, and a new one needs the owner.
+[family-exceptions]
+"craft-cli -> sc-app" = "the session (registry, flow, store, stream) becomes a shared crate"
+"craft-cli -> sc-server" = "the subcommand `serve` moves to the product"
+"craft-cli -> sc-tiles" = "the subcommand `tiles` moves to the product"
+"craft-tcl -> sc-app" = "the session becomes a shared crate"
+"craft-db -> sc-rckit" = "the library keeps the bytes of the wire model, `sc-rckit` reads them"
+"craft-db -> sc-rcx-rules" = "the library keeps plain tables, the lookup stays in `sc-rcx-rules`"
+"craft-logic -> fc-cert" = "the test of the sweep certificate moves to the tooling"
+"sc-app -> fc-equiv" = "the equivalence commands get a crate of their own"
+"sc-app -> fc-rtl" = "its tests move with the equivalence commands"
+"sc-cmd-synth -> fc-equiv" = "the reader of clock settings moves to `craft-model`"
+
 # The crate with the seeded rule mutations and the feature that turns them on; the feature may be
 # turned on by a dev-dependency only.
 [mutation]

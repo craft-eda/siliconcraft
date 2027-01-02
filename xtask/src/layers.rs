@@ -27,6 +27,10 @@ struct Table {
     /// needs an entry in `layers`.
     #[serde(default, rename = "no-layer")]
     no_layer: BTreeMap<String, String>,
+    /// Edges against the direction of the families that are still there, as `"from -> to"`, each
+    /// with what removes it. An entry whose edge is gone is an error, so the list only shrinks.
+    #[serde(default, rename = "family-exceptions")]
+    family_exceptions: BTreeMap<String, String>,
     /// The crate with the seeded rule mutations and the feature that turns them on.
     #[serde(default)]
     mutation: Option<Mutation>,
@@ -234,6 +238,7 @@ pub fn check(root: &Path) -> Result<()> {
     )?;
     let meta: Metadata = serde_json::from_str(&json).context("invalid cargo metadata")?;
     let mut violations = violations(&table, &meta);
+    violations.extend(family_violations(&table, &meta));
     violations.extend(isolated_violations(&table, &meta));
     violations.extend(reader_violations(&table, &meta));
     violations.extend(external_violations(&table, &meta));
@@ -322,6 +327,67 @@ fn violations(table: &Table, meta: &Metadata) -> Vec<String> {
                     pkg.name, dep.name
                 ));
             }
+        }
+    }
+    out
+}
+
+/// What a crate is for, from the start of its name: `craft-` is shared, `sc-` is implementation
+/// and `fc-` is verification. A crate with another name (a program, the tooling) has no family.
+fn family(name: &str) -> Option<&'static str> {
+    ["craft", "sc", "fc"].into_iter().find(|f| {
+        name.strip_prefix(f)
+            .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+/// The direction of the families: a shared crate uses shared crates only, and implementation and
+/// verification never use each other. Every kind of edge counts, dev and build edges too. A crate
+/// without a family may use all of them, and a crate with one may not use it.
+fn family_violations(table: &Table, meta: &Metadata) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let members: std::collections::BTreeSet<&str> = meta
+        .packages
+        .iter()
+        .filter(|p| meta.workspace_members.contains(&p.id))
+        .map(|p| p.name.as_str())
+        .collect();
+    for pkg in &meta.packages {
+        let Some(from) = family(&pkg.name).filter(|_| members.contains(pkg.name.as_str())) else {
+            continue;
+        };
+        for dep in &pkg.dependencies {
+            let name = dep.name.as_str();
+            if !members.contains(name) {
+                continue;
+            }
+            let to = family(name);
+            if to == Some("craft") || to == Some(from) {
+                continue;
+            }
+            let edge = format!("{} -> {name}", pkg.name);
+            if !seen.insert(edge.clone()) || table.family_exceptions.contains_key(&edge) {
+                continue;
+            }
+            out.push(format!(
+                "{edge} is against the direction of the families: craft-* uses craft-* only, sc-* \
+                 and fc-* never use each other, and no crate of a family uses a program; move what \
+                 both need to a craft-* crate"
+            ));
+        }
+    }
+    for (edge, reason) in &table.family_exceptions {
+        if !seen.contains(edge) {
+            out.push(format!(
+                "{edge} in [family-exceptions] is no edge against the direction any more; take it \
+                 out of xtask/layers.toml"
+            ));
+        }
+        if reason.trim().is_empty() {
+            out.push(format!(
+                "{edge} in [family-exceptions] does not say what removes it; change xtask/layers.toml"
+            ));
         }
     }
     out
@@ -1115,6 +1181,48 @@ mod tests {
         let t = table("[layers]\ncraft-core = 0\ncraft-db = 1\n");
         let m = meta(&[("craft-core", &["craft-db"]), ("craft-db", &[])]);
         assert_eq!(violations(&t, &m).len(), 1);
+    }
+
+    #[test]
+    fn families_keep_their_direction() {
+        let t = table("");
+        let m = meta(&[
+            ("craft-db", &["sc-rckit"]),
+            ("craft-logic", &["dev:fc-cert"]),
+            ("sc-app", &["fc-equiv", "craft-db"]),
+            ("fc-equiv", &["build:sc-io", "craft-db"]),
+            ("sc-io", &["siliconcraft", "sc-rckit"]),
+            ("siliconcraft", &["sc-app", "fc-equiv"]),
+            ("sc-rckit", &[]),
+            ("fc-cert", &[]),
+        ]);
+        let edges: Vec<String> = family_violations(&t, &m)
+            .iter()
+            .map(|v| v.split(" is ").next().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                "craft-db -> sc-rckit",
+                "craft-logic -> fc-cert",
+                "sc-app -> fc-equiv",
+                "fc-equiv -> sc-io",
+                "sc-io -> siliconcraft",
+            ]
+        );
+    }
+
+    #[test]
+    fn family_exceptions_only_shrink() {
+        let m = meta(&[("craft-db", &["sc-rckit"]), ("sc-rckit", &[])]);
+        let t = table("[family-exceptions]\n\"craft-db -> sc-rckit\" = \"wire data moves\"\n");
+        assert_eq!(family_violations(&t, &m), Vec::<String>::new());
+        let gone = meta(&[("craft-db", &[]), ("sc-rckit", &[])]);
+        let v = family_violations(&t, &gone);
+        assert!(v.len() == 1 && v[0].contains("take it out"), "{v:?}");
+        let t = table("[family-exceptions]\n\"craft-db -> sc-rckit\" = \" \"\n");
+        let v = family_violations(&t, &m);
+        assert!(v.len() == 1 && v[0].contains("what removes it"), "{v:?}");
     }
 
     #[test]
