@@ -459,11 +459,9 @@ impl<'a> Cells<'a> {
         if let Some(made) = all.get(&ports) {
             return Ok(*made);
         }
-        // `#` is in no name of a cell, and only the first list has the plain name.
-        let own = match all.len() {
-            0 => name.to_owned(),
-            n => format!("{name}#{n}"),
-        };
+        // `#` is in no name of a cell and in no basic identifier. So the name is never that of a
+        // module of the half.
+        let own = format!("{name}#{}", all.len());
         let word = ir.add_library_module(&own)?;
         add_ports(ir, word, &ports, |_, inputs| {
             inputs.iter().map(|(_, v)| *v).collect()

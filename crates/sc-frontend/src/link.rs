@@ -61,6 +61,18 @@ pub struct Border {
     pub left_out: BTreeSet<String>,
 }
 
+/// A module that the other language can call, with what its reader has to know for an instance. The
+/// ports themselves are in the Word IR.
+#[derive(Clone, Debug)]
+pub struct Root {
+    /// The module.
+    pub border: Border,
+    /// The inputs that an instance can leave open, by the name of the port in the Word IR: the bits
+    /// of the value that each has then (IEEE 1076-2008 6.5.6.3), bit 0 first. A bit of a metavalue
+    /// is `None`: it is free.
+    pub open: BTreeMap<String, Vec<Option<bool>>>,
+}
+
 /// A design of one Word IR.
 #[derive(Debug)]
 pub struct Linked {
@@ -82,8 +94,10 @@ pub fn plain(name: &str) -> (String, bool) {
     }
 }
 
-/// Names of one language that names of the other are looked for in.
-struct Names {
+/// Names of one language that names of the other are looked for in: a name matches as it is, else
+/// without case where both have none.
+#[derive(Debug)]
+pub struct Names {
     lang: Lang,
     exact: BTreeMap<String, Found>,
     /// Without case, where the name has none.
@@ -92,7 +106,7 @@ struct Names {
 
 /// What a name stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Found {
+pub(crate) enum Found {
     /// The name of this index.
     One(usize),
     /// Several names that are equal without case.
@@ -107,7 +121,8 @@ fn characters(lang: Lang, name: &str) -> (String, bool) {
 }
 
 impl Names {
-    fn new<'n>(lang: Lang, names: impl Iterator<Item = &'n str>) -> Names {
+    /// The names `names` of `lang`.
+    pub fn new<'n>(lang: Lang, names: impl Iterator<Item = &'n str>) -> Names {
         let mut out = Names {
             lang,
             exact: BTreeMap::new(),
@@ -127,8 +142,14 @@ impl Names {
         out
     }
 
+    /// Whether the name `name` of the other language stands for one of these or fits several.
+    #[must_use]
+    pub fn has(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
     /// What the name `name` of the other language stands for.
-    fn find(&self, name: &str) -> Option<Found> {
+    pub(crate) fn find(&self, name: &str) -> Option<Found> {
         let other = match self.lang {
             Lang::Sv => Lang::Vhdl,
             Lang::Vhdl => Lang::Sv,

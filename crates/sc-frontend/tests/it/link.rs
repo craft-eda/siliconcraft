@@ -9,7 +9,7 @@ use proptest::test_runner::{Config, TestRunner};
 use sc_api::diag::{Diagnostic, Location};
 use sc_db::{Db, Design};
 use sc_frontend::cells::{CellPort, Cells, Dir};
-use sc_frontend::link::{Border, Half, Linked, link};
+use sc_frontend::link::{Border, Half, Linked, Names, link};
 use sc_frontend::mixed::Lang;
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, parse, print, verify,
@@ -608,7 +608,7 @@ fn a_placeholder_reads_every_input() {
     assert_ne!(first, less);
     assert_eq!(
         text(&ir),
-        "library \"m\" {
+        "library \"m#0\" {
   %0 = input \"b\" : i3
   %1 = input \"a\" : i1
   %2 = output \"y\" %0, %1 : i2
@@ -620,6 +620,20 @@ library \"m#1\" {
 }
 "
     );
+}
+
+/// The rule for names is public: a reader asks it whether a name is one of the other half.
+#[test]
+fn a_reader_finds_the_names_of_the_other_half() {
+    let has = |lang, names: &[&str], name| Names::new(lang, names.iter().copied()).has(name);
+    assert!(has(Lang::Sv, &["Sub"], "sub"));
+    assert!(has(Lang::Sv, &["Sub", "SUB"], "sub"));
+    assert!(has(Lang::Sv, &["Sub"], "\\Sub\\"));
+    assert!(!has(Lang::Sv, &["Sub"], "\\sub\\"));
+    assert!(has(Lang::Vhdl, &["sub"], "SUB"));
+    assert!(has(Lang::Vhdl, &["\\Sub\\"], "Sub"));
+    assert!(!has(Lang::Vhdl, &["\\Sub\\"], "sub"));
+    assert!(!has(Lang::Vhdl, &[], "sub"));
 }
 
 // ----- generated -----
@@ -716,7 +730,10 @@ fn check(ports: &[Spec], seed: u64, caller_is_sv: bool) {
     } else {
         [Lang::Vhdl, Lang::Sv]
     };
-    let calls = vec![border(&ir, "SUB", "use")];
+    let calls = vec![Border {
+        name: "SUB".to_owned(),
+        ..border(&ir, "SUB#0", "use")
+    }];
     let roots = vec![border(&real, "sub", "decl")];
     let out = linked(&[
         Half {
