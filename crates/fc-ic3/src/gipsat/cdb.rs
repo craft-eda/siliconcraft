@@ -311,7 +311,7 @@ impl DagCnfSolver {
     }
 
     pub(crate) fn clean_learnt(&mut self, full: bool) {
-        if (full && self.cdb.learnt.len() * 15 > self.cdb.trans.len())
+        if (full && self.cdb.learnt.len() * self.cfg.reduce_share > self.cdb.trans.len())
             || self.cdb.learnt.len() > self.cdb.trans.len()
         {
             self.statistic.reductions += 1;
@@ -348,7 +348,7 @@ impl DagCnfSolver {
 
     pub(crate) fn garbage_collect(&mut self) {
         let alloc = &self.cdb.allocator;
-        if alloc.wasted * 3 > alloc.data.len() {
+        if alloc.wasted * self.cfg.collect_share > alloc.data.len() {
             self.statistic.collections += 1;
             let mut to = Allocator::with_capacity(alloc.data.len() - alloc.wasted);
             for ws in self.watchers.wtrs.iter_mut() {

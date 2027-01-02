@@ -54,6 +54,15 @@ impl Analyze {
 }
 
 impl DagCnfSolver {
+    /// The variables that a mark is left on: none between two calls.
+    #[cfg(test)]
+    pub(crate) fn analyze_marks(&self) -> Vec<Var> {
+        (0..=self.num_var())
+            .map(Var::new)
+            .filter(|&v| self.analyze.seen(v.lit()))
+            .collect()
+    }
+
     fn lit_redundant(&mut self, lit: Lit) -> bool {
         debug_assert!(matches!(self.analyze.mark[lit], Mark::Unseen | Mark::Seen));
         if self.reason[lit] == CREF_NONE {

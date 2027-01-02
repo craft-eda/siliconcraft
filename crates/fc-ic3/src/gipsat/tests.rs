@@ -716,3 +716,233 @@ fn a_hard_call_restarts_reduces_and_agrees_with_bat_solver() {
     assert!(w.conflicts > 1500, "{w:?}");
     assert!(w.reductions > 0, "{w:?}");
 }
+
+/// What the solver keeps for the calls after this one: every clause that stays and every value
+/// at the root follows from the circuit and the lemmas alone, and the watch lists have each
+/// clause twice, at its first two literals.
+fn check_kept(s: &DagCnfSolver, p: &Problem, lemmas: &[Vec<Lit>]) {
+    let act = s.constrain_act;
+    let none = Call {
+        assump: Vec::new(),
+        constraint: Vec::new(),
+        domain: None,
+    };
+    let (_, mut sat) = reference(p, lemmas, &none);
+    let mut implied = |c: &[Lit]| {
+        let neg: Vec<_> = c.iter().map(|&l| to_sc(!l)).collect();
+        let r = sat.solve(&neg, Budget::UNLIMITED, &Job::default()).unwrap();
+        matches!(r, SatResult::Unsat(_))
+    };
+    for &c in s.cdb.learnt.iter().chain(&s.cdb.lemmas).chain(&s.cdb.trans) {
+        let c = s.cdb.slice(c);
+        assert!(
+            c.iter().all(|l| l.var() != act),
+            "a kept clause is over the activation variable"
+        );
+        assert!(implied(c), "the kept clause {c:?} does not follow");
+    }
+    let root = s
+        .pos_in_trail
+        .first()
+        .map_or(s.trail.len(), |&n| n as usize);
+    for &l in &s.trail[..root] {
+        assert!(
+            l.var() == act || implied(&[l]),
+            "the root value {l:?} does not follow"
+        );
+    }
+    let mut watched = std::collections::BTreeMap::new();
+    for v in 0..=p.num {
+        for l in [Var::new(v).lit(), !Var::new(v).lit()] {
+            for w in &s.watchers.wtrs[l] {
+                let c = s.cdb.slice(w.clause);
+                assert!(c[0] == !l || c[1] == !l, "{c:?} is watched at {l:?}");
+                assert!(!s.cdb.is_removed(w.clause), "a removed clause is watched");
+                *watched.entry(format!("{:?}", w.clause)).or_insert(0) += 1;
+            }
+        }
+    }
+    let lists = [&s.cdb.trans, &s.cdb.lemmas, &s.cdb.learnt, &s.cdb.temporary];
+    for c in lists.into_iter().flatten() {
+        assert_eq!(
+            watched.get(&format!("{c:?}")),
+            Some(&2),
+            "a clause without two watches"
+        );
+    }
+    assert!(s.analyze_marks().is_empty(), "the analysis left a mark");
+}
+
+/// A solver of `mixed`, its lemmas, and the cones of the domain that is set.
+type Copy = (DagCnfSolver, Vec<Vec<Lit>>, Option<Vec<Var>>);
+
+/// The features together at random: domains with literals from inside their cones, temporary
+/// clauses, calls that a limit stops and what comes after one, copies of the solver that go on
+/// apart, variables freed in a model, equal and opposite assumptions, and thresholds so low that
+/// the reduction, the simplification, the subsumption, the collection, the restarts and the
+/// heap run all the time. Every answer, model and core is checked, and after each step what the
+/// solver keeps (`check_kept`).
+pub(crate) fn mixed(
+    seed: u64,
+    systems: usize,
+    steps: usize,
+    mistake: Mistake,
+) -> (SolverStatistic, [usize; 5]) {
+    let mut rng = Rng::new(seed);
+    let mut work = SolverStatistic::default();
+    let [mut sat, mut unsat, mut stopped, mut copies, mut in_domain] = [0; 5];
+    for _ in 0..systems {
+        let p = problem(&mut rng, mistake == Mistake::DomainMissesDep);
+        let mut first = DagCnfSolver::new(&p.dc);
+        first.mistake = mistake;
+        first.cfg = Config {
+            phase_saving: rng.chance(0.8),
+            simplify_calls: (rng.next_u64() % 4) as usize,
+            subsume_lemmas: (rng.next_u64() % 3) as usize,
+            reduce_share: [15, 1_000_000][(rng.next_u64() % 2) as usize],
+            collect_share: [3, 1_000_000][(rng.next_u64() % 2) as usize],
+            restart_conflicts: [1.0, 2.0, 100.0][(rng.next_u64() % 3) as usize],
+        };
+        first.simplify.last_num_lemma = 0;
+        // A hidden assignment makes most lemmas true, so the clauses stay satisfiable.
+        let hidden: Vec<Option<bool>> = {
+            let none = Call {
+                assump: Vec::new(),
+                constraint: Vec::new(),
+                domain: None,
+            };
+            let leaves: Vec<Lit> = (1..p.num)
+                .filter(|&v| !p.is_gate[v])
+                .map(|v| Lit::new(Var::new(v), rng.chance(0.5)))
+                .collect();
+            let (_, mut r) = reference(&p, &[], &none);
+            let a: Vec<_> = leaves.iter().map(|&l| to_sc(l)).collect();
+            let SatResult::Sat(m) = r.solve(&a, Budget::UNLIMITED, &Job::default()).unwrap() else {
+                panic!("a circuit has a value for each input");
+            };
+            (0..p.num)
+                .map(|v| Some(m.value(sc_sat::Var(v as u32))))
+                .collect()
+        };
+        let keep = rng.chance(0.9);
+        let mut all: Vec<Copy> = vec![(first, Vec::new(), None)];
+        for _ in 0..steps {
+            let at = (rng.next_u64() % all.len() as u64) as usize;
+            if all.len() < 4 && rng.chance(0.08) {
+                let copy = all[at].clone();
+                all.push(copy);
+                copies += 1;
+            }
+            let (s, lemmas, domain) = &mut all[at];
+            if domain.is_some() && rng.chance(0.3) {
+                s.unset_domain();
+                *domain = None;
+            }
+            if domain.is_none() {
+                for _ in 0..rng.next_u64() % 3 {
+                    let n = 1 + (rng.next_u64() % 5) as usize;
+                    let mut c: Vec<Lit> = (0..n).map(|_| random_lit(&mut rng, p.num)).collect();
+                    if rng.chance(0.4) && !lemmas.is_empty() {
+                        // A variation of a lemma: for the subsumption.
+                        c = lemmas[(rng.next_u64() % lemmas.len() as u64) as usize].clone();
+                        let i = (rng.next_u64() % c.len() as u64) as usize;
+                        match rng.next_u64() % 3 {
+                            0 => c[i] = !c[i],
+                            1 => c.push(random_lit(&mut rng, p.num)),
+                            _ if c.len() > 1 => drop(c.remove(i)),
+                            _ => {}
+                        }
+                    }
+                    if keep && !c.iter().any(|&l| lit_true(&hidden, l) == Some(true)) {
+                        c[0] = !c[0];
+                    }
+                    s.add_clause(&c);
+                    lemmas.push(c);
+                }
+                if rng.chance(0.3) {
+                    let d: Vec<Lit> = (0..1 + rng.next_u64() % 4)
+                        .map(|_| random_lit(&mut rng, p.num))
+                        .collect();
+                    s.set_domain(d.clone());
+                    // The cones of the domain.
+                    let mut cone: Vec<Var> = d.iter().map(|l| l.var()).collect();
+                    let mut i = 0;
+                    while i < cone.len() {
+                        for &x in p.dc.dep(cone[i]) {
+                            if !cone.contains(&x) {
+                                cone.push(x);
+                            }
+                        }
+                        i += 1;
+                    }
+                    *domain = Some(cone);
+                }
+            }
+            let pool: Vec<Var> = domain
+                .clone()
+                .unwrap_or_else(|| (0..p.num).map(Var::new).collect());
+            let pick = |rng: &mut Rng| {
+                Lit::new(
+                    pool[(rng.next_u64() % pool.len() as u64) as usize],
+                    rng.chance(0.5),
+                )
+            };
+            let mut call = Call {
+                assump: (0..(rng.next_u64() % 7)).map(|_| pick(&mut rng)).collect(),
+                constraint: Vec::new(),
+                domain: None,
+            };
+            if !call.assump.is_empty() && rng.chance(0.15) {
+                let l = call.assump[0];
+                call.assump.push(if rng.chance(0.5) { l } else { !l });
+            }
+            if rng.chance(0.6) {
+                for _ in 0..1 + rng.next_u64() % 12 {
+                    let n = (rng.next_u64() % 5) as usize;
+                    let n = if n == 0 && rng.chance(0.9) { 3 } else { n };
+                    call.constraint
+                        .push((0..n).map(|_| pick(&mut rng)).collect());
+                }
+            }
+            s.set_limit(rng.chance(0.4).then(|| rng.next_u64() % 4), None);
+            let answer = s.solve_with_constraint(&call.assump, call.constraint.clone());
+            let Some(answer) = answer else {
+                assert!(s.stopped());
+                stopped += 1;
+                check_kept(s, &p, lemmas);
+                continue;
+            };
+            in_domain += usize::from(domain.is_some());
+            let (expected, _) = reference(&p, lemmas, &call);
+            assert_eq!(
+                answer, expected,
+                "GipSAT and BatSolver differ on {:?} with {:?}, lemmas {lemmas:?}",
+                call.assump, call.constraint
+            );
+            check_kept(s, &p, lemmas);
+            if answer {
+                sat += 1;
+                check_model(s, &p, lemmas, &call, &mut rng);
+            } else {
+                unsat += 1;
+                check_core(s, &p, lemmas, &call);
+            }
+        }
+        for (s, ..) in &all {
+            work += *s.statistic();
+        }
+    }
+    (work, [sat, unsat, stopped, copies, in_domain])
+}
+
+#[test]
+fn every_feature_at_once_with_low_thresholds_agrees_and_keeps_only_what_follows() {
+    let (w, counts) = mixed(1, 600, 40, Mistake::None);
+    println!("{w:?} {counts:?}");
+    assert!(counts.iter().all(|&c| c > 100), "{counts:?}");
+    assert!(w.reductions > 100 && w.collections > 100, "{w:?}");
+    assert!(
+        w.num_simplify_subsume > 100 && w.num_simplify_self_subsume > 20,
+        "{w:?}"
+    );
+}

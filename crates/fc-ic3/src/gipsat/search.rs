@@ -74,7 +74,7 @@ impl DagCnfSolver {
                 }
             }
             let rest_base = luby(2.0, restarts);
-            match self.search(assumption, Some(rest_base * 100.0)) {
+            match self.search(assumption, Some(rest_base * self.cfg.restart_conflicts)) {
                 None => {
                     if self.stopped {
                         return None;

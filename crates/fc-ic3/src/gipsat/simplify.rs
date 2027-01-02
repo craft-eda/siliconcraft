@@ -61,11 +61,11 @@ impl DagCnfSolver {
     pub(crate) fn simplify(&mut self) {
         assert_eq!(self.highest_level(), 0);
         assert_eq!(self.propagate(), CREF_NONE);
-        if self.statistic.num_solve > self.simplify.last_simplify + 100 {
+        if self.statistic.num_solve > self.simplify.last_simplify + self.cfg.simplify_calls {
             if self.simplify.last_num_assign < self.trail.len() {
                 self.simplify_satisfied();
             }
-            if self.simplify.last_num_lemma + 1000 < self.cdb.lemmas.len() {
+            if self.simplify.last_num_lemma + self.cfg.subsume_lemmas < self.cdb.lemmas.len() {
                 let lemmas = take(&mut self.cdb.lemmas);
                 self.cdb.lemmas = self.simplify_subsume(lemmas);
                 self.simplify.last_num_lemma = self.cdb.lemmas.len();

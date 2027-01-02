@@ -217,3 +217,92 @@ fn a_mistake_in_the_encoder_of_the_engine_is_refused_by_the_check() {
     println!("refused invariants {refused}, refused traces {replayed}");
     assert!(refused > 50 && replayed > 50, "{refused} {replayed}");
 }
+
+/// A small system whose roots are of every kind: the bad literals and the assumptions are
+/// constants, inputs, registers or gates, some registers are read by an assumption or by an
+/// initial literal only, and some by nothing.
+fn odd_roots(rng: &mut Rng) -> Ts {
+    let (inputs, regs) = (rng.range(1, 3), rng.range(2, 5));
+    let mut b = TsBuilder::new(inputs, regs);
+    let mut pool: Vec<Lit> = vec![Lit::TRUE];
+    pool.extend((0..inputs).map(|i| b.input(i)));
+    let first = pool.len();
+    pool.extend((0..regs).map(|r| b.reg(r)));
+    // The registers without an initial literal come first: a literal may read them.
+    let plain = rng.range(1, regs);
+    let state = pool[first..first + plain as usize].to_vec();
+    let pick =
+        |rng: &mut Rng, of: &[Lit]| of[rng.below(of.len() as u32) as usize].not_if(rng.chance(50));
+    for r in 0..regs {
+        let init = match rng.below(6) {
+            0 | 1 if r >= plain => {
+                let (x, y) = (pick(rng, &state), pick(rng, &state));
+                Init::Lit(b.and(x, y))
+            }
+            2 => Init::Free,
+            3 => Init::One,
+            _ => Init::Zero,
+        };
+        b.set_init(r, init);
+    }
+    for _ in 0..rng.range(1, 6) {
+        let (x, y) = (pick(rng, &pool), pick(rng, &pool));
+        pool.push(b.and(x, y));
+    }
+    for r in 0..regs {
+        let next = pick(rng, &pool);
+        b.set_next(r, next);
+    }
+    for _ in 0..rng.below(4) {
+        // Often a clause, so that the assumptions leave some cycles.
+        let (x, y) = (pick(rng, &pool), pick(rng, &pool));
+        let a = if rng.chance(70) { b.or(x, y) } else { x };
+        b.assume(a);
+    }
+    for _ in 0..3 {
+        let bad = pick(rng, &pool);
+        b.safety(bad);
+    }
+    b.build().unwrap()
+}
+
+/// The check has only the part of the system that its constraints reach. A part that is missing
+/// would refuse a right invariant, a claim that is missing would accept a wrong one: with roots
+/// of every kind the verdict and the query are those of the evaluation.
+#[test]
+fn the_check_follows_the_rule_for_roots_of_every_kind() {
+    let mut counts = [0u32; 4];
+    for seed in 0..4000 {
+        let mut rng = Rng::new(seed);
+        let ts = odd_roots(&mut rng);
+        let cycles = reached(&ts);
+        for _ in 0..3 {
+            let mut inv = Invariant::default();
+            for _ in 0..[0, 1, 3, 12, 40][rng.below(5) as usize] {
+                // Now and then an empty clause or one over the constant.
+                let least = u32::from(rng.chance(98));
+                let clause: Vec<Lit> = (0..rng.range(least, 3))
+                    .map(|_| Lit::new(rng.below(ts.num_nodes()), rng.chance(50)))
+                    .collect();
+                let one = Invariant {
+                    clauses: vec![clause],
+                };
+                if rng.chance(3) || cycles.iter().all(|v| satisfies(v, &one)) {
+                    inv.clauses.extend(one.clauses);
+                }
+            }
+            for k in 0..ts.safety().len() {
+                let got = check_invariant(&ts, k as u32, &inv, &BatSolver::new, &Job::default());
+                assert_eq!(got, rule(&ts, k, &inv), "seed {seed} property {k} {inv:?}");
+                counts[match got {
+                    Ok(()) => 0,
+                    Err(InvariantError::InitNotIncluded) => 1,
+                    Err(InvariantError::NotInductive) => 2,
+                    Err(_) => 3,
+                }] += 1;
+            }
+        }
+    }
+    println!("accepted, refused by query 1, 2, 3: {counts:?}");
+    assert!(counts.iter().all(|&c| c > 300), "{counts:?}");
+}

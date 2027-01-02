@@ -131,11 +131,29 @@ pub(crate) struct DagCnfSolver {
 #[derive(Debug, Clone)]
 pub(crate) struct Config {
     pub(crate) phase_saving: bool,
+    /// The simplification runs when more than this many calls were made since the last one.
+    pub(crate) simplify_calls: usize,
+    /// The subsumption runs when more than this many lemmas came since the last one.
+    pub(crate) subsume_lemmas: usize,
+    /// A call begins with a reduction when it has more learnt clauses than the clauses of the
+    /// circuit over this number.
+    pub(crate) reduce_share: usize,
+    /// The arena is collected when the wasted words times this are more than its length.
+    pub(crate) collect_share: usize,
+    /// The conflicts of the first run of the search; the others are its multiples (Luby).
+    pub(crate) restart_conflicts: f64,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { phase_saving: true }
+        Self {
+            phase_saving: true,
+            simplify_calls: 100,
+            subsume_lemmas: 1000,
+            reduce_share: 15,
+            collect_share: 3,
+            restart_conflicts: 100.0,
+        }
     }
 }
 
