@@ -10,6 +10,8 @@ Layer 2. It depends on `sc-frontend` of the same layer, for the rules that the r
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `word` returns the whole design as Word IR (`Elaborated`), with the findings of `downto`, the notes of the lowering and the number of regions that `translate_off` skipped.
 
+The top is an entity or a configuration. Both take its library, or `None` for the only library of the sources that has one of this name.
+
 Both take `Options`:
 
 | Option | Default | Meaning |
@@ -31,8 +33,8 @@ Both return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
-| `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
+| `Request` | The top or a source does not fit the request, or the language standard is not VHDL-2008. No library has the top, or several have it and none is given; the message lists them. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
+| `Sources` | The sources have errors; every diagnostic of `downto` is in it. So it is when the top is declared twice, and when its entity has no architecture or several; the place is then the name of the entity. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
 | `Pads` | Logic is on a pad wire, a port is on one in a part, or an assignment joins two pads; the diagnostics of `sc_frontend::pads` are in it. Only `word` gives it. |

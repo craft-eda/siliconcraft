@@ -1446,7 +1446,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DOWNTO_TOP,
         summary: "top entity or generic not found by downto",
-        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or the sources have several libraries and the top does not say which one it is in. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
+        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or several libraries of the sources have a unit of its name and the top does not say which one it is. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
     },
     CodeInfo {
         code: DOWNTO_SETTING,

@@ -8,6 +8,7 @@
 mod guard;
 mod lower;
 mod regions;
+mod top;
 mod vhdl;
 
 use downto::SourceId;
@@ -224,24 +225,29 @@ const LINKAGE: &str = "port of mode linkage";
 /// How the codes of the warnings begin that say what the word stage of `downto` refuses.
 const REFUSAL: &str = "DT07";
 
-/// Elaborates the entity `entity` of `library` from `sources`.
+/// Elaborates the entity or configuration `entity` of `library` from `sources`. Without a library
+/// it is the one of the sources that has it.
 ///
 /// # Errors
 ///
-/// [`Failure::Request`] when the top entity is not in the sources or `downto` does not read the
-/// standard of the options, [`Failure::Sources`] when `downto` reports an error or gives no top
-/// unit, [`Failure::Unsupported`] when the top unit has a port of mode `linkage` or a directive has
-/// no other half, and [`Failure::Internal`] when the frontend panics.
-pub fn elaborate(
+/// [`Failure::Request`] when the top is not in the sources, when several libraries have it and none
+/// is given, or when `downto` does not read the standard of the options, [`Failure::Sources`] when
+/// `downto` reports an error or gives no top unit, or when the top has no architecture or several,
+/// [`Failure::Unsupported`] when the top unit has a port of mode `linkage` or a directive has no
+/// other half, and [`Failure::Internal`] when the frontend panics.
+pub fn elaborate<'a>(
     sources: &[Source<'_>],
-    library: &str,
+    library: impl Into<Option<&'a str>>,
     entity: &str,
     options: Options<'_>,
 ) -> Result<Top, Failure> {
+    let library = library.into();
     read(sources, options, |sources, _| {
-        let report = session(sources, options.relaxed)?
+        let session = session(sources, options.relaxed)?;
+        let library = top::library(&session, sources, library, entity)?;
+        let report = session
             .design(&request(library, entity, options)?)
-            .map_err(Failure::Request)?;
+            .map_err(|why| top::failure(&session, sources, (library, entity), why))?;
         let (design, findings) = (report.design, without_error(report.diagnostics)?);
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
@@ -290,19 +296,22 @@ pub fn elaborate(
 /// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
 /// that stands for a library cell does not fit it, [`Failure::Pads`] when logic is on a pad wire,
 /// and [`Failure::Word`] when the Word IR refuses an op. The warnings of `downto` come with it.
-pub fn word(
+pub fn word<'a>(
     sources: &[Source<'_>],
-    library: &str,
+    library: impl Into<Option<&'a str>>,
     entity: &str,
     options: Options<'_>,
 ) -> Result<Elaborated, Refused> {
+    let library = library.into();
     let (lowered, findings, skipped) = read(sources, options, |sources, skipped| {
         for source in sources {
             check_length(source.path, source.text.len())?;
         }
-        let report = session(sources, options.relaxed)?
+        let session = session(sources, options.relaxed)?;
+        let library = top::library(&session, sources, library, entity)?;
+        let report = session
             .word(&request(library, entity, options)?, WordLimits::default())
-            .map_err(Failure::Request)?;
+            .map_err(|why| top::failure(&session, sources, (library, entity), why))?;
         let mut diagnostics = report.diagnostics;
         if (diagnostics.iter()).any(|(_, d)| d.severity == Severity::Error) {
             // With an error the word stage refuses every process for that reason.
@@ -405,18 +414,22 @@ fn check_length(path: &str, bytes: usize) -> Result<(), Failure> {
     }
 }
 
+/// A name of VHDL by which equal ones are equal: only an extended identifier has a case (IEEE
+/// 1076-2008 15.4).
+fn folded(name: &str) -> String {
+    if name.starts_with('\\') {
+        name.to_owned()
+    } else {
+        name.to_lowercase()
+    }
+}
+
 /// What to elaborate: the entity with the generics of the options.
 fn request(library: &str, entity: &str, options: Options<'_>) -> Result<ElabRequest, Failure> {
     // `downto` takes the first of two values for one generic, and the other one would be lost.
     let mut names = BTreeSet::new();
     for (name, _) in options.generics {
-        let is_extended = name.starts_with('\\');
-        let folded = if is_extended {
-            name.clone()
-        } else {
-            name.to_lowercase()
-        };
-        if !names.insert(folded) {
+        if !names.insert(folded(name)) {
             return Err(Failure::Request(format!("generic {name} has two values")));
         }
     }
@@ -441,12 +454,15 @@ fn session(sources: &[Source<'_>], relaxed: bool) -> Result<Session, Failure> {
     Ok(session)
 }
 
+fn listed(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Vec<Finding> {
+    let all = diagnostics.into_iter();
+    all.map(|(path, diagnostic)| Finding { path, diagnostic })
+        .collect()
+}
+
 /// The diagnostics of a report, which has no error among them.
 fn without_error(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Result<Vec<Finding>, Failure> {
-    let findings: Vec<Finding> = diagnostics
-        .into_iter()
-        .map(|(path, diagnostic)| Finding { path, diagnostic })
-        .collect();
+    let findings = listed(diagnostics);
     let failed = findings
         .iter()
         .any(|f| f.diagnostic.severity == Severity::Error);

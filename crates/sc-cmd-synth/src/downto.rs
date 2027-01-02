@@ -203,8 +203,8 @@ impl Request {
         }
     }
 
-    /// The library and the entity of the top.
-    fn top(&self) -> Result<(&str, &str), Diagnostic> {
+    /// The library of the top, if it names one, and the entity.
+    fn top(&self) -> Result<(Option<&str>, &str), Diagnostic> {
         let setting = |message: String| Err(Diagnostic::new(DOWNTO_SETTING, message));
         if self.options.std != VhdlStd::Vhdl2008 {
             return setting(format!(
@@ -221,25 +221,9 @@ impl Request {
             ));
         };
         // A dot in an extended identifier is a part of the name.
-        if !top.starts_with('\\')
-            && let Some(names) = top.split_once('.')
-        {
-            return Ok(names);
-        }
-        let mut libraries: Vec<&str> = self.sources.iter().map(|s| &*s.library).collect();
-        libraries.sort_unstable();
-        libraries.dedup();
-        match libraries.as_slice() {
-            [] => Ok(("work", top)),
-            [library] => Ok((library, top)),
-            _ => Err(Diagnostic::new(
-                DOWNTO_TOP,
-                format!(
-                    "the top `{top}` names no library, and the sources have several: {}; name it \
-                     as `library.entity`",
-                    libraries.join(", ")
-                ),
-            )),
+        match top.split_once('.') {
+            Some((library, entity)) if !top.starts_with('\\') => Ok((Some(library), entity)),
+            _ => Ok((None, top)),
         }
     }
 }

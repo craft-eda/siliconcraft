@@ -749,8 +749,7 @@ end architecture;
         ("one", "one/t.vhd", &plain),
         ("two", "two/t.vhd", &inverted),
     ]);
-    let message = "the top `t` names no library, and the sources have several: one, two; name it \
-                   as `library.entity`";
+    let message = "the top t is in several libraries: one, two; name it as `library.entity`";
     assert_eq!(
         refused(&mut c, json!({"top": ["t"]})),
         [said("RTL0452", message, &[])]
@@ -759,6 +758,94 @@ end architecture;
     assert!(!word(&c).contains(" not %"), "{}", word(&c));
     run(&mut c, json!({"top": ["Two.T"]})).unwrap();
     assert!(word(&c).contains(" not %"), "{}", word(&c));
+}
+
+/// A top without a library is the unit of the only library that has an entity or a configuration of
+/// its name, whatever else has the name.
+#[test]
+fn a_top_without_a_library_is_found_in_the_one_that_has_it() {
+    let other = "package reg is end package;
+package top is end package;
+entity t is end entity;
+architecture rtl of t is begin end architecture;
+configuration setup of t is for rtl end for; end configuration;
+";
+    let sources = [
+        ("cells", "other.vhd", other),
+        ("lib", "reg.vhd", REG),
+        ("Lib", "more.vhd", "package more is end package;"),
+    ];
+    let mut c = with(&sources);
+    let message = "no entity or configuration top in the libraries cells, lib";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["top"]})),
+        [said("RTL0452", message, &[])]
+    );
+    let message = "cells.top is neither an entity nor a configuration";
+    assert_eq!(
+        refused(&mut c, json!({"top": ["cells.top"]})),
+        [said("RTL0452", message, &[])]
+    );
+    for top in ["reg", "REG", "lib.reg", "setup", "cells.setup"] {
+        run(&mut c, json!({"top": [top]})).unwrap();
+    }
+}
+
+/// What is wrong with the sources of the top is their error, at its place.
+#[test]
+fn a_top_without_one_architecture_is_an_error_of_the_sources() {
+    let bare = "library ieee;
+entity \\bare\\ is end entity;
+configuration setup of \\bare\\ is for rtl end for; end configuration;
+";
+    let several = "entity two is end entity;
+architecture a of two is begin end architecture;
+architecture b of two is begin end architecture;
+entity same is end entity;
+architecture a of same is begin end architecture;
+architecture a of same is begin end architecture;
+";
+    let twice = "entity t is end entity;
+architecture a of t is begin end architecture;
+";
+    let code = "RTL0448";
+    let none = "entity work.\\bare\\ has no architecture body (LRM 7.3.3, 14.5.4)";
+    let two = "entity work.two has architectures a, b; name one, since the most recently analysed \
+               one is not known here (LRM 7.3.3)";
+    let gone = "no architecture work.\\bare\\(rtl)";
+    let again = "duplicate design unit work.same(a); also declared here";
+    let with_error = |text: &str, top: &str, rule: &str, want: &[(&str, &[&str])]| {
+        let mut c = with(&[("work", "a.vhd", text)]);
+        let want: Vec<_> = want.iter().map(|(m, at)| said(code, m, at)).collect();
+        assert_eq!(refused(&mut c, json!({"top": [top]})), want, "{top}");
+        let error = run(&mut c, json!({"top": [top]})).unwrap_err();
+        assert_eq!(error.payload, json!({"downto": rule}), "{top}");
+    };
+    let missing = (gone, &["a.vhd: rtl"][..]);
+    let all = [(none, &["a.vhd: \\bare\\"][..]), missing];
+    with_error(bare, "\\bare\\", "DT0430", &all);
+    with_error(bare, "setup", "DT0202", &[missing]);
+    let copies = &["a.vhd: a", "a.vhd: a"][..];
+    let all = [(two, &["a.vhd: two"][..]), (again, copies), (again, copies)];
+    with_error(several, "two", "DT0431", &all);
+    with_error(several, "same", "DT0201", &all[1..]);
+
+    let mut c = with(&[("work", "z.vhd", twice), ("work", "b.vhd", twice)]);
+    let all = refused(&mut c, json!({"top": ["t"]}));
+    let entity = "duplicate design unit work.t; also declared here";
+    assert_eq!(all[0], said(code, entity, &["z.vhd: t", "b.vhd: t"]));
+    assert!(
+        all.contains(&said(code, entity, &["b.vhd: t", "z.vhd: t"])),
+        "{all:?}"
+    );
+    assert!(all.iter().all(|(code, ..)| code == "RTL0448"), "{all:?}");
+    // So it is when the library is not given and there is another one.
+    let mut c = with(&[
+        ("work", "z.vhd", twice),
+        ("work", "b.vhd", twice),
+        ("other", "p.vhd", "package p is end package;"),
+    ]);
+    assert_eq!(refused(&mut c, json!({"top": ["t"]})), all);
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.
