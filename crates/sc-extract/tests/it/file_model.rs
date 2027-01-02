@@ -463,6 +463,60 @@ fn with_front() -> Corner {
     Corner::read("made-up.json", text.as_bytes(), "typical", &[]).unwrap()
 }
 
+/// Breaks when the width of a neighbour does not get to the file, or a wire has the answer of one whose neighbour is of
+/// another width.
+#[test]
+fn a_neighbour_has_its_own_width() {
+    use sc_extract::{Around as Asked, Line, Neighbour, WireModel as _};
+    let (m, _) = FileModel::new(with_front(), &["m1", "m2", "m3", "m4", "m5"]).unwrap();
+    let around = Asked {
+        length_um: 2.0,
+        from_um: 0.0,
+        next: [&[], &[]],
+        second: [None; 2],
+        third: [None; 2],
+    };
+    let mut kept = sc_extract::Scratch::default();
+    let mut ask = |width_um: f64| {
+        let line = Line {
+            metal: 3,
+            width_um: 0.1,
+            mask: 1,
+            left: None,
+            right: Some(Neighbour {
+                gap_um: 0.15,
+                width_um,
+                mask: 2,
+            }),
+        };
+        let got = m.capacitance(&line, &around, &mut kept).unwrap();
+        // The same question for the file itself, with nothing kept.
+        let corner = m.corner();
+        let rule = corner.rule();
+        let wire = Wire {
+            layer: rule.layer("m3").unwrap(),
+            width: 0.1,
+            mask: Some(1),
+            sides: [
+                None,
+                Some(sc_rcmodel::rule::Beside {
+                    spacing: 0.15,
+                    width: width_um,
+                    mask: Some(2),
+                }),
+            ],
+        };
+        let (mut ready, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut ready).unwrap();
+        let on = planes(rule, wire.layer, [First::Nothing; 2]);
+        let want = rule.per_um(&mut ready, &on, 2.0, &mut scratch).unwrap();
+        close(got.right, want.beside[1]);
+        got.right
+    };
+    let (narrow, wide) = (ask(0.1), ask(0.4));
+    assert!((wide / narrow - 1.0).abs() > 1e-3, "{narrow} {wide}");
+}
+
 /// Breaks when the metal ahead of an end does not get to the file, or a charge goes to another rectangle.
 #[test]
 fn metal_ahead_of_an_end_has_its_charge() {
@@ -535,6 +589,87 @@ fn metal_ahead_of_an_end_has_its_charge() {
     let bare = m.tip(&line, &tip(&[]), &mut s).unwrap();
     assert_eq!(s.front.len(), 0);
     assert!(bare.above.ground + bare.above.behind > end.above.ground + end.above.behind);
+}
+
+/// A wire `a` on m1 of 8 um and a neighbour `b` 0.2 um from it that goes on past both its ends. At each of the places
+/// `pins` a pin of `b` begins that is 1 um long and touches it on the far side. Wires of `c` cross the middle and the end
+/// of `a`.
+fn beside_a_strap(
+    model: Corner,
+    layers: &[&str],
+    mask: u8,
+    pins: &[i32],
+) -> (Extraction, [NetId; 2]) {
+    let mut w = World::with_library(|lib| {
+        let pin = Rect {
+            lo: pt(0, 0),
+            hi: pt(1_000, 200),
+        };
+        let mut tap = master("TAP", "b", sc_db::library::PinUse::Signal, pin, 2);
+        tap.size = pt(1_000, 200);
+        lib.masters.push(tap);
+    });
+    let top = w.top;
+    let [a, b, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
+        let other = if mask == 0 { 0 } else { 3 - mask };
+        for (net, y, from, to, mask) in [(a, 0, 70, 7_930, mask), (b, 340, -3_000, 11_000, other)] {
+            let mut s = wire(net, M1, pt(from, y), pt(to, y), 140);
+            s.mask = std::num::NonZeroU8::new(mask);
+            t.add_seg(s).unwrap();
+        }
+        for (i, x) in pins.iter().enumerate() {
+            let cell = sc_db::MasterRef::LibCell(sc_core::id::LibCellId::new(3));
+            let inst = t
+                .add_inst(sc_db::ROOT_SCOPE, &format!("tap{i}"), top, cell)
+                .unwrap();
+            let (at, up) = (pt(*x, 410), sc_core::geom::Orient::N);
+            t.place(inst, at, up, sc_db::PlaceStatus::Placed).unwrap();
+            let p = t.add_pin(inst, "b").unwrap();
+            t.connect(p, Some(b)).unwrap();
+        }
+        if layers.len() > 1 {
+            for x in [4_000, 7_300, 7_700] {
+                t.add_seg(wire(c, M2, pt(x, -5_000), pt(x, 5_000), 140))
+                    .unwrap();
+            }
+        }
+    });
+    let (e, _) = ask(&w, model, layers, &|l| {
+        metal_of(l).filter(|m| usize::from(*m) <= layers.len())
+    });
+    (e, [a, b])
+}
+
+/// Breaks when a pin that makes a neighbour wider cuts a wire although no answer of the file depends on that width: an end
+/// takes what is around it from the last piece of its wire, so the net gets another value.
+#[test]
+fn a_width_that_does_not_count_changes_no_bit() {
+    let net = |pins: &[i32]| {
+        let (e, [a, _]) = beside_a_strap(corner(&LAYERS), &["m1", "m2", "m3"], 0, pins);
+        let n = e.nets.iter().find(|n| n.net == a).unwrap();
+        let bits = |v: &[f64]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let res: Vec<f64> = n.rc.res.iter().map(|r| r.2).collect();
+        let to: Vec<f64> = n.couplings.by_net().iter().map(|c| c.1).collect();
+        assert!(to.len() == 2 && res.iter().sum::<f64>() > 0.0);
+        [bits(&n.rc.gnd), bits(&res), bits(&to)]
+    };
+    let alone = net(&[]);
+    // In the middle, and over the end of the wire, where the last piece would be a short one.
+    assert_eq!(net(&[2_110]), alone);
+    assert_eq!(net(&[7_510]), alone);
+}
+
+/// Breaks when a wire is not cut where the width of a neighbour changes and the file goes by it: each part of the wire has
+/// the coupling to the metal that is beside it.
+#[test]
+fn a_width_that_counts_cuts_the_wire() {
+    let to_b = |pins: &[i32]| {
+        let (e, [a, b]) = beside_a_strap(with_front(), &["m3"], 1, pins);
+        to(&e, a, b)
+    };
+    let (alone, one, two) = (to_b(&[]), to_b(&[2_000]), to_b(&[2_000, 4_500]));
+    assert!(one > alone * 1.000_1, "{alone} {one}");
+    close(two - alone, 2.0 * (one - alone));
 }
 
 /// Breaks when an end loses its own capacitance because the file does not know what metal ahead of it does, or when that

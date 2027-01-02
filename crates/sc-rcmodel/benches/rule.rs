@@ -47,6 +47,7 @@ fn wires(rule: &Rule) -> Vec<Wire> {
         let mut side = || {
             Some(Beside {
                 spacing: n.between(0.12, 1.0),
+                width: 0.3,
                 mask: Some(2),
             })
         };

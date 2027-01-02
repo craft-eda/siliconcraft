@@ -151,7 +151,11 @@ impl Asker<'_> {
 
     fn wire(&self, width: f64, gap: f64, count: u8) -> Wire {
         let mask = self.content.layers[self.layer].1.masks.first().copied();
-        let beside = Some(Beside { spacing: gap, mask });
+        let beside = Some(Beside {
+            spacing: gap,
+            width,
+            mask,
+        });
         Wire {
             layer: id(self.layer),
             width,

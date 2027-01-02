@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 use super::Weights;
 use super::ahead::Place;
+use super::lack::at_most;
 use super::load::FARTHEST;
 use super::next::{Memory, Near};
 use super::strips::{Law, Strip, Strips, Walk};
@@ -189,7 +190,7 @@ pub(crate) fn share(
             *p /= sum;
         }
     }
-    sum.min(1.0)
+    at_most(sum, 1.0)
 }
 
 #[cfg(test)]

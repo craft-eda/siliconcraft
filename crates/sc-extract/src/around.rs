@@ -144,6 +144,7 @@ pub(crate) struct NetCaps {
 struct Beside {
     gap: i64,
     net: NetId,
+    /// Across the wire, with what its metal goes on into there (see [`Joined`]).
     width: i64,
     mask: u8,
     /// Past its end, and taken at the least gap of the layer because it lies closer.
@@ -247,6 +248,53 @@ fn side_sweep(
     (parts.into_iter().map(|p| p.0).collect(), Sweep::new(items))
 }
 
+/// How wide the metal on one side of a wire is at each place: the shapes of a net that touch each other there, a wire and
+/// the pin or the sliver beside it, are one piece of metal. Shapes further from the wire than neighbours count are not
+/// looked at.
+struct Joined {
+    /// The gap to the wire, the far edge and the net of each shape, the nearest first.
+    shapes: Vec<(i64, i64, NetId)>,
+    drawn: Vec<(i64, i64)>,
+}
+
+impl Joined {
+    /// The places where a shape begins or ends go to `at`.
+    fn new(hits: &[Hit], (lo, hi): (Dbu, Dbu), at: &mut Vec<Dbu>) -> Self {
+        let shape = |h: &Hit| {
+            let b = h.beside;
+            ((b.gap, b.gap + b.width, b.net), h.drawn)
+        };
+        let mut all: Vec<_> = hits.iter().map(shape).collect();
+        all.sort_unstable();
+        for v in all.iter().flat_map(|(_, drawn)| [drawn.0, drawn.1]) {
+            at.extend(Dbu::try_from(v).ok().filter(|v| (lo..=hi).contains(v)));
+        }
+        let (shapes, drawn) = all.into_iter().unzip();
+        Self { shapes, drawn }
+    }
+
+    /// `nearest` with the width of all that its metal goes on into over a stretch, of which `here` are the shapes. Past its
+    /// end there is none of it, and it keeps its own width.
+    fn widen(&self, nearest: Beside, least_gap: i64, here: impl Iterator<Item = usize>) -> Beside {
+        let mut all: Option<(i64, i64)> = None;
+        for (gap, edge, net) in here.map(|i| self.shapes[i]) {
+            let goes_on = match all {
+                Some((_, far)) => gap <= far,
+                None => gap.max(least_gap) <= nearest.gap,
+            };
+            if !goes_on {
+                break;
+            }
+            if net == nearest.net {
+                let (from, far) = all.unwrap_or((gap, edge));
+                all = Some((from, far.max(edge)));
+            }
+        }
+        let width = all.map_or(nearest.width, |(from, to)| to - from);
+        Beside { width, ..nearest }
+    }
+}
+
 /// An end of a strip beside a wire: where it is, its side and its place in the list of that side, and whether it is the
 /// high one.
 type EndAt = (i64, usize, usize, bool);
@@ -335,7 +383,8 @@ pub(crate) fn rect_of(q: AABB<[i64; 2]>) -> Rect {
 }
 
 /// The stretches of `wire` with the same nearest wire on each side, in order. `end` says how the
-/// strips of other nets act past the ends of their metal along the wire, and `acts` how far one of them does.
+/// strips of other nets act past the ends of their metal along the wire, and `acts` how far one of them does. Where the
+/// width of a neighbour counts, a stretch ends where that changes too.
 fn spans(
     wire: &Wire,
     net: NetId,
@@ -405,16 +454,29 @@ fn spans(
         cells.each(slot, rect_of(q), &mut |s| add(&s, true));
     }
     reach_past(&mut sides, (i64::from(lo), i64::from(hi)), end, acts);
-    let [left, right] = sides;
     let mut at = vec![lo, hi];
+    // Where no answer depends on a width, a cut for it would only give an end another last piece.
+    let joined = sides.each_ref().map(|hits| {
+        let hits = if end.widths { hits.as_slice() } else { &[] };
+        Joined::new(hits, (lo, hi), &mut at)
+    });
+    let mut here = joined.each_ref().map(|j| Under::new(&j.drawn));
+    let [left, right] = sides;
     let (lefts, mut left) = side_sweep(left, end.least_gap, (lo, hi), &mut at);
     let (rights, mut right) = side_sweep(right, end.least_gap, (lo, hi), &mut at);
     at.sort_unstable();
     at.dedup();
     let mut out: Vec<Span> = Vec::new();
     for w in at.windows(2) {
-        let l = left.at(w[0]).map(|i| lefts[i]);
-        let r = right.at(w[0]).map(|i| rights[i]);
+        let stretch = (i64::from(w[0]), i64::from(w[1]));
+        let nearest = [
+            left.at(w[0]).map(|i| lefts[i]),
+            right.at(w[0]).map(|i| rights[i]),
+        ];
+        let [l, r] = [0, 1].map(|k| {
+            let shapes = here[k].over(stretch);
+            nearest[k].map(|b| joined[k].widen(b, end.least_gap, shapes))
+        });
         match out.last_mut() {
             Some(s) if s.left == l && s.right == r => s.t1 = w[1],
             _ => out.push(Span {
@@ -809,13 +871,17 @@ pub(crate) fn net_caps(
     let mut couple = Couplings::new();
     for (i, range) in currents(graph) {
         let wire = &graph.wires[i];
+        let as_drawn = LayerEnd {
+            widths: tech.layers[wire.layer.index()].end.widths,
+            ..LayerEnd::default()
+        };
         // The shapes of cells can lie on the wire and change no etch of it.
         let spans = spans(
             wire,
             net,
             tech,
             (strips, None),
-            (LayerEnd::default(), [false; 2]),
+            (as_drawn, [false; 2]),
             &mut |_| 0,
         );
         n.wire_res(
@@ -2149,6 +2215,57 @@ mod tests {
             7
         });
         assert!(next.next().is_none());
+    }
+
+    /// Breaks when shapes of a net that touch are not one piece of metal, when one behind a gap, of another net or past its
+    /// end counts, or when a shape inside another one makes the metal narrower.
+    #[test]
+    fn metal_that_touches_is_one_neighbour() {
+        let hit = |net: u32, (gap, far): (i64, i64), drawn: (i64, i64)| Hit {
+            beside: Beside {
+                gap,
+                net: NetId::new(net),
+                width: far - gap,
+                mask: 0,
+                raised: false,
+                close: false,
+            },
+            drawn,
+            acts: drawn,
+            ends: [false; 2],
+            across: (gap, far),
+        };
+        let hits = [
+            hit(1, (100, 200), (0, 1_000)),
+            // Inside it, then one that touches it and one that touches that.
+            hit(1, (120, 150), (0, 1_000)),
+            hit(1, (200, 260), (300, 700)),
+            hit(1, (250, 400), (500, 900)),
+            // Of another net, and behind a gap.
+            hit(2, (200, 900), (0, 1_000)),
+            hit(1, (401, 950), (0, 1_000)),
+        ];
+        let mut at = vec![0, 1_200];
+        let joined = Joined::new(&hits, (0, 1_200), &mut at);
+        at.sort_unstable();
+        at.dedup();
+        assert_eq!(at, [0, 300, 500, 700, 900, 1_000, 1_200]);
+        let mut here = Under::new(&joined.drawn);
+        let of = |w: &[Dbu]| {
+            let shapes = here.over((i64::from(w[0]), i64::from(w[1])));
+            joined.widen(hits[0].beside, 0, shapes).width
+        };
+        let widths: Vec<i64> = at.windows(2).map(of).collect();
+        assert_eq!(widths, [100, 160, 300, 100, 100, 100]);
+        // One that lies closer than any two wires is there where it is drawn.
+        here = Under::new(&joined.drawn);
+        let gap = 110;
+        let nearest = Beside {
+            gap,
+            ..hits[0].beside
+        };
+        let found = joined.widen(nearest, gap, here.over((500, 700)));
+        assert_eq!((found.width, found.gap), (300, gap));
     }
 
     /// Breaks when the cuts of a via go to ground alone, to another node, or are lost where nothing else is.

@@ -83,6 +83,17 @@ pub(crate) fn numbers<'a>(all: impl IntoIterator<Item = &'a f64>) -> Result<(), 
     }
 }
 
+/// A number that is no less than a limit. One that is none stays so, where `max` would make the limit of it, and with that a
+/// quiet 0 of what is lost.
+pub(crate) fn at_least(x: f64, limit: f64) -> f64 {
+    if x > limit || x.is_nan() { x } else { limit }
+}
+
+/// The same for no more than a limit.
+pub(crate) fn at_most(x: f64, limit: f64) -> f64 {
+    if x < limit || x.is_nan() { x } else { limit }
+}
+
 /// What stands behind a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Word {

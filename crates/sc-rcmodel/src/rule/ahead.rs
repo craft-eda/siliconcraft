@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use super::lack::{Lack, absent, size, unsolved};
+use super::lack::{Lack, absent, at_least, at_most, numbers, size, unsolved};
 use super::next::Shape;
 use super::silicon::Mask;
 use super::solid::{Numbers, Of, Solid, align, extent, same};
@@ -222,7 +222,7 @@ struct Fall {
 
 impl Fall {
     fn new(points: &[(f64, f64)]) -> Self {
-        let of = |(d, y): &(f64, f64)| (d.sqrt(), y.max(LEAST).ln());
+        let of = |(d, y): &(f64, f64)| (d.sqrt(), at_least(*y, LEAST).ln());
         Self {
             points: points.iter().map(of).collect(),
         }
@@ -342,10 +342,10 @@ impl Front {
             let (sides, planes) = (bare.beside - c.beside, lost[0] + lost[1]);
             // Of a loss that is hardly one the parts could be many times the whole.
             let part = |x: f64, of: f64| {
-                if of > 0.0 {
-                    (x / of).clamp(0.0, 1.0)
-                } else {
+                if of <= 0.0 {
                     0.0
+                } else {
+                    (x / of).clamp(0.0, 1.0)
                 }
             };
             let case = Case {
@@ -382,6 +382,7 @@ impl Front {
         let (_, stop) = bare(Beside::Stop)?;
         let given = pass.beside - stop.beside;
         let [each, ..] = targets.at(first.width, both.gap)?;
+        numbers(&[of_pad, of_across, given, each])?;
         if of_pad <= 0.0 || of_across <= 0.0 || given <= 0.0 || each <= 0.0 {
             return Err(unsolved("metal ahead of an end that takes nothing"));
         }
@@ -524,12 +525,12 @@ impl Front {
         let spread = distance.hypot(self.side);
         let across = self.across.alone.charge.at(distance);
         let part = if across > 0.0 {
-            (self.pad.alone.charge.at(distance) / across).min(0.999)
+            at_most(self.pad.alone.charge.at(distance) / across, 0.999)
         } else {
             0.5
         };
         let out = spread * (FRAC_PI_2 * part).tan() - 0.5 * self.width;
-        [out.max(0.0), spread, part]
+        [at_least(out, 0.0), spread, part]
     }
 
     /// What metal takes of the front of the end: from side to side, without what nearer metal has.
@@ -588,7 +589,7 @@ impl Front {
         };
         let of = |c: &Case| [c.charge.at(distance), c.gain.at(distance)];
         let [pad, wire, across] = [&self.pad, &self.wire, &self.across].map(|c| of(&c.alone));
-        let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
+        let ratio = |a: f64, b: f64| if b <= 0.0 { 0.0 } else { a / b };
         let mut charge = asked.more * across[0] * part;
         charge *= 1.0 + go_on * (ratio(wire[0], pad[0]) - 1.0);
         let [pad, wire, across] = [pad, wire, across].map(|[charge, gain]| ratio(gain, charge));
@@ -613,14 +614,14 @@ impl Front {
             let near = (self.gap / gap).min(1.0);
             let (alone, between) = (of(&cases.alone), of(&cases.between));
             let less = [0, 1].map(|v: usize| {
-                let less = ratio(between[v], alone[v]).min(1.0);
+                let less = at_most(ratio(between[v], alone[v]), 1.0);
                 less.powf(0.5 * near)
             });
             left[0] *= less[0];
-            left[1] *= if less[0] > 0.0 {
-                less[1] / less[0]
-            } else {
+            left[1] *= if less[0] <= 0.0 {
                 0.0
+            } else {
+                less[1] / less[0]
             };
             let [beside, below] = cases.between.loss;
             *who = [beside * near, below];
@@ -628,7 +629,7 @@ impl Front {
         if charge > 0.0 {
             // The stronger of two shields counts, and not both.
             let around = shield(spread.max(self.gap))?;
-            left = [0, 1].map(|k: usize| left[k].min(around[k].clamp(0.0, 1.0)));
+            left = [0, 1].map(|k: usize| at_most(left[k], around[k].clamp(0.0, 1.0)));
         }
         let charge = charge * left[0];
         Ok((charge, charge * growth * left[1], who))

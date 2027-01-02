@@ -26,7 +26,8 @@ pub const MASKS: usize = 4;
 pub struct Neighbour {
     /// The distance from edge to edge.
     pub gap_um: f64,
-    /// The width of the neighbour across the piece. A model without this input ignores it.
+    /// The width of the neighbour across the piece. Where [`WireModel::neighbour_width`] says that it counts, it is with all
+    /// metal of its net that it touches there, pins too, else that of its joined wires or of the nearest pin alone.
     pub width_um: f64,
     /// The mask of the neighbour.
     pub mask: u8,
@@ -351,6 +352,12 @@ pub trait WireModel: Sync {
     /// # Errors
     /// [`NoAnswer`] when the model has no numbers for it.
     fn tip(&self, line: &Line, tip: &Tip<'_>, scratch: &mut Scratch) -> Result<WireCap, NoAnswer>;
+
+    /// Whether the width of a neighbour can change an answer on `metal`; the default is that it can. Where it does, a wire
+    /// is asked for in one piece more for each change of that width, and an end has another last piece.
+    fn neighbour_width(&self, _metal: u8) -> bool {
+        true
+    }
 
     /// Whether the metal of the wires of `metal` ends elsewhere than it is drawn; the default is that it does not,
     /// and [`Self::longer`] is not asked then.

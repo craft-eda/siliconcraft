@@ -400,7 +400,7 @@ fn check_rows(metal: &[Rect], [length, height, reach]: [f64; 3]) -> Result<(), T
             [a, a, a, 3.0 * a]
         };
         worth.set(&rows);
-        let [[drawn, ..], sums] = rows.on(piece, (&mut worth, up_to), &mut mine, of);
+        let [[drawn, ..], sums] = rows.on(piece, (&mut worth, up_to, [true; TERMS]), &mut mine, of);
         let sum = sums[0];
         let (wanted, wanted_parts) = plain_rows(metal, piece, &law);
         prop_assert!((sum - wanted).abs() < 1e-12, "{sum} {wanted}");
@@ -484,7 +484,12 @@ fn check_terms(metal: &[Rect]) -> Result<(), TestCaseError> {
         };
         let up_to =
             |_: f64, e: &Edge| by.map(|by| law.up_to(e.at + e.out * apart(by, [e.most, e.part])));
-        rows.on([0.0, 2.5], (&mut worth, up_to), &mut mine, act)[1]
+        rows.on(
+            [0.0, 2.5],
+            (&mut worth, up_to, [true; TERMS]),
+            &mut mine,
+            act,
+        )[1]
     };
     let all = ask(0.2, by);
     for (t, x) in by.into_iter().enumerate() {
@@ -525,7 +530,12 @@ fn places_in_another_order_add_up() {
     let up_to = |x: f64, _: &Edge| [if x <= 0.0 { x + 0.3 } else { x }; TERMS];
     assert!(worth.between(&rows, [0, 1], up_to)[0] < -0.09);
     let none = |_: &Row, _: [bool; 2]| [[[0.0; TERMS]; 2]; 2];
-    let sums = rows.on([0.0, 1.5], (&mut worth, up_to), &mut mine, none);
+    let sums = rows.on(
+        [0.0, 1.5],
+        (&mut worth, up_to, [true; TERMS]),
+        &mut mine,
+        none,
+    );
     for (found, wanted) in mine.drawn.iter().zip([0.7, 2.8]) {
         assert!((found - wanted / 3.0).abs() < 1e-12, "{found} {wanted}");
     }

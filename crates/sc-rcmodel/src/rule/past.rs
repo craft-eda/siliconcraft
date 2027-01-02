@@ -1,7 +1,7 @@
 //! How far a neighbour acts past its end: section 7 of the rule.
 
 use super::First;
-use super::lack::{Lack, absent};
+use super::lack::{Lack, absent, numbers};
 
 /// The power of the smooth smaller one of two lengths. From five made-up stacks and one open kit.
 const POWER: f64 = 1.7;
@@ -68,6 +68,8 @@ const ADDS: f64 = 1e-4;
 /// The reach by the gap. A gap at which neighbours add nothing has none. None is longer than the neighbour in the pattern, to
 /// either side of its end: with that the total is the one without neighbours, or that with neighbours that do not end.
 fn line(ends: &[Gone]) -> Result<Line, Lack> {
+    ends.iter()
+        .try_for_each(|e| numbers(&[e.total, e.lone, e.full]))?;
     let adds = ends.iter().filter(|e| e.full - e.lone > ADDS * e.full);
     let reach = |e: &Gone| {
         let part = (e.total - e.lone) / (e.full - e.lone);

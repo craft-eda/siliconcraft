@@ -231,6 +231,14 @@ impl Table {
             Self::Grid(g) => g.values.iter().copied().fold(f64::INFINITY, f64::min),
         }
     }
+
+    /// Whether it is read at a place along this axis. An axis with one point is the same everywhere.
+    pub(crate) fn goes_by(&self, name: Quantity) -> bool {
+        match self {
+            Self::Number(_) => false,
+            Self::Grid(g) => g.axes.iter().any(|a| a.name == name && a.points.len() > 1),
+        }
+    }
 }
 
 /// A table for some pairs of masks.

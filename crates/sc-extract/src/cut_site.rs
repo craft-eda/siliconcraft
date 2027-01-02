@@ -3,8 +3,8 @@
 //!
 //! How far metal goes is along the straight lines through the middle of the cut, over all rectangles that go on from each
 //! other, so an arm that bends away does not count. Metal beside counts when it is beside the cut: one that ends before it
-//! does not. Metal ahead counts over the width of the metal of the net. Other metal of the net is none: it takes no charge.
-//! It shields, which is not counted.
+//! does not. Metal ahead counts straight ahead of the cut, over the width of the cut. Other metal of the net is none: it
+//! takes no charge. It shields, which is not counted.
 //!
 //! The work of a cut is a few searches on each metal, and sorting what they find.
 
@@ -22,8 +22,8 @@ pub(crate) struct Site {
     /// Across the way that the wires run, to both sides: from the edge of the metal of the net there to the nearest metal of
     /// others.
     pub gaps: [Option<i64>; 2],
-    /// Along that way, to both sides: from the end of the metal of the net to the next metal of others over its width. None
-    /// where the metal goes on.
+    /// Along that way, to both sides: from the end of the metal of the net, straight ahead of the cut, to the next metal of
+    /// others in front of the cut. None where the metal goes on.
     pub ahead: [Option<i64>; 2],
     /// The part of the cut that pins of the net cover.
     pub on_pin: f64,
@@ -193,6 +193,19 @@ impl Around<'_> {
         }
     }
 
+    /// The distance from `end` past the cut to the nearest metal of others that begins there or after it in `band`, up to
+    /// `far`.
+    fn ahead(&self, to: To, band: (i64, i64), end: i64, far: i64) -> Option<i64> {
+        let mut near: Option<i64> = None;
+        self.each(to.beside(self.cut, band, end + far), &mut |s, _| {
+            let from = to.seen(self.cut, band, s.rect).map(|r| r.0);
+            if let Some(from) = from.filter(|from| *from >= end && s.net != self.net) {
+                near = Some(near.map_or(from, |n| n.min(from)));
+            }
+        });
+        near.map(|from| from - end).filter(|gap| *gap <= far)
+    }
+
     /// The distance from `edge` past the cut to the nearest metal of others in `band`, up to `far`.
     fn nearest(&self, to: To, band: (i64, i64), edge: i64, far: i64) -> Option<i64> {
         let mut near: Option<i64> = None;
@@ -228,17 +241,17 @@ pub(crate) fn around_cut(
     let (along, across) = (sides(along_x), sides(!along_x));
     let edges = across.map(|to| of.goes(to, cut, false, i64::MAX).max(0));
     let gaps = [0, 1].map(|k| of.nearest(across[k], of.across(across[k]), edges[k], far));
-    let (c0, c1) = of.across(along[0]);
-    let band = (c0 - edges[0], c1 + edges[1]);
+    let band = of.across(along[0]);
     let size = |horiz: bool| {
         let (a, b) = wide(side_of(horiz, cut).0);
         b - a
     };
     let most = GOES_ON * size(true).min(size(false));
     let ahead = along.map(|to| {
-        let end = of.goes(to, cut, false, most).max(0);
+        // Below 0 when the metal stops inside the cut.
+        let end = of.goes(to, cut, false, most);
         let ends = end <= most;
-        ends.then(|| of.nearest(to, band, end, far)).flatten()
+        ends.then(|| of.ahead(to, band, end, far)).flatten()
     });
     let around = framed(cut);
     let mut pins = Vec::new();
@@ -256,7 +269,7 @@ pub(crate) fn around_cut(
         let enough = far.max(most);
         // What is on the pins: it need not have the middle of the cut.
         let core = common(&pins, cut);
-        past = along.map(|to| of.goes(to, core, true, enough));
+        past = along.map(|to| of.goes(to, core, true, enough).max(0));
         let [a, b] = across.map(|to| of.goes(to, core, true, i64::MAX));
         width = a + size(!along_x) + b;
     }

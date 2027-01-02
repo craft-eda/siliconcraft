@@ -149,7 +149,7 @@ impl Weigh for Of<'_> {
         self.0.between(self.1, at, |x, _| [self.2(x); TERMS])[0]
     }
 
-    fn counts(&self, [from, to]: [u32; 2]) -> bool {
+    fn counts(&mut self, [from, to]: [u32; 2]) -> bool {
         let all = self.1.edges().skip(from as usize);
         let mut all = all.take((to - from) as usize + 1).map(|e| self.2(e.at));
         let first = all.next();

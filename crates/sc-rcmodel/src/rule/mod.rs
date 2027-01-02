@@ -32,17 +32,18 @@ pub use self::silicon::Mask;
 pub use self::walls::{AroundCut, Pin};
 
 use self::ahead::Front;
-use self::lack::{absent, number, numbers, range, size, unsolved};
+use self::lack::{absent, at_least, at_most, number, numbers, range, size, unsolved};
 use self::load::{Layer, Loader, MOST_PLACES, MOST_POINTS, NO_TIPS};
 use self::metal::{Beyond, Piece};
 use self::next::{Near, Question};
 use self::prepared::{State, plain, span};
-use self::silicon::{Both, by_masks, cut, rows, table, thickness, wire};
+use self::silicon::{Both, Neighbour, by_masks, cut, rows, table, thickness, wire};
 use self::solid::{same, via_layers};
 use self::sort::{MOST_COMPARED, Role as Use, Sorted, Sorter, Span, Tip};
 use self::tip::Targets;
 use self::walls::{AskedCut, Counts, Place, Walls};
 use crate::Kit;
+use crate::check::SAME;
 use crate::content::{
     self, Capacitor, Coefficients, Cover, CutBias, Direction, Metal, Quantity, Role, Table,
     ViaResistance, ViaValue, WireResistance, find,
@@ -107,6 +108,8 @@ pub struct LayerInfo {
 pub struct Beside {
     /// How far away it is.
     pub spacing: f64,
+    /// How wide it is.
+    pub width: f64,
     /// Its mask.
     pub mask: Mask,
 }
@@ -600,7 +603,15 @@ impl Rule {
         let mut sides = [None; 2];
         for (out, s) in sides.iter_mut().zip(w.sides) {
             if let Some(s) = s {
-                *out = Some((s.spacing, Self::mask(l, s.mask)?));
+                if !(s.width > 0.0 && s.width.is_finite()) {
+                    return Err(size("a neighbour without a width"));
+                }
+                let most = l.width[1].map_or(f64::INFINITY, |most| most.max(w.width));
+                *out = Some(Neighbour {
+                    spacing: s.spacing,
+                    width: s.width.max(l.width[0].unwrap_or(0.0)).min(most),
+                    mask: Self::mask(l, s.mask)?,
+                });
             }
         }
         Ok((Self::mask(l, w.mask)?, sides))
@@ -622,15 +633,15 @@ impl Rule {
             gaps: silicon.gaps,
             ..State::default()
         };
-        let spacing = |s: &Option<(f64, Mask)>| s.map_or(f64::INFINITY, |s| s.0);
+        let spacing = |s: &Option<Neighbour>| s.map_or(f64::INFINITY, |s| s.spacing);
         let spacings = [spacing(&sides[0]), spacing(&sides[1])];
         let close = spacings[0].min(spacings[1]);
         let span = self.spans.get(at).copied().unwrap_or_default();
-        let moved = |s: f64| match &metal.bottom_move {
-            Some(t) if span.bottom.abs() > 0.0 => Ok(silicon::drawn(t, w.width, s)? / span.bottom),
-            _ => Ok(0.0),
-        };
-        state.bottom = moved(close)?;
+        let bottom_move = metal.bottom_move.as_ref();
+        let bottom_move = bottom_move.filter(|_| span.bottom.abs() > 0.0);
+        if let Some(t) = bottom_move {
+            state.bottom = silicon::drawn(t, w.width, close)? / span.bottom;
+        }
         state.has_damage = span.damage[1] > span.damage[0];
         for (i, side) in sides.iter().enumerate() {
             let half = 0.5 * silicon.gaps[i];
@@ -646,15 +657,23 @@ impl Rule {
                     }
                 });
             }
-            let Some((spacing, other)) = *side else {
+            let Some(near) = side else {
                 continue;
             };
-            let two = wire(&metal.bias, w.width, other, [Some((spacing, mask)), None])?;
+            let (width, other) = (w.width, near.mask);
+            let ours = Neighbour {
+                width,
+                mask,
+                ..*near
+            };
+            let two = wire(&metal.bias, width, other, [Some(ours), None])?;
             state.neighbour[i] = (1.0 - silicon.width / two.width).clamp(-0.5, 0.5);
-            state.beside[i] = moved(spacing)? - state.bottom;
+            if let Some(t) = bottom_move {
+                state.beside[i] = silicon::beside(t, near)? / span.bottom - state.bottom;
+            }
             if let Some(f) = &metal.mask_factor {
                 let t = by_masks(f, mask, other)?;
-                state.factor[i] = silicon::drawn(t, w.width, spacing)?.ln();
+                state.factor[i] = silicon::drawn(t, width, near.spacing)?.ln();
             }
         }
         let mut marks = Marks::default();
@@ -702,8 +721,12 @@ impl Rule {
         let [width, spacing] = [width, spacing].map(|x| x * larger.max(1.0));
         let bias = &self.metal(layer)?.bias;
         let [a, b] = [Self::mask(info, masks[0])?, Self::mask(info, masks[1])?];
-        let one = |own, other| {
-            let side = Some((spacing, other));
+        let one = |own, mask| {
+            let side = Some(Neighbour {
+                spacing,
+                width,
+                mask,
+            });
             wire(bias, width, own, [side, side]).map(|s| s.width)
         };
         let mean = if a == b {
@@ -827,7 +850,13 @@ impl Rule {
                     Second::Metal(_) => [true; 2],
                 };
                 let q = self.question(l, up == 1, above)?;
-                Some(scratch.memory[up].parts(p, &q, near, [from, from + length], behind))
+                Some(scratch.memory[up].parts(
+                    p,
+                    &q,
+                    near,
+                    ([from, from + length], [true; 4]),
+                    behind,
+                ))
             } else {
                 None
             };
@@ -985,7 +1014,7 @@ impl Rule {
         let width = wire(&self.metal(layer)?.bias, stop.width, mask, [None; 2])?.width;
         let mut out = End::default();
         let [narrow, wide] = targets.widths;
-        if !(narrow - EQUAL..=wide + EQUAL).contains(&width) {
+        if !(narrow - SAME..=wide + SAME).contains(&width) {
             out.marks.add(Word::Beyond, Where::Ends);
         }
         let left = Self::left(l, p, piece)?;
@@ -1010,10 +1039,10 @@ impl Rule {
             let tips = l.tips[up].as_ref().map_err(|e| *e)?;
             let reaches = l.reaches.get(&(up == 1, false, false)).ok_or(NO_TIPS)?;
             let here = [below, above][up];
-            let left = if whole[up] > 0.0 {
-                here.max(0.0) / whole[up]
-            } else {
+            let left = if whole[up] <= 0.0 {
                 1.0
+            } else {
+                at_least(here, 0.0) / whole[up]
             };
             ends[up].resize(next[up].len(), 0.0);
             let q = self.question(l, up == 1, 0.0)?;
@@ -1040,10 +1069,10 @@ impl Rule {
         for up in [0, 1] {
             if let Some(all) = &mut listed[up] {
                 let side = to[up] + *all;
-                let left = if side > 0.0 {
-                    (1.0 + taken[up] / side).max(0.0)
-                } else {
+                let left = if side <= 0.0 {
                     1.0
+                } else {
+                    at_least(1.0 + taken[up] / side, 0.0)
                 };
                 ends[up].iter_mut().for_each(|x| *x *= left);
                 let before = std::mem::replace(all, *all * left);
@@ -1053,10 +1082,10 @@ impl Rule {
             // What it loses to metal ahead is lost from all that it has on a side.
             let own = listed[up].unwrap_or(0.0);
             let side = to[up] + own;
-            let left = if side > 0.0 {
-                (1.0 - lost[up] / side).max(0.0)
-            } else {
+            let left = if side <= 0.0 {
                 1.0
+            } else {
+                at_least(1.0 - lost[up] / side, 0.0)
             };
             ends[up].iter_mut().for_each(|x| *x *= left);
             listed[up] = listed[up].map(|all| all * left);
@@ -1082,10 +1111,10 @@ impl Rule {
         let planes = [0, 1].map(|up: usize| l.sides[up].get(place[up]).copied());
         let free = p.pair(l, place, planes)?.each;
         Ok([0, 1].map(|k: usize| {
-            if free[k] > 0.0 {
-                (piece.beside[k] / free[k]).min(1.0)
-            } else {
+            if free[k] <= 0.0 {
                 1.0
+            } else {
+                at_most(piece.beside[k] / free[k], 1.0)
             }
         }))
     }
@@ -1119,7 +1148,11 @@ impl Rule {
         let least = [info.width[0].unwrap_or(0.0), info.spacing];
         let size = |[size, gap]: [f64; 2], other: Mask| {
             let own = [size.max(least[0]), gap.max(least[1])];
-            let beside = gap.is_finite().then_some((own[1], mask));
+            let beside = gap.is_finite().then_some(Neighbour {
+                spacing: own[1],
+                width: own[0],
+                mask,
+            });
             let found = wire(bias, own[0], Self::mask(info, other)?, [beside; 2])?;
             Ok((size + found.width - own[0]).max(0.0))
         };
@@ -1333,6 +1366,19 @@ impl Rule {
         number(front.as_ref().map(Front::reach).map_err(|e| *e)?)
     }
 
+    /// Whether the width of a neighbour has a say in the answers for a wire of a layer. Where it has none, every width gives the
+    /// same answer to the last bit, and a caller need not cut a wire where the width changes.
+    #[must_use]
+    pub fn neighbour_width(&self, layer: LayerId) -> bool {
+        let wire = self.wires.get(usize::from(layer.0));
+        let wire = wire.and_then(Option::as_ref).and_then(|r| r.bias.as_ref());
+        let metal = self.metal(layer).ok();
+        let steps = metal.map(|m| &m.bias).into_iter().chain(wire).flatten();
+        let bottom = metal.and_then(|m| m.bottom_move.as_ref());
+        let mut tables = steps.flatten().map(|e| &e.table).chain(bottom);
+        tables.any(|t| t.goes_by(Quantity::Width))
+    }
+
     /// The furthest that any neighbour acts past its end beside a wire of a layer, in um in silicon.
     ///
     /// # Errors
@@ -1399,7 +1445,11 @@ impl Rule {
                 }
                 let q = self.question(l, up == 1, above)?;
                 let on = on.map(|x| from + x);
-                let [found, _] = scratch.memory[up].parts(p, &q, near, on, [true, false]);
+                // The coupling to the metal is used here, and for the side below how much of a plate the wires above
+                // are, when there is one layer above.
+                let below = !matches!(end.first[0], First::Nothing) && l.sides[1].len() == 1;
+                let used = [true, false, up == 1 && below, false];
+                let [found, _] = scratch.memory[up].parts(p, &q, near, (on, used), [true, false]);
                 found.parts(&mut marks)?
             } else {
                 [0.0; 4]
@@ -1575,22 +1625,19 @@ impl Rule {
             Some(d) if metal.thickness_change.is_some() => {
                 let silicon = wire(&metal.bias, w.width, mask, sides)?.width;
                 let drawn = w.width;
-                thickness(metal, Both { drawn, silicon }, d)?
+                thickness(metal, Both::new(drawn, silicon), d)?
             }
             _ => metal.thickness,
         };
         let value = |spacing: f64| {
             table(&r.value, |q| match q {
-                Quantity::Width => Some(Both {
-                    drawn: w.width,
-                    silicon: width,
-                }),
+                Quantity::Width => Some(Both::new(w.width, width)),
                 Quantity::Thickness => Some(Both::drawn(thick)),
                 Quantity::Spacing => Some(Both::drawn(spacing)),
                 _ => None,
             })
         };
-        let spacing = |s: &Option<(f64, Mask)>| s.map_or(f64::INFINITY, |s| s.0);
+        let spacing = |s: &Option<Neighbour>| s.map_or(f64::INFINITY, |s| s.spacing);
         let both = f64::midpoint(value(spacing(&sides[0]))?, value(spacing(&sides[1]))?);
         let rho = if r.is_square {
             both * metal.thickness
@@ -1688,7 +1735,11 @@ impl Rule {
             let side = |i: usize| {
                 let spacing = d.spacing[i]?;
                 let mask = d.masks[i];
-                Some(Beside { spacing, mask })
+                Some(Beside {
+                    spacing,
+                    width: d.width,
+                    mask,
+                })
             };
             let w = Wire {
                 layer: id(layer),

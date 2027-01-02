@@ -2,12 +2,12 @@
 
 use std::f64::consts::PI;
 
-use super::lack::{Lack, Marks, absent};
+use super::lack::{Lack, Marks, absent, at_least};
 use super::load::Layer;
 use super::metal::Rect;
 use super::prepared::{Over, Prepared, State};
-use super::silicon::{Mask, wire};
-use super::strips::{Edge, Law, Mine, Row, Rows, Strip, Strips, TERMS, Walk, Worth};
+use super::silicon::{Mask, Neighbour, wire};
+use super::strips::{self, Edge, Law, Mine, Row, Rows, Strip, Strips, TERMS, Walk, Worth};
 use super::{LayerInfo, Rule, tip};
 use crate::content::Metal;
 use crate::steps;
@@ -274,7 +274,11 @@ impl Question<'_> {
         let own = Rule::mask(self.info, own)?;
         let size = [length.max(self.least[0]), gap.max(self.least[1])];
         let beside = if gap.is_finite() {
-            Some((size[1], Rule::mask(self.info, other)?))
+            Some(Neighbour {
+                spacing: size[1],
+                width: size[0],
+                mask: Rule::mask(self.info, other)?,
+            })
         } else {
             None
         };
@@ -494,18 +498,6 @@ impl Places {
     fn first(&self, e: &Edge) -> f64 {
         self.terms[0].up_to(self.side(0, e))
     }
-
-    /// Where a side is for the first term: before the places that count, among them, or after them.
-    fn among(&self, e: &Edge) -> std::cmp::Ordering {
-        let (x, far) = (self.side(0, e), FAR * self.terms[0].apart);
-        if x <= -far {
-            std::cmp::Ordering::Less
-        } else if x >= far {
-            std::cmp::Ordering::Greater
-        } else {
-            std::cmp::Ordering::Equal
-        }
-    }
 }
 
 /// What the places across a wire are worth for an end, which is what they are for the first term.
@@ -513,25 +505,6 @@ struct Weights<'a> {
     worth: &'a mut Worth,
     rows: &'a Rows,
     places: Places,
-    /// The first place that is not before those that count, and the last one that is not after them.
-    range: [usize; 2],
-}
-
-impl<'a> Weights<'a> {
-    fn new(worth: &'a mut Worth, rows: &'a Rows, places: Places) -> Self {
-        let mut all = rows.edges().map(|e| places.among(e));
-        let first = all
-            .position(std::cmp::Ordering::is_ge)
-            .unwrap_or(usize::MAX);
-        let mut all = rows.edges().map(|e| places.among(e));
-        let last = all.rposition(std::cmp::Ordering::is_le).unwrap_or(0);
-        Self {
-            worth,
-            rows,
-            places,
-            range: [first, last],
-        }
-    }
 }
 
 impl tip::Weigh for Weights<'_> {
@@ -540,21 +513,17 @@ impl tip::Weigh for Weights<'_> {
             worth,
             rows,
             places,
-            ..
         } = self;
         worth.first(rows, at, |e| places.first(e))
     }
 
-    fn counts(&self, at: [u32; 2]) -> bool {
-        let [from, to] = at.map(|i| i as usize);
-        let [first, last] = self.range;
-        if to < first || from > last {
-            return false;
-        }
-        // Sides act out differently far, so a place that counts can be between two that do not.
-        let mut all = self.rows.edges().skip(from).take(to - from + 1);
-        let side = all.next().map(|e| self.places.among(e));
-        side.is_some_and(|s| s.is_eq() || all.any(|e| self.places.among(e) != s))
+    fn counts(&mut self, at: [u32; 2]) -> bool {
+        let Self {
+            worth,
+            rows,
+            places,
+        } = self;
+        strips::counts(at, |at| [worth.first(rows, at, |e| places.first(e))])
     }
 }
 
@@ -632,7 +601,7 @@ impl Memory {
         p: &mut Prepared,
         q: &Question,
         near: Near,
-        piece: [f64; 2],
+        (piece, used): ([f64; 2], [bool; 4]),
         behind: [bool; 2],
     ) -> [Found; 2] {
         let mut out = [Found::default(); 2];
@@ -670,7 +639,7 @@ impl Memory {
             }
             acts
         };
-        let sums = rows.on(piece, (worth, |_, e| places.up_to(e)), mine, acts);
+        let sums = rows.on(piece, (worth, |_, e| places.up_to(e), used), mine, acts);
         for (out, sums) in out.iter_mut().zip(sums) {
             out.parts = sums.map(|x| x.clamp(0.0, 1.0));
         }
@@ -683,11 +652,10 @@ impl Memory {
         let [near, far] = &self.mine.ends;
         let all = self.mine.drawn.iter().zip(near).zip(far);
         out.clear();
-        out.extend(
-            all.map(|((drawn, a), b)| {
-                (weights[0] * (drawn + a) + weights[1] * (drawn + b)).max(0.0)
-            }),
-        );
+        out.extend(all.map(|((drawn, a), b)| {
+            let found = weights[0] * (drawn + a) + weights[1] * (drawn + b);
+            at_least(found, 0.0)
+        }));
     }
 
     /// Counts the metal for an end of the last piece, each place by what it is worth for the first term.
@@ -704,7 +672,11 @@ impl Memory {
             ends,
             ..
         } = self;
-        let mut worth = Weights::new(worth, rows, Places::new(near));
+        let mut worth = Weights {
+            worth,
+            rows,
+            places: Places::new(near),
+        };
         tip.charges(rows, &mut worth, (metal, silicon), (ends, out))
     }
 }
