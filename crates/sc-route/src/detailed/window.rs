@@ -4146,6 +4146,7 @@ mod tests {
             vias: vec![AccessVia {
                 name: "v1".to_owned(),
                 default: true,
+                generated: false,
                 bottom: 0,
                 cut: 1,
                 top: 2,

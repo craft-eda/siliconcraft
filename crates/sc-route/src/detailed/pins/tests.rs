@@ -72,6 +72,7 @@ pub(crate) fn input() -> DetailedInput {
     let via = |name: &str, b, c, t| AccessVia {
         name: name.to_owned(),
         default: true,
+        generated: false,
         bottom: b,
         cut: c,
         top: t,

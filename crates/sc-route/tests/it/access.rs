@@ -133,6 +133,7 @@ fn via12() -> AccessVia {
     AccessVia {
         name: "VIA12".to_owned(),
         default: true,
+        generated: false,
         bottom: M1,
         cut: V1,
         top: M2,
@@ -452,6 +453,62 @@ fn a_default_via_along_the_preferred_direction_is_primary() {
     assert_eq!(res.data.via_names[usize::from(p.via)], "VIA12");
     assert_eq!(res.data.via_lists[usize::from(M1)], vec![2, 1, 0]);
     assert_eq!(p.vias, 0b111, "all three are clean");
+}
+
+/// A via of no rule default with pads 60 by 40 on M1 (vertical) and M2 (horizontal), each along
+/// its layer or across it.
+fn padded(name: &str, bottom_along: bool, top_along: bool) -> AccessVia {
+    let mut v = via12();
+    name.clone_into(&mut v.name);
+    v.default = false;
+    v.pieces[0].rect = if bottom_along {
+        r(-20, -30, 20, 30)
+    } else {
+        r(-30, -20, 30, 20)
+    };
+    v.pieces[2].rect = if top_along {
+        r(-30, -20, 30, 20)
+    } else {
+        r(-20, -30, 20, 30)
+    };
+    v
+}
+
+fn one_pin_input() -> AccessInput {
+    input(
+        vec![cell("c", 100, vec![pin("A", M1, &[r(30, 0, 70, 300)])])],
+        vec![at(0, 0, 0)],
+    )
+}
+
+#[test]
+fn vias_with_both_pads_along_their_layers_are_tried_first() {
+    let mut i = one_pin_input();
+    i.vias = vec![
+        padded("NONE", false, false),
+        padded("BOTTOM", true, false),
+        padded("TOP", false, true),
+        padded("BOTH", true, true),
+    ];
+    let res = run(&i, Selection::Sat);
+    assert_eq!(res.data.via_lists[usize::from(M1)], vec![3, 2, 1, 0]);
+}
+
+#[test]
+fn the_cap_on_the_vias_of_a_layer_drops_generated_vias_before_library_vias() {
+    let mut i = one_pin_input();
+    // The library via has no pad along its layer, so every generated via is tried before it.
+    i.vias = vec![padded("LIB", false, false)];
+    i.vias.extend((0..40).map(|k| {
+        let mut v = padded(&format!("GEN{k}"), true, true);
+        v.generated = true;
+        v
+    }));
+    let res = run(&i, Selection::Sat);
+    let list = &res.data.via_lists[usize::from(M1)];
+    let mut want: Vec<u32> = (1..32).collect();
+    want.push(0);
+    assert_eq!(*list, want);
 }
 
 #[test]

@@ -52,6 +52,8 @@ pub struct AccessVia {
     pub name: String,
     /// `DEFAULT` in the technology LEF.
     pub default: bool,
+    /// Made from a `VIARULE GENERATE` rule, not a via the library lists.
+    pub generated: bool,
     /// The lower metal layer.
     pub bottom: u16,
     /// The cut layer.

@@ -15,7 +15,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::{Point, Rect, turn_rect};
 use sc_core::id::{InstId, LayerId, LibCellId};
-use sc_db::library::{Direction, LayerKind, MasterClass, PinUse, ViaRule};
+use sc_db::library::{Direction, LayerKind, MasterClass, PinUse, ViaRule, enclosure_choices};
 use sc_db::tracks::{Tracks, tracks_of};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
 use sc_drc::Tech;
@@ -134,9 +134,14 @@ fn pieces(shapes: &[sc_db::library::Shape]) -> Vec<Piece> {
         .collect()
 }
 
-/// A via made from a `VIARULE GENERATE` rule: the cut of the rule and the enclosures, with the
-/// first enclosure along x, then along y.
-fn generated(rule: &ViaRule, rotated: bool) -> Option<AccessVia> {
+/// The vias of a generate rule: the choice of [`enclosure_choices`] and the suffix of the name.
+/// This is the order of the vias of the technology: both pairs as written, both turned, then one
+/// of the two turned.
+const GENERATED: [(usize, &str); 4] = [(0, "_gen"), (3, "_gen_r"), (1, "_gen_t"), (2, "_gen_b")];
+
+/// A via made from a `VIARULE GENERATE` rule: the cut of the rule and the enclosures of the
+/// metals, as the choice `choice` of [`enclosure_choices`].
+fn generated(rule: &ViaRule, (choice, suffix): (usize, &str)) -> Option<AccessVia> {
     if !rule.generate {
         return None;
     }
@@ -151,36 +156,36 @@ fn generated(rule: &ViaRule, rotated: bool) -> Option<AccessVia> {
     let [bottom, top] = metals.as_slice() else {
         return None;
     };
-    let grown = |l: &sc_db::library::ViaRuleLayer| {
-        let (a, b) = l.enclosure?;
-        let (ex, ey) = if rotated { (b, a) } else { (a, b) };
+    let (enc_bottom, enc_top) = enclosure_choices(bottom.enclosure?, top.enclosure?)[choice];
+    let grown = |l: &sc_db::library::ViaRuleLayer, e: Point| {
         Some(Piece {
             layer: index(l.layer)?,
             rect: Rect {
                 lo: Point {
-                    x: cut_rect.lo.x - ex,
-                    y: cut_rect.lo.y - ey,
+                    x: cut_rect.lo.x - e.x,
+                    y: cut_rect.lo.y - e.y,
                 },
                 hi: Point {
-                    x: cut_rect.hi.x + ex,
-                    y: cut_rect.hi.y + ey,
+                    x: cut_rect.hi.x + e.x,
+                    y: cut_rect.hi.y + e.y,
                 },
             },
         })
     };
     Some(AccessVia {
-        name: format!("{}{}", rule.name, if rotated { "_gen_r" } else { "_gen" }),
+        name: format!("{}{suffix}", rule.name),
         default: false,
+        generated: true,
         bottom: index(bottom.layer)?,
         cut: index(cut.layer)?,
         top: index(top.layer)?,
         pieces: vec![
-            grown(bottom)?,
+            grown(bottom, enc_bottom)?,
             Piece {
                 layer: index(cut.layer)?,
                 rect: cut_rect,
             },
-            grown(top)?,
+            grown(top, enc_top)?,
         ],
     })
 }
@@ -199,6 +204,7 @@ fn access_vias(libs: &LibSet) -> Vec<AccessVia> {
             out.push(AccessVia {
                 name: v.name.clone(),
                 default: v.default,
+                generated: false,
                 bottom,
                 cut,
                 top,
@@ -215,8 +221,8 @@ fn access_vias(libs: &LibSet) -> Vec<AccessVia> {
         a.bottom == b.bottom && a.top == b.top && sorted(a) == sorted(b)
     };
     for r in libs.via_rules() {
-        for rotated in [false, true] {
-            if let Some(v) = generated(r, rotated)
+        for which in GENERATED {
+            if let Some(v) = generated(r, which)
                 && !out.iter().any(|o| same(o, &v))
             {
                 out.push(v);
