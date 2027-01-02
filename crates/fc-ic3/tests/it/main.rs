@@ -20,4 +20,5 @@ mod hand;
 mod invariant;
 mod options;
 mod random;
+mod scale;
 mod session;
