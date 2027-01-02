@@ -72,7 +72,7 @@ pub(crate) const DEFAULT_VARIANT: &str = "ibex.minimal";
 /// The CPU limit of the flow of a variant, in seconds. The limits of `bench corpus` (2200 s for
 /// the whole flow) are time limits that would stop the check and change its output; the checks
 /// have their own wall-clock guard (`equiv.time_s`, reported by the command).
-pub(crate) const CPU_LIMIT_S: u64 = 1_000_000;
+pub(super) const CPU_LIMIT_S: u64 = 1_000_000;
 
 /// One check of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -892,7 +892,8 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         variants: vec![variant.to_owned()],
         max_cells: u64::MAX,
         max_size: "no limit".to_owned(),
-        cpu_limit_s: None,
+        // The stage budgets are measured on a quiet host; the check must not depend on the load.
+        cpu_limit_s: Some(super::identity_equiv::CPU_LIMIT_S),
         mem_cap_mib: None,
         jobs: 1,
         dry: false,
