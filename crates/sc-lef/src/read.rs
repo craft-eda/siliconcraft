@@ -17,8 +17,8 @@ use crate::coverage::{Support, Tally};
 use crate::folds::Folds;
 use crate::lefdef::Version;
 use crate::model::{
-    Layer, LayerMaskShift, Lef, Macro, NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via,
-    ViaRule,
+    Layer, LayerMaskShift, Lef, Macro, NonDefault, Pin, PolygonShape, PortEnd, Shape, Site, Stmts,
+    Via, ViaRule,
 };
 use crate::scan::{Kind, Scanner, Tok};
 use crate::{LayerRules, NdrLayer, NonDefaultRule, PinAntenna};
@@ -32,6 +32,12 @@ const MAX_NAME: usize = 64;
 
 /// The names of the layer mask shift property (6.0 renamed it).
 const MASK_SHIFT: [&str; 2] = ["LEF58_LAYERMASKSHIFT", "LEF_CDN_LAYERMASKSHIFT"];
+
+/// The pin property of the Must Join All Ports Rule, by its 5.8 and its 6.0 name.
+const MUST_JOIN: [&str; 2] = ["LEF58_MUSTJOINALLPORTS", "LEF_CDN_MUSTJOINALLPORTS"];
+
+/// The pin property of the Via In Pin Only Rule, by its 5.8 and its 6.0 name.
+const VIA_IN_PIN: [&str; 2] = ["LEF58_VIAINPINONLY", "LEF_CDN_VIAINPINONLY"];
 
 /// Block openers of every context.
 const OPENERS: &[&str] = &[
@@ -706,6 +712,9 @@ impl<'a> Reader<'a> {
                     use_: None,
                     shapes: Vec::new(),
                     polygons: Vec::new(),
+                    ports: Vec::new(),
+                    must_join: false,
+                    via_in_pin_only: false,
                     antenna: PinAntenna::default(),
                     antenna_model: None,
                     span,
@@ -915,7 +924,15 @@ impl<'a> Reader<'a> {
             return;
         };
         match f {
-            Frame::Units(_) | Frame::Port { .. } | Frame::Obs { .. } => {}
+            Frame::Units(_) | Frame::Obs { .. } => {}
+            Frame::Port { .. } => {
+                if let Some(Frame::Pin(p)) = self.stack.last_mut() {
+                    p.ports.push(PortEnd {
+                        shapes: p.shapes.len(),
+                        polygons: p.polygons.len(),
+                    });
+                }
+            }
             Frame::Site { mut site, has_size } => {
                 site.span.end = end;
                 if !has_size {
@@ -1481,6 +1498,9 @@ impl<'a> Reader<'a> {
         if kw.starts_with("ANTENNA") {
             return self.pin_antenna_stmt(kw, args, span);
         }
+        if kw == "PROPERTY" {
+            return self.pin_property(args, span);
+        }
         if kw == "DIRECTION" {
             let v = self.words(args, span)?.join(" ");
             if let Some(Frame::Pin(p)) = self.stack.last_mut() {
@@ -1490,6 +1510,42 @@ impl<'a> Reader<'a> {
             let v = self.text(*Self::one(args, span)?)?.to_owned();
             if let Some(Frame::Pin(p)) = self.stack.last_mut() {
                 p.use_ = Some(v);
+            }
+        }
+        Ok(())
+    }
+
+    /// `PROPERTY name value ;` of a pin, or several name and value pairs. The rules of
+    /// `MUSTJOINALLPORTS` and `VIAINPINONLY` are kept; every other property is noted as lost.
+    fn pin_property(&mut self, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if args.is_empty() || !args.len().is_multiple_of(2) {
+            return Err(bad("expected `name value` pairs", span));
+        }
+        for pair in args.chunks(2) {
+            let name = self.text(pair[0])?;
+            let rule = if MUST_JOIN.contains(&name) {
+                "MUSTJOINALLPORTS"
+            } else if VIA_IN_PIN.contains(&name) {
+                "VIAINPINONLY"
+            } else {
+                let note = constructs::find("PIN PROPERTY", "*").map_or("", |c| c.note);
+                self.tally.ignored(LEF0003, "PIN", "PROPERTY", span, note);
+                continue;
+            };
+            let value = self.text(pair[1])?;
+            let words = value.split_ascii_whitespace();
+            if !words.eq([rule, ";"]) {
+                return Err(bad(
+                    format!("`{name}` takes `\"{rule} ;\"`, got `{}`", clip(value)),
+                    pair[1].span(),
+                ));
+            }
+            if let Some(Frame::Pin(p)) = self.stack.last_mut() {
+                if rule == "MUSTJOINALLPORTS" {
+                    p.must_join = true;
+                } else {
+                    p.via_in_pin_only = true;
+                }
             }
         }
         Ok(())
@@ -2609,6 +2665,82 @@ END m
             .unwrap();
         assert_eq!(codes(&d), vec!["LEF0005"]);
         assert!(d[0].message.contains("name value"), "{}", d[0].message);
+    }
+
+    #[test]
+    fn the_ports_of_a_pin_and_must_join_all_ports_are_read() {
+        for name in ["LEF58_MUSTJOINALLPORTS", "LEF_CDN_MUSTJOINALLPORTS"] {
+            let src = format!(
+                "MACRO m\n PIN y\n  PROPERTY other 1 {name} \"MUSTJOINALLPORTS ;\" ;\n  PORT\n   LAYER m1 ;\n   RECT 0 0 1 1 ;\n   POLYGON 0 0 1 0 1 1 ;\n  END\n  PORT\n   LAYER m1 ;\n   RECT 2 0 3 1 ;\n   RECT 2 2 3 3 ;\n  END\n END y\n PIN a\n  PORT\n   LAYER m1 ;\n   RECT 4 0 5 1 ;\n  END\n END a\nEND m\n"
+            );
+            let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+            let [y, a] = lef.macros[0].pins.as_slice() else {
+                panic!("two pins: {:?}", lef.macros[0].pins);
+            };
+            assert!(y.must_join);
+            assert!(!a.must_join);
+            assert_eq!(
+                y.ports,
+                [
+                    PortEnd {
+                        shapes: 1,
+                        polygons: 1
+                    },
+                    PortEnd {
+                        shapes: 3,
+                        polygons: 1
+                    }
+                ]
+            );
+            assert_eq!(
+                a.ports,
+                [PortEnd {
+                    shapes: 1,
+                    polygons: 0
+                }]
+            );
+            // The other pair of the statement is still noted as lost.
+            assert_eq!(codes(&d), vec!["LEF0003"], "{d:?}");
+            assert!(d[0].message.contains("pin data lost"), "{}", d[0].message);
+        }
+    }
+
+    #[test]
+    fn a_value_of_must_join_all_ports_other_than_the_published_one_is_an_error() {
+        let src =
+            "MACRO m\n PIN y\n  PROPERTY LEF58_MUSTJOINALLPORTS \"MUSTJOIN ;\" ;\n END y\nEND m\n";
+        let d = read(src.as_bytes(), "t.lef").err().unwrap();
+        assert_eq!(codes(&d), vec!["LEF0005"]);
+        assert!(
+            d[0].message.contains("MUSTJOINALLPORTS ;"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn via_in_pin_only_is_read_by_both_names() {
+        for name in ["LEF58_VIAINPINONLY", "LEF_CDN_VIAINPINONLY"] {
+            let src = format!(
+                "MACRO m\n PIN y\n  PROPERTY {name} \"VIAINPINONLY ;\" ;\n END y\n PIN a\n END a\nEND m\n"
+            );
+            let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+            let [y, a] = lef.macros[0].pins.as_slice() else {
+                panic!("two pins: {:?}", lef.macros[0].pins);
+            };
+            assert!(y.via_in_pin_only && !y.must_join);
+            assert!(!a.via_in_pin_only);
+            assert!(codes(&d).is_empty(), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_of_via_in_pin_only_other_than_the_published_one_is_an_error() {
+        let src =
+            "MACRO m\n PIN y\n  PROPERTY LEF58_VIAINPINONLY \"VIAINPIN ;\" ;\n END y\nEND m\n";
+        let d = read(src.as_bytes(), "t.lef").err().unwrap();
+        assert_eq!(codes(&d), vec!["LEF0005"]);
+        assert!(d[0].message.contains("VIAINPINONLY ;"), "{}", d[0].message);
     }
 
     #[test]

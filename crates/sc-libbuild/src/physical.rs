@@ -929,16 +929,38 @@ fn master(
         found.and_then(|i| u32::try_from(i).ok()).map(SiteId::new)
     });
     let mut pins: Vec<MasterPin> = Vec::new();
+    // Per entry of `pins`: whether its ports must be joined, and its shapes port by port.
+    let mut ports: Vec<(bool, Vec<Vec<Shape>>)> = Vec::new();
     for p in &m.pins {
         let owner = format!("macro {} pin {}", m.name, p.name);
-        let mut shapes: Vec<Shape> = p
-            .shapes
+        let rects: Vec<Option<Shape>> =
+            p.shapes.iter().map(|s| geo.shape(s, &owner, ctx)).collect();
+        let polys: Vec<Vec<Shape>> = p
+            .polygons
             .iter()
-            .filter_map(|s| geo.shape(s, &owner, ctx))
+            .map(|poly| geo.polygon(poly, &owner, false, ctx))
             .collect();
-        for poly in &p.polygons {
-            shapes.extend(geo.polygon(poly, &owner, false, ctx));
-        }
+        let shapes: Vec<Shape> = rects
+            .iter()
+            .flatten()
+            .chain(polys.iter().flatten())
+            .copied()
+            .collect();
+        let mut start = (0, 0);
+        let groups: Vec<Vec<Shape>> = p
+            .ports
+            .iter()
+            .map(|end| {
+                let group = rects[start.0..end.shapes]
+                    .iter()
+                    .flatten()
+                    .chain(polys[start.1..end.polygons].iter().flatten())
+                    .copied()
+                    .collect();
+                start = (end.shapes, end.polygons);
+                group
+            })
+            .collect();
         let antenna = geo.antenna(p, ctx);
         if let Some(first) = pins.iter().position(|q| q.name == p.name) {
             // A pin given again has the ports of the first one when it says the same about
@@ -957,6 +979,9 @@ fn master(
             let same = lef_first.is_some_and(|q| key(q) == key(p));
             if same {
                 pins[first].shapes.extend(shapes);
+                ports[first].0 |= p.must_join;
+                pins[first].via_in_pin_only |= p.via_in_pin_only;
+                ports[first].1.extend(groups);
                 pins[first].antenna.merge(antenna);
                 ctx.fold(
                     LB0089,
@@ -975,7 +1000,10 @@ fn master(
             }
             continue;
         }
+        ports.push((p.must_join, groups));
         pins.push(MasterPin {
+            must_join_ports: Vec::new(),
+            via_in_pin_only: p.via_in_pin_only,
             name: p.name.clone(),
             direction: pin_direction(p, &m.name, file, ctx),
             use_: pin_use(p, &m.name, file, ctx),
@@ -999,6 +1027,20 @@ fn master(
             low_power: sc_db::library::PinLowPower::default(),
             pulse: sc_db::library::PinPulse::default(),
         });
+    }
+    // A pin that must be joined and has several ports lists its shapes port by port.
+    for (pin, (must_join, groups)) in pins.iter_mut().zip(ports) {
+        if must_join && groups.len() > 1 {
+            let mut end = 0;
+            pin.must_join_ports = groups
+                .iter()
+                .map(|g| {
+                    end += u32::try_from(g.len()).unwrap_or(u32::MAX);
+                    end
+                })
+                .collect();
+            pin.shapes = groups.concat();
+        }
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     let owner = format!("macro {} OBS", m.name);
@@ -1407,6 +1449,67 @@ END met2
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(m[0].pins[0].shapes.len(), 1);
         assert_eq!(m[0].pins[0].shapes[0].rect.hi.y, 100);
+    }
+
+    #[test]
+    fn the_ports_of_a_pin_that_must_be_joined_are_kept() {
+        let pin = |name: &str, property: &str| {
+            format!(
+                " PIN {name}\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n {property}\n PORT\n LAYER met1 ;\n \
+                 POLYGON 0 0 0.1 0 0.1 0.2 0 0.2 ;\n END\n PORT\n LAYER met1 ;\n RECT 0.4 0 0.5 0.2 ;\n \
+                 END\n END {name}\n"
+            )
+        };
+        let property = "PROPERTY LEF58_MUSTJOINALLPORTS \"MUSTJOINALLPORTS ;\" ;";
+        let src = macro_lef(&format!("{}{}", pin("A", ""), pin("Y", property)));
+        let (masters, diags) = build(&src);
+        assert!(codes(&diags).iter().all(|c| *c != "LB0041"), "{diags:?}");
+        let [a, y] = masters[0].pins.as_slice() else {
+            panic!("two pins");
+        };
+        // Without the property the rectangles come before the polygons and no port is kept.
+        assert_eq!(a.must_join_ports, [0u32; 0]);
+        assert_eq!(a.shapes[0].rect.lo.x, 400);
+        assert_eq!(a.ports().count(), 1);
+        // With it the shapes are listed port by port.
+        assert_eq!(y.must_join_ports, [1, 2]);
+        assert_eq!(y.shapes[0].rect.lo.x, 0);
+        let got: Vec<i32> = y.ports().map(|p| p[0].rect.lo.x).collect();
+        assert_eq!(got, [0, 400]);
+    }
+
+    #[test]
+    fn via_in_pin_only_is_kept_and_a_pin_given_again_keeps_it() {
+        let pin = |name: &str, property: &str, x: &str| {
+            format!(
+                " PIN {name}\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n {property}\n PORT\n LAYER met1 ;\n \
+                 RECT {x} 0 0.9 0.2 ;\n END\n END {name}\n"
+            )
+        };
+        let property = "PROPERTY LEF58_VIAINPINONLY \"VIAINPINONLY ;\" ;";
+        let src = macro_lef(&format!(
+            "{}{}{}",
+            pin("A", "", "0"),
+            pin("Y", "", "0.4"),
+            pin("Y", property, "0.6")
+        ));
+        let (masters, _) = build(&src);
+        let [a, y] = masters[0].pins.as_slice() else {
+            panic!("two pins");
+        };
+        assert!(!a.via_in_pin_only);
+        assert!(y.via_in_pin_only);
+        assert_eq!(y.shapes.len(), 2);
+    }
+
+    #[test]
+    fn a_single_port_of_a_pin_that_must_be_joined_changes_nothing() {
+        let pin = " PIN Y\n DIRECTION OUTPUT ;\n USE SIGNAL ;\n \
+                   PROPERTY LEF58_MUSTJOINALLPORTS \"MUSTJOINALLPORTS ;\" ;\n PORT\n LAYER met1 ;\n \
+                   RECT 0 0 0.1 0.2 ;\n RECT 0.4 0 0.5 0.2 ;\n END\n END Y\n";
+        let (masters, _) = build(&macro_lef(pin));
+        assert_eq!(masters[0].pins[0].must_join_ports, [0u32; 0]);
+        assert_eq!(masters[0].pins[0].shapes.len(), 2);
     }
 
     #[test]

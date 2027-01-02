@@ -187,6 +187,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             y: conv(dbu, m.size.1 / 2.0 + p.offset.1, &format!("{what} y"), ctx),
         };
         pins.push(MasterPin {
+            must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: p.name.clone(),
             direction: p.direction,
             use_: PinUse::Signal,

@@ -121,6 +121,7 @@ use super::initdr;
 use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
+use super::via_only::{edge_point, patch_ok};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_line_ends, fix_min_area,
     forbid_planar, force_pin_point, force_route_via, force_route_wire, grow_tree, grown,
@@ -1007,7 +1008,11 @@ fn row0_plans(
         edge.partition_point(|e| e.0 < net),
         edge.partition_point(|e| e.0 <= net),
     );
-    let points: Vec<(u8, Point)> = edge[a..b].iter().map(|e| (e.1, e.2)).collect();
+    let only = &input.nets[net as usize].via_only;
+    let points: Vec<(u8, Point)> = edge[a..b]
+        .iter()
+        .map(|e| edge_point(kit, input, only, e.1, e.2))
+        .collect();
     let n = initdr::NetIn {
         guide: &guides[net as usize],
         terminals,
@@ -3558,6 +3563,8 @@ pub(super) fn run_queue(
             patches.extend(enclosure_patches(
                 kit, input, &viol, me, &vias, &wires, w.rect,
             ));
+            let only = &input.nets[p.net as usize].via_only;
+            patches.retain(|x| patch_ok(kit, input, only, x, &vias));
             if patches.is_empty() {
                 same = Some(
                     viol.iter()
@@ -3615,6 +3622,8 @@ pub(super) fn run_queue(
                 patches.extend(enclosure_patches(
                     kit, input, &out.now, me, &vias, &wires, w.rect,
                 ));
+                let only = &input.nets[p.net as usize].via_only;
+                patches.retain(|x| patch_ok(kit, input, only, x, &vias));
                 if !patches.is_empty() {
                     let mut more = wires.clone();
                     more.extend(patches);
@@ -6018,6 +6027,74 @@ mod tests {
 
     fn wire(layer: u8, a: Point, b: Point) -> RoutedWire {
         RoutedWire { layer, a, b }
+    }
+
+    /// A pin of layer 0 that only a via may reach, and the wires (100 wide) and vias (pads of
+    /// 100, cut of 60) that may be near it.
+    #[test]
+    fn nothing_but_a_via_with_its_cut_inside_may_touch_a_pin_reached_by_a_via_only() {
+        use super::super::ViaOnlyPin;
+        use super::super::via_only::{edge_point, near, patch_ok, via_ok, wire_ok};
+
+        let pins = [ViaOnlyPin {
+            layer: 0,
+            shapes: vec![(0, rect(1000, 450, 2000, 550))],
+            pads: Vec::new(),
+        }];
+        let i = input();
+        with_kit(|k| {
+            // A wire that touches the end of the pin, one a unit short of it, one above.
+            assert!(!wire_ok(k, &pins, 0, at(2050, 500), at(2500, 500)));
+            assert!(wire_ok(k, &pins, 0, at(2051, 500), at(2500, 500)));
+            assert!(wire_ok(k, &pins, 1, at(1500, 100), at(1500, 900)));
+            assert!(wire_ok(k, &[], 0, at(2050, 500), at(2500, 500)));
+            // A via with its cut inside, one beside the pin whose pad meets it, one apart.
+            assert!(via_ok(k, &i, &pins, 0, at(1500, 500)));
+            assert!(!via_ok(k, &i, &pins, 0, at(2040, 500)));
+            assert!(via_ok(k, &i, &pins, 0, at(2101, 500)));
+            // A patch from the via in the pin, and the same patch without that via.
+            let via = RoutedVia {
+                via: 0,
+                at: at(1900, 500),
+            };
+            let patch = wire(0, at(1900, 500), at(2300, 500));
+            assert!(patch_ok(k, &i, &pins, &patch, &[via]));
+            let apart = RoutedVia {
+                via: 0,
+                at: at(5000, 500),
+            };
+            assert!(!patch_ok(k, &i, &pins, &patch, &[apart]));
+            // The pad of an access via that sticks out of the pin is kept off like the pin.
+            let padded = [ViaOnlyPin {
+                pads: vec![rect(1950, 450, 2100, 550)],
+                ..pins[0].clone()
+            }];
+            assert!(wire_ok(k, &pins, 0, at(2120, 500), at(2500, 500)));
+            assert!(!wire_ok(k, &padded, 0, at(2120, 500), at(2500, 500)));
+            // A search reads the pins near its box, by their shapes or their pads.
+            assert_eq!(near(&pins, rect(1900, 0, 3000, 1000)).len(), 1);
+            assert_eq!(near(&pins, rect(2050, 0, 3000, 1000)), []);
+            assert_eq!(near(&padded, rect(2050, 0, 3000, 1000)).len(), 1);
+            // A point of a clip edge from which the search could pass the pin stays.
+            let far = at(2500, 500);
+            assert_eq!(edge_point(k, &i, &pins, 0, far), (0, far));
+            // On the pin, or so close that the next crossing track lies past it: the kit has
+            // no layer two up, so the point takes the nearest free track of its own layer.
+            for x in [1500, 2060] {
+                let moved = edge_point(k, &i, &pins, 0, at(x, 500));
+                assert_eq!(moved, (0, at(x, 300)), "{x}");
+            }
+            // A pin over every track of the `GCell` row leaves no point; it stays.
+            let wall = [ViaOnlyPin {
+                layer: 0,
+                shapes: vec![(0, rect(1000, 0, 2000, 2000))],
+                pads: Vec::new(),
+            }];
+            assert_eq!(
+                edge_point(k, &i, &wall, 0, at(1500, 500)),
+                (0, at(1500, 500))
+            );
+        });
     }
 
     /// Net 9 with two pins at 3100 and 9100 on row 500, each with an access via and two other

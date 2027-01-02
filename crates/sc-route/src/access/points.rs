@@ -10,10 +10,16 @@
 //! published count and the candidate count), so a larger pin may get more than `k`. Pin layers
 //! are tried from the lowest. A pin of a cell that is no block takes the on-track type only for
 //! the second coordinate when the next routing layer holds its wires on its tracks. `POINT_CAP` bounds a pin with thousands of track crossings.
+//!
+//! A pin with `VIAINPINONLY` takes no planar stub, and a via only when it lands on a layer of
+//! the range, one of its cuts is inside the shapes of the pin below it
+//! ([`sc_drc::via_in_pin::cut_inside`]) and it does not land on a shape of the pin.
 
 use std::collections::BTreeMap;
 
 use sc_core::geom::{Dbu, Rect};
+use sc_drc::antenna::union::touches;
+use sc_drc::via_in_pin::cut_inside;
 
 use super::data::{AccessPoint, NO_VIA, PinFailure};
 use super::geom::shift;
@@ -270,6 +276,14 @@ pub enum Reason {
     },
     /// Every point of the pin is blocked by a fixed shape near this instance.
     Blocked,
+    /// A pin that is reached by a via inside it only, and no via with a cut inside it was free
+    /// of violations.
+    NoCutInside {
+        /// The pin layer.
+        layer: u16,
+        /// The coordinates tried.
+        tried: u32,
+    },
 }
 
 fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<AccessPoint>) -> Reason {
@@ -279,9 +293,12 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
     let start = out.len();
     let mut hits: BTreeMap<(u8, u16), u32> = BTreeMap::new();
     let mut tried = 0u32;
+    // The vias left out because no cut of theirs is inside a pin that asks for one.
+    let mut outside = 0u32;
     let mut reason = Reason::NoLayer;
     let (mut xs, mut ys) = (Vec::new(), Vec::new());
     let frame = ck.frame;
+    let via_only = frame.pins[i].via_only;
     for (layer, rects) in &frame.pins[i].layers {
         let layer = *layer;
         let Some(info) = input.layers.get(usize::from(layer)) else {
@@ -291,7 +308,7 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
             continue;
         }
         let vias = &prep.via_lists[usize::from(layer)];
-        let planar = layer >= input.min_layer && layer <= input.max_layer;
+        let planar = !via_only && layer >= input.min_layer && layer <= input.max_layer;
         if vias.is_empty() && !planar {
             continue;
         }
@@ -349,7 +366,16 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
                     }
                     seen.push((x, y));
                     tried += 1;
-                    if let Some(p) = try_point(ck, layer, x, y, owner, t0, t1, &mut hits, planar) {
+                    let at = Candidate {
+                        layer,
+                        x,
+                        y,
+                        owner,
+                        t0,
+                        t1,
+                        planar,
+                    };
+                    if let Some(p) = try_point(ck, at, &mut hits, &mut outside) {
                         out.push(p);
                         if out.len() - start >= POINT_CAP {
                             return reason;
@@ -362,35 +388,105 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
             }
         }
     }
+    why_none(reason, &hits, tried, via_only.then_some(outside))
+}
+
+/// Why a pin has no point after `tried` coordinates: `hits` the broken rules, and for a pin
+/// reached by a via only `outside` the vias left out for their cut.
+fn why_none(
+    reason: Reason,
+    hits: &BTreeMap<(u8, u16), u32>,
+    tried: u32,
+    outside: Option<u32>,
+) -> Reason {
+    let most = hits
+        .iter()
+        .max_by_key(|(key, n)| (**n, std::cmp::Reverse(**key)));
     if tried > 0
-        && let Some((&(rule, layer), _)) = hits
-            .iter()
-            .max_by_key(|(key, n)| (**n, std::cmp::Reverse(**key)))
+        && outside.is_some_and(|o| most.is_none_or(|(_, &n)| n <= o))
+        && let Reason::NoCoordinate { layer } = reason
+    {
+        return Reason::NoCutInside { layer, tried };
+    }
+    if tried > 0
+        && let Some((&(rule, layer), _)) = most
     {
         return Reason::Rule { rule, layer, tried };
     }
     reason
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one point: where, whose, its class and the tally"
-)]
-fn try_point(
-    ck: &mut Checker<'_, '_>,
+/// One coordinate tried for a pin.
+#[derive(Clone, Copy)]
+struct Candidate {
     layer: u16,
     x: Dbu,
     y: Dbu,
     owner: u32,
+    /// The coordinate types.
     t0: u8,
     t1: u8,
-    hits: &mut BTreeMap<(u8, u16), u32>,
+    /// The pin may be reached by a wire on its layer.
     planar: bool,
+}
+
+/// True when via `def` at `(x, y)` lands on a layer of the range, has a cut inside the shapes
+/// of pin `pin` on its lower layer, and its upper pad meets no shape of the pin: a pin with
+/// shapes on both layers is reached from the upper one, else the route would stand on the pin's
+/// own shape with a via there, on whatever tracks, and could go on by no wire.
+fn lands_inside(prep: &Prep<'_>, frame: &Frame, pin: u32, def: &AccessVia, x: Dbu, y: Dbu) -> bool {
+    let input = prep.input;
+    if def.top < input.min_layer || def.top > input.max_layer {
+        return false;
+    }
+    let Some(pin) = frame.pins.get(pin as usize) else {
+        return false;
+    };
+    let rects = |layer: u16| {
+        pin.layers
+            .iter()
+            .filter(move |(l, _)| *l == layer)
+            .flat_map(|(_, r)| r.iter().copied())
+    };
+    let meets_top = def.box_on(def.top).is_some_and(|pad| {
+        let pad = shift(pad, x, y);
+        rects(def.top).any(|r| touches(pad, r))
+    });
+    if meets_top {
+        return false;
+    }
+    let width = input.layers[usize::from(def.bottom)].min_width;
+    let below: Vec<Rect> = rects(def.bottom).collect();
+    def.pieces
+        .iter()
+        .filter(|p| p.layer == def.cut)
+        .any(|p| cut_inside(shift(p.rect, x, y), width, &below))
+}
+
+fn try_point(
+    ck: &mut Checker<'_, '_>,
+    at: Candidate,
+    hits: &mut BTreeMap<(u8, u16), u32>,
+    outside: &mut u32,
 ) -> Option<AccessPoint> {
+    let Candidate {
+        layer,
+        x,
+        y,
+        owner,
+        t0,
+        t1,
+        planar,
+    } = at;
     let prep = ck.prep;
     let (mut via, mut mask) = (NO_VIA, 0u32);
     for (bit, &v) in prep.via_lists[usize::from(layer)].iter().enumerate() {
         let def = &prep.input.vias[v as usize];
+        if ck.frame.pins[owner as usize].via_only && !lands_inside(prep, ck.frame, owner, def, x, y)
+        {
+            *outside += 1;
+            continue;
+        }
         let mut broken = ck.check_via(def, x, y, owner);
         if broken.is_none() {
             // The point is valid when a wire can leave the pad in at least one direction.

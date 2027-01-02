@@ -1959,6 +1959,8 @@ pub(in crate::def) mod tests {
 
     fn pin(name: &str, direction: PinDirection) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: name.to_owned(),
             direction,
             use_: PinUse::Signal,

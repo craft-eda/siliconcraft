@@ -120,6 +120,7 @@ pub(crate) fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
         wires: Vec::new(),
         vias: Vec::new(),
         class: sc_route::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 
@@ -1240,6 +1241,7 @@ fn pin_net(id: u32, pins: Vec<(Terminal, Vec<Terminal>)>) -> DetailedNet {
         wires: Vec::new(),
         vias: Vec::new(),
         class: sc_route::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 

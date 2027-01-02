@@ -1729,6 +1729,24 @@ issues = [224]
 note = "`route.pin_access` finds valid access points per pin on unique instances and picks a conflict-free choice per cluster of neighbours; no on-disk cache."
 
 [[capability]]
+guide = "routing/detailed-routing#pin-access"
+name = "Pins whose ports must all be connected"
+need = "Wire every port of a pin with LEF58_MUSTJOINALLPORTS and report a port that is left open"
+reference = "LEF/DEF 5.8 Must Join All Ports Rule"
+status = "done"
+issues = [2219]
+note = "The library keeps the ports of a pin with `LEF58_MUSTJOINALLPORTS`; pin access finds points for each port, `route.detailed` and `route.eco` reach each port as a target of the net, and `route.check` reports a port that no routed metal joins to the rest of its net. The antenna check takes the shapes of the pin as one, and extraction attaches the pin to one of its ports."
+
+[[capability]]
+guide = "routing/detailed-routing#pin-access"
+name = "Pins reached by a via inside them only"
+need = "Reach a pin with LEF58_VIAINPINONLY by a via with a cut inside its shapes, never by a planar connection, and report one that breaks the rule"
+reference = "LEF/DEF 5.8 Via In Pin Only Rule"
+status = "done"
+issues = [2220]
+note = "The library keeps `LEF58_VIAINPINONLY` of a signal pin; pin access gives such a pin no planar access and only points whose via has a cut inside its shapes, `route.detailed` and `route.eco` make no wire on the layer of the pin that touches it, and `route.check` reports a planar connection and a via beside the pin. A pin without a legal point is a diagnostic. Power and ground pins are not read."
+
+[[capability]]
 guide = "finishing/physical-verification#design-rules-on-routed-shapes"
 name = "Design-rule data and checker on routed shapes"
 need = "Spacing, width, via, cut rules"

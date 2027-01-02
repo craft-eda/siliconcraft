@@ -36,6 +36,9 @@ pub struct AccessLayer {
     pub horizontal: Option<bool>,
     /// The default wire width.
     pub width: Dbu,
+    /// The minimum width of a routing layer, which a cut wider than it is measured by inside a
+    /// pin ([`sc_drc::via_in_pin::cut_inside`]).
+    pub min_width: Dbu,
     /// The vertical tracks (positions along x).
     pub x_tracks: Vec<TrackPattern>,
     /// The horizontal tracks (positions along y).
@@ -86,6 +89,60 @@ pub struct AccessPin {
     pub signal: bool,
     /// The shapes, relative to the cell origin in the north orientation.
     pub pieces: Vec<Piece>,
+    /// `Some` for one port of a pin that must be joined (`MUSTJOINALLPORTS`). Each port is a
+    /// pin of its own to the analysis: it gets its own points, and the points of two ports are
+    /// checked against each other like those of two pins.
+    pub port: Option<PinPort>,
+    /// `VIAINPINONLY`: the pin gets no planar access, and only points whose via has a cut
+    /// inside its shapes (for a port, the shapes of the port).
+    pub via_only: bool,
+}
+
+/// One port of a pin that must be joined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinPort {
+    /// The pin in the master. The first port has this index in [`AccessCell::pins`] too; the
+    /// others follow the pins of the master.
+    pub of: u16,
+    /// The number of the port, from 0.
+    pub index: u16,
+    /// The ports of the pin, at least 2.
+    pub count: u16,
+}
+
+impl AccessPin {
+    /// The name, with the number of the port for a port: `Y (port 2 of 4)`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self.port {
+            Some(p) => format!("{} (port {} of {})", self.name, p.index + 1, p.count),
+            None => self.name.clone(),
+        }
+    }
+}
+
+impl AccessCell {
+    /// The pin of the master that the pin `pin` of the cell belongs to.
+    #[must_use]
+    pub fn master_pin(&self, pin: u16) -> u16 {
+        self.pins
+            .get(usize::from(pin))
+            .and_then(|p| p.port)
+            .map_or(pin, |p| p.of)
+    }
+
+    /// The pins of the cell that belong to pin `pin` of the master of `pins` pins: `pin`
+    /// itself, then its other ports.
+    pub fn ports_of(&self, pin: u16, pins: usize) -> impl Iterator<Item = u16> + '_ {
+        let more = self
+            .pins
+            .iter()
+            .enumerate()
+            .skip(pins)
+            .filter(move |(_, p)| p.port.is_some_and(|x| x.of == pin))
+            .filter_map(|(i, _)| u16::try_from(i).ok());
+        std::iter::once(pin).chain(more)
+    }
 }
 
 /// A cell (a master, or the shape of an I/O pin).

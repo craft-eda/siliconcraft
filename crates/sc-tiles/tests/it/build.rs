@@ -18,6 +18,8 @@ pub(crate) fn libset_for_tests() -> LibSet {
 
 fn libset() -> LibSet {
     let pin = MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: "A".into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,

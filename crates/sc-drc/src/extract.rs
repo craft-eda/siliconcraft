@@ -185,7 +185,7 @@ fn via_masks(
 
 /// The layer, rectangle and owner of I/O pin `r`, when it has a shape. `bad` is called when the
 /// shape leaves the coordinate range.
-fn io_pin_shape(d: &Design, r: u32, bad: impl FnOnce()) -> Option<(u16, Rect, Owner)> {
+pub(crate) fn io_pin_shape(d: &Design, r: u32, bad: impl FnOnce()) -> Option<(u16, Rect, Owner)> {
     let io = &d.io_pins;
     if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
         return None;

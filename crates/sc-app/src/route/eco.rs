@@ -261,7 +261,7 @@ route.eco -label eco
         )]})
         .with_see_also(&["route.detailed", "route.check", "route.global"])
         .with_diagnostics(&[
-            "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0060", "RTE0061", "RTE0062", "RTE0086", "RTE0088", "RTE0012", "RTE0013",
+            "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0060", "RTE0061", "RTE0062", "RTE0086", "RTE0088", "RTE0089", "RTE0012", "RTE0013",
             "RTE0014", "RTE0020", "RTE0021", "RTE0022", "RTE0024", "IO0002", "KRN0002", "KRN0003",
             "DRC0090",
         ])

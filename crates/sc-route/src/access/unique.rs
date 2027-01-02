@@ -448,6 +448,8 @@ pub(crate) fn group(parts: &[ChunkKeys], n: usize) -> Groups {
 pub(crate) struct FramePin {
     /// True for a pin that gets access points.
     pub signal: bool,
+    /// [`super::model::AccessPin::via_only`].
+    pub via_only: bool,
     /// Per layer, ascending, the maximal rectangles of the pin.
     pub layers: Vec<(u16, Vec<Rect>)>,
 }
@@ -518,6 +520,7 @@ impl Frame {
             }
             pins.push(FramePin {
                 signal: p.signal,
+                via_only: p.via_only,
                 layers: by,
             });
         }

@@ -50,6 +50,7 @@ fn stack() -> Vec<AccessLayer> {
         class: LayerClass::Routing,
         horizontal: Some(horizontal),
         width: 40,
+        min_width: 40,
         x_tracks: tracks(50, 100),
         y_tracks: tracks(50, 100),
         on_grid: false,
@@ -59,6 +60,7 @@ fn stack() -> Vec<AccessLayer> {
         class: LayerClass::Cut,
         horizontal: None,
         width: 30,
+        min_width: 30,
         x_tracks: Vec::new(),
         y_tracks: Vec::new(),
         on_grid: false,
@@ -159,6 +161,8 @@ fn pin(name: &str, layer: u16, rects: &[Rect]) -> AccessPin {
         name: name.to_owned(),
         signal: true,
         pieces: rects.iter().map(|&rect| Piece { layer, rect }).collect(),
+        port: None,
+        via_only: false,
     }
 }
 
@@ -1578,4 +1582,132 @@ fn a_keep_out_exception_for_absent_metal_does_not_pass_an_access_point() {
             "{clauses:?}"
         );
     }
+}
+
+// A pin reached by a via inside it only (`VIAINPINONLY`).
+
+/// `VIA12`, and `via23` of the same shapes one level up with a cut `cut` wide.
+fn two_vias(cut: i32) -> Vec<AccessVia> {
+    let mut up = via12();
+    "VIA23".clone_into(&mut up.name);
+    (up.bottom, up.cut, up.top) = (M2, V2, M3);
+    up.pieces[0].layer = M2;
+    up.pieces[1] = Piece {
+        layer: V2,
+        rect: r(-cut / 2, -cut / 2, cut / 2, cut / 2),
+    };
+    up.pieces[2].layer = M3;
+    vec![via12(), up]
+}
+
+/// Every point of the pin: its x, y, planar directions and whether it has a via.
+fn reach(res: &AccessResult) -> Vec<(i32, i32, u8, bool)> {
+    res.data
+        .points_of(0, 0)
+        .map(|p| (p.x, p.y, p.point.dirs, p.point.via != NO_VIA))
+        .collect()
+}
+
+/// One cell with one pin of `rect` on `layer`, `via_only` or not.
+fn one_pin(layer: u16, rect: Rect, via_only: bool, cut: i32) -> AccessResult {
+    let mut p = pin("A", layer, &[rect]);
+    p.via_only = via_only;
+    let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    i.vias = two_vias(cut);
+    i.max_layer = M3;
+    run(&i, Selection::Sat)
+}
+
+#[test]
+fn a_pin_reached_by_a_via_only_has_no_planar_access() {
+    // A bar of M2, a layer of the range, on the track y = 150.
+    let bar = r(0, 130, 400, 170);
+    let plain = reach(&one_pin(M2, bar, false, 30));
+    assert!(plain.iter().any(|p| p.2 != 0), "{plain:?}");
+    let only = reach(&one_pin(M2, bar, true, 30));
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|p| p.2 == 0 && p.3), "{only:?}");
+    // The cut, 30 wide, is inside the bar, 40 wide.
+    assert!(only.iter().all(|p| (145..=155).contains(&p.1)), "{only:?}");
+}
+
+#[test]
+fn a_via_with_its_cut_outside_such_a_pin_is_no_access_to_it() {
+    // A bar of M1 from x = 60 to 90: the pad of a via at x = 80 overlaps it, its cut, 30 wide,
+    // leaves it. Only x = 75 keeps the cut inside.
+    let bar = r(60, 0, 90, 100);
+    let plain = reach(&one_pin(M1, bar, false, 30));
+    assert!(plain.iter().any(|p| p.0 != 75), "{plain:?}");
+    let only = reach(&one_pin(M1, bar, true, 30));
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|p| p.0 == 75), "{only:?}");
+}
+
+#[test]
+fn a_pin_no_cut_fits_in_has_no_access_and_says_why() {
+    // A bar 20 wide holds no cut of 30.
+    let bar = r(65, 0, 85, 300);
+    assert_ne!(reach(&one_pin(M1, bar, false, 30)).len(), 0);
+    let res = one_pin(M1, bar, true, 30);
+    assert_eq!(reach(&res).len(), 0);
+    assert_eq!(res.stats.no_access, 1);
+    let mut p = pin("A", M1, &[bar]);
+    p.via_only = true;
+    let i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    let said = res.diagnostics(&i, &|_| "u".to_owned(), &|_, _| true);
+    assert!(
+        said.iter()
+            .any(|d| d.message.contains("reached by a via inside it only")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_cut_wider_than_the_pin_is_inside_by_one_of_two_expansions() {
+    // A bar of M2 as wide as the layer, 40, and a cut of 60: the cut is inside when the bar holds
+    // 60 along it and 40 across it, about the centre of the cut, so the point is on the centre
+    // line of the bar. The bar is flat here and upright on M1.
+    let flat = reach(&one_pin(M2, r(0, 130, 400, 170), true, 60));
+    assert_ne!(flat.len(), 0);
+    assert!(flat.iter().all(|p| p.1 == 150 && p.2 == 0), "{flat:?}");
+    let mut p = pin("A", M1, &[r(30, 0, 70, 300)]);
+    p.via_only = true;
+    let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    i.vias[0].pieces[1] = Piece {
+        layer: V1,
+        rect: r(-30, -30, 30, 30),
+    };
+    i.vias[0].pieces[0].rect = r(-30, -30, 30, 30);
+    i.vias[0].pieces[2].rect = r(-40, -30, 40, 30);
+    let upright = reach(&run(&i, Selection::Sat));
+    assert_ne!(upright.len(), 0);
+    assert!(upright.iter().all(|p| p.0 == 50), "{upright:?}");
+}
+
+#[test]
+fn a_pin_with_shapes_on_two_layers_is_reached_from_the_upper_one() {
+    // A short bar of M1 under a strap of M2, as a clock pin has: every via of the bar that has
+    // its cut inside it lands on the strap, so it is left out and the pin is reached from the
+    // strap by the via above it. Without the property the bar is reached.
+    let layers = |via_only: bool| {
+        let mut p = pin("A", M1, &[r(30, 110, 70, 190)]);
+        p.pieces.push(Piece {
+            layer: M2,
+            rect: r(0, 130, 400, 170),
+        });
+        p.via_only = via_only;
+        let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+        i.vias = two_vias(30);
+        i.max_layer = M3;
+        run(&i, Selection::Sat)
+            .data
+            .points_of(0, 0)
+            .map(|q| q.point.layer)
+            .collect::<Vec<_>>()
+    };
+    let plain = layers(false);
+    assert!(plain.contains(&M1), "{plain:?}");
+    let only = layers(true);
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|&l| l == M2), "{only:?}");
 }

@@ -164,6 +164,8 @@ pub fn write_checkpoint(dir: &Path) -> PathBuf {
 
 fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction,
         use_: PinUse::Signal,
@@ -580,6 +582,8 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         Shape, Site, SiteClass,
     };
     let pin = |name: &str, direction, x: i32| MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction,
         use_: PinUse::Signal,

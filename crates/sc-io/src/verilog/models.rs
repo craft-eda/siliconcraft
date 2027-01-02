@@ -1044,6 +1044,8 @@ mod tests {
 
     fn pin(name: &str, dir: PinDirection, f: Option<Function>) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: name.to_owned(),
             direction: dir,
             use_: PinUse::Signal,

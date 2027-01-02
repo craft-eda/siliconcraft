@@ -242,7 +242,7 @@ LAYER via
 END via
 END LIBRARY
 "#,
-    r"
+    r#"
 VERSION 5.7 ;
 UNITS
   DATABASE MICRONS 1000 ;
@@ -275,6 +275,7 @@ MACRO buf
   PIN Y
     DIRECTION OUTPUT TRISTATE ;
     USE SIGNAL ;
+    PROPERTY LEF58_MUSTJOINALLPORTS "MUSTJOINALLPORTS ;" LEF_CDN_MUSTJOINALLPORTS "MUSTJOINALLPORTS ;" LEF58_VIAINPINONLY "VIAINPINONLY ;" LEF_CDN_VIAINPINONLY "VIAINPINONLY ;" ;
     PORT
       LAYER met1 ;
         RECT 0.72 0.255 1.05 0.885 ;
@@ -286,7 +287,7 @@ MACRO buf
   END
 END buf
 END LIBRARY
-",
+"#,
     include_str!("../../sc-io/testdata/lef/lef60.lef"),
     // The mask statements.
     r#"

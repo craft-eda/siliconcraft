@@ -3,9 +3,33 @@
 
 use sc_downto::{Options, Source, elaborate, word};
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::word::{HEAD, ops, run};
+
+/// Checks that `other` takes less than four times as long as `plain`. Other work on the machine only
+/// adds time, so the shortest of up to five runs of each counts, made in turns. More work than that
+/// fails in each of them.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the tests measure time and no result depends on it"
+)]
+fn assert_near(what: &str, plain: impl Fn(), other: impl Fn()) {
+    let time = |run: &dyn Fn()| {
+        let start = Instant::now();
+        run();
+        start.elapsed()
+    };
+    let (mut least, mut with) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        least = least.min(time(&plain));
+        with = with.min(time(&other));
+        if with < 4 * least {
+            return;
+        }
+    }
+    panic!("{with:?} and {least:?}: {what}");
+}
 
 /// The number of ops grows by the same at each level. Work that doubles at each level would not
 /// end at the greatest depth.
@@ -95,10 +119,6 @@ fn a_constant_for_a_slice_is_as_narrow_as_the_slice() {
 /// in the file too. A search of the whole file for each unit would take many times as long as
 /// `downto` here.
 #[test]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the test measures time and no result depends on it"
-)]
 fn the_time_for_many_design_units_of_one_file_is_near_that_of_downto() {
     let count = 4000;
     let mut text = String::new();
@@ -125,24 +145,20 @@ fn the_time_for_many_design_units_of_one_file_is_near_that_of_downto() {
         path: "top.vhd",
         text: &text,
     }];
-    let start = Instant::now();
-    assert!(elaborate(&sources, "work", "top", Options::default()).is_ok());
-    let of_downto = start.elapsed();
-    let start = Instant::now();
-    let found =
-        word(&sources, "work", "top", Options::default()).unwrap_or_else(|e| panic!("{e:#?}"));
-    let whole = start.elapsed();
-    assert_eq!(found.ir.modules().len(), count + 1);
-    assert!(whole < 4 * of_downto, "{whole:?} and {of_downto:?}");
+    assert_near(
+        "many design units",
+        || assert!(elaborate(&sources, "work", "top", Options::default()).is_ok()),
+        || {
+            let found = word(&sources, "work", "top", Options::default());
+            let found = found.unwrap_or_else(|e| panic!("{e:#?}"));
+            assert_eq!(found.ir.modules().len(), count + 1);
+        },
+    );
 }
 
 /// The sets of metavalues of a table are made once, for its reads and for the writes to it. To make
 /// them for each op takes more than five times as long as the same design without a metavalue.
 #[test]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the test measures time and no result depends on it"
-)]
 fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
     let rows: Vec<String> = (0..8192u32)
         .map(|i| format!("\"{:032b}\"", i.wrapping_mul(0x9e37_79b9)))
@@ -157,7 +173,7 @@ fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
          for j in 0 to 2047 loop v((i + 3 * j) mod 8191 to (i + 3 * j) mod 8191 + 1) := (a, b); end loop;
          q <= (others => '0'); if v(i) = b then q(0) <= '1'; end if;";
     for body in [reads, writes, slices] {
-        let time = |rows: &str| {
+        let lower = |rows: &str| {
             let text = format!(
                 "{HEAD}entity top is port (a, b : in std_ulogic_vector(31 downto 0);
                    i : in natural range 0 to 8191; q : out std_ulogic_vector(2047 downto 0)); end;
@@ -171,15 +187,10 @@ fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
                 path: "top.vhd",
                 text: &text,
             };
-            let start = Instant::now();
             let found = word(&[source], "work", "top", Options::default());
             assert!(found.is_ok(), "{body}");
-            start.elapsed()
         };
-        // Other work on the machine only adds time, so the shortest of some runs counts.
-        let shortest = |rows: &str| (0..3).map(|_| time(rows)).min().unwrap();
-        let plain = shortest(&rows);
-        let with = shortest(&rows.replace("\"0", "\"-"));
-        assert!(with < 4 * plain, "{with:?} and {plain:?}: {body}");
+        let with = rows.replace("\"0", "\"-");
+        assert_near(body, || lower(&rows), || lower(&with));
     }
 }

@@ -235,6 +235,8 @@ mod tests {
 
     fn pin(name: &str) -> MasterPin {
         MasterPin {
+            must_join_ports: Vec::new(),
+            via_in_pin_only: false,
             name: name.to_owned(),
             direction: PinDirection::Inout,
             use_: PinUse::Signal,

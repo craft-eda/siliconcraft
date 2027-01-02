@@ -71,6 +71,8 @@ fn io_libset() -> LibSet {
 
 fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
     let pin = |name: &str, shapes: Vec<Shape>| MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,
