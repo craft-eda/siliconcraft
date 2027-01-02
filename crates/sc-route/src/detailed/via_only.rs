@@ -16,6 +16,7 @@ use sc_core::geom::{Point, Rect};
 use sc_drc::via_in_pin::cut_in_pin;
 
 use super::graph::Kit;
+use super::prep::cell_of;
 use super::window::{moved, touches};
 use super::{DetailedInput, RoutedVia, RoutedWire, ViaOnlyPin};
 
@@ -115,17 +116,90 @@ pub(super) fn patch_ok(
     })
 }
 
-/// The layer of a point of the clip edge from track assignment: a point whose wire would touch
-/// a pin of the net moves to the layer above (the one below at the top), where both clips of the
-/// edge meet as well.
-pub(super) fn edge_layer(kit: &Kit<'_>, pins: &[ViaOnlyPin], l: u8, at: Point) -> u8 {
-    if wire_ok(kit, pins, usize::from(l), at, at) {
-        l
-    } else if usize::from(l) + 1 < kit.layers.len() {
-        l + 1
+/// True when the search can leave a point of layer `l` both ways along the layer: the wire to
+/// the next track of a crossing layer on each side stays off the pins, and so does a via there.
+fn free(kit: &Kit<'_>, input: &DetailedInput, pins: &[ViaOnlyPin], l: usize, at: Point) -> bool {
+    // The crossing layer: the one above, at the top the one below.
+    let (pair, other) = if l + 1 < kit.layers.len() {
+        (l, l + 1)
+    } else if l > 0 {
+        (l - 1, l - 1)
     } else {
-        l.saturating_sub(1)
+        return wire_ok(kit, pins, l, at, at);
+    };
+    let horizontal = kit.layers[l].horizontal;
+    let along = if horizontal { at.x } else { at.y };
+    let tracks = &kit.layers[other].tracks;
+    let before = tracks.partition_point(|&t| t < along).checked_sub(1);
+    let after = tracks.get(tracks.partition_point(|&t| t <= along));
+    let point = |v: i32| {
+        if horizontal {
+            Point { x: v, y: at.y }
+        } else {
+            Point { x: at.x, y: v }
+        }
+    };
+    let lo = before.map_or(along, |k| tracks[k]);
+    let hi = after.copied().unwrap_or(along);
+    wire_ok(kit, pins, l, point(lo), point(hi))
+        && [lo, hi]
+            .iter()
+            .all(|&v| via_ok(kit, input, pins, kit.pairs[pair].via, point(v)))
+}
+
+/// The point where row 0 crosses a clip edge for the wire of track assignment that crosses it
+/// at `at` on layer `l`. It is a function of the global input, so the two clips of the edge
+/// take the same point.
+///
+/// The point itself, unless the net has a pin of `pins` on the layer that the search could not
+/// pass from there ([`free`]). Then the first free point of the edge on a track of, in this
+/// order, the next layer above that runs the same way, the layer itself, and the next layer
+/// below that runs the same way; on each layer the tracks of the `GCell` row (column) of the
+/// point, nearest first, the lower one on a tie. A layer two away is never put on a track it
+/// does not have, so the rule of wires on tracks holds there. When no layer has such a point
+/// the point stays, and the net is left open in the clip and counted.
+pub(super) fn edge_point(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    pins: &[ViaOnlyPin],
+    l: u8,
+    at: Point,
+) -> (u8, Point) {
+    let own = usize::from(l);
+    if !pins.iter().any(|p| p.layer == l) || free(kit, input, pins, own, at) {
+        return (l, at);
     }
+    let horizontal = kit.layers[own].horizontal;
+    let (across, bounds) = if horizontal {
+        (at.y, kit.ys)
+    } else {
+        (at.x, kit.xs)
+    };
+    let cell = cell_of(bounds, across);
+    let layers = [Some(own + 2), Some(own), own.checked_sub(2)];
+    for other in layers.into_iter().flatten() {
+        let Some(info) = kit.layers.get(other).filter(|x| x.horizontal == horizontal) else {
+            continue;
+        };
+        let mut tracks: Vec<i32> = info
+            .tracks
+            .iter()
+            .copied()
+            .filter(|&t| cell_of(bounds, t) == cell)
+            .collect();
+        tracks.sort_by_key(|&t| (t.abs_diff(across), t));
+        for t in tracks {
+            let moved = if horizontal {
+                Point { x: at.x, y: t }
+            } else {
+                Point { x: t, y: at.y }
+            };
+            if free(kit, input, pins, other, moved) {
+                return (u8::try_from(other).unwrap_or(l), moved);
+            }
+        }
+    }
+    (l, at)
 }
 
 /// The pins of `pins` with a shape or a pad that meets `r`: those a search inside a box can

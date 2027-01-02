@@ -121,7 +121,7 @@ use super::initdr;
 use super::prep::{NetGuide, cell_of, gap};
 use super::saved::{self, Carried, Saved};
 use super::strategy::{self, RipUp, Row};
-use super::via_only::{edge_layer, patch_ok};
+use super::via_only::{edge_point, patch_ok};
 use super::window::{
     Extra, FIXED_ONE, PieceRoute, Prices, Router, Search, Term, fix_line_ends, fix_min_area,
     forbid_planar, force_pin_point, force_route_via, force_route_wire, grow_tree, grown,
@@ -1011,7 +1011,7 @@ fn row0_plans(
     let only = &input.nets[net as usize].via_only;
     let points: Vec<(u8, Point)> = edge[a..b]
         .iter()
-        .map(|e| (edge_layer(kit, only, e.1, e.2), e.2))
+        .map(|e| edge_point(kit, input, only, e.1, e.2))
         .collect();
     let n = initdr::NetIn {
         guide: &guides[net as usize],
@@ -6034,7 +6034,7 @@ mod tests {
     #[test]
     fn nothing_but_a_via_with_its_cut_inside_may_touch_a_pin_reached_by_a_via_only() {
         use super::super::ViaOnlyPin;
-        use super::super::via_only::{edge_layer, near, patch_ok, via_ok, wire_ok};
+        use super::super::via_only::{edge_point, near, patch_ok, via_ok, wire_ok};
 
         let pins = [ViaOnlyPin {
             layer: 0,
@@ -6075,9 +6075,25 @@ mod tests {
             assert_eq!(near(&pins, rect(1900, 0, 3000, 1000)).len(), 1);
             assert_eq!(near(&pins, rect(2050, 0, 3000, 1000)), []);
             assert_eq!(near(&padded, rect(2050, 0, 3000, 1000)).len(), 1);
-            // A point of a clip edge on the pin moves a layer up.
-            assert_eq!(edge_layer(k, &pins, 0, at(1500, 500)), 1);
-            assert_eq!(edge_layer(k, &pins, 0, at(2500, 500)), 0);
+            // A point of a clip edge from which the search could pass the pin stays.
+            let far = at(2500, 500);
+            assert_eq!(edge_point(k, &i, &pins, 0, far), (0, far));
+            // On the pin, or so close that the next crossing track lies past it: the kit has
+            // no layer two up, so the point takes the nearest free track of its own layer.
+            for x in [1500, 2060] {
+                let moved = edge_point(k, &i, &pins, 0, at(x, 500));
+                assert_eq!(moved, (0, at(x, 300)), "{x}");
+            }
+            // A pin over every track of the `GCell` row leaves no point; it stays.
+            let wall = [ViaOnlyPin {
+                layer: 0,
+                shapes: vec![(0, rect(1000, 0, 2000, 2000))],
+                pads: Vec::new(),
+            }];
+            assert_eq!(
+                edge_point(k, &i, &wall, 0, at(1500, 500)),
+                (0, at(1500, 500))
+            );
         });
     }
 
