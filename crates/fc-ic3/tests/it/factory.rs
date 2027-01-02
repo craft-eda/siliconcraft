@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, SatStats, Var};
 
-use crate::common::{bounds, cfg, run};
+use crate::common::{bat, bounds, run};
 
 /// A solver behind a handle, whose call number `stop_at` of the run ends without an answer.
 struct Handle {
@@ -90,7 +90,7 @@ fn dirty() -> BatSolver {
 #[test]
 fn a_solver_with_clauses_of_another_use_does_not_change_the_answer() {
     let ts = fails_at_once();
-    let (out, _) = check(&ts, &cfg(), dirty, &Job::default()).unwrap();
+    let (out, _) = check(&ts, &bat(), dirty, &Job::default()).unwrap();
     assert!(matches!(out, Outcome::Fails(_)), "{out:?}");
     let none = Invariant::default();
     assert_eq!(
@@ -106,7 +106,7 @@ fn a_solver_that_keeps_its_clauses_is_an_error() {
         resets: false,
         ..Handle::new(dirty())
     };
-    let e = check(&ts, &cfg(), make, &Job::default()).unwrap_err();
+    let e = check(&ts, &bat(), make, &Job::default()).unwrap_err();
     assert!(matches!(e, Ic3Error::SolverNotEmpty), "{e}");
     assert_eq!(
         check_invariant(&ts, 0, &Invariant::default(), &make, &Job::default()),
@@ -126,7 +126,7 @@ fn one_solver_handed_out_for_every_use_is_an_error() {
             sat: one.clone(),
             ..Handle::new(BatSolver::new())
         };
-        let e = check(&ts, &cfg(), make, &Job::default()).unwrap_err();
+        let e = check(&ts, &bat(), make, &Job::default()).unwrap_err();
         assert!(matches!(e, Ic3Error::SolverNotEmpty), "seed {seed}: {e}");
     }
 }
@@ -166,7 +166,7 @@ fn a_call_without_an_answer_at_any_place_of_the_run_gives_unknown() {
     // Call n of the run is exhausted, for every n: a blocking query, a generalisation, a push, a
     // lift, its self-check, the query for the initial states, a call after a renewal, and each
     // query of the final check come in turn.
-    let base = cfg();
+    let base = bat();
     let variants = [
         base.clone(),
         Config {
@@ -269,7 +269,7 @@ fn the_smallest_limits_give_no_wrong_answer() {
                     let c = Config {
                         property: k as u32,
                         limits: l,
-                        ..cfg()
+                        ..bat()
                     };
                     let what = format!("seed {seed} property {k} {l:?}");
                     let (out, r) = run(&ts, &c).unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -291,7 +291,7 @@ fn a_job_that_ends_in_the_final_check_is_a_stop_of_the_job() {
         let ts = generate(seed).ts;
         let c = Config {
             self_check: false,
-            ..cfg()
+            ..bat()
         };
         for budget in 0.. {
             match check(&ts, &c, BatSolver::new, &Job::new(Some(budget))) {
@@ -423,9 +423,9 @@ fn a_model_of_a_restricted_search_is_a_model() {
     let variants = [
         Config {
             ctg: false,
-            ..cfg()
+            ..bat()
         },
-        Config { ctp: true, ..cfg() },
+        Config { ctp: true, ..bat() },
         Config {
             limits: Limits {
                 renew_after: 1,
@@ -435,7 +435,7 @@ fn a_model_of_a_restricted_search_is_a_model() {
         },
         Config {
             pred_prop: true,
-            ..cfg()
+            ..bat()
         },
         Config {
             // With `ctg` the clause of a counterexample may leave the domain by an internal signal.
@@ -445,7 +445,7 @@ fn a_model_of_a_restricted_search_is_a_model() {
                 renew_after: 2,
                 ..bounds()
             },
-            ..cfg()
+            ..bat()
         },
         Config {
             abs_trans: true,
@@ -454,7 +454,7 @@ fn a_model_of_a_restricted_search_is_a_model() {
                 renew_after: 1,
                 ..bounds()
             },
-            ..cfg()
+            ..bat()
         },
     ];
     for seed in 0..1800 {

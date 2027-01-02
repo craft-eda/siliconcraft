@@ -139,12 +139,16 @@ impl GipModel {
 pub(crate) struct Sink<'a> {
     pub(crate) dcs: &'a mut DagCnfSolver,
     pub(crate) num: &'a Numbering,
+    pub(crate) log: Option<&'a mut Vec<Vec<sc_sat::Lit>>>,
 }
 
 impl Clauses for Sink<'_> {
     fn clause(&mut self, lits: &[sc_sat::Lit]) {
         let g: Vec<Lit> = lits.iter().map(|&l| self.num.lit(l)).collect();
         self.dcs.add_clause(&g);
+        if let Some(log) = self.log.as_mut() {
+            log.push(lits.to_vec());
+        }
     }
 }
 
@@ -158,9 +162,11 @@ pub(crate) struct TranSysSolver<S: sc_sat::SatSolver> {
     /// The planted mistake `ExhaustedIsUnsat`: the last call had no answer and the assumptions
     /// are its core.
     fake_core: Option<Vec<Lit>>,
+    /// Every clause of the solver over nodes, when `Config::recheck_unsat` asks for them.
+    log: Option<Vec<Vec<sc_sat::Lit>>>,
 }
 
-impl<S: sc_sat::SatSolver> TranSysSolver<S> {
+impl<S: sc_sat::SatSolver + 'static> TranSysSolver<S> {
     /// A solver of the cone with the assumptions of the system (when `assume` and not
     /// `Base::InitOnly`), the initial values (unless `Base::Plain`) and `clauses`.
     pub(crate) fn new(
@@ -172,6 +178,7 @@ impl<S: sc_sat::SatSolver> TranSysSolver<S> {
     ) -> Self {
         let model = ctx.gip().clone();
         let mut dcs = DagCnfSolver::new(&model.dc);
+        let mut log: Option<Vec<Vec<sc_sat::Lit>>> = sh.recheck_unsat().then(Vec::new);
         if sh.domain_misses_registers() {
             let mut hidden: VarMap<bool> = VarMap::new();
             hidden.extend_to(Var::new(model.num.len() - 1));
@@ -183,17 +190,24 @@ impl<S: sc_sat::SatSolver> TranSysSolver<S> {
         if assume && base != Base::InitOnly {
             for &a in &ctx.assumptions {
                 dcs.add_clause(&[model.num.lit(a)]);
+                if let Some(l) = log.as_mut() {
+                    l.push(vec![a]);
+                }
             }
         }
         if base != Base::Plain {
             ctx.load_init(&mut Sink {
                 dcs: &mut dcs,
                 num: &model.num,
+                log: log.as_mut(),
             });
         }
         for c in clauses {
             let g: Vec<Lit> = c.iter().map(|&l| model.num.lit(l)).collect();
             dcs.add_clause(&g);
+            if let Some(l) = log.as_mut() {
+                l.push(c.clone());
+            }
         }
         Self {
             dcs,
@@ -203,7 +217,92 @@ impl<S: sc_sat::SatSolver> TranSysSolver<S> {
             relind: Vec::new(),
             assump: Vec::new(),
             fake_core: None,
+            log,
         }
+    }
+
+    /// The answer `unsatisfiable` of the last call, asked again on the solver that the caller
+    /// gives: all clauses of the solver and the temporary clauses, under the assumptions, and
+    /// under the core alone.
+    fn recheck(&self, assumps: &[sc_sat::Lit], temps: &[Vec<sc_sat::Lit>]) -> R<()> {
+        let Some(log) = &self.log else {
+            return Ok(());
+        };
+        let mut sat = self.sh.solver()?;
+        self.ctx.load_trans(&mut sat);
+        for c in log.iter().chain(temps) {
+            sat.add_clause(c);
+        }
+        let core: Vec<sc_sat::Lit> = assumps
+            .iter()
+            .copied()
+            .filter(|&l| self.unsat_has_inner(l))
+            .collect();
+        for (what, under) in [("the assumptions", assumps), ("the core", &core[..])] {
+            let res = sat
+                .solve(under, sc_sat::Budget::UNLIMITED, &self.sh.job)
+                .map_err(|d| crate::solver::Stop::Job(Box::new(d)))?;
+            assert!(
+                matches!(res, sc_sat::SatResult::Unsat(_)),
+                "GipSAT says unsatisfiable under {what} {under:?} with {temps:?} but the solver of the caller does not"
+            );
+        }
+        Ok(())
+    }
+
+    /// The answer `satisfiable` of the last call: the assumptions are true, every clause of the
+    /// solver and every temporary clause whose variables the call read has a true literal, and
+    /// every gate that it read has the value of its operands. The variables that the search
+    /// left out of the domain are not read: they are computed from the gates, as the lift does.
+    fn recheck_model(&self, assumps: &[sc_sat::Lit], temps: &[Vec<sc_sat::Lit>]) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        let value = |l: sc_sat::Lit| ModelSource::sat_value(self, l);
+        for &a in assumps {
+            assert_eq!(
+                value(a),
+                Some(true),
+                "an assumption is not true in the model"
+            );
+        }
+        for c in log.iter().chain(temps) {
+            let tautology = c.iter().any(|&l| c.contains(&!l));
+            if !tautology && c.iter().all(|l| TsSolver::reads(self, l.var())) {
+                assert!(
+                    c.iter().any(|&l| value(l) == Some(true)),
+                    "the model of GipSAT falsifies the clause {c:?}: values {:?}, assumptions {assumps:?}, temporary {temps:?}, in the log {}, domain {:?}",
+                    c.iter()
+                        .map(|&l| (value(l), TsSolver::reads(self, l.var())))
+                        .collect::<Vec<_>>(),
+                    log.contains(c),
+                    c.iter()
+                        .map(|&l| self
+                            .model
+                            .num
+                            .try_var(l.var())
+                            .map(|g| self.dcs.domain_has(g)))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        for &(out, a, b) in &self.ctx.gates {
+            let read = [out, a, b].iter().all(|l| TsSolver::reads(self, l.var()));
+            if let (true, Some(o), Some(x), Some(y)) = (read, value(out), value(a), value(b)) {
+                assert_eq!(
+                    o,
+                    x && y,
+                    "the model of GipSAT breaks the gate {out:?} = {a:?} & {b:?}"
+                );
+            }
+        }
+    }
+
+    fn unsat_has_inner(&self, l: sc_sat::Lit) -> bool {
+        self.model
+            .num
+            .try_lit(l)
+            .is_some_and(|g| self.dcs.unsat_has(g))
     }
 }
 
@@ -251,6 +350,11 @@ impl<S: sc_sat::SatSolver + 'static> TsSolver for TranSysSolver<S> {
             .sh
             .gip_call(&mut self.dcs, |d| d.solve_with_constraint(&g, constraint))?;
         if let Some(sat) = res {
+            if sat {
+                self.recheck_model(assumps, temps);
+            } else {
+                self.recheck(assumps, temps)?;
+            }
             return Ok(sat);
         }
         self.fake_core = Some(g);
@@ -260,6 +364,9 @@ impl<S: sc_sat::SatSolver + 'static> TsSolver for TranSysSolver<S> {
     fn add_clause(&mut self, clause: &[sc_sat::Lit]) {
         let g: Vec<Lit> = clause.iter().map(|&l| self.model.num.lit(l)).collect();
         self.dcs.add_clause(&g);
+        if let Some(log) = self.log.as_mut() {
+            log.push(clause.to_vec());
+        }
     }
 
     fn unsat_has(&self, l: sc_sat::Lit) -> bool {
@@ -306,6 +413,7 @@ impl<S: sc_sat::SatSolver + 'static> TsSolver for TranSysSolver<S> {
             relind: Vec::new(),
             assump: Vec::new(),
             fake_core: None,
+            log: self.log.clone(),
         }))
     }
 

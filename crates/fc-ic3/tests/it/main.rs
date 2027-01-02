@@ -9,6 +9,7 @@
     clippy::too_many_lines,
     clippy::unreadable_literal,
     clippy::assert_is_empty,
+    clippy::doc_markdown,
     reason = "test helpers: a failed expectation is the failure; the counts are tiny"
 )]
 
@@ -19,6 +20,7 @@ mod common;
 mod dense;
 mod factory;
 mod faults;
+mod gipsat;
 mod hand;
 mod inn;
 mod invariant;

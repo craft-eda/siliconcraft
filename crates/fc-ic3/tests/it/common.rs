@@ -1,17 +1,36 @@
 //! Running the engine and comparing with the oracle.
 
-use fc_ic3::{Config, Ic3Error, Limits, Report, check};
+use fc_ic3::{Config, Ic3Error, Limits, Report, SolverKind, check};
 use fc_oracle::{Limits as OracleLimits, Verdict};
 use fc_ts::{Outcome, Proof, Target, Ts, replay};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
 
+/// The solver of the tests: `FC_IC3_TEST_SOLVER=gip` runs the whole crate on `GipSAT`.
+pub(crate) fn solver() -> SolverKind {
+    match std::env::var("FC_IC3_TEST_SOLVER").as_deref() {
+        Ok("gip") => SolverKind::Gip,
+        _ => SolverKind::Bat,
+    }
+}
+
 /// The configuration of the tests: every lift is checked.
 pub(crate) fn cfg() -> Config {
     Config {
         self_check: true,
+        recheck_unsat: true,
         limits: bounds(),
+        solver: solver(),
         ..Config::default()
+    }
+}
+
+/// `cfg()` on the solver that the caller gives, for the tests of what the caller's solver may
+/// do to a run.
+pub(crate) fn bat() -> Config {
+    Config {
+        solver: SolverKind::Bat,
+        ..cfg()
     }
 }
 

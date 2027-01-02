@@ -64,6 +64,10 @@ pub(crate) enum Stop {
 
 pub(crate) type R<T> = Result<T, Stop>;
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each planted mistake that the solvers read"
+)]
 /// What the solvers of one run share: the factory, the limits and the counters.
 pub(crate) struct Shared<S> {
     make: Rc<dyn Fn() -> S>,
@@ -74,6 +78,7 @@ pub(crate) struct Shared<S> {
     pub(crate) limits: Limits,
     /// Which solver the frames have.
     kind: SolverKind,
+    recheck_unsat: bool,
     /// The planted mistake `Fault::ExhaustedIsUnsat`.
     exhausted_is_unsat: bool,
     /// The planted mistake `Fault::DomainMissesRegisters`.
@@ -113,6 +118,7 @@ impl<S: SatSolver> Shared<S> {
             job,
             limits: cfg.limits,
             kind: cfg.solver,
+            recheck_unsat: cfg.recheck_unsat,
             exhausted_is_unsat: cfg.fault == Some(Fault::ExhaustedIsUnsat),
             domain_misses_registers: cfg.fault == Some(Fault::DomainMissesRegisters),
             core_without_assumptions: cfg.fault == Some(Fault::DomainCoreWithoutAssumptions),
@@ -137,6 +143,10 @@ impl<S: SatSolver> Shared<S> {
         } else {
             Err(Stop::Solver)
         }
+    }
+
+    pub(crate) fn recheck_unsat(&self) -> bool {
+        self.recheck_unsat
     }
 
     pub(crate) fn kind(&self) -> SolverKind {

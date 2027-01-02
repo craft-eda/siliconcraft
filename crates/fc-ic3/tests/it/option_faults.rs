@@ -7,7 +7,7 @@ use fc_ts::Outcome;
 
 use crate::common::{cfg, run};
 
-fn options() -> Vec<(&'static str, Config)> {
+pub(crate) fn options() -> Vec<(&'static str, Config)> {
     vec![
         ("inn", Config { inn: true, ..cfg() }),
         (
@@ -79,8 +79,21 @@ fn a_call_without_an_answer_that_counts_as_unsatisfiable_with_each_option() {
                     ..base.clone()
                 };
                 conf.limits.conflicts_per_query = Some(0);
-                caught += match (run(&ts, &conf), want) {
-                    (Err(Ic3Error::InvariantRejected(_) | Ic3Error::TraceRejected(_)), _) => 1,
+                // The planted mistake may end in a failed assertion of the engine.
+                let res =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&ts, &conf)));
+                caught += match (
+                    res.unwrap_or_else(|_| Err(Ic3Error::BadInput("panic"))),
+                    want,
+                ) {
+                    (
+                        Err(
+                            Ic3Error::BadInput("panic")
+                            | Ic3Error::InvariantRejected(_)
+                            | Ic3Error::TraceRejected(_),
+                        ),
+                        _,
+                    ) => 1,
                     (
                         Ok((Outcome::Unknown { bound: Some(b) }, _)),
                         Verdict::Fails { depth, .. },

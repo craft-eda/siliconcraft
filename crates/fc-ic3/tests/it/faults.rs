@@ -15,7 +15,7 @@ use fc_ts::{Outcome, Proof};
 use crate::common::{cfg, run};
 
 #[derive(Default, Debug)]
-struct Caught {
+pub(crate) struct Caught {
     runs: u32,
     panic: u32,
     trace_rejected: u32,
@@ -35,7 +35,12 @@ fn hunt(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
 }
 
 /// `hunt` with the options of `base` on.
-fn hunt_with(base: &Config, fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caught {
+pub(crate) fn hunt_with(
+    base: &Config,
+    fault: Fault,
+    self_check: bool,
+    seeds: std::ops::Range<u64>,
+) -> Caught {
     let mut c = Caught::default();
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -76,7 +81,7 @@ fn planted(fault: Fault, self_check: bool, seeds: std::ops::Range<u64>) -> Caugh
     planted_with(&cfg(), fault, self_check, seeds)
 }
 
-fn planted_with(
+pub(crate) fn planted_with(
     base: &Config,
     fault: Fault,
     self_check: bool,
@@ -127,7 +132,7 @@ fn two_nodes_that_share_a_variable() {
 
 #[test]
 fn a_core_read_with_the_numbers_of_another_solver() {
-    planted(Fault::CoreOfAnotherMap, true, SEEDS);
+    planted_with(&crate::common::bat(), Fault::CoreOfAnotherMap, true, SEEDS);
 }
 
 #[test]

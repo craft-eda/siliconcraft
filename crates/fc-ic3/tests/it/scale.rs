@@ -93,7 +93,7 @@ fn run_ic3(ts: &fc_ts::Ts) -> fc_ic3::Ic3<sc_sat::BatSolver> {
     let c = Config {
         self_check: false,
         limits: Limits::default(),
-        ..cfg()
+        ..crate::common::bat()
     };
     let mut ic3 =
         fc_ic3::Ic3::new(ts, &c, sc_sat::BatSolver::new, &sc_kernel::Job::default()).unwrap();

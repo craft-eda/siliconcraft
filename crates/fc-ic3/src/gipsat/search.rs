@@ -88,6 +88,11 @@ impl DagCnfSolver {
 
     pub(crate) fn search(&mut self, assumption: &[Lit], noc: Option<f64>) -> Option<bool> {
         let mut num_conflict = 0.0_f64;
+        if assumption.is_empty() {
+            // rIC3 fills the queue of decisions when the last assumption is made, so a call
+            // with none decides on nothing and is satisfiable whatever the clauses say.
+            self.prepare_vsids();
+        }
         'ml: loop {
             #[cfg(test)]
             {

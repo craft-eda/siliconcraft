@@ -299,9 +299,7 @@ pub(crate) fn run(
                 )
             };
             let mut call = Call {
-                assump: (0..(1 + rng.next_u64() % 5))
-                    .map(|_| pick(&mut rng))
-                    .collect(),
+                assump: (0..(rng.next_u64() % 5)).map(|_| pick(&mut rng)).collect(),
                 constraint: Vec::new(),
                 domain: domain.clone(),
             };

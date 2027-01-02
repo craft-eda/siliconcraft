@@ -50,6 +50,11 @@ pub struct Config {
     /// model, is allowed and goes into the target. It panics on a lift that is wrong. Off in
     /// production runs, on in the tests.
     pub self_check: bool,
+    /// Ask each unsatisfiable answer of GipSAT again on the solver that the caller gives, with
+    /// all clauses of the solver and the temporary clauses, and its core alone: both must be
+    /// unsatisfiable. It panics on a difference. The learnt clauses of GipSAT have no proof, so
+    /// this is the check of its answers. Off in production runs, on in the tests.
+    pub recheck_unsat: bool,
     /// Which SAT solver the frames of the engine have.
     pub solver: SolverKind,
     /// A planted mistake, for the tests that show the tests can fail.
@@ -155,6 +160,7 @@ impl Default for Config {
             property: 0,
             limits: Limits::default(),
             self_check: false,
+            recheck_unsat: false,
             solver: SolverKind::Bat,
             fault: None,
         }
