@@ -385,3 +385,18 @@ fn a_driver_that_is_off_in_each_branch_is_never_on() {
     );
     check_refused(&text, IS_ON);
 }
+
+/// A conversion of a known number leaves it known, so what it decides is decided.
+#[test]
+fn a_conversion_of_a_constant_is_one() {
+    for data in [
+        "to_x01(s)",
+        "std_logic_vector(to_unsigned(to_integer(unsigned(s)), 4))",
+    ] {
+        let all = body(
+            "signal s : std_logic_vector(3 downto 0) := \"0110\";",
+            &format!("y <= d0 when {data} = \"0110\" else d1;"),
+        );
+        assert_eq!(all, ["output \"y\" %3"], "{data}");
+    }
+}

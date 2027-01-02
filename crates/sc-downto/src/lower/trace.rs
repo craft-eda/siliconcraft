@@ -130,6 +130,7 @@ impl Ops<'_> {
             let is_open = leaf.of.is_some_and(|v| {
                 let is_moved = match self.strips.get(&v) {
                     Some(had) => had & !keeps != 0,
+                    None if self.known(v).is_some() => self.traits(v) & !keeps != 0,
                     None => !has_own(self.ir.op_kind(self.ir.value_op(v))),
                 };
                 is_moved && !self.is_static(v)
