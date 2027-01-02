@@ -55,6 +55,8 @@ pub(crate) struct Unroll {
     connect: Option<Vec<Vec<Vec<Lit>>>>,
     /// The optional constraints: the clauses of each cycle.
     optcst: Option<Vec<Vec<Vec<Lit>>>>,
+    /// The literal that switches the assumptions of each cycle from 1 on.
+    guards: Option<Vec<Lit>>,
 }
 
 impl Unroll {
@@ -70,7 +72,22 @@ impl Unroll {
             opt: BTreeMap::new(),
             connect: None,
             optcst: None,
+            guards: None,
         }
+    }
+
+    /// The assumptions of each cycle above 0, optional or not, hold only when `guard` of the
+    /// cycle is true. The guard of a cycle implies that of the cycle before. So one solver that
+    /// has many cycles can ask for a path of fewer: the cycles after its end are not allowed ones
+    /// by force.
+    pub(crate) fn enable_guards(&mut self) {
+        assert_eq!(self.num_unroll, 0);
+        self.guards = Some(Vec::new());
+    }
+
+    /// The guard of cycle `u`, when it has one.
+    pub(crate) fn guard(&self, u: usize) -> Option<Lit> {
+        Some(self.guards.as_ref()?[u.checked_sub(1)?])
     }
 
     #[allow(
@@ -210,6 +227,12 @@ impl Unroll {
                 crel.push(cr);
             }
         }
+        if self.guards.is_some() {
+            let guard = Lit::pos(self.new_var());
+            if let Some(guards) = self.guards.as_mut() {
+                guards.push(guard);
+            }
+        }
         self.num_unroll += 1;
         self.note_gates(k + 1);
         if self.simple_path.is_some() {
@@ -243,10 +266,22 @@ impl Unroll {
                 self.lit_next(b, u),
             );
         }
+        let guard = self.guard(u);
+        if let (Some(g), Some(before)) = (guard, self.guard(u.saturating_sub(1))) {
+            sat.add_clause(&[!g, before]);
+        }
+        let mut assume = |clause: &[Lit]| {
+            let mut c = clause.to_vec();
+            c.extend(guard.map(|g| !g));
+            sat.add_clause(&c);
+        };
         if constraint {
             for &a in &self.ctx.assumptions {
-                sat.add_clause(&[self.lit_next(a, u)]);
+                assume(&[self.lit_next(a, u)]);
             }
+        }
+        for c in self.optcst.iter().flat_map(|rel| &rel[u]) {
+            assume(c);
         }
         if let Some(sp) = &self.simple_path
             && u > 0
@@ -255,10 +290,8 @@ impl Unroll {
                 sat.add_clause(c);
             }
         }
-        for rel in [&self.connect, &self.optcst].into_iter().flatten() {
-            for c in &rel[u] {
-                sat.add_clause(c);
-            }
+        for c in self.connect.iter().flat_map(|rel| &rel[u]) {
+            sat.add_clause(c);
         }
     }
 
@@ -481,6 +514,43 @@ mod tests {
             }
             let r = s.solve(&[], Budget::UNLIMITED, &Job::default()).unwrap();
             assert_eq!(matches!(r, SatResult::Sat(_)), want_sat, "{cycles} cycles");
+        }
+    }
+
+    /// A register that is 1 from cycle 1 on, an assumption that is false in cycle 2 and later:
+    /// the bad cycle 1 is reached, and no allowed cycle follows it. A solver that has three
+    /// cycles still finds the path of two, with the guard of its last cycle.
+    #[test]
+    fn a_guard_switches_off_the_assumptions_after_the_path() {
+        let mut b = fc_ts::TsBuilder::new(0, 2);
+        let (r0, r1) = (b.reg(0), b.reg(1));
+        b.set_next(0, fc_ts::Lit::TRUE);
+        b.set_next(1, r0);
+        b.assume(!r1);
+        b.safety(r0);
+        let ts = b.build().unwrap();
+        let ctx = Rc::new(Ctx::new(&ts, 0).unwrap());
+        for optional in [false, true] {
+            let mut u = Unroll::new(&ctx);
+            if optional {
+                u.enable_optional_constraint();
+            }
+            u.enable_guards();
+            u.unroll_to(3);
+            let mut s = BatSolver::new();
+            u.load_init(&mut s);
+            for k in 0..=3 {
+                u.load_trans(&mut s, k, !optional);
+            }
+            let bad = u.lit_next(ctx.bad, 1);
+            for (end, want_sat) in [(1, true), (2, false), (3, false)] {
+                let mut with: Vec<Lit> = u.opt.values().map(|&v| Lit::pos(v)).collect();
+                with.extend(u.guard(end));
+                with.push(bad);
+                let r = s.solve(&with, Budget::UNLIMITED, &Job::default()).unwrap();
+                let sat = matches!(r, SatResult::Sat(_));
+                assert_eq!(sat, want_sat, "optional {optional}, path to cycle {end}");
+            }
         }
     }
 

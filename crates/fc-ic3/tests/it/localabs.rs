@@ -3,7 +3,7 @@
 use fc_ic3::{Config, Limits};
 use fc_oracle::generate;
 
-use crate::common::{bounds, cfg, run};
+use crate::common::{agree, bounds, cfg, run};
 use crate::sweep::sweep_option;
 
 fn trans() -> Config {
@@ -152,4 +152,23 @@ fn an_abstraction_and_internal_signals_do_not_go_together() {
     ] {
         assert!(matches!(run(&g.ts, &c), Err(fc_ic3::Ic3Error::BadInput(_))));
     }
+}
+
+/// A path of the abstraction may be longer than the one that is checked after it, and no allowed
+/// path may reach its last cycle: the assumptions of the cycles after the checked path do not count.
+#[test]
+fn a_short_path_is_checked_after_a_long_one() {
+    // A failure that was lost: the counterexample ends in a state with no allowed cycle after it.
+    let mut limits = bounds();
+    limits.renew_after = 1;
+    let c = Config {
+        ctg_max: 6,
+        ctg_limit: 4,
+        parent_lemma: false,
+        seed: 4,
+        property: 1,
+        limits,
+        ..cst()
+    };
+    assert_eq!(agree(&generate(21405).ts, 1, &c), Ok(false));
 }

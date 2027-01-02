@@ -11,7 +11,9 @@
 //!
 //! The bad literal of the check is that of the depth of the obligation, not that of the deepest
 //! cycle that was unrolled before: rIC3 takes the deepest, which asks for a path that is longer
-//! than the one that is being checked.
+//! than the one that is being checked. The solver may have cycles after that depth, from the
+//! check of a longer path. Their assumptions are switched off (`Unroll::enable_guards`): a
+//! counterexample ends at its bad cycle, and the state after it may have no allowed cycle.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -55,6 +57,7 @@ impl<S: SatSolver> LocalAbs<S> {
         if cfg.abs_cst {
             uts.enable_optional_constraint();
         }
+        uts.enable_guards();
         let mut solver = sh.solver()?;
         uts.load_trans(&mut solver, 0, !cfg.abs_cst);
         uts.load_init(&mut solver);
@@ -112,6 +115,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
         self.rng.shuffle(&mut assump);
         let mut full = assump.clone();
+        full.extend(la.uts.guard(depth));
         full.push(la.uts.lit_next(self.ctx.bad, depth));
         match self.sh.solve(&mut la.solver, &full)? {
             SatResult::Sat(model) => {
