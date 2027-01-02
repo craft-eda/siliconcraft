@@ -100,7 +100,7 @@ impl Body<'_, '_> {
         let mut others = None;
         for alternative in alternatives {
             if alternative.choices.contains(&Choice::Others) {
-                others = Some(self.get(alternative.value)?);
+                others = Some(self.copied_of(alternative.value, at)?);
                 continue;
             }
             let mut met = Met::default();
@@ -140,7 +140,7 @@ impl Body<'_, '_> {
                 return self.refuse(at, "choice of 'L' or 'H' without that of '0' or '1'");
             }
             if !met.hits.is_empty() {
-                of.push((met.hits, self.get(alternative.value)?));
+                of.push((met.hits, self.copied_of(alternative.value, at)?));
             }
         }
         if let Some(others) = others {

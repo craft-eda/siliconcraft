@@ -50,6 +50,47 @@ fn an_operand_is_lowered_once_at_every_level() {
     }
 }
 
+/// An assignment to a slice whose bounds depend on values has the same ops for any width, and a
+/// constant of the width of the slice.
+#[test]
+fn a_write_to_a_slice_has_as_many_ops_for_each_width() {
+    let all = |writes: usize, width: usize, len: usize| {
+        let write = "if c(j) then q(n + j + LEN - 1 downto n + j) <= d(LEN - 1 downto 0); end if;";
+        let write = write.replace("LEN", &len.to_string());
+        let text = format!(
+            "{HEAD}entity top is port (k : in std_ulogic; c : in std_ulogic_vector(0 to {last});
+               n : in natural range 0 to 255; d, e : in std_ulogic_vector({top} downto 0);
+               q : out std_ulogic_vector({top} downto 0)); end;
+             architecture rtl of top is begin process (k) begin if rising_edge(k) then
+               for j in 0 to {last} loop {write} end loop; end if; end process; end;",
+            last = writes - 1,
+            top = width - 1
+        );
+        ops(&run("top", &text).ir).len()
+    };
+    let (one, two, four) = (all(8, 512, 64), all(16, 512, 64), all(32, 512, 64));
+    assert_eq!(four - two, 2 * (two - one), "{one}, {two}, {four}");
+    assert_eq!(all(8, 1024, 64), one);
+    assert_eq!(all(8, 1024, 512), one);
+}
+
+/// No constant has the width of the whole array, or each write to a large one would have as much
+/// text and take as much time as the array is large.
+#[test]
+fn a_constant_for_a_slice_is_as_narrow_as_the_slice() {
+    let text = format!(
+        "{HEAD}entity top is port (n : in natural range 0 to 255;
+           d : in std_ulogic_vector(511 downto 0); q : out std_ulogic_vector(511 downto 0)); end;
+         architecture rtl of top is begin process (all) begin q <= d;
+           q(n + 15 downto n) <= x\"1234\"; end process; end;"
+    );
+    let all = ops(&run("top", &text).ir);
+    let constants: Vec<&str> = (all.iter().filter(|op| op.contains(" = const ")))
+        .filter_map(|op| op.rsplit_once(" : ").map(|(_, ty)| ty))
+        .collect();
+    assert_eq!(constants, ["i16", "i16"], "{all:#?}");
+}
+
 /// `downto` reads the file once, and so does the lowering, whose search for the attribute `keep` is
 /// in the file too. A search of the whole file for each unit would take many times as long as
 /// `downto` here.
@@ -112,7 +153,10 @@ fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
     let writes = "v := (others => (others => '0')); v(0) := k(0);
          for j in 0 to 2047 loop v((i + 3 * j) mod 8192) := a; end loop;
          q <= (others => '0'); if v(i) = b then q(0) <= '1'; end if;";
-    for body in [reads, writes] {
+    let slices = "v := (others => (others => '0')); v(0) := k(0);
+         for j in 0 to 2047 loop v((i + 3 * j) mod 8191 to (i + 3 * j) mod 8191 + 1) := (a, b); end loop;
+         q <= (others => '0'); if v(i) = b then q(0) <= '1'; end if;";
+    for body in [reads, writes, slices] {
         let time = |rows: &str| {
             let text = format!(
                 "{HEAD}entity top is port (a, b : in std_ulogic_vector(31 downto 0);
@@ -132,8 +176,10 @@ fn the_time_for_a_table_with_metavalues_is_near_that_of_one_without() {
             assert!(found.is_ok(), "{body}");
             start.elapsed()
         };
-        let plain = time(&rows);
-        let with = time(&rows.replace("\"0", "\"-"));
+        // Other work on the machine only adds time, so the shortest of some runs counts.
+        let shortest = |rows: &str| (0..3).map(|_| time(rows)).min().unwrap();
+        let plain = shortest(&rows);
+        let with = shortest(&rows.replace("\"0", "\"-"));
         assert!(with < 4 * plain, "{with:?} and {plain:?}: {body}");
     }
 }

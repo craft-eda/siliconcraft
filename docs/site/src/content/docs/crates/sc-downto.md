@@ -66,11 +66,12 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
 | Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
-| Level without an assignment on every path | `latch` |
+| Level without an assignment on every path | `latch`. Where the data keeps bits, as after an assignment at an index that is not static, one latch for each group of bits that the assignments write together, open only when they are written |
 | Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
+| Assignment to such a slice | Two `shl` from the lowest bit of the slice, one of the value and one of a mask, which says which bits of the old value go |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
 | Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note). What a package, a subprogram or a protected type declares has no register or latch: one note for each name |
 
@@ -82,7 +83,7 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Other enumeration types | The position number in the least width that holds them all (note) |
 | Arrays and records | Those of the elements |
 
-The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
+The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined. The slice of an assignment has as many elements as its value (10.5.2.2, 10.6.2.2), so its bounds can be any expressions. One that leaves the array writes nothing outside it: no other word of a memory and no other field of a record.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -170,7 +171,6 @@ Two things stand for a library cell, by the rules and the code of the other read
 - guarded signals of kind `register`
 - logic on a pad wire, an `inout` port of a block that is on no pad wire, ports of mode `linkage`
 - registers with several clocks, with an asynchronous value that is not constant, such as an input port of the entity (a port of a block with a constant is one), and with branches that set and clear the same bit
-- latches that keep a part of their value while they are open, as after an assignment at an index that is not static
 - drivers of signals of a package, signals that an external name drives
 - a user function as the conversion of a port map, an instance that `downto` does not bind
 - generic types, subprograms and packages of a component or entity that stands for a library cell
@@ -180,7 +180,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 - for a metavalue that the hardware chooses: a predefined order and the relations `?<` to `?>=`, `minimum` and `maximum`, `?=` where it can be another one than `'-'`, `to_x01` and its kind where they change it, a choice with a metavalue in the plain `case`, and a comparison of two values that can have the same metavalue at one place, unless the hardware chooses both and each place can have only one kind of metavalue
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
-- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
+- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, and an index or a slice of a slice with bounds that are not static
 - `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - functions of the packages of the library `ieee` that have no mapping: `find_leftmost` and `find_rightmost`, and those of any package but `std_logic_1164`, `numeric_std` and `numeric_bit`, such as `numeric_std_unsigned` and `fixed_pkg`
 - signals of a physical or floating-point type, arrays with an index of type `std_ulogic`, and values wider than 16777216 bits

@@ -4,8 +4,9 @@ use downto::design::{
     BinaryOp, Callee, Direction, DynamicRange, ExprId, ExprKind as DesignKind, Operation, Range,
     UnaryOp,
 };
-use sc_word::OpSpec;
+use sc_word::{OpSpec, ValueId};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use super::R;
 use super::emit::Place;
@@ -28,6 +29,15 @@ struct Sum {
     constant: i64,
 }
 
+/// Where the elements of a slice are in an array.
+pub(super) enum Window {
+    /// Elements that do not depend on values.
+    Static(Range),
+    /// Those from this bit up, in a value of the shape. Without a start it is all of the array, or
+    /// nothing that has a bit.
+    From(Option<ValueId>, Rc<Shape>),
+}
+
 impl Body<'_, '_> {
     /// The elements of `val` in `range`. A bound outside the array is an error (IEEE 1076-2008
     /// 8.5), and the bits are undefined then.
@@ -38,40 +48,80 @@ impl Body<'_, '_> {
         copied: Copied,
         at: Place<'_>,
     ) -> R<Val> {
-        let DynamicRange::Bounds {
-            left,
-            direction,
-            right,
-        } = *range
-        else {
-            return self.refuse(at, "slice with the index range of a value");
-        };
-        let (from, to) = (self.get(left)?, self.get(right)?);
-        if let (Some(left), Some(right)) = (self.number(left, at), self.number(right, at)) {
-            let range = Range {
-                left,
-                direction,
-                right,
-            };
-            return self.slice(val, &range, at);
-        }
+        let (left, direction, right) = self.bounds(range, at)?;
         let (high, low) = match direction {
             Direction::To => (right, left),
             Direction::Downto => (left, right),
         };
-        let span = self.difference(high, low, at)?;
-        let (Some(dim), Some(element)) = (val.shape.dim(), val.shape.element()) else {
-            return self.refuse(at, "slice of a value that is no array");
+        // A slice without elements is no error, wherever it is.
+        let len = self.difference(high, low, at)?.saturating_add(1).max(0);
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        let (start, shape) = match self.window(val, range, len, at)? {
+            Window::Static(range) => return self.slice(val, &range, at),
+            Window::From(start, shape) => (start, shape),
         };
         if copied > Copied::Nothing {
             self.no_off(val, at)?;
         }
-        // A slice without elements is no error, wherever it is.
-        let len = span.saturating_add(1).max(0);
-        let len = match u32::try_from(len) {
-            Ok(len) if len <= dim.len => len,
-            _ => return self.refuse(at, "slice that is longer than the array"),
+        let part = match start {
+            None => Val::new(val.node, shape),
+            Some(start) => {
+                let (a, width) = (self.word_of(val, at)?, shape.width());
+                let part = self.ops.value(OpSpec::Shiftx { a, start, width }, at)?;
+                self.val(part, shape)
+            }
         };
+        Ok(Val {
+            loose: true,
+            ..part
+        })
+    }
+
+    fn bounds(&mut self, range: &DynamicRange, at: Place<'_>) -> R<(ExprId, Direction, ExprId)> {
+        match *range {
+            DynamicRange::Bounds {
+                left,
+                direction,
+                right,
+            } => Ok((left, direction, right)),
+            DynamicRange::Attribute { .. } => {
+                self.refuse(at, "slice with the index range of a value")
+            }
+        }
+    }
+
+    /// Where the slice `range` of `val` is, which has `len` elements. A slice that is read and one
+    /// that is written are found in the same way.
+    pub(super) fn window(
+        &mut self,
+        val: &Val,
+        range: &DynamicRange,
+        len: u32,
+        at: Place<'_>,
+    ) -> R<Window> {
+        let (left, direction, right) = self.bounds(range, at)?;
+        // One bound and the length say where the other one is.
+        let span = match direction {
+            Direction::To => i64::from(len) - 1,
+            Direction::Downto => 1 - i64::from(len),
+        };
+        let known = match self.number(left, at) {
+            Some(left) => Some(left),
+            None => self.number(right, at).map(|right| right - span),
+        };
+        if let Some(left) = known {
+            return Ok(Window::Static(Range {
+                left,
+                direction,
+                right: left + span,
+            }));
+        }
+        let (Some(dim), Some(element)) = (val.shape.dim(), val.shape.element()) else {
+            return self.refuse(at, "slice of a value that is no array");
+        };
+        if len > dim.len {
+            return self.refuse(at, "slice that is longer than the array");
+        }
         let part = Dim {
             right: i32::try_from(dim.index(len.saturating_sub(1))).unwrap_or(dim.right),
             len,
@@ -80,9 +130,8 @@ impl Body<'_, '_> {
         let Some((_, shape)) = val.shape.slice(part) else {
             return self.refuse(at, "slice outside the array");
         };
-        let loose = |val: Val| Val { loose: true, ..val };
         if len == 0 {
-            return Ok(loose(Val::new(Node::Null, shape)));
+            return Ok(Window::From(None, shape));
         }
         self.firm(val, at)?;
         // An array of one element has no direction here, and its slice is all of it.
@@ -90,17 +139,16 @@ impl Body<'_, '_> {
             return self.refuse(at, "slice with the other direction than the array");
         }
         if len == dim.len || shape.width() == 0 {
-            return Ok(loose(Val::new(val.node, shape)));
+            return Ok(Window::From(None, shape));
         }
         let lowest = match &*val.shape {
-            Shape::Vector { .. } => &to,
-            _ => &from,
+            Shape::Vector { .. } => right,
+            _ => left,
         };
-        let place = self.place_in(&val.shape, dim, lowest, at)?;
+        let lowest = self.get(lowest)?;
+        let place = self.place_in(&val.shape, dim, &lowest, at)?;
         let start = self.ops.times(place, element.width(), at)?;
-        let (a, width) = (self.word_of(val, at)?, shape.width());
-        let part = self.ops.value(OpSpec::Shiftx { a, start, width }, at)?;
-        Ok(loose(self.val(part, shape)))
+        Ok(Window::From(Some(start), shape))
     }
 
     /// `high - low`, when it does not depend on values. An integer never wraps

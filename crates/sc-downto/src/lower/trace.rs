@@ -136,7 +136,9 @@ impl Ops<'_> {
                 let is_moved = match self.strips.get(&v) {
                     Some(had) => had & !keeps != 0,
                     None if self.known(v).is_some() => self.traits(v) & !keeps != 0,
-                    None => !has_own(self.ir.op_kind(self.ir.value_op(v))),
+                    None => {
+                        self.put_in(v).is_some() || !has_own(self.ir.op_kind(self.ir.value_op(v)))
+                    }
                 };
                 is_moved && !self.is_static(v)
             });
@@ -425,6 +427,7 @@ impl Body<'_, '_> {
         }
         let mut own = itself(self.ops.traits(v) & what != 0);
         let from: Vec<ValueId> = match kind {
+            _ if let Some(put) = self.ops.put_in(v) => vec![put.base, put.new],
             _ if has_own(kind) => Vec::new(),
             OpKind::Input => {
                 own = INPUT;
