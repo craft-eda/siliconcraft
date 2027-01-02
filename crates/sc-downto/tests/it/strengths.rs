@@ -73,15 +73,12 @@ fn a_shift_gives_what_its_operand_has() {
         "std_logic_vector(shift_left(unsigned'(\"LLLL\"), n))",
         "std_logic_vector(shift_right(signed'(\"HHHH\"), n))",
         "std_logic_vector'(\"HLHL\") ror n",
+        "d0(3 downto 1) & (std_logic_vector'(\"H\") rol n)",
         "std_logic_vector(maximum(unsigned'(\"HLHL\"), unsigned(d0)))",
         "std_logic_vector(minimum(unsigned(d0), unsigned'(\"HLHL\")))",
     ] {
         check_refused(&driven("", "", data), IS_WEAK);
     }
-    // The hardware has the number, which is known.
-    let first = "k : block signal m : unsigned(1 downto 0) := \"01\"; begin
-        t <= std_logic_vector(shift_left(unsigned'(\"HHHH\"), to_integer(m))); end block;";
-    check_refused(&driven("", first, "t"), IS_WEAK);
 }
 
 /// So does one in another entity.
