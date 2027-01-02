@@ -16,7 +16,7 @@ use crate::sim::{Difference, compare};
 pub(crate) const HEAD: &str =
     "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
-fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
+pub(crate) fn try_run(name: &str, text: &str) -> Result<Elaborated, Failure> {
     let path = format!("{name}.vhd");
     let source = Source {
         library: "work",

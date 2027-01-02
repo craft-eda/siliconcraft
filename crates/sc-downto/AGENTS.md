@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a hierarchy of modules step by step; `state.rs` has steps written by hand, `sequential.rs` registers with instances beside the same without them, `clocked.rs` generated processes against an execution that `downto` computes, `slice.rs` generated slices the same way, and `hierarchy.rs` generated hierarchies against a model of them.
+- Test: `./dev cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it. `machine.rs` runs a hierarchy of modules step by step; `state.rs` has steps written by hand, `sequential.rs` registers with instances beside the same without them, `clocked.rs` generated processes against an execution that `downto` computes, `slice.rs` generated slices and `tables.rs` generated tables with metavalues the same way, and `hierarchy.rs` generated hierarchies against a model of them.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |
@@ -29,6 +29,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 | `shape` | types to flat bits, values to cells, the packed parts of a port |
 | `nets` | signals: drivers, placeholders, undriven bits, the one replacement in the end |
 | `emit` | ops with places and constant folding, and the static elements of constants |
+| `meta` | metavalues that the hardware chooses: where they can be, the logic that says where they are, and comparisons with them |
 | `state` | registers, latches, variables that keep their value, and the names of their bits |
 | `update` | a value with one part replaced |
 | `slice` | slices with bounds that depend on values |
@@ -62,6 +63,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - The width of a slice comes from the terms of its bounds alone (`Body::difference`), never from the subtype of the target. Terms that do not cancel are refused. The form of a start, such as `8 * i`, is not looked at here: `sc_word::affine` has it for the passes.
 - An array in a store stays one from its register to its reads: `Ops::rows` looks through the cast of a cast, `Ops::mux` chooses between arrays when an arm is one, and `settle` drops the casts that meet when the placeholders are replaced. A record with an array in it has a register and a placeholder for each of its elements (`state::parts`).
 - `Ops::cells` has the static elements of a value, for the rules of IEEE 1076-2008 16.8.2.4. Only `Ops::constant`, which takes a static value of the report, and a move of such constants make a static one. Any other constant counts as driven: the initial value of a signal (`Ops::driven`), what the hardware chooses (`Ops::mux`), a number (`Ops::bits`) and the value of a fold. So a constant of `'0'`, `'1'`, `'L'` and `'H'` without a mark has the value of its bits, and a comparison of it with a static weak value is refused. A metavalue has no bits, so its meaning is in the mark alone: make one only with `Ops::constant`. Do not read the bits of a constant as static elements. An operation that the rules call an error is refused, and a comparison that the rules decide gets a `NoteKind::Comparison`.
+- A metavalue that the hardware chooses, such as an element of a table at a moving index, is an undefined bit in the ops, and only an assignment may take it as one. An operation that looks at a value asks `Body::has_meta_now`, `Body::suspect` or `Body::no_choice` first: it works the metavalue out with the marks of `meta`, or refuses. A new operation must do so too. The walk ends at signals, registers and ports, and a new op kind that moves bits needs a rule in `Ops::kinds_of` and `Ops::marks_of`. The result of an operation of a package that gives `'X'` for a metavalue in an operand goes through `Body::summed`.
 - A `'Z'` must not get to a signal as an undefined bit: `Copied` says of each expression what of it a signal gets, and `no_off` refuses. A new operation that can give an element of an operand back counts as one that copies.
 - `Body::names` runs before the signals have values, so it makes no op.
 - The ports have the names of the exchange, so that the two ways give modules that pair by name.

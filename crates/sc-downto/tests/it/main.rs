@@ -23,5 +23,6 @@ mod sequential;
 mod sim;
 mod slice;
 mod state;
+mod tables;
 mod unsupported;
 mod word;

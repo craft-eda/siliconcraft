@@ -140,6 +140,13 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
 - In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
 
+A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, or from a function with several returns. It is an undefined bit only as the value of an assignment (16.8.2.4.9). Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:
+
+- `=` is false and `/=` is true while one is chosen, as an order of `numeric_std` is false and `to_integer` is 0.
+- In `std_match`, `?=`, `?/=` and `case?` a chosen `'-'` matches any value. In `std_match` each other metavalue matches nothing.
+- `is_x` and `??` have their value for each element of the table. A plain `case` takes `others`.
+- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element.
+
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
 
 A static `'L'` or `'H'` is a value of its own for `=`, and 0 or 1 in every operation that computes. A value that the hardware chooses, such as `'H'` in one branch of an `if` and `'1'` in the other, has the bits 0 and 1 only. So has a signal with a weak initial value that nothing drives. A comparison of such a value with `'L'` or `'H'` is refused, unless another element decides it, also where every branch gives the same constant of `'0'`, `'1'`, `'L'` and `'H'`.
@@ -181,6 +188,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
 - signals with several drivers, with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
+- for a metavalue that the hardware chooses: a predefined order and the relations `?<` to `?>=`, `minimum` and `maximum`, `abs` of a value with a static sign, `?=` where it can be another one than `'-'`, `to_x01` and its kind where they change it, a choice with a metavalue in the plain `case`, and a comparison of two values that can have the same metavalue at one place, unless the hardware chooses both and each place can have only one kind of metavalue
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
 - slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice

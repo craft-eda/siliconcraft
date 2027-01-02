@@ -15,6 +15,7 @@ mod cells;
 mod emit;
 mod expr;
 mod inst;
+mod meta;
 mod nets;
 mod ops;
 mod outside;
