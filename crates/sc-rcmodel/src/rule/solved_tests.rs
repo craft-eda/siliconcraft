@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::load::SMALL;
-use super::sort::{Change, Entry, Plane as Behind, Role, Stops};
+use super::sort::{Change, Entry, Plane as Behind, Role, Stops, Tip};
+use super::tip::{FAR, PAST};
 use super::*;
 use crate::content::{ByMasks, Content, Damage, Grid, Quantity, Sizes, Table, TableAxis};
 
@@ -104,6 +105,25 @@ fn together(is_one: bool, all: [[f64; 4]; 2]) -> [[f64; 4]; 2] {
             [left, right, below, above]
         }
     })
+}
+
+/// A plate on the second and on the third layer of each side that has so many.
+fn plates(layers: [usize; 2]) -> ([Second<'static>; 2], [Third; 2]) {
+    let second = |n| {
+        if n > 1 {
+            Second::Share(1.0)
+        } else {
+            Second::NoLayer
+        }
+    };
+    let third = |n| {
+        if n > 2 {
+            Third::Share(1.0)
+        } else {
+            Third::NoLayer
+        }
+    };
+    (layers.map(second), layers.map(third))
 }
 
 struct Asker<'a> {
@@ -233,22 +253,11 @@ impl Asker<'_> {
             layers.filter(|p| matches!(p, Plane::Layer(_))).count()
         };
         let (below, above) = (open(Side::Below), open(Side::Above));
+        let (second, third) = plates([below, above]);
         let around = Around {
             first: [First::Nothing; 2],
-            second: [below, above].map(|n| {
-                if n > 1 {
-                    Second::Share(1.0)
-                } else {
-                    Second::NoLayer
-                }
-            }),
-            third: [below, above].map(|n| {
-                if n > 2 {
-                    Third::Share(1.0)
-                } else {
-                    Third::NoLayer
-                }
-            }),
+            second,
+            third,
         };
         rule.per_um(&mut p, &around, 5.0, &mut scratch).unwrap();
         let end = Stop {
@@ -274,6 +283,106 @@ impl Asker<'_> {
                 ],
             ),
             [full.iter().sum(), asked],
+        );
+    }
+
+    /// An end near crossing wires with the piece before it, as far as the rule takes what was solved as it is: where the
+    /// wire next to the end is a solved place for the gaps on both sides of it.
+    fn near(&mut self, t: &Tip, score: &mut Score) {
+        let Some((charges, planes)) = &t.charge else {
+            return;
+        };
+        let same = Same {
+            damage: self.span.damage[0],
+            bottom: 0.0,
+            factor: 1.0,
+        };
+        let wire = self.wire(t.width, f64::INFINITY, 0);
+        let mask = self.content.layers[t.next].1.masks.first().copied();
+        let rule = self.rule(same);
+        let model = rule.model(wire.layer).unwrap();
+        let (here, there) = (usize::from(t.up), usize::from(!t.up));
+        // With one layer above, the pattern has a plate there, which no question has without an answer of its own.
+        if !t.up && model.sides[there].len() == 1 {
+            *score.right.entry("without").or_default() += 1;
+            return;
+        }
+        let far = |w: &([f64; 2], usize)| (f64::midpoint(w.0[0], w.0[1]) - t.length).abs();
+        let order = |a: &usize, b: &usize| far(&t.wires[*a]).total_cmp(&far(&t.wires[*b]));
+        let next = (0..t.wires.len()).min_by(order).unwrap();
+        // The rule takes no more from a wire that is too far from the end.
+        let lone = match &model.tips[here] {
+            Ok(tips) => tips.single(),
+            // A pattern without a result takes its whole side with it.
+            Err(e) => {
+                assert_eq!(e.kind.word(), "unsolved", "{e}");
+                *score.right.entry("without").or_default() += 1;
+                return;
+            }
+        };
+        let place = f64::midpoint(t.wires[next].0[0], t.wires[next].0[1]) - t.length;
+        let last = model.reaches[&(t.up, false, false)].last();
+        let gap = |k: Option<usize>, n: usize| {
+            let (a, b) = (t.wires.get(k?)?.0, t.wires.get(n)?.0);
+            Some((b[0] - a[1]).min(last))
+        };
+        let gaps = [gap(next.checked_sub(1), next), gap(Some(next), next + 1)];
+        let [low, high] = gaps.map(|g| g.unwrap_or(last));
+        let alone = t.wires.iter().filter(|w| w.1 == t.wires[next].1).count() == 1;
+        if (low - high).abs() > 1e-6 || !alone || !(-FAR * lone..PAST * lone).contains(&place) {
+            *score.right.entry("without").or_default() += 1;
+            return;
+        }
+        let shape = |w: &([f64; 2], usize)| Shape {
+            across: [-1e3, 1e3],
+            along: w.0,
+            mask,
+        };
+        let metal: Vec<Shape> = t.wires.iter().map(shape).collect();
+        let sides = [0, 1].map(|k: usize| model.sides[k].len());
+        let (second, third) = plates(sides);
+        let mut first = [First::Nothing; 2];
+        first[here] = First::Metal(&metal);
+        let around = Around {
+            first,
+            second,
+            third,
+        };
+        let end = Stop {
+            at: At::End,
+            width: t.width,
+            run: t.length,
+            ahead: None,
+            metal: &[],
+            stops: [false; 2],
+        };
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p).unwrap();
+        let piece = rule
+            .per_um(&mut p, &around, t.length, &mut scratch)
+            .unwrap();
+        let run = t.length * piece.planes[here][0] * scratch.next[here][next];
+        let end = rule.end(&mut p, wire.mask, &end, &mut scratch).unwrap();
+        let own = run + scratch.ends[here][next];
+        let [found, more] = [&piece.planes, &end.planes].map(|p| p.map(|p| p.iter().sum::<f64>()));
+        let all = [0, 1].map(|k: usize| t.length * found[k] + more[k]);
+        let crossing: f64 = charges.iter().sum();
+        // What the other wires of the pattern have by themselves comes from other patterns.
+        score.add(
+            "near",
+            &format!("{} at {:?}", ["below", "above"][here], t.wires[next].0),
+            [
+                [own, 0.0, all[here], all[there]],
+                [
+                    charges[t.wires[next].1],
+                    0.0,
+                    crossing + planes[here],
+                    planes[there],
+                ],
+            ]
+            // What is left for nothing above goes to the planes below.
+            .map(|all| together(t.up && t.planes[1].is_none(), [all; 2])[0]),
+            [crossing + planes[0] + planes[1], 0.0],
         );
     }
 }
@@ -343,6 +452,11 @@ fn ask(c: &Content, corner: &str, slack: f64) -> Score {
             }
         }
     }
+    for t in &found.tips {
+        if let Some(asker) = askers.get_mut(&t.layer) {
+            asker.near(t, &mut score);
+        }
+    }
     score
 }
 
@@ -374,7 +488,9 @@ fn a_solved_place_of_a_file_comes_back() {
         println!("{corner}: {:?}, {} wrong", score.right, score.wrong.len());
         assert_eq!(score.wrong, Vec::<String>::new(), "{corner}");
         assert!(
-            score.right["wires"] > 0 && score.right["ends"] > 0,
+            ["wires", "ends", "near"]
+                .iter()
+                .all(|k| score.right.contains_key(k)),
             "{corner}"
         );
     }

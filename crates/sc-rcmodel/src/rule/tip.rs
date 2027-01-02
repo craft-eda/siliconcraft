@@ -18,7 +18,7 @@ pub(crate) const ENDLESS: f64 = 20.0;
 /// Further inside than the last solved place the charge falls to nothing over this many of them.
 pub(crate) const FADE: f64 = 4.0;
 /// A wire of a pattern further from the end than this many of them gives no value.
-const FAR: f64 = 4.5;
+pub(crate) const FAR: f64 = 4.5;
 
 /// A crossing wire in silicon.
 #[derive(Clone, Copy, Debug)]
