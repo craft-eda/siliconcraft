@@ -32,7 +32,7 @@ pub use self::silicon::Mask;
 pub use self::walls::{AroundCut, Pin};
 
 use self::ahead::Front;
-use self::lack::{absent, range, size, unsolved};
+use self::lack::{absent, number, numbers, range, size, unsolved};
 use self::load::{Layer, Loader, MOST_PLACES, MOST_POINTS, NO_TIPS};
 use self::metal::{Beyond, Piece};
 use self::next::{Near, Question};
@@ -526,7 +526,7 @@ impl Rule {
         let on = self.third(layer)[usize::from(side == Side::Above)];
         let on = on.ok_or(absent("no third layer"))?;
         let [layer, on] = [layer, on].map(|l| usize::from(l.0));
-        self.height(layer, on).ok_or(NO_PATTERNS)
+        number(self.height(layer, on).ok_or(NO_PATTERNS)?)
     }
 
     /// How far away metal on the second layer of a side can change an answer for a wire that was prepared, in um:
@@ -543,6 +543,7 @@ impl Rule {
         let l = l.as_ref().map_err(|l| *l)?;
         let second = l.second[up].as_ref().map_err(|e| *e)?;
         let [reach, spread] = second.most(&second.at(p.state.gaps));
+        numbers(&[reach, spread])?;
         let on = l.sides[up].get(1).copied().ok_or(NO_PATTERNS)?;
         let height = self.height(p.layer, on).ok_or(NO_PATTERNS)?;
         // Half of a gap belongs to each of its ends, so this is as far as an end acts, and as far as the next
@@ -739,7 +740,9 @@ impl Rule {
             (None, None) => 0.0,
         };
         let solved = p.parts(l, deep, second.crossing, above, &mut marks)?[1];
-        let [reach, spread, power] = second.at(p.state.gaps).behind(here / solved);
+        let acts = second.at(p.state.gaps);
+        let [reach, spread, power] = acts.behind(number(here / solved)?);
+        numbers(&[reach, spread, power])?;
         let on = l.sides[up].get(1).copied().unwrap_or(usize::MAX);
         let height = self.height(p.layer, on).ok_or(NO_PATTERNS)?;
         if !(length > 0.0 && length.is_finite()) {
@@ -870,7 +873,7 @@ impl Rule {
                     }
                 }
                 scratch.memory[up].mine(weights, mine);
-                let all: f64 = mine.iter().sum();
+                let all: f64 = number(mine.iter().sum())?;
                 mine.iter_mut()
                     .filter(|_| all > 0.0)
                     .for_each(|x| *x /= all);
@@ -937,7 +940,7 @@ impl Rule {
                 found = close;
             }
         }
-        table(found, |q| {
+        let found = table(found, |q| {
             let x = match q {
                 Quantity::Width => stop.width,
                 Quantity::Gap => ahead.gap,
@@ -946,7 +949,8 @@ impl Rule {
                 _ => return None,
             };
             Some(Both::drawn(x))
-        })
+        })?;
+        number(found)
     }
 
     /// The charge of an end of the piece that [`Rule::per_um`] answered for last with this wire and this memory. That to
@@ -991,6 +995,7 @@ impl Rule {
             let asked = (stop, mask, width);
             lost = self.front(piece, targets, asked, &mut each, (places, ahead))?;
         }
+        numbers(each.iter().chain(&lost).chain(ahead.iter()))?;
         let [left, right, below, above] = each;
         let whole = targets.alone(narrow)?;
         out.beside = [left, right];
@@ -1026,6 +1031,7 @@ impl Rule {
                 at,
             };
             let change = memory[up].end(near, &tip, &mut silicon, &mut ends[up])?;
+            numbers(change.iter().chain(&ends[up]))?;
             to[up] += change[up];
             taken[1 - up] = change[1 - up];
             listed[up] = Some(ends[up].iter().sum::<f64>());
@@ -1057,6 +1063,8 @@ impl Rule {
             to[up] = side - lost[up] - own * left;
         }
         behind(l, piece, listed, to, &mut out.planes);
+        let planes = out.planes.iter().flatten();
+        numbers(out.beside.iter().chain(planes))?;
         Ok(out)
     }
 
@@ -1154,7 +1162,7 @@ impl Rule {
         let up = side == Side::Above;
         let l = self.model(layer)?;
         let tips = l.tips[usize::from(up)].as_ref().map_err(|e| *e)?;
-        Ok(tips.reach())
+        number(tips.reach())
     }
 
     /// How far along the wire an end needs all metal on the next layer of a side, as far across as [`Rule::next_reach`] says,
@@ -1167,7 +1175,9 @@ impl Rule {
     /// Why the file does not know it.
     pub fn end_rows(&self, layer: LayerId, side: Side) -> Result<[f64; 2], Lack> {
         let tips = &self.model(layer)?.tips[usize::from(side == Side::Above)];
-        Ok(tips.as_ref().map_err(|e| *e)?.rows())
+        let found = tips.as_ref().map_err(|e| *e)?.rows();
+        numbers(&found)?;
+        Ok(found)
     }
 
     /// Half the length of a long lone wire of the smallest width on which one crossing wire acts, in um, with plates on the
@@ -1186,7 +1196,11 @@ impl Rule {
         let narrow = l.ends.as_ref().map_err(|e| *e)?.widths[0];
         let key = (side == Side::Above, false, false);
         let none = absent("no patterns with crossing wires");
-        tip::alone(l.reaches.get(&key).ok_or(none)?, narrow, [width, gap])
+        number(tip::alone(
+            l.reaches.get(&key).ok_or(none)?,
+            narrow,
+            [width, gap],
+        )?)
     }
 
     /// Takes the metal on the next layer of a side around several pieces of a wire, for [`First::Window`]: all of it that
@@ -1304,7 +1318,9 @@ impl Rule {
     pub fn next_reach(&self, p: &mut Prepared, side: Side) -> Result<[f64; 2], Lack> {
         let l = self.models.get(p.layer).ok_or(NO_PATTERNS)?;
         let l = l.as_ref().map_err(|l| *l)?;
-        Ok(self.near(l, usize::from(side == Side::Above), p)?.range())
+        let found = self.near(l, usize::from(side == Side::Above), p)?.range();
+        numbers(&found)?;
+        Ok(found)
     }
 
     /// How far ahead of an end metal of its own layer has a say, in um in silicon.
@@ -1314,7 +1330,7 @@ impl Rule {
     /// Why the file does not know it.
     pub fn ahead_reach(&self, layer: LayerId) -> Result<f64, Lack> {
         let front = self.fronts.get(usize::from(layer.0)).ok_or(NO_PATTERNS)?;
-        front.as_ref().map(Front::reach).map_err(|e| *e)
+        number(front.as_ref().map(Front::reach).map_err(|e| *e)?)
     }
 
     /// The furthest that any neighbour acts past its end beside a wire of a layer, in um in silicon.
@@ -1324,7 +1340,7 @@ impl Rule {
     /// Why the file has no number for it.
     pub fn furthest_neighbour(&self, layer: LayerId) -> Result<f64, Lack> {
         let past = &self.model(layer)?.past;
-        Ok(past.as_ref().map_err(|e| *e)?.furthest())
+        number(past.as_ref().map_err(|e| *e)?.furthest())
     }
 
     /// How far past its end a neighbour of a prepared wire acts, in um, from where the end is in silicon. The wire has both
@@ -1349,7 +1365,7 @@ impl Rule {
             return Err(size("the distance to the next metal is not a number"));
         }
         let around = self.part_around(l, p, end, scratch)?;
-        Ok(past.reach(gap, around, end.half))
+        number(past.reach(gap, around, end.half))
     }
 
     /// The part of a plate that the metal on the next layers is for the coupling to it, on a stretch of the wire around the
@@ -1459,10 +1475,12 @@ impl Rule {
         if v.cuts.is_empty() {
             return Err(none);
         }
-        Ok([0, 1].map(|i| {
+        let found = [0, 1].map(|i| {
             let (far, near) = gaps(i);
             least[i] + far - near
-        }))
+        });
+        numbers(&found)?;
+        Ok(found)
     }
 
     /// The capacitance of a capacitor in fF, by the two sides of the overlap of its plates.
@@ -1487,7 +1505,7 @@ impl Rule {
             })
         };
         let edge = c.per_edge.as_ref().map_or(Ok(0.0), of)?;
-        Ok(of(&c.per_area)? * a * b + edge * 2.0 * (a + b))
+        number(of(&c.per_area)? * a * b + edge * 2.0 * (a + b))
     }
 
     /// Metal of one layer over that of another, in any order: their distance, and what is between them in a
@@ -1520,7 +1538,7 @@ impl Rule {
         }
         Ok(Plates {
             height: to - from,
-            per_area: NOTHING / row,
+            per_area: number(NOTHING / row)?,
         })
     }
 
@@ -1584,7 +1602,7 @@ impl Rule {
         if widest.is_some_and(|most| w.width > most + EQUAL) {
             marks.add(Word::Wide, Where::Wire);
         }
-        Ok((rho / (width * thick) * heat, marks))
+        Ok((number(rho / (width * thick) * heat)?, marks))
     }
 
     fn heat(&self, c: Option<&Coefficients>, size: f64, temperature: f64) -> Result<f64, Lack> {
@@ -1652,7 +1670,7 @@ impl Rule {
                 })?
             }
         };
-        Ok(ohm * self.heat(r.coefficients.as_ref(), area, temperature)?)
+        number(ohm * self.heat(r.coefficients.as_ref(), area, temperature)?)
     }
 
     /// The patterns for checks, with the total that the rule gives for each.
@@ -1685,7 +1703,7 @@ impl Rule {
                 self.prepare(&w, &mut p)?;
                 let found = p.pair(self.model(w.layer)?, [0, 0], planes)?;
                 let solved = total.ok_or(unsolved("points without a result"))?;
-                Ok(found.each.iter().sum::<f64>() / solved - 1.0)
+                number(found.each.iter().sum::<f64>() / solved - 1.0)
             };
             all.push(Check {
                 pattern: r.pattern.clone(),
@@ -1883,6 +1901,7 @@ fn mean(l: &Layer, p: &mut Prepared, weights: &[Weights; 2], marks: Marks) -> Re
     out.beside.iter_mut().for_each(|x| *x *= beside);
     out.planes[0].iter_mut().for_each(|x| *x *= down);
     out.planes[1].iter_mut().for_each(|x| *x *= up);
+    numbers(out.beside.iter().chain(out.planes.iter().flatten()))?;
     Ok(out)
 }
 

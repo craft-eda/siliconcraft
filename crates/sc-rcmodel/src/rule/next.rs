@@ -10,6 +10,7 @@ use super::silicon::{Mask, wire};
 use super::strips::{Edge, Law, Mine, Row, Rows, Strip, Strips, TERMS, Walk, Worth};
 use super::{LayerInfo, Rule, tip};
 use crate::content::Metal;
+use crate::steps;
 
 /// A rectangle of metal on the next layer, drawn. Lengths are in um.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -405,6 +406,9 @@ const STILL: f64 = 0.1;
 fn along(l: &Layer, up: bool, height: f64) -> f64 {
     /// From one gap to the next one that is tried.
     const STEP: f64 = 0.97;
+    /// So many gaps are tried, down to less than 1e-13 of the largest one. A file whose spacings are further apart has the
+    /// one that is left, which is never too small.
+    const MOST: u32 = 1000;
     let state = State {
         gaps: [f64::INFINITY; 2],
         ..State::default()
@@ -423,7 +427,11 @@ fn along(l: &Layer, up: bool, height: f64) -> f64 {
             };
             let far = last.into_iter().fold(0.0, f64::max);
             let mut gap = r.last();
-            while gap > first {
+            for _ in 0..MOST {
+                if gap <= first {
+                    break;
+                }
+                steps::count(1);
                 let next = STEP * gap;
                 let Ok(here) = over.at(r, width, next.ln()) else {
                     break;

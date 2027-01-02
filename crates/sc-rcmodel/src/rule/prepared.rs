@@ -6,7 +6,7 @@
 )]
 
 use super::curve::{Curve, ROUNDED, Surface, blend, parabola};
-use super::lack::{Lack, Marks, Where, Word, absent, range, unsolved};
+use super::lack::{Lack, Marks, Where, Word, absent, number, numbers, range, unsolved};
 use super::load::{Layer, Pair, Reaches, SMALL};
 use super::next::{Known, Near};
 use super::sort::{Plane, Span};
@@ -261,6 +261,9 @@ impl State {
                 }
             }
         }
+        // Twice one of them less others is a number only when none is near the largest one that there is.
+        let all = terms.as_flattened().as_flattened().iter();
+        number(all.map(|x| 8.0 * x.abs()).sum())?;
         Ok(Charge {
             each: join(&terms, self.gaps),
             replaced,
@@ -410,11 +413,14 @@ impl Over {
             Some(out)
         };
         let a = one(i).ok_or(HOLE)?;
+        numbers(&a)?;
         if t <= 0.0 {
             return Ok(a);
         }
         let b = one(i + 1).ok_or(HOLE)?;
-        Ok(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
+        let out = std::array::from_fn(|k| a[k] + t * (b[k] - a[k]));
+        numbers(&out)?;
+        Ok(out)
     }
 }
 

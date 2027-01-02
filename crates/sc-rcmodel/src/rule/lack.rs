@@ -65,6 +65,24 @@ pub(crate) const fn unsolved(why: &'static str) -> Lack {
     Lack { kind, why }
 }
 
+/// The numbers of a file can be so far apart that a sum or a ratio of them is no number any more.
+const NO_NUMBER: Lack = range("the numbers of the file are too far apart for an answer");
+
+/// A number that is none, or has no end, is no answer. Each answer comes through here, and what is held to a limit before it
+/// does: a limit would make a number of it.
+pub(crate) fn number(x: f64) -> Result<f64, Lack> {
+    if x.is_finite() { Ok(x) } else { Err(NO_NUMBER) }
+}
+
+/// The same for all of them.
+pub(crate) fn numbers<'a>(all: impl IntoIterator<Item = &'a f64>) -> Result<(), Lack> {
+    if all.into_iter().all(|x| x.is_finite()) {
+        Ok(())
+    } else {
+        Err(NO_NUMBER)
+    }
+}
+
 /// What stands behind a number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Word {

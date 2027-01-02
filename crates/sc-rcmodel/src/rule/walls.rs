@@ -1,6 +1,6 @@
 //! What a cut adds to the two metals that it joins: section 7 of the rule.
 
-use super::lack::{Lack, Marks, Where, Word, absent, range, size};
+use super::lack::{Lack, Marks, Where, Word, absent, number, range, size};
 use super::solid::{Of, Solid, same};
 use crate::check::SAME;
 
@@ -233,7 +233,7 @@ impl AskedCut<'_> {
         };
         let mut marks = Marks::default();
         let Some(pin) = self.around.pin else {
-            return Ok((plain()?, marks));
+            return Ok((number(plain()?)?, marks));
         };
         let sizes = [pin.covers, pin.frame, pin.width, pin.past[0], pin.past[1]];
         if sizes.iter().any(|x| x.is_nan()) || pin.width <= 0.0 {
@@ -248,7 +248,7 @@ impl AskedCut<'_> {
         } else {
             covers * self.on(&pin, &mut marks)? + (1.0 - covers) * plain()?
         };
-        Ok((adds, marks))
+        Ok((number(adds)?, marks))
     }
 
     /// The patterns with this.

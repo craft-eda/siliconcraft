@@ -4,8 +4,8 @@
 use crate::content::{
     Axis, Content, Edge, GeometrySet, Grid, Quantity, Record, Shape, Sizes, Table, TableAxis, What,
 };
-use crate::rule::Rule;
-use crate::{Fault, Kit, Limits, RCM0102, RCM0201, json, steps, write};
+use crate::rule::{Prepared, Rule, Side, Wire};
+use crate::{Fault, Kit, Limits, RCM0102, RCM0201, json, solved_for, steps, write};
 
 fn made_up() -> Content {
     let bytes = include_bytes!("../tests/data/made-up.json");
@@ -314,6 +314,51 @@ fn sizes_of_two_records_are_a_grid() {
     assert_eq!(fault.code, RCM0102);
     assert!(fault.text.contains("more than 1000000 places"), "{fault}");
     assert!(count < 1_000_000, "{count}");
+}
+
+/// Breaks when the spacings of crossing wires say how many gaps are tried for how far metal has a say. That goes on for as long
+/// as the reach changes by little against the height of the layers, which here are far apart too.
+#[test]
+fn spacings_far_apart_are_few_steps() {
+    let count = |times: f64| {
+        let mut c = made_up();
+        for (_, set) in &mut c.geometry {
+            for (_, m) in &mut set.metals {
+                (m.bottom, m.thickness) = (times * m.bottom, times * m.thickness);
+            }
+        }
+        for r in patterns(&mut c) {
+            for a in &mut r.axes {
+                let Some(k) = a.sets.iter().position(|s| s == "cs") else {
+                    continue;
+                };
+                let last = a.points.iter().map(|p| p[k]).fold(0.0, f64::max);
+                let last = a.points.iter_mut().filter(|p| p[k] >= last);
+                last.for_each(|p| p[k] *= times.powf(0.99));
+            }
+        }
+        for i in 0..c.capacitance.len() {
+            let of = c.capacitance[i].1.geometry.clone();
+            c.capacitance[i].1.solved_for = solved_for(&c, &of).unwrap();
+        }
+        let rule = Rule::new(&Kit::new(c).unwrap(), Some("typical")).unwrap();
+        let w = Wire {
+            layer: rule.layer("m3").unwrap(),
+            width: 0.2,
+            mask: Some(1),
+            sides: [None; 2],
+        };
+        let mut p = Prepared::default();
+        rule.prepare(&w, &mut p).unwrap();
+        steps::take();
+        rule.next_reach(&mut p, Side::Below).unwrap();
+        steps::take()
+    };
+    let usual = count(1.0);
+    assert!(usual > 0 && usual < 1000, "{usual}");
+    // Two widths of crossing wires, and with each of two planes behind them.
+    let far = count(1e270);
+    assert!(far <= 4000, "{far}");
 }
 
 /// Breaks when each point is compared with any number of others.

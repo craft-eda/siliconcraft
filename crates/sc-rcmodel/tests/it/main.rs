@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)] // Helpers of tests may unwrap, like a test.
 
 mod broken;
+mod extreme;
 mod file;
 mod parts;
 mod review;

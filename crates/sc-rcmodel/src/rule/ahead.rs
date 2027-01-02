@@ -340,7 +340,14 @@ impl Front {
             let (first, c) = points[0];
             let lost = [0, 1].map(|k: usize| bare.planes[k] - c.planes[k]);
             let (sides, planes) = (bare.beside - c.beside, lost[0] + lost[1]);
-            let part = |x: f64, of: f64| if of > 0.0 { x / of } else { 0.0 };
+            // Of a loss that is hardly one the parts could be many times the whole.
+            let part = |x: f64, of: f64| {
+                if of > 0.0 {
+                    (x / of).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            };
             let case = Case {
                 charge: by(&|c| c.ahead),
                 gain: by(&|c| c.all - bare.all),
