@@ -485,11 +485,12 @@ sc_api::knobs! {
         implication_conflicts: i64 = 1000, range(1, 1_000_000_000), proposed, experimental, semantic;
         /// The most gated groups of one clock that a small group asks about.
         max_candidates: i64 = 8, range(1, 1_000), proposed, experimental, semantic;
-        /// Take the holds that stay in the data of a flop that has an enable (a slice of a
-        /// register that holds while another slice loads) into the enable of the flop, in the
-        /// pass `legalize_dff`, for groups of at least `min_width` flops that get one new enable,
-        /// so each such group can get its own clock gate.
-        data_holds: bool = true, any, measured("ibex.minimal and cv32e40p.default on asap7 and sky130 through the placed flow, docs/design/frontend-and-synthesis/bit-lowering"), experimental, semantic;
+        /// Take the holds that stay in the data of a flop, with or without an enable (a slice of
+        /// a register that holds while another slice loads, a table written by entry and field, a
+        /// flush to a constant), into the enable of the flop, in the pass `legalize_dff`, for
+        /// groups of at least `min_width` flops that get one new enable, so each such group can
+        /// get its own clock gate.
+        data_holds: bool = true, any, measured("cva6.narrow, ibex.minimal and cv32e40p.default on sky130, docs/design/frontend-and-synthesis/bit-lowering"), experimental, semantic;
         /// Search for an enable of a flop that has none, from the condition under which the flop
         /// keeps its value (the method of the clock gating of ABC, `cgt`). Found enables join
         /// the keys of the groups, so the width, the sharing and the classes count them. Off, the

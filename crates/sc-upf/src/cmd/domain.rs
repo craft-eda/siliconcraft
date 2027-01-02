@@ -28,6 +28,7 @@ use crate::model::{
     CommandKind, Direction, Domain, DomainCmd, DomainSupply, FuncType, Function, LogicConnection,
     LogicPort, PortRef, Ref, domains,
 };
+use crate::view::DesignView;
 
 /// What the domain commands made.
 #[derive(Default)]
@@ -463,27 +464,24 @@ pub(super) fn create_composite_domain(interp: &mut I, argv: &[Value]) -> MoltRes
 
 // ---- the checks after the files ----------------------------------------------------------------
 
-/// Whether `p` is `root` or below it.
-fn at_or_below(p: &HierPath, root: &HierPath) -> bool {
-    let mut a = p.segments();
-    root.segments().all(|r| a.next() == Some(r))
-}
-
 /// The depth of the deepest member of `set` at or above `path`.
-fn deepest(set: &HashSet<HierPath>, path: &HierPath) -> Option<usize> {
+fn deepest(view: &dyn DesignView, set: &HashSet<HierPath>, path: &HierPath) -> Option<usize> {
     let mut p = path.clone();
     loop {
         if set.contains(&p) {
             return Some(p.segments().count());
         }
-        p = p.split_leaf()?.0;
+        p = view.split_name(&p)?.0;
     }
 }
 
 /// The checks that need every command: 5.7.2 and 5.7.9 for the instances the domains name, the
 /// atomic domains of 6.20, and the domains that never got `-elements`. Errors come in the order
 /// of the paths, so they are the same at any thread count.
-pub(crate) fn domain_problems(ds: &[Domain]) -> Vec<((u32, u32), Code, String)> {
+pub(crate) fn domain_problems(
+    ds: &[Domain],
+    view: &dyn DesignView,
+) -> Vec<((u32, u32), Code, String)> {
     let mut out: Vec<((u32, u32), Code, String)> = Vec::new();
     // The explicit roots of the domains that are not composite, each with whether the domain
     // excludes it itself. Precedence ignores `-exclude_elements` (5.7.9), so the first check
@@ -539,14 +537,19 @@ pub(crate) fn domain_problems(ds: &[Domain]) -> Vec<((u32, u32), Code, String)> 
             .collect();
         for root in own {
             for (path, list) in roots.range(root.clone()..) {
-                if !at_or_below(path, root) {
+                // The paths whose text starts with the root are one run; not all of them are
+                // below it in the design.
+                if sc_core::hier_name::below(root.as_flat(), path.as_flat()).is_none() {
                     break;
+                }
+                if !view.at_or_below(path, root) {
+                    continue;
                 }
                 // The deepest root of this domain at or above the path decides (5.9.3): an
                 // explicit element below an excluded root stays in. The lookup walks the
                 // ancestors of the path, so it costs the depth, not the length of the lists.
-                if let Some(e) = deepest(&ex, path)
-                    && deepest(&els, path).is_none_or(|n| e >= n)
+                if let Some(e) = deepest(view, &ex, path)
+                    && deepest(view, &els, path).is_none_or(|n| e >= n)
                 {
                     continue;
                 }
@@ -577,7 +580,7 @@ pub(crate) fn domain_problems(ds: &[Domain]) -> Vec<((u32, u32), Code, String)> 
 /// The checks that need every command, reported at the place of the command that is wrong.
 pub(crate) fn check_domains(h: &mut Host) {
     let ds = domains(&h.model);
-    for (at, code, msg) in domain_problems(&ds) {
+    for (at, code, msg) in domain_problems(&ds, h.view.as_ref()) {
         h.report_at(
             Where {
                 file: at.0,
@@ -704,7 +707,7 @@ pub(super) fn connect_logic_net(interp: &mut I, argv: &[Value]) -> MoltResult {
         };
         let ok = if p.of_scope {
             h.overlay().port(&p.instance, &p.pin).is_some()
-        } else if !at_or_below(&p.instance, &current)
+        } else if !h.view.at_or_below(&p.instance, &current)
             || p.instance == current
             || !h.overlay().instance_exists(&p.instance)
         {

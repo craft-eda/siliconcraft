@@ -97,7 +97,7 @@ fn modules_of(view: &dyn DesignView, s: ScopeId) -> BTreeSet<Name> {
 fn resolve_in(model: &Model, view: &dyn DesignView) -> ReadResult<Intent> {
     let mut diags: Vec<Diagnostic> = Vec::new();
     let ds = domains(model);
-    for (at, code, msg) in domain_problems(&ds) {
+    for (at, code, msg) in domain_problems(&ds, view) {
         diags.push(diag_at(
             model,
             code,
@@ -496,7 +496,7 @@ fn attributes(
             // What the design has on the instance comes first (8.3.1).
             if e.class == Granularity::Instance
                 && from_design.insert(e.target.path.clone())
-                && let Some((parent, leaf)) = e.target.path.split_leaf()
+                && let Some((parent, leaf)) = view.split_name(&e.target.path)
                 && let Some(s) = view.scope(&parent)
             {
                 for (k, v) in view.attributes(s, &Name::from(leaf)) {

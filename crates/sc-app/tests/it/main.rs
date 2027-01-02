@@ -100,6 +100,7 @@ mod route_detailed_blocked;
 pub(crate) mod route_diodes;
 mod route_eco;
 mod route_estimate;
+mod route_generated_vias;
 mod route_global;
 mod route_map;
 mod route_pin_access;

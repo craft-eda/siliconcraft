@@ -34,7 +34,7 @@ pub(super) fn set_scope(interp: &mut I, argv: &[Value]) -> MoltResult {
         "." => h.scope.current.clone(),
         "/" => h.scope.top_instance.clone(),
         ".." => {
-            if let Some(p) = h.scope.parent() {
+            if let Some(p) = h.scope.parent(h.view.as_ref()) {
                 p
             } else {
                 let msg = format!(
