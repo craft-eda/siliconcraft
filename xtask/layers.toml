@@ -58,6 +58,7 @@
 "sc-sat" = 2
 "sc-netlist-logic" = 2
 "sc-prove" = 2
+"sc-bv" = 3
 "sc-tiles" = 3
 "sc-check" = 3
 "sc-dft" = 3

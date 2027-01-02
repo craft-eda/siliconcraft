@@ -298,6 +298,16 @@
           # The pinned workers: `cargo xtask bench corpus pnr` runs our flow from RTL.
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
+        # The default shell plus the tools of the bit-vector solver `sc-bv`, all run as processes:
+        # CaDiCaL and lrat-trim, which it uses, and the reference solvers Bitwuzla (MIT) and Z3
+        # (MIT) with the regression files of Bitwuzla.
+        smt = default.overrideAttrs (_: {
+          SC_CADICAL = "${pkgs.cadical}/bin/cadical";
+          SC_LRAT_TRIM = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim}/bin/lrat-trim";
+          SC_BITWUZLA = "${pkgs.bitwuzla}/bin/bitwuzla";
+          SC_Z3 = "${pkgs.z3}/bin/z3";
+          SC_BITWUZLA_TESTS = "${pkgs.bitwuzla.src}/test/regress";
+        });
         # The default shell plus `rclone` (the S3 client of `cargo xtask bench upload`, `rows` and
         # `results push`).
         nightly = default.overrideAttrs (old: {

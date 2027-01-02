@@ -89,6 +89,7 @@ default-members = [
   "crates/sc-downto",
   "crates/sc-bookshelf",
   "crates/sc-bundle",
+  "crates/sc-bv",
   "crates/sc-blocks",
   "crates/sc-cmd-blocks",
   "crates/sc-routefmt",
