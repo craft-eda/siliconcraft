@@ -25,6 +25,11 @@ mutants! {
     less_swapped: "self.maj(-x[i], y[i], less)?" => "self.maj(x[i], -y[i], less)?";
     ult_equal: "self.less(x, y, FALSE)" => "self.less(x, y, TRUE)";
     signs_ignored: "self.xor(signs, less)" => "self.and(TRUE, less)";
+    stage_short: "if shift < x.len() - i {" => "if shift + 1 < x.len() - i {";
+    stage_growth: "shift *= 2;" => "shift += 1;";
+    shift_far: "far = self.or(far, y[i])?;" => "far = y[i];";
+    shift_fill: "self.shift_right(x, y, top(x))" => "self.shift_right(x, y, FALSE)";
+    shift_up: "Ok(reversed(&word))" => "Ok(word)";
     concat_order: "let mut word = low.to_vec();\n    word.extend_from_slice(high);" => "let mut word = high.to_vec();\n    word.extend_from_slice(low);";
     extract_low: "x[low..low + width]" => "x[..width]";
     sign_lost: "extend(x, width, top(x))" => "extend(x, width, FALSE)";

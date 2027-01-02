@@ -146,12 +146,6 @@ theorem sign_extend_spec (x : Slice I32) (n : Usize) :
 
 /-! Loops over the bits. -/
 
-/-- The rest after a call that was refused, when the result is a literal. -/
-macro "refused' " h:term : tactic => `(tactic| (
-  simp [core.result.Result.Insts.CoreOpsTry.branch,
-    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
-  exact $h))
-
 /-- What a bitwise operator does with two bits. -/
 def Bitwise.fn : blast.Bitwise → Bool → Bool → Bool
   | .And => (· && ·)

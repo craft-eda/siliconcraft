@@ -38,6 +38,12 @@ macro "refused " h:term : tactic => `(tactic| (
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
   exact givesWord_err $h))
 
+/-- The rest after a call that was refused, when the result is no word. -/
+macro "refused' " h:term : tactic => `(tactic| (
+  simp [core.result.Result.Insts.CoreOpsTry.branch,
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual]
+  exact $h))
+
 theorem ite_word_spec (g : blast.Gates) (c : I32) (t e : Slice I32) (hg : Inv g.gates.val) :
     blast.Gates.ite_word g c t e ⦃ GivesWord g t.val.length fun a z =>
       e.val.length = t.val.length ∧
@@ -87,14 +93,23 @@ theorem full_adder (x y c : Bool) :
     (x ^^ y ^^ c).toNat + 2 * (x && y || x && c || y && c).toNat = x.toNat + y.toNat + c.toNat := by
   cases x <;> cases y <;> cases c <;> rfl
 
-theorem add_carry_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g.gates.val) :
-    blast.Gates.add_carry g x y c ⦃ GivesWord g x.val.length fun a z =>
-      y.val.length = x.val.length ∧
-        value a z = (value a x.val + value a y.val + (bit a c).toNat) % 2 ^ x.val.length ⦄ := by
-  unfold blast.Gates.add_carry blast.Gates.add_carry_loop
+/-- The call returned the sum and the carry out of it as numbers, or refused. -/
+def GivesSum (g : blast.Gates) (x y : List I32) (c : I32)
+    (r : Answer (alloc.vec.Vec I32 × I32) × blast.Gates) : Prop :=
+  Grown g r.2 ∧ ∀ z o, r.1 = .Ok (z, o) →
+    z.val.length = x.length ∧ y.length = x.length ∧ ∀ a, Fits r.2.gates.val a →
+      value a z.val + 2 ^ x.length * (bit a o).toNat =
+        value a x + value a y + (bit a c).toNat
+
+theorem givesSum_err {g g' : blast.Gates} (h : Grown g g') {x y c e} :
+    GivesSum g x y c (.Err e, g') := ⟨h, by rintro _ _ ⟨⟩⟩
+
+theorem adder_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g.gates.val) :
+    blast.Gates.adder g x y c ⦃ GivesSum g x.val y.val c ⦄ := by
+  unfold blast.Gates.adder blast.Gates.adder_loop
   dsimp only
   split
-  · simp only [WP.spec_ok]; exact givesWord_err (Grown.refl hg)
+  · simp only [WP.spec_ok]; exact givesSum_err (Grown.refl hg)
   have hw : y.val.length = x.val.length := by
     have := ‹¬ _›; simp at this; scalar_tac
   apply loop.spec_decr_nat (measure := fun (_, _, _, i) => x.val.length - i.val)
@@ -103,7 +118,7 @@ theorem add_carry_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g
         value a (x.val.take i.val) + value a (y.val.take i.val) + (bit a c).toNat)
   · rintro ⟨d, w, k, i⟩ ⟨hi, hd, hl, hv⟩
     simp only at hi hd hl hv ⊢
-    unfold blast.Gates.add_carry_loop.body
+    unfold blast.Gates.adder_loop.body
     dsimp only
     split
     · have h1 : i.val < x.val.length := by scalar_tac
@@ -113,21 +128,21 @@ theorem add_carry_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g
       step with xor_spec d p q hd.inv as ⟨r, d1, hr⟩
       obtain ⟨k1, hr⟩ := hr
       cases r with
-      | Err e => refused (hd.trans k1)
+      | Err e => refused' (givesSum_err (hd.trans k1))
       | Ok half =>
       obtain ⟨_, r1⟩ := hr half rfl
       simp only [core.result.Result.Insts.CoreOpsTry.branch]
       step with xor_spec d1 half k k1.inv as ⟨r, d2, hr⟩
       obtain ⟨k2, hr⟩ := hr
       cases r with
-      | Err e => refused ((hd.trans k1).trans k2)
+      | Err e => refused' (givesSum_err ((hd.trans k1).trans k2))
       | Ok s =>
       obtain ⟨_, r2⟩ := hr s rfl
       simp only
       step with maj_spec d2 p q k k2.inv as ⟨r, d3, hr⟩
       obtain ⟨k3, hr⟩ := hr
       cases r with
-      | Err e => refused (((hd.trans k1).trans k2).trans k3)
+      | Err e => refused' (givesSum_err (((hd.trans k1).trans k2).trans k3))
       | Ok m =>
       obtain ⟨_, r3⟩ := hr m rfl
       simp only
@@ -146,14 +161,29 @@ theorem add_carry_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g
     · have h1 : i.val = x.val.length := by scalar_tac
       simp only [WP.spec_ok]
       refine ⟨hd, ?_⟩
-      rintro _ ⟨⟩
-      refine ⟨by omega, fun a ha => ⟨hw, ?_⟩⟩
+      rintro _ _ ⟨⟩
+      refine ⟨by omega, hw, fun a ha => ?_⟩
       have := hv a ha
-      rw [h1, List.take_length, ← hw, List.take_length] at this
-      have lt := value_lt a w.val
-      rw [← hw, ← this, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt]
-      rwa [hl, h1, ← hw] at lt
+      rwa [h1, List.take_length, ← hw, List.take_length, hw] at this
   · exact ⟨Nat.zero_le _, Grown.refl hg, rfl, by simp [value]⟩
+
+theorem add_carry_spec (g : blast.Gates) (x y : Slice I32) (c : I32) (hg : Inv g.gates.val) :
+    blast.Gates.add_carry g x y c ⦃ GivesWord g x.val.length fun a z =>
+      y.val.length = x.val.length ∧
+        value a z = (value a x.val + value a y.val + (bit a c).toNat) % 2 ^ x.val.length ⦄ := by
+  unfold blast.Gates.add_carry
+  step with adder_spec g x y c hg as ⟨r, d, hr⟩
+  obtain ⟨k, hr⟩ := hr
+  cases r with
+  | Err e => refused k
+  | Ok p =>
+  obtain ⟨z, o⟩ := p
+  obtain ⟨h1, h2, h3⟩ := hr z o rfl
+  simp [core.result.Result.Insts.CoreOpsTry.branch]
+  refine ⟨k, ?_⟩
+  rintro _ ⟨⟩
+  refine ⟨h1, fun a ha => ⟨h2, ?_⟩⟩
+  rw [← h3 a ha, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (h1 ▸ value_lt a z.val)]
 
 theorem add_spec (g : blast.Gates) (x y : Slice I32) (hg : Inv g.gates.val) :
     blast.Gates.add g x y ⦃ GivesWord g x.val.length fun a z =>

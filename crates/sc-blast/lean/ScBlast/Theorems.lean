@@ -1,4 +1,4 @@
-import ScBlast.Bits
+import ScBlast.Shifts
 import ScBlast.Clauses
 import ScLrat.Theorems
 open Aeneas Aeneas.Std Result
@@ -109,6 +109,12 @@ theorem Op.sound {g f g'} (h : Op g f g') (hg : Inv g.gates.val) :
   | ule e => exact compare (of_spec (ule_word _ _ _ hg) e)
   | slt e => exact compare (of_spec (slt_word _ _ _ hg) e)
   | sle e => exact compare (of_spec (sle_word _ _ _ hg) e)
+  | shl e =>
+    exact (of_spec (shl_spec _ _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
+  | lshr e =>
+    exact (of_spec (lshr_spec _ _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
+  | ashr e =>
+    exact (of_spec (ashr_spec _ _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
   | neg e =>
     exact (of_spec (neg_spec' _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
   | not_word e =>
@@ -264,6 +270,9 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     (∀ x y, ∃ r, blast.Gates.ule g x y = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.slt g x y = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.sle g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.shl g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.lshr g x y = ok r) ∧
+    (∀ x y, ∃ r, blast.Gates.ashr g x y = ok r) ∧
     (∃ r, blast.Gates.vars g = ok r) ∧
     (∀ v k, ∃ r, blast.Gates.clause g v k = ok r ∧
       ∀ c, r = some c → ∃ s, blast.Clause.literals c = ok s) :=
@@ -278,7 +287,8 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     fun x y => returns (or_word_spec g x y i), fun x y => returns (xor_word_spec g x y i),
     fun x y => returns (eq_spec g x y i), fun x y => returns (ult_word g x y i),
     fun x y => returns (ule_word g x y i), fun x y => returns (slt_word g x y i),
-    fun x y => returns (sle_word g x y i),
+    fun x y => returns (sle_word g x y i), fun x y => returns (shl_spec g x y i),
+    fun x y => returns (lshr_spec g x y i), fun x y => returns (ashr_spec g x y i),
     returns (vars_spec g i), fun v k => by
       obtain ⟨r, e⟩ := returns (clause_spec g v k i)
       exact ⟨r, e, fun c hc => returns (literals_spec c (of_spec (clause_spec g v k i) e c hc).1)⟩⟩

@@ -29,6 +29,12 @@ def Binary (x y : Slice I32) (r : core.result.Result (alloc.vec.Vec I32) blast.B
   ∀ z, r = .Ok z → z.val.length = x.val.length ∧ y.val.length = x.val.length ∧
     word s x.val.length z.val = f _ (word s x.val.length x.val) (word s x.val.length y.val)
 
+/-- The same for a shift, whose second operand has a width of its own. -/
+def Shift (x y : Slice I32) (r : core.result.Result (alloc.vec.Vec I32) blast.BlastError)
+    (f : (n m : Nat) → BitVec n → BitVec m → BitVec n) : Fact := fun s =>
+  ∀ z, r = .Ok z → z.val.length = x.val.length ∧
+    word s x.val.length z.val = f _ _ (word s x.val.length x.val) (word s y.val.length y.val)
+
 /-- The same for an operator whose result is one bit. -/
 def Compare (x y : Slice I32) (r : core.result.Result I32 blast.BlastError)
     (f : (n : Nat) → BitVec n → BitVec n → Bool) : Fact := fun s =>
@@ -77,6 +83,12 @@ inductive Op : blast.Gates → Fact → blast.Gates → Prop
       Op g (Compare x y r fun _ a b => a.slt b) g'
   | sle {g x y r g'} : blast.Gates.sle g x y = ok (r, g') →
       Op g (Compare x y r fun _ a b => a.sle b) g'
+  | shl {g x y r g'} : blast.Gates.shl g x y = ok (r, g') →
+      Op g (Shift x y r fun _ _ a b => a <<< b) g'
+  | lshr {g x y r g'} : blast.Gates.lshr g x y = ok (r, g') →
+      Op g (Shift x y r fun _ _ a b => a >>> b) g'
+  | ashr {g x y r g'} : blast.Gates.ashr g x y = ok (r, g') →
+      Op g (Shift x y r fun _ _ a b => a.sshiftRight b.toNat) g'
   | neg {g x r g'} : blast.Gates.neg g x = ok (r, g') →
       Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧
         word s x.val.length z.val = -word s x.val.length x.val) g'

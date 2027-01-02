@@ -13,6 +13,7 @@ pub(crate) const ALL: &[(&str, Test)] = &[
     ("gate_functions", gate_functions),
     ("small_widths", small_widths),
     ("large_widths", large_widths),
+    ("shift_widths", shift_widths),
     ("laws", laws),
     ("wires", wires),
     ("wrong_operands", wrong_operands),
@@ -294,6 +295,24 @@ const OPERATORS: &[Operator] = &[
         call: |g, x, y, _| one(g, Gates::sle, x, y),
         number: |x, y, _, w| u128::from(signed(x, w) <= signed(y, w)),
     },
+    Operator {
+        name: "shl",
+        operands: 2,
+        call: |g, x, y, _| g.shl(x, y),
+        number: |x, y, _, w| if y < w as u128 { x << y } else { 0 },
+    },
+    Operator {
+        name: "lshr",
+        operands: 2,
+        call: |g, x, y, _| g.lshr(x, y),
+        number: |x, y, _, w| if y < w as u128 { x >> y } else { 0 },
+    },
+    Operator {
+        name: "ashr",
+        operands: 2,
+        call: |g, x, y, _| g.ashr(x, y),
+        number: |x, y, _, w| (signed(x, w) >> y.min(127)).cast_unsigned(),
+    },
 ];
 
 /// The operator with both words as inputs, and the operands to compare it at.
@@ -378,6 +397,36 @@ fn large_widths() -> Result<(), String> {
                 operands.push((x, y, random() & 1 == 1));
             }
             compare(o, width, operands.into_iter());
+        }
+    }
+    Ok(())
+}
+
+/// The shifts by a word that is wider or narrower than the shifted one.
+fn shift_widths() -> Result<(), String> {
+    type Shift = fn(&mut Gates, &[i32], &[i32]) -> Result<Vec<i32>, BlastError>;
+    type Number = fn(u128, u128, usize) -> u128;
+    let shifts: [(Shift, Number); 3] = [
+        (Gates::shl, |x, n, _| x << n),
+        (Gates::lshr, |x, n, _| x >> n),
+        (Gates::ashr, |x, n, w| (signed(x, w) >> n).cast_unsigned()),
+    ];
+    for (shift, number) in shifts {
+        for (width, other) in (0..=5).flat_map(|w| (0..=5).map(move |n| (w, n))) {
+            let mut gates = Gates::new();
+            let (x, y) = (inputs(&mut gates, width), inputs(&mut gates, other));
+            let word = shift(&mut gates, &x, &y).unwrap();
+            for (vx, n) in (0..1 << width).flat_map(|x| (0..1 << other).map(move |n| (x, n))) {
+                let bits = |w: &[i32], v: u128| -> Vec<_> {
+                    w.iter()
+                        .enumerate()
+                        .map(|(i, &l)| (l, v >> i & 1 == 1))
+                        .collect()
+                };
+                let values = evaluate(&gates, &[bits(&x, vx), bits(&y, n)].concat());
+                let want = number(vx, n, width) & low_bits(width);
+                assert_eq!(read(&values, &word), want, "width {width}, {vx} by {n}");
+            }
         }
     }
     Ok(())
@@ -475,7 +524,9 @@ fn wrong_operands() -> Result<(), String> {
             }
         }
     }
-    for o in OPERATORS.iter().filter(|o| o.operands > 1) {
+    let shifts = ["shl", "lshr", "ashr"];
+    let one_width = |o: &&Operator| o.operands > 1 && !shifts.contains(&o.name);
+    for o in OPERATORS.iter().filter(one_width) {
         let e = Err(BlastError::Width);
         assert_eq!((o.call)(&mut gates, &[x], &[x, x], x), e, "{}", o.name);
         assert_eq!((o.call)(&mut gates, &[x], &[], x), e, "{}", o.name);

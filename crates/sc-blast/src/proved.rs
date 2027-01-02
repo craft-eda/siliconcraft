@@ -164,6 +164,17 @@ fn top(x: &[i32]) -> i32 {
     if x.is_empty() { FALSE } else { x[x.len() - 1] }
 }
 
+/// The bits in the opposite order.
+fn reversed(x: &[i32]) -> Vec<i32> {
+    let mut word = Vec::new();
+    let mut i = x.len();
+    while i > 0 {
+        i -= 1;
+        word.push(x[i]);
+    }
+    word
+}
+
 /// The word with `high` above `low`.
 ///
 /// # Errors
@@ -400,12 +411,8 @@ impl Gates {
         Ok(word)
     }
 
-    /// The sum of two words and the bit `carry`, modulo 2^width, with a ripple carry.
-    ///
-    /// # Errors
-    ///
-    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
-    pub fn add_carry(&mut self, x: &[i32], y: &[i32], carry: i32) -> Result<Vec<i32>, BlastError> {
+    /// The sum of two words and the bit `carry` with a ripple carry, and the carry out of it.
+    fn adder(&mut self, x: &[i32], y: &[i32], carry: i32) -> Result<(Vec<i32>, i32), BlastError> {
         if x.len() != y.len() {
             return Err(BlastError::Width);
         }
@@ -419,6 +426,16 @@ impl Gates {
             word.push(bit);
             i += 1;
         }
+        Ok((word, carry))
+    }
+
+    /// The sum of two words and the bit `carry`, modulo 2^width.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn add_carry(&mut self, x: &[i32], y: &[i32], carry: i32) -> Result<Vec<i32>, BlastError> {
+        let (word, _) = self.adder(x, y, carry)?;
         Ok(word)
     }
 
@@ -632,6 +649,83 @@ impl Gates {
     pub fn sle(&mut self, x: &[i32], y: &[i32]) -> Result<i32, BlastError> {
         let less = self.ule(x, y)?;
         self.signed(x, y, less)
+    }
+
+    /// `x`, moved `shift` places down with `fill` from above when `bit` is true.
+    fn stage(
+        &mut self,
+        x: &[i32],
+        bit: i32,
+        shift: usize,
+        fill: i32,
+    ) -> Result<Vec<i32>, BlastError> {
+        let mut word = Vec::new();
+        let mut i = 0;
+        while i < x.len() {
+            let from = if shift < x.len() - i {
+                x[i + shift]
+            } else {
+                fill
+            };
+            let moved = self.ite(bit, from, x[i])?;
+            word.push(moved);
+            i += 1;
+        }
+        Ok(word)
+    }
+
+    /// `x`, moved `y` places down with `fill` from above: a stage for each bit of `y` that is worth
+    /// less than the width, and only `fill` when one of the others is true.
+    fn shift_right(&mut self, x: &[i32], y: &[i32], fill: i32) -> Result<Vec<i32>, BlastError> {
+        if x.len() > MAX_VARS as usize {
+            return Err(BlastError::Limit);
+        }
+        let mut word = x.to_vec();
+        let mut far = FALSE;
+        let mut shift = 1;
+        let mut i = 0;
+        while i < y.len() {
+            if shift < x.len() {
+                word = self.stage(&word, y[i], shift, fill)?;
+                shift *= 2;
+            } else {
+                far = self.or(far, y[i])?;
+            }
+            i += 1;
+        }
+        let filled = vec![fill; x.len()];
+        self.ite_word(far, &filled, &word)
+    }
+
+    /// `x` shifted up by `y` places, with zeros from below. `y` has any width, and a shift of the width
+    /// of `x` or more gives zero.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`] and [`BlastError::Limit`].
+    pub fn shl(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        let word = self.shift_right(&reversed(x), y, FALSE)?;
+        Ok(reversed(&word))
+    }
+
+    /// `x` shifted down by `y` places, with zeros from above. `y` has any width, and a shift of the
+    /// width of `x` or more gives zero.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`] and [`BlastError::Limit`].
+    pub fn lshr(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        self.shift_right(x, y, FALSE)
+    }
+
+    /// `x` shifted down by `y` places, with copies of its highest bit from above. `y` has any width,
+    /// and a shift of the width of `x` or more gives only that bit.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`] and [`BlastError::Limit`].
+    pub fn ashr(&mut self, x: &[i32], y: &[i32]) -> Result<Vec<i32>, BlastError> {
+        self.shift_right(x, y, top(x))
     }
 
     /// The clause number `k`, from 0, of the gate that defines the variable, or `None` when it has no
