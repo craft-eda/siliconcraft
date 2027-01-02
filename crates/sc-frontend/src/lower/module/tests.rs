@@ -3385,6 +3385,94 @@ fn a_port_that_does_not_fit_the_cell_is_rtl0267() {
     );
 }
 
+/// The modules `first` and `second`, each with its ports (name, width, whether an output), and
+/// `top`, which instantiates each with every port on a signal of its own: an input `<k><port>`
+/// or an output `<k><port>` of `top`.
+fn two_orders(modules: [&[(&str, u32, bool)]; 2]) -> Exchange {
+    let mut b = ExBuilder::new();
+    let types = [b.bits(1, false, false), b.bits(2, false, false)];
+    let ty = |width: u32| types[usize::from(width == 2)];
+    for (name, ports) in ["c", "d"].iter().zip(modules) {
+        let mut m = b.module(name);
+        for &(port, width, is_output) in ports {
+            if is_output {
+                m.output(port, ty(width));
+            } else {
+                m.input(port, ty(width));
+            }
+        }
+        m.done();
+    }
+    let mut m = b.module("top");
+    for (k, ports) in (0u32..).zip(modules) {
+        let conns: Vec<Option<u32>> = ports
+            .iter()
+            .map(|&(port, width, is_output)| {
+                let name = format!("{k}{port}");
+                let var = if is_output {
+                    m.output(&name, ty(width))
+                } else {
+                    m.input(&name, ty(width))
+                };
+                Some(m.refv(var))
+            })
+            .collect();
+        m.inst(&format!("u{k}"), k, &conns);
+    }
+    m.done();
+    b.finish(&[2])
+}
+
+fn lower_two(ex: &Exchange) -> String {
+    let bbs = ["c", "d"].map(|n| bbi(n, &[], &[], "MEM"));
+    text(&lower_bb(ex, &bbs).unwrap_or_else(|d| panic!("{d:#?}")))
+}
+
+#[test]
+fn two_black_boxes_list_the_ports_of_a_cell_in_another_order() {
+    // Each instance connects the pins of its names, and `Q`, which one leaves out, is open on it.
+    let all: &[_] = &[
+        ("Q", 2, true),
+        ("REQ", 1, false),
+        ("A", 2, false),
+        ("CLK", 1, false),
+    ];
+    let few: &[_] = &[("CLK", 1, false), ("A", 2, false), ("REQ", 1, false)];
+    assert_eq!(
+        lower_two(&two_orders([few, all])),
+        "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"CLK\" : i1\n  %1 = input \"A\" : i2\n  %2 = input \"REQ\" : i1\n  %3 = output \"Q\" : i2\n}\nmodule \"top\" {\n  %0 = input \"0CLK\" : i1\n  %1 = input \"0A\" : i2\n  %2 = input \"0REQ\" : i1\n  %3 = input \"1REQ\" : i1\n  %4 = input \"1A\" : i2\n  %5 = input \"1CLK\" : i1\n  %6 = inst \"MEM\" \"u0\" (%0, %1, %2) : i2\n  %7 = inst \"MEM\" \"u1\" (%5, %4, %3) : i2\n  output \"1Q\" %7\n}\n"
+    );
+    assert_eq!(
+        lower_two(&two_orders([all, few])),
+        "sc.word 1\nlibrary \"MEM\" {\n  %0 = input \"REQ\" : i1\n  %1 = input \"A\" : i2\n  %2 = input \"CLK\" : i1\n  %3 = output \"Q\" : i2\n}\nmodule \"top\" {\n  %0 = input \"0REQ\" : i1\n  %1 = input \"0A\" : i2\n  %2 = input \"0CLK\" : i1\n  %3 = input \"1CLK\" : i1\n  %4 = input \"1A\" : i2\n  %5 = input \"1REQ\" : i1\n  %6 = inst \"MEM\" \"u0\" (%0, %1, %2) : i2\n  %7 = inst \"MEM\" \"u1\" (%5, %4, %3) : i2\n  output \"0Q\" %6\n}\n"
+    );
+}
+
+#[test]
+fn two_black_boxes_that_do_not_agree_on_a_cell_are_rtl0267() {
+    let first: &[_] = &[
+        ("A", 2, false),
+        ("CLK", 1, false),
+        ("REQ", 1, false),
+        ("Q", 2, true),
+    ];
+    let second: &[_] = &[
+        ("A", 2, false),
+        ("CLK", 1, false),
+        ("REQ", 1, false),
+        ("Q", 1, true),
+    ];
+    let bbs = ["c", "d"].map(|n| bbi(n, &[], &[], "MEM"));
+    let d = lower_bb(&two_orders([first, second]), &bbs).unwrap_err();
+    let d = of(&d, &RTL0267);
+    assert_eq!(d.len(), 1);
+    assert_eq!(
+        d[0].message,
+        "black box `d` as cell `MEM`: port `Q` has 1 bit(s), and 2 bit(s) where another module \
+         or an instance names this cell"
+    );
+}
+
 #[test]
 fn a_black_box_top_is_rtl0269_and_two_cells_are_rtl0270() {
     let mut ex = mem_top(&["4"]);

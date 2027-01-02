@@ -32,7 +32,7 @@
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
 //!   `add_eq_shared`, `add_ult`, and `undef`, which is on by default and off turns the rule `undef_arm` off; the rules `const_fold` to `or_eq_ult` have none) and `narrow`
-//!   takes `facts`; `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
+//!   takes `facts`; `legalize_booth` takes `rows`, `mode` and `margin_pct` (the delays of the library set of the text when it has one, else the unit delays and `SYN1732`); `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
 //!   `holds` (the rule `holds` for groups of at least that many flops);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts`,
@@ -93,12 +93,13 @@ use crate::techmap::{Techmap, TechmapFault, TechmapRefinement};
 use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
-    Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet, ExpandFault, ExpandMul,
-    ExpandRefinement, ExpandShiftx, FlattenArrayReg, FlattenFault, FlattenRefinement, Gvn,
-    MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault, MemoryMapRefinement, MemoryShare,
-    MemoryShareFault, MulFault, Predecode, PredecodeFault, RefineFault, RefineUndef, ResourceShare,
-    RetypeArrayReg, RetypeFault, RetypeRefinement, ShareFault, ShiftxFault, SplitFault,
-    SplitHoldRuns, SplitRefinement, Sroa, SroaFault, SroaRefinement, WidthReduce,
+    BoothFault, BoothMode, Canonicalize, CsaFault, CsaMerge, CsaRefinement, ExpandArrayGet,
+    ExpandFault, ExpandMul, ExpandRefinement, ExpandShiftx, FlattenArrayReg, FlattenFault,
+    FlattenRefinement, Gvn, LegalizeBooth, MarkArrayReads, MarkFault, MemoryMap, MemoryMapFault,
+    MemoryMapRefinement, MemoryShare, MemoryShareFault, MulFault, Predecode, PredecodeFault,
+    RefineFault, RefineUndef, ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement,
+    ShareFault, ShiftxFault, SplitFault, SplitHoldRuns, SplitRefinement, Sroa, SroaFault,
+    SroaRefinement, WidthReduce,
 };
 use sc_db::constraints::Constraints;
 
@@ -142,6 +143,8 @@ pub enum Mutation {
     Techmap(TechmapFault),
     /// A fault of `expand_mul`.
     ExpandMul(MulFault),
+    /// A fault of `legalize_booth`.
+    LegalizeBooth(BoothFault),
     /// A fault of `mark_array_reads`.
     MarkArrayReads(MarkFault),
     /// A fault of `refine_undef`.
@@ -280,6 +283,7 @@ impl Mutation {
             "predecode" => PredecodeFault::parse(rest).map(Mutation::Predecode),
             "techmap" => TechmapFault::parse(rest).map(Mutation::Techmap),
             "expand_mul" => MulFault::parse(rest).map(Mutation::ExpandMul),
+            "legalize_booth" => BoothFault::parse(rest).map(Mutation::LegalizeBooth),
             "mark_array_reads" => MarkFault::parse(rest).map(Mutation::MarkArrayReads),
             "refine_undef" => RefineFault::parse(rest).map(Mutation::RefineUndef),
             "csa_merge" => CsaFault::parse(rest).map(Mutation::CsaMerge),
@@ -305,7 +309,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `dce.crosses_block`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `clock_gating.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `uniquify.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `dce.crosses_block`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `expand_mul.<fault>`, `legalize_booth.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `clock_gating.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `uniquify.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -363,6 +367,7 @@ impl Mutation {
             Mutation::Predecode(f) => format!("predecode.{}", f.name()),
             Mutation::Techmap(f) => format!("techmap.{}", f.name()),
             Mutation::ExpandMul(f) => format!("expand_mul.{}", f.name()),
+            Mutation::LegalizeBooth(f) => format!("legalize_booth.{}", f.name()),
             Mutation::MarkArrayReads(f) => format!("mark_array_reads.{}", f.name()),
             Mutation::RefineUndef(f) => format!("refine_undef.{}", f.name()),
             Mutation::CsaMerge(f) => format!("csa_merge.{}", f.name()),
@@ -408,6 +413,7 @@ impl Mutation {
         v.extend(PredecodeFault::ALL.iter().map(|f| Mutation::Predecode(*f)));
         v.extend(TechmapFault::ALL.iter().map(|f| Mutation::Techmap(*f)));
         v.extend(MulFault::ALL.iter().map(|f| Mutation::ExpandMul(*f)));
+        v.extend(BoothFault::ALL.iter().map(|f| Mutation::LegalizeBooth(*f)));
         v.extend(MarkFault::ALL.iter().map(|f| Mutation::MarkArrayReads(*f)));
         v.extend(RefineFault::ALL.iter().map(|f| Mutation::RefineUndef(*f)));
         v.extend(CsaFault::ALL.iter().map(|f| Mutation::CsaMerge(*f)));
@@ -731,6 +737,7 @@ enum WordPass {
     ExpandShiftx(ExpandShiftx),
     Predecode(Predecode),
     ExpandMul(ExpandMul),
+    LegalizeBooth(LegalizeBooth),
     MarkArrayReads(MarkArrayReads),
     RefineUndef(RefineUndef),
     CsaMerge(CsaMerge),
@@ -755,6 +762,7 @@ pub const WORD_PASSES: &[PassMeta] = &[
     ExpandShiftx::META,
     Predecode::META,
     ExpandMul::META,
+    LegalizeBooth::META,
     MarkArrayReads::META,
     RefineUndef::META,
     CsaMerge::META,
@@ -945,6 +953,54 @@ fn mul_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Dia
     Ok(WordPass::ExpandMul(p))
 }
 
+/// The pass `legalize_booth` of a pipeline text: the options `rows`, `mode` and `margin_pct` are
+/// its knobs `synth.word.legalize_booth.*`. The delays of the estimate are those of the library
+/// set of the text when it has one (see [`word_segment`]), else the unit delays.
+fn booth_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
+    let mut p = LegalizeBooth::from_knobs(&host_env("legalize_booth").knobs)?;
+    for (k, v) in &spec.options {
+        match (k.as_str(), v) {
+            ("rows", _) => p.cfg.rows = bool_option(spec, k, v)?,
+            ("mode", KnobValue::Str(m)) if BoothMode::parse(m).is_some() => {
+                p.cfg.mode = BoothMode::parse(m).unwrap_or_default();
+            }
+            ("margin_pct", KnobValue::Float(f)) if (0.0..=100.0).contains(f) => {
+                p.cfg.margin_pct = *f;
+            }
+            ("margin_pct", KnobValue::Int(i)) if (0..=100).contains(i) => {
+                p.cfg.margin_pct = f64::from(i32::try_from(*i).unwrap_or(0));
+            }
+            ("mode" | "margin_pct", other) => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: option `{k}` of `legalize_booth` takes {}, not {other:?}",
+                        spec.column,
+                        if k == "mode" {
+                            "auto, always or never"
+                        } else {
+                            "a number from 0 to 100"
+                        }
+                    ),
+                ));
+            }
+            _ => {
+                return Err(err(
+                    SYN1504,
+                    format!(
+                        "column {}: `legalize_booth` has no option `{k}`; the options are rows, mode and margin_pct",
+                        spec.column
+                    ),
+                ));
+            }
+        }
+    }
+    if let Some(Mutation::LegalizeBooth(f)) = mutation {
+        p.cfg.fault = Some(f);
+    }
+    Ok(WordPass::LegalizeBooth(p))
+}
+
 fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Diagnostic> {
     match spec.name.as_str() {
         n if n == FfExtract::META.name => {
@@ -1015,6 +1071,7 @@ fn word_pass(spec: &PassSpec, mutation: Option<Mutation>) -> Result<WordPass, Di
         n if n == ExpandShiftx::META.name => extract_pass(spec, mutation),
         n if n == Predecode::META.name => predecode_pass(spec, mutation),
         n if n == ExpandMul::META.name => mul_pass(spec, mutation),
+        n if n == LegalizeBooth::META.name => booth_pass(spec, mutation),
         n if n == MarkArrayReads::META.name => {
             no_options(spec)?;
             let mut p = MarkArrayReads::new();
@@ -1188,6 +1245,23 @@ fn word_segment(
             }
             WordPass::Predecode(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::ExpandMul(p) => run_pass(env, p, subject, &WordRefinement)?,
+            WordPass::LegalizeBooth(p) => {
+                // The delays of the library set of the text, when the estimate reads them.
+                if p.cfg.active() && p.cfg.mode == BoothMode::Auto {
+                    match libs {
+                        Some(libs) => {
+                            let dont_use = DontUse::from_knobs(&env.knobs)
+                                .map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
+                            let lib = MatchLib::new(libs, &dont_use)
+                                .map_err(|d| fail_in(env, d, "reading the usable library"))?;
+                            let cfg = std::mem::take(p);
+                            *p = cfg.with_lib(&lib);
+                        }
+                        None => p.with_units("the pass test gives no library set".to_owned()),
+                    }
+                }
+                run_pass(env, p, subject, &WordRefinement)?
+            }
             WordPass::MarkArrayReads(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::RefineUndef(p) => run_pass(env, p, subject, &WordRefinement)?,
             WordPass::CsaMerge(p) => run_pass(env, p, subject, &CsaRefinement)?,

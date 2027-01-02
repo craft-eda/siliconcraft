@@ -102,6 +102,7 @@ fn skip(step: &str, why: &str) {
 fn repo_text_checks(root: &Path) -> Result<()> {
     conflict::check(root)?;
     crate::datasources::ci_check(root)?;
+    crate::proof::check(root)?;
     trailers::check(root)?;
     vendor::check(root)?;
     names::check(root)?;

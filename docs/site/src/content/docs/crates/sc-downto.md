@@ -105,7 +105,7 @@ A metavalue that the hardware chooses has the same meaning. It comes from a tabl
 - In `std_match`, `?=` and `?/=` a chosen `'-'` matches any value. In `std_match` each other metavalue matches only a `'-'`.
 - `is_x` and `??` have their value for each element of the table. A plain `case` takes `others`.
 - A selector of `case?` with a `'-'` is an error (10.9), so which alternative it takes is free. With another metavalue only a choice with `'-'` at that place matches.
-- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element.
+- A logical operation keeps a metavalue that the other operand does not decide. An arithmetic one gives `'X'` in every element. `/` of `numeric_std` by an integer that the vector cannot hold gives zeros, whatever the vector has.
 
 An operation on null arrays has the value that the standard or the package body gives: a reduction (9.2.2), an order (9.2.3), and in `numeric_std` a null result, false for a relation and true for `/=`.
 

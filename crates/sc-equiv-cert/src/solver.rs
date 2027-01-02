@@ -1,17 +1,20 @@
-//! The SAT calls of the own checker: `CaDiCaL` with an LRAT proof, checked by lrat-trim, both
-//! as processes \[@lrat17\] \[@lrat-trim23\].
+//! The SAT calls of the own checker: `CaDiCaL` as a process with an LRAT proof \[@lrat17\], checked
+//! by `sc-lrat` in this process.
 //!
-//! An answer `Unsat` counts only when the solver exits with 20 and lrat-trim, reading the
-//! same CNF file and the proof, exits with 20 (`s VERIFIED`), as in the `check` script of the
-//! reference checker. The proof goes through a named pipe: lrat-trim reads it while the solver
+//! An answer `Unsat` counts only when the solver exits with 20 and the checker refuted the clauses
+//! of the [`Cnf`]. It gets them from memory, so neither the CNF file nor its reader in the solver
+//! takes part in the verdict. The proof comes through a pipe and is checked while the solver
 //! writes it, so no proof is held in memory or on disk.
 
 use std::fmt;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
+
+use sc_lrat::proved::Checker;
+use sc_lrat::reader::{ReadError, check_proof};
 
 /// A CNF in memory: clauses as literals, each clause ended by 0.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -139,28 +142,25 @@ fn values(out: &str, vars: u32, wanted: &[i32]) -> Option<Vec<bool>> {
         .collect()
 }
 
-/// `CaDiCaL` and lrat-trim as processes.
+/// `CaDiCaL` as a process, with each proof checked.
 #[derive(Debug, Clone)]
 pub struct ProcessSolver {
     /// The `cadical` binary.
     pub cadical: PathBuf,
-    /// The `lrat-trim` binary.
-    pub lrat_trim: PathBuf,
-    /// A directory for the CNF file and the proof pipe of each worker.
+    /// A directory for the CNF file and the output of the solver of each worker.
     pub dir: PathBuf,
     /// No call starts after this instant; the solver gets the time that is left.
     pub deadline: Option<Instant>,
 }
 
 impl ProcessSolver {
-    /// The tools next to the pinned certifaiger `check` script (its `bin/` directory links
-    /// them, see `nix/certifaiger.nix`).
+    /// The solver next to the pinned certifaiger `check` script (its `bin/` directory links
+    /// it, see `nix/certifaiger.nix`).
     #[must_use]
     pub fn beside(check: &Path, dir: PathBuf) -> Self {
         let bin = check.parent().unwrap_or(Path::new("."));
         Self {
             cadical: bin.join("cadical"),
-            lrat_trim: bin.join("lrat-trim"),
             dir,
             deadline: None,
         }
@@ -171,38 +171,29 @@ fn tool_err(what: &str, e: &std::io::Error) -> SolveError {
     SolveError::Tool(format!("{what}: {e}"))
 }
 
-#[cfg(target_os = "macos")]
-fn make_proof_pipe(proof: &Path) -> Result<(), SolveError> {
-    // rustix does not expose FIFO creation on macOS. The system utility creates
-    // the same named pipe without requiring unsafe code or a shell.
-    let status = Command::new("/usr/bin/mkfifo")
-        .env_clear()
-        .env("LC_ALL", "C")
-        .args(["-m", "600"])
-        // A relative name beginning with '-' must remain a path argument.
-        .arg(Path::new(".").join(proof))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| tool_err("cannot make the proof pipe", &e))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(SolveError::Tool(format!(
-            "cannot make the proof pipe: mkfifo exited with {status}"
-        )))
+/// A checker that holds the clauses of `cnf` as its problem.
+///
+/// # Errors
+///
+/// The last clause has no `0` at its end, or the checker refuses one.
+fn problem(cnf: &Cnf) -> Result<Checker, String> {
+    let mut checker = Checker::new(cnf.vars).map_err(|e| e.to_string())?;
+    for clause in cnf.lits.split_inclusive(|&l| l == 0) {
+        let Some((0, lits)) = clause.split_last() else {
+            return Err("the last clause has no end".to_owned());
+        };
+        checker.add_problem(lits).map_err(|e| e.to_string())?;
     }
+    Ok(checker)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn make_proof_pipe(proof: &Path) -> Result<(), SolveError> {
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        proof,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-    )
-    .map_err(|e| SolveError::Tool(format!("cannot make the proof pipe: {e}")))
+/// Checks the proof to its end. After an error it reads the rest, so that the solver can finish.
+fn check(checker: &mut Checker, mut proof: impl Read) -> Result<(), ReadError> {
+    let verdict = check_proof(checker, &mut proof);
+    if verdict.is_err() {
+        let _ = std::io::copy(&mut proof, &mut std::io::sink());
+    }
+    verdict
 }
 
 impl Solver for ProcessSolver {
@@ -242,7 +233,7 @@ impl ProcessSolver {
             seconds = Some(left.as_secs().max(1));
         }
         let cnf_path = self.dir.join(format!("w{slot}.cnf"));
-        let proof = self.dir.join(format!("w{slot}.lrat"));
+        let out_path = self.dir.join(format!("w{slot}.out"));
         {
             let f = File::create(&cnf_path).map_err(|e| tool_err("cannot write the CNF", &e))?;
             let mut w = BufWriter::new(f);
@@ -250,8 +241,8 @@ impl ProcessSolver {
                 .and_then(|()| w.flush())
                 .map_err(|e| tool_err("cannot write the CNF", &e))?;
         }
-        let _ = std::fs::remove_file(&proof);
-        make_proof_pipe(&proof)?;
+        let mut checker =
+            problem(cnf).map_err(|e| SolveError::Tool(format!("the CNF is refused: {e}")))?;
 
         let mut sat = Command::new(&self.cadical);
         sat.env_clear().env("LC_ALL", "C");
@@ -262,67 +253,42 @@ impl ProcessSolver {
         if let Some(s) = seconds {
             sat.arg("-t").arg(s.to_string());
         }
-        sat.arg(&cnf_path).arg(&proof);
+        // The proof goes to the standard error output, which the quiet solver does not use. The
+        // assignment goes to a file: one thread reads one pipe, so neither side waits for the other.
+        sat.arg(&cnf_path).arg("/dev/fd/2");
         sat.stdin(Stdio::null())
             .stdout(if wanted.is_some() {
-                Stdio::piped()
+                Stdio::from(
+                    File::create(&out_path)
+                        .map_err(|e| tool_err("cannot write the output of cadical", &e))?,
+                )
             } else {
                 Stdio::null()
             })
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut solver = sat
             .spawn()
             .map_err(|e| tool_err("cannot start cadical", &e))?;
-        let mut checker = match Command::new(&self.lrat_trim)
-            .env_clear()
-            .env("LC_ALL", "C")
-            .arg("--quiet")
-            .arg(&cnf_path)
-            .arg(&proof)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = solver.kill();
-                let _ = solver.wait();
-                return Err(tool_err("cannot start lrat-trim", &e));
-            }
+        let verdict = match solver.stderr.take() {
+            Some(proof) => check(&mut checker, proof),
+            None => Err(ReadError::Incomplete),
         };
-        // The assignment comes at the end; read it to the end before waiting.
-        let mut out = String::new();
-        if let Some(mut o) = solver.stdout.take() {
-            use std::io::Read as _;
-            let _ = o.read_to_string(&mut out);
-        }
         let s = solver.wait().map_err(|e| tool_err("cadical", &e))?;
-        let answer = match s.code() {
-            Some(20) => None,
-            Some(10) => Some(Ok((
+        match s.code() {
+            Some(20) => match verdict {
+                Ok(()) if checker.is_refuted() => Ok((Answer::Unsat, None)),
+                Ok(()) => Err(SolveError::Tool("the proof refutes nothing".to_owned())),
+                Err(e) => Err(SolveError::Tool(format!("the proof is not verified: {e}"))),
+            },
+            Some(10) => Ok((
                 Answer::Sat,
-                wanted.and_then(|w| values(&out, cnf.vars, w)),
-            ))),
-            Some(0) if seconds.is_some() => Some(Err(SolveError::Stopped)),
-            other => Some(Err(SolveError::Tool(format!(
-                "cadical exited with {other:?}"
-            )))),
-        };
-        if let Some(a) = answer {
-            // The checker may still wait for the pipe to open; it is our own child.
-            let _ = checker.kill();
-            let _ = checker.wait();
-            let _ = std::fs::remove_file(&proof);
-            return a;
-        }
-        let c = checker.wait().map_err(|e| tool_err("lrat-trim", &e))?;
-        let _ = std::fs::remove_file(&proof);
-        match c.code() {
-            Some(20) => Ok((Answer::Unsat, None)),
-            other => Err(SolveError::Tool(format!(
-                "lrat-trim did not verify the proof (exit {other:?})"
-            ))),
+                wanted.and_then(|w| {
+                    let out = std::fs::read_to_string(&out_path).ok()?;
+                    values(&out, cnf.vars, w)
+                }),
+            )),
+            Some(0) if seconds.is_some() => Err(SolveError::Stopped),
+            other => Err(SolveError::Tool(format!("cadical exited with {other:?}"))),
         }
     }
 }

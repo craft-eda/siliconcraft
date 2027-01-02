@@ -12,6 +12,7 @@ use sc_prove::{
 };
 use sc_sat::{BatSolver, Budget};
 
+use crate::copies::{own, sampled, units};
 use crate::gen_cones::Rng;
 use crate::steps::check_on;
 
@@ -243,6 +244,24 @@ fn a_wide_or_in_another_grouping_is_proved_by_its_products() {
     assert!(matches!(out.verdicts[0], Verdict::Proved { .. }));
     assert_ne!(out.proof.gates.len(), 0);
     check_on(&c, &goals, &out, &values(QUEUE, &c));
+}
+
+/// Each of three equal queues has the gates of its own products in the proof, for the calls of one.
+#[test]
+fn equal_goals_share_the_search_for_their_products() {
+    let base = queue(QUEUE, Wrong::None, 1);
+    let one = shared(&base.0, &base.1, &opts(1));
+    let n = base.0.leaves();
+    let (c, goals) = units(&base, 3 * n, (0..3).map(|k| own(k, n)).collect());
+    let out = shared(&c, &goals, &opts(1));
+    assert!(
+        out.verdicts
+            .iter()
+            .all(|v| matches!(v, Verdict::Proved { .. }))
+    );
+    assert_eq!(out.stats.conflicts, one.stats.conflicts);
+    assert_eq!(out.proof.gates.len(), 3 * one.proof.gates.len());
+    check_on(&c, &goals, &out, &sampled(&c));
 }
 
 /// An error in one product is an assignment among very many. The goal with it is never proved, and the one beside it is.

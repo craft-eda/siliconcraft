@@ -364,6 +364,8 @@ pub const BUFFER_RECOVERY_UNTIMED: Code = Code::note("OPT0310");
 pub const BUFFER_RECOVERY_UNDO_FAILED: Code = Code::error("OPT0311");
 /// The buffer recovery stopped at its pass limit while it still took buffers out.
 pub const BUFFER_RECOVERY_PASS_LIMIT: Code = Code::note("OPT0312");
+/// A buffer of the buffer move of the setup repair has no delay for an output edge.
+pub const BUFFER_MOVE_NO_DELAY: Code = Code::error("OPT0313");
 /// One pass of the setup sizing.
 pub const SIZING_PASS: Code = Code::note("OPT0247");
 /// The summary of the setup sizing.
@@ -1386,6 +1388,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The pass `recover_buffers` ran `opt.recovery.max_passes` passes and the last one still took buffers out, so more passes may take more. The message gives the limit and the buffers of the last pass. Raise `opt.recovery.max_passes` to go on. Severity: note.",
     },
     CodeInfo {
+        code: BUFFER_MOVE_NO_DELAY,
+        summary: "buffer with no delay for an output edge",
+        explanation: "The buffer move of the setup repair rates a buffer by its delay at a load, for the rising and for the falling output edge. The library has no delay of this buffer for one of them (its timing arc has no delay table for that edge), so the move cannot rate a net with it and the pass fails, when it makes the list of its buffers or at the first net whose search asks for that delay. The message names the cell and the edge. Take the cell out of the buffer list with `opt.buffers` or `synth.dont_use`. Severity: error.",
+    },
+    CodeInfo {
         code: PHASE_PARAM_UNUSED,
         summary: "optimize parameter of a phase that does not run",
         explanation: "`optimize` was given `unbuffer_scope` without the phase `unbuffer`, or `trees_select` without the phase `trees`, so the value would change nothing. The message names the parameter and its phase. Name the phase in `phases`, or leave the parameter out. Severity: error.",
@@ -1482,6 +1489,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 195);
+        assert_eq!(CODES.len(), 196);
     }
 }

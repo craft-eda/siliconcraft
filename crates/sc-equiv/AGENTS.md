@@ -28,6 +28,6 @@ Layer 3, see `xtask/layers.toml`. The run API of formal equivalence: inputs, ver
 - A run that `equiv.time_s` stops writes the claims with their answers so far (`cones::Stopped`, `report::so_far`, `sc_prove::prove_shared_so_far`). They are for the report and prove nothing.
 - `tests/it/cones.rs`: the check end to end, with seeded errors in the netlist, the register map, the list of claims and the reset phase. `tests/it/cones_random.rs`: small random modules against the exact answer of the miter, by enumeration of the reachable states.
 - `tests/it/spoil.rs`: random errors in a certificate; `cones_random.rs` gives them to the checker, and one that it accepts has to be right by the exact answer. `tests/it/cones_oracle.rs`: the register map of an accepted certificate as an invariant of the miter for the split checker, and as fixtures for certifaiger.
-- `FakeRunner::checking` has the solver of the certificate checker in the process (`EngineSolver`, our proof engine without a proof for lrat-trim). The run with CaDiCaL and lrat-trim is the corpus flow (`cargo xtask bench corpus pnr --equiv`).
+- `FakeRunner::checking` has the solver of the certificate checker in the process (`EngineSolver`, our proof engine without an LRAT proof). The run with CaDiCaL and its proofs is the corpus flow (`cargo xtask bench corpus pnr --equiv`).
 - Feature `testing` holds `FakeRunner` and `FakeMeter` for other tests.
 - Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/cones.md`.

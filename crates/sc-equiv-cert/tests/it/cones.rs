@@ -263,7 +263,7 @@ fn a_step_by_the_solver_is_asked() {
         });
     }
 
-    let no_proof = SolveError::Tool("lrat-trim did not verify the proof".to_owned());
+    let no_proof = SolveError::Tool("the proof is not verified".to_owned());
     for (answer, want) in [
         (Err(no_proof.clone()), Refusal::Solve(no_proof)),
         (

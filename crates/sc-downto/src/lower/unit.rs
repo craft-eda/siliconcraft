@@ -115,6 +115,7 @@ pub(super) fn build<'a>(
     Ok(Interface {
         module: m,
         ports: ports?,
+        order: Vec::new(),
         is_cell: false,
         sides,
     })

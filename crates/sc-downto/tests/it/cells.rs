@@ -7,14 +7,16 @@ use sc_db::LibSet;
 use sc_downto::{BlackBox, Elaborated, Failure, Library, Options, Source, word};
 
 use crate::libs::{cell, entry, library};
-use crate::word::{HEAD, print, top};
+use crate::word::{print, top};
 
 /// The cells, sorted by name, each with its pins sorted by name.
 fn libs() -> LibSet {
     library(vec![
         cell("AND2x2_ASAP7_75t_R", "A:i B:i VDD:v Y:o"),
+        cell("HA", "A:i B:i CO:o S:o"),
         cell("INVX1", "A:i Y:o"),
         cell("INVx1", "A:i Y:o"),
+        cell("PADIO", "A:i IO:p Y:o"),
         cell("RAM_16x2", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o"),
         cell("RAM_8x2", "A[0]:i A[1]:i CLK:c Q[0]:o Q[1]:o"),
         cell("leaf", "A:i Y:o"),
@@ -545,34 +547,242 @@ fn a_cell_and_a_unit_do_not_share_a_name() {
     );
 }
 
-/// Two components for one cell have one library module, or an error when their ports differ.
+/// The text of the Word IR without the places.
+fn all_of(text: &str, black_boxes: &[BlackBox]) -> Vec<String> {
+    let text = print(&built(text, black_boxes).ir);
+    let lines = text.lines().map(|line| line.split(" loc ").next().unwrap());
+    lines.map(|line| line.trim().to_owned()).collect()
+}
+
+/// A design with the components `c` and `d` for the cell `cell`, with the ports `first` and
+/// `second`, and the instances `body`.
+fn two(cell: &str, [first, second]: [&str; 2], ports: &str, body: &str) -> (String, [BlackBox; 2]) {
+    let declarations = format!(
+        "component c is port ({first}); end component;
+         component d is port ({second}); end component;"
+    );
+    let text = top(ports, &declarations, body);
+    (text, ["c", "d"].map(|n| entry(n, &[], &[], cell)))
+}
+
+const HA: &str = "x : in std_ulogic_vector(3 downto 0); p, q : out std_ulogic";
+
+/// Each instance connects the pins of its names, whatever order its component has.
 #[test]
-fn the_ports_of_a_cell_are_those_of_every_component_for_it() {
-    let of = |second: &str| {
-        top(
-            PORTS,
-            &format!(
-                "signal s : std_ulogic;
-                 component c is port (a, b : in std_ulogic; y : out std_ulogic); end component;
-                 component d is port ({second}); end component;"
-            ),
-            "q <= a; u : c port map (a => a(0), b => a(1), y => s);
-             v : d port map (b => s, a => clk, y => y);",
-        )
-    };
-    let boxes = ["c", "d"].map(|n| entry(n, &[], &[], "AND2x2_ASAP7_75t_R"));
-    let same = of("a, b : in std_ulogic; y : out std_ulogic");
-    let all = lines(&built(&same, &boxes));
-    assert_eq!(all.len(), 6, "{all:?}");
-    let other = of("b, a : in std_ulogic; y : out std_ulogic");
-    assert_eq!(
-        refused(&other, &boxes),
+fn a_second_component_lists_the_ports_of_a_cell_in_another_order() {
+    let (text, boxes) = two(
+        "HA",
         [
-            "RTL0267 v: black box `d` as cell `AND2x2_ASAP7_75t_R`: another black box or an instance \
-             names this cell with other ports"
+            "a, b : in std_ulogic; co, s : out std_ulogic",
+            "s : out std_ulogic; b : in std_ulogic; co : out std_ulogic; a : in std_ulogic",
+        ],
+        HA,
+        "u : c port map (x(0), x(1), p, open); v : d port map (q, x(2), open, x(3));",
+    );
+    assert_eq!(
+        all_of(&text, &boxes),
+        [
+            "sc.word 1",
+            "library \"HA\" {",
+            "%0 = input \"A\" : i1",
+            "%1 = input \"B\" : i1",
+            "%2 = output \"CO\" : i1",
+            "%3 = output \"S\" : i1",
+            "}",
+            "module \"top\" {",
+            "%0 = input \"x\" : i4",
+            "%1 = extract %0, 0 : i1",
+            "%2 = extract %0, 1 : i1",
+            "%3 = extract %0, 2 : i1",
+            "%4 = extract %0, 3 : i1",
+            "%5, %6 = inst \"HA\" \"u\" (%1, %2) : i1, i1",
+            "%7, %8 = inst \"HA\" \"v\" (%4, %3) : i1, i1",
+            "output \"p\" %5",
+            "output \"q\" %8",
+            "}"
         ]
     );
-    assert!(HEAD.contains("ieee"));
+}
+
+/// An output that the first component leaves out is a port of the library module, which a later
+/// component connects, and the other way round.
+#[test]
+fn a_component_leaves_out_an_output_that_another_one_has() {
+    let few = "b, a : in std_ulogic; s : out std_ulogic";
+    let all = "co : out std_ulogic; a : in std_ulogic; s : out std_ulogic; b : in std_ulogic";
+    let (text, boxes) = two(
+        "HA",
+        [few, all],
+        HA,
+        "u : c port map (x(1), x(0), p); v : d port map (q, x(2), open, x(3));",
+    );
+    assert_eq!(
+        all_of(&text, &boxes),
+        [
+            "sc.word 1",
+            "library \"HA\" {",
+            "%0 = input \"B\" : i1",
+            "%1 = input \"A\" : i1",
+            "%2 = output \"S\" : i1",
+            "%3 = output \"CO\" : i1",
+            "}",
+            "module \"top\" {",
+            "%0 = input \"x\" : i4",
+            "%1 = extract %0, 1 : i1",
+            "%2 = extract %0, 0 : i1",
+            "%3 = extract %0, 2 : i1",
+            "%4 = extract %0, 3 : i1",
+            "%5, %6 = inst \"HA\" \"u\" (%1, %2) : i1, i1",
+            "%7, %8 = inst \"HA\" \"v\" (%4, %3) : i1, i1",
+            "output \"p\" %5",
+            "output \"q\" %8",
+            "}"
+        ]
+    );
+    let (text, boxes) = two(
+        "HA",
+        [all, few],
+        HA,
+        "u : c port map (q, x(2), open, x(3)); v : d port map (x(1), x(0), p);",
+    );
+    assert_eq!(
+        all_of(&text, &boxes),
+        [
+            "sc.word 1",
+            "library \"HA\" {",
+            "%0 = input \"A\" : i1",
+            "%1 = input \"B\" : i1",
+            "%2 = output \"CO\" : i1",
+            "%3 = output \"S\" : i1",
+            "}",
+            "module \"top\" {",
+            "%0 = input \"x\" : i4",
+            "%1 = extract %0, 2 : i1",
+            "%2 = extract %0, 3 : i1",
+            "%3 = extract %0, 1 : i1",
+            "%4 = extract %0, 0 : i1",
+            "%5, %6 = inst \"HA\" \"u\" (%1, %2) : i1, i1",
+            "%7, %8 = inst \"HA\" \"v\" (%4, %3) : i1, i1",
+            "output \"p\" %8",
+            "output \"q\" %5",
+            "}"
+        ]
+    );
+}
+
+/// A bus of outputs that is left out is one port.
+#[test]
+fn a_component_leaves_out_a_bus_of_outputs() {
+    let (text, boxes) = two(
+        "RAM_8x2",
+        [
+            "a : in std_ulogic_vector(1 downto 0); clk : in std_ulogic",
+            "q : out std_ulogic_vector(1 downto 0); clk : in std_ulogic;
+             a : in std_ulogic_vector(1 downto 0)",
+        ],
+        "x : in std_ulogic_vector(1 downto 0); k : in std_ulogic;
+         q : out std_ulogic_vector(1 downto 0)",
+        "u : c port map (x, k); v : d port map (q, k, x);",
+    );
+    assert_eq!(
+        all_of(&text, &boxes),
+        [
+            "sc.word 1",
+            "library \"RAM_8x2\" {",
+            "%0 = input \"A\" : i2",
+            "%1 = input \"CLK\" : i1",
+            "%2 = output \"Q\" : i2",
+            "}",
+            "module \"top\" {",
+            "%0 = input \"x\" : i2",
+            "%1 = input \"k\" : i1",
+            "%2 = inst \"RAM_8x2\" \"u\" (%0, %1) : i2",
+            "%3 = inst \"RAM_8x2\" \"v\" (%0, %1) : i2",
+            "output \"q\" %3",
+            "}"
+        ]
+    );
+}
+
+/// A pad that the first component leaves out is a port of the library module too.
+#[test]
+fn a_component_leaves_out_a_pad_that_another_one_has() {
+    let (text, boxes) = two(
+        "PADIO",
+        [
+            "y : out std_ulogic; a : in std_ulogic",
+            "io : inout std_ulogic; a : in std_ulogic; y : out std_ulogic",
+        ],
+        "x : in std_ulogic_vector(1 downto 0); w : inout std_ulogic; p, q : out std_ulogic",
+        "u : c port map (p, x(0)); v : d port map (w, x(1), q);",
+    );
+    assert_eq!(
+        all_of(&text, &boxes),
+        [
+            "sc.word 1",
+            "library \"PADIO\" {",
+            "%0 = input \"A\" : i1",
+            "%1 = output \"Y\" : i1",
+            "inout \"IO\" : i1",
+            "}",
+            "module \"top\" {",
+            "%0 = input \"x\" : i2",
+            "%1 = extract %0, 0 : i1",
+            "%2 = extract %0, 1 : i1",
+            "%3 = inst \"PADIO\" \"u\" (%1) : i1",
+            "%4 = inst \"PADIO\" \"v\" (%2) : i1",
+            "output \"p\" %3",
+            "output \"q\" %4",
+            "inout \"w\" : i1",
+            "attach \"w\" port \"w\" 0..1, pin \"v\" \"IO\" 0..1",
+            "}"
+        ]
+    );
+}
+
+#[test]
+fn two_components_that_do_not_agree_on_a_cell_are_refused() {
+    let ram = |first: &str, second: &str| {
+        let (text, boxes) = two(
+            "RAM_8x2",
+            [first, second],
+            PORTS,
+            "y <= clk; u : c port map (a => a); v : d port map (a => a);",
+        );
+        refused(&text, &boxes)
+    };
+    let bus = "a : in std_ulogic_vector(1 downto 0); clk : in std_ulogic := '0'";
+    let bits = "\\A[0]\\, \\A[1]\\ : in std_ulogic := '0'; clk : in std_ulogic := '0'";
+    let (text, boxes) = two(
+        "RAM_8x2",
+        [bus, bits],
+        PORTS,
+        "y <= clk; u : c port map (a => a); v : d port map (clk => clk);",
+    );
+    assert_eq!(
+        refused(&text, &boxes),
+        [
+            "RTL0267 v: black box `d` as cell `RAM_8x2`: port `A[0]` of 1 bit(s) is on pins that \
+             are the port(s) `A` of 2 bit(s) where another module or an instance names this cell"
+        ]
+    );
+    let wide = "a : in std_ulogic_vector(1 downto 0); clk : in std_ulogic := '0';
+        q : out std_ulogic_vector(1 downto 0)";
+    let narrow = "a : in std_ulogic_vector(1 downto 0); clk : in std_ulogic := '0';
+        q : out std_ulogic_vector(0 downto 0)";
+    assert_eq!(
+        ram(wide, narrow),
+        [
+            "RTL0267 v: black box `d` as cell `RAM_8x2`: port `Q` has 1 bit(s), and 2 bit(s) \
+             where another module or an instance names this cell"
+        ]
+    );
+    let twice = "a : in std_ulogic_vector(1 downto 0); \\CLK\\ : in std_ulogic := '0';
+        clk : in std_ulogic := '0'";
+    assert_eq!(
+        ram(bus, twice),
+        ["RTL0267 v: black box `d` as cell `RAM_8x2`: two ports are the port `CLK` of the cell"]
+    );
 }
 
 /// Registers before and after a black box: each reads what stands before it.

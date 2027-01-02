@@ -65,6 +65,18 @@ struct Ran {
     inserted: usize,
     /// The cell area the report says the step added, in fixed point sites.
     area_fp: i64,
+    /// The cell area the design gained over the step, in the same fixed point sites.
+    design_fp: i64,
+}
+
+/// The cell area of the design of `db` in um^2 and the area of one core site.
+fn area(db: &Db) -> (f64, f64) {
+    let snap = db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    (
+        sc_opt::area::design_area(&snap).unwrap(),
+        sc_opt::engine::read::site_area(libs, "").unwrap(),
+    )
 }
 
 /// Runs the pass on the case `name` of `tests/passes/repair_setup` with the stall knobs `stall`
@@ -81,6 +93,7 @@ fn run_case(name: &str, stall: (i64, f64)) -> Ran {
     input.push('\n');
     let mut text = NetlistText::read(&input, name, &dir).unwrap();
     let before = cells(text.db());
+    let (area_before, site) = area(text.db());
     let rc = text.wire_rc();
     let mut ctx = Ctx::new(std::mem::replace(text.db_mut(), Db::new()));
     for d in knob_defs() {
@@ -131,9 +144,16 @@ fn run_case(name: &str, stall: (i64, f64)) -> Ran {
         .collect();
     let after = cells(&ctx.db);
     let ch = &pass.out.changes;
+    // An area in fixed point sites, as the rows of the report count it (1024 to a site).
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "an area in fixed point sites"
+    )]
+    let design_fp = ((area(&ctx.db).0 - area_before) / site * 1024.0).round() as i64;
     Ran {
         codes,
         area_fp: pass.out.report.area_fp,
+        design_fp,
         resizes: ch.upsized + ch.downsized,
         changed: ch.changed.len(),
         resized: after
@@ -162,8 +182,11 @@ fn the_changes_of_a_stalled_step_count_the_resizes_and_buffers_of_its_rebuffer()
 
 /// The second stall round of this case ends worse and is taken back. The cells the step counts
 /// as changed are those that differ between the designs before and after, with nothing of the
-/// round that is gone, the area of the report is that of the design, and the notes of that round (its rebuffer raised `OPT0097`) are dropped
-/// with it: the step ends as it does with one round, whose second search parks the endpoint.
+/// round that is gone, the area of the report is that of the design, and the notes of that round
+/// (its rebuffer raised `OPT0097`) are dropped with it. The step with one round has no such
+/// round to take back and ends with the same account of itself. The two steps need not end on
+/// the same design: after the round is taken back one more search starts from the state before
+/// it, where the step with one round goes on in the search it is in.
 #[test]
 fn the_changes_of_a_step_leave_out_a_stall_round_that_was_taken_back() {
     let case = "a_stall_round_that_ends_worse_is_taken_back.sn";
@@ -174,15 +197,15 @@ fn the_changes_of_a_step_leave_out_a_stall_round_that_was_taken_back() {
     // One rebuffer report for the round that stays, none for the one taken back.
     assert_eq!(count("OPT0097"), 1, "{:?}", r.codes);
     assert_eq!(r.changed, r.resized.len() + r.inserted, "{:?}", r.resized);
+    // The report counts the area the design gained: that of the searches that stay and of
+    // the rebuffer of the first round, and nothing of the round that is gone.
+    assert_eq!(r.area_fp, r.design_fp);
+    assert!(r.area_fp > 0, "{}", r.area_fp);
     let one = run_case(case, (1, 1000.0));
     assert_eq!(one.codes.iter().filter(|x| *x == "OPT0242").count(), 0);
-    assert_eq!(
-        (r.resized, r.inserted, r.changed, r.resizes),
-        (one.resized, one.inserted, one.changed, one.resizes)
-    );
-    // The same design from the same start: the report counts the same area, with the area
-    // of the search before the round that is gone and nothing of the round.
-    assert_eq!(r.area_fp, one.area_fp);
+    assert_eq!(one.codes.iter().filter(|x| *x == "OPT0147").count(), 1);
+    assert_eq!(one.changed, one.resized.len() + one.inserted);
+    assert_eq!(one.area_fp, one.design_fp);
 }
 
 /// The printed result of the case `name` of `tests/passes/repair_setup` at one and at eight

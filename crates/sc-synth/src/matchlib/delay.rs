@@ -27,7 +27,18 @@ pub struct DelayEstimate {
     pub level_ps: f64,
     /// A 2:1 multiplexer: the cheapest usable cell of its class, else two levels.
     pub mux_ps: f64,
+    /// The smallest usable cell of the 2-input AND class, `None` when the class has none.
+    pub and2_ps: Option<f64>,
+    /// The smallest usable cell of the 2-input XOR class, `None` when the class has none.
+    pub xor2_ps: Option<f64>,
+    /// The smallest usable cell of the class of `a & b | c & d` (the AND-OR of two pairs and
+    /// its inverting forms), `None` when the class has none.
+    pub and_or_ps: Option<f64>,
 }
+
+/// The table of `a & b | c & d` over the variables 0 to 3, the function of
+/// [`DelayEstimate::and_or_ps`].
+pub const AND_OR_22: u64 = 0xF888;
 
 fn ref_slew(lib: &Library) -> f64 {
     lib.ref_slew.as_ref().map_or(0.0, |r| r.ps)

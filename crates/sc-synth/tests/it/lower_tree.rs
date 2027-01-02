@@ -868,6 +868,7 @@ mod prove {
             regions: Vec::new(),
             region_addends: Vec::new(),
             tree_log: vec![t.clone()],
+            replay: sc_synth::lower::replay::ReplayOut::default(),
         };
         tampered.tree_log[0] = t.clone();
         let v = judged(ir, l, t);

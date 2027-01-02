@@ -74,6 +74,12 @@ sc_api::knobs! {
         /// from the arrival and required times of a trial map. Off: every adder stays the
         /// Brent-Kung adder of the lowering and the step changes nothing.
         select: bool = true, any, proposed, experimental, semantic;
+        /// Whether the pass `tree_arrival` of the stage `datapath` builds the counter tree of
+        /// every sum region again from the arrival times of its bits in a trial map (the three
+        /// greedy choices of the Three Dimensional Method, Oklobdzija, Villeger and Liu 1996;
+        /// Stelling et al. 1998), before the choice of the adder architecture. Off: every
+        /// counter tree stays the Dadda tree of the lowering and the pass changes nothing.
+        tree: bool = false, any, proposed, experimental, semantic;
         /// The most candidate architectures the stage `datapath` maps and times for one adder (the
         /// Pareto set of the catalogue by the four costs of its prefix graph, thinned evenly
         /// above this count; Brent-Kung is always in). With `datapath.corners` the Sklansky and
@@ -462,6 +468,27 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the pass `legalize_booth`.
+    pub struct LegalizeBoothKnobs in "synth.word.legalize_booth" {
+        /// Write a product of two factors that are no constants as the rows of its radix-4
+        /// Booth digits (MacSorley 1961), plain terms of a `macc`, where `mode` takes it. Off,
+        /// the pass changes nothing and the lowering keeps the AND rows of each product.
+        rows: bool = false, any, proposed, experimental, semantic;
+        /// Which products become Booth rows: `auto` compares the delay of the sum with the AND
+        /// rows, `d(and2) + stages(h_and) * d_fa`, and with the Booth rows, `d(xor2) +
+        /// d(select) + stages(h_booth) * d_fa` (the stages of a Dadda tree, Dadda 1965; the
+        /// cells of the library: the full adder from its slowest input to the sum, the smallest
+        /// AND, XOR and AND-OR cells); `always` takes every product; `never` none, and the pass
+        /// changes nothing.
+        mode: String = "auto", one_of("auto", "always", "never"), proposed, experimental, semantic;
+        /// The share of the estimate with the AND rows, in percent, that the estimate with the
+        /// Booth rows must win by under `mode = auto`. 0 takes a product whose estimates are
+        /// equal.
+        margin_pct: f64 = 0.0, range(0.0, 100.0), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -546,6 +573,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
     v.extend(ExpandArrayGetKnobs::defs());
     v.extend(ExpandShiftxKnobs::defs());
     v.extend(CsaMergeKnobs::defs());
+    v.extend(LegalizeBoothKnobs::defs());
     v.extend(RunSelfCheck::defs().into_iter().map(|mut d| {
         d.default = KnobValue::Bool(true);
         d
@@ -570,6 +598,7 @@ mod tests {
         v.extend(ExpandArrayGetKnobs::defs());
         v.extend(ExpandShiftxKnobs::defs());
         v.extend(CsaMergeKnobs::defs());
+        v.extend(LegalizeBoothKnobs::defs());
         v
     }
 

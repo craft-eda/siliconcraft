@@ -22,7 +22,7 @@ use sc_kernel::map_range;
 
 use super::{CHEAP, Copied, Effort, Kind, Run, end};
 use crate::adders::Logic;
-use crate::cone::Lit;
+use crate::cone::{Cone, Lit};
 use crate::linear::Coef;
 use crate::proof::{Proof, Rule};
 use crate::sweep::first_rung;
@@ -203,13 +203,8 @@ impl Run<'_> {
     /// the first word that does not hold with the merges of both.
     fn take_steps(&mut self, mut proof: Proof) {
         let base = self.proof.len();
-        let good = self.words_that_hold(&proof);
-        if let Some(bad) = good.iter().position(|is_good| !is_good) {
-            let rests = |r: Rule| matches!(r, Rule::Word(k) if k as usize >= bad);
-            let first = proof.steps.iter().position(|s| rests(s.by));
-            proof.steps.truncate(first.unwrap_or(proof.steps.len()));
-            proof.words.truncate(bad);
-        }
+        let good = words_that_hold((self.cone, &self.mark), self.to.clone(), &proof);
+        keep_words(&mut proof, &good);
         for w in &mut proof.words {
             w.after += base;
         }
@@ -224,69 +219,82 @@ impl Run<'_> {
             self.match_first(seeds);
         }
     }
+}
 
-    /// Per word of `proof`, whether its sum is 0 when nodes are read through the merges so far and the steps
-    /// of `proof` that it reads.
-    ///
-    /// The merges are serial and in the order of the steps, as [`Run::apart`]. The words are parallel.
-    fn words_that_hold(&self, proof: &Proof) -> Vec<bool> {
-        let mut by_steps: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-        for (k, w) in proof.words.iter().enumerate() {
-            by_steps.entry(w.after).or_default().push(k);
-        }
-        let mut good = vec![false; proof.words.len()];
-        let mut to = self.to.clone();
-        let mut done = 0;
-        for (after, which) in by_steps {
-            for s in &proof.steps[done..after as usize] {
-                let (a, b) = (end(&mut to, s.a), end(&mut to, s.b));
-                let (low, high) = if a.node() < b.node() { (a, b) } else { (b, a) };
-                if low.node() != high.node() {
-                    to[high.node() as usize] = low.flip(high.is_compl());
-                }
-            }
-            done = after as usize;
-            for n in 0..self.cone.end() {
-                to[n as usize] = end(&mut to, Lit::new(n, false));
-            }
-            let of = map_range(which.len(), |i| {
-                self.word_holds(&proof.words[which[i]], &to)
-            });
-            for (k, is_good) in which.into_iter().zip(of) {
-                good[k] = is_good;
-            }
-        }
-        good
+/// Ends `proof` before the first step by a word that is not `good`.
+pub(crate) fn keep_words(proof: &mut Proof, good: &[bool]) {
+    if let Some(bad) = good.iter().position(|is_good| !is_good) {
+        let rests = |r: Rule| matches!(r, Rule::Word(k) if k as usize >= bad);
+        let first = proof.steps.iter().position(|s| rests(s.by));
+        proof.steps.truncate(first.unwrap_or(proof.steps.len()));
+        proof.words.truncate(bad);
     }
+}
 
-    /// Whether the sum of `w` is 0 when each node stands for `to`.
-    fn word_holds(&self, w: &WordProof, to: &[Lit]) -> bool {
-        let canon = |l: Lit| to[l.node() as usize].flip(l.is_compl());
-        let bits = w.bits.iter().flatten().map(|l| l.node());
-        let of_adder = |a: &Adder| {
-            let [x, y, z] = a.of.map(Lit::node);
-            [a.gate, a.out.node(), x, y, z]
-        };
-        let roots = bits.chain(w.adders.iter().flat_map(of_adder));
-        let logic = Logic::new(self.cone, &self.mark, canon, roots);
-        let node = |n: u32| {
-            let at = logic.from.partition_point(|&m| m < n);
-            u32::try_from(at).unwrap_or(u32::MAX)
-        };
-        let lit = |l: Lit| logic.canon(Lit::new(node(l.node()), l.is_compl()));
-        let adders = w.adders.iter().map(|a| Adder {
-            out: lit(a.out),
-            of: a.of.map(lit),
-            gate: node(a.gate),
-            ..*a
+/// Per word of `proof`, whether its sum is 0 when nodes of the cone are read through the merges `to` and the
+/// steps of `proof` that it reads.
+///
+/// The merges are serial and in the order of the steps, as `Run::apart`. The words are parallel.
+pub(crate) fn words_that_hold(
+    (cone, mark): (&Cone, &[bool]),
+    mut to: Vec<Lit>,
+    proof: &Proof,
+) -> Vec<bool> {
+    let mut by_steps: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (k, w) in proof.words.iter().enumerate() {
+        by_steps.entry(w.after).or_default().push(k);
+    }
+    let mut good = vec![false; proof.words.len()];
+    let mut done = 0;
+    for (after, which) in by_steps {
+        for s in &proof.steps[done..after as usize] {
+            let (a, b) = (end(&mut to, s.a), end(&mut to, s.b));
+            let (low, high) = if a.node() < b.node() { (a, b) } else { (b, a) };
+            if low.node() != high.node() {
+                to[high.node() as usize] = low.flip(high.is_compl());
+            }
+        }
+        done = after as usize;
+        for n in 0..cone.end() {
+            to[n as usize] = end(&mut to, Lit::new(n, false));
+        }
+        let of = map_range(which.len(), |i| {
+            word_holds((cone, mark), &proof.words[which[i]], &to)
         });
-        let own = WordProof {
-            after: 0,
-            bits: w.bits.iter().map(|b| b.map(lit)).collect(),
-            adders: adders.collect(),
-        };
-        holds(&logic, &own)
+        for (k, is_good) in which.into_iter().zip(of) {
+            good[k] = is_good;
+        }
     }
+    good
+}
+
+/// Whether the sum of `w` is 0 when each node stands for `to`.
+fn word_holds((cone, mark): (&Cone, &[bool]), w: &WordProof, to: &[Lit]) -> bool {
+    let canon = |l: Lit| to[l.node() as usize].flip(l.is_compl());
+    let bits = w.bits.iter().flatten().map(|l| l.node());
+    let of_adder = |a: &Adder| {
+        let [x, y, z] = a.of.map(Lit::node);
+        [a.gate, a.out.node(), x, y, z]
+    };
+    let roots = bits.chain(w.adders.iter().flat_map(of_adder));
+    let logic = Logic::new(cone, mark, canon, roots);
+    let node = |n: u32| {
+        let at = logic.from.partition_point(|&m| m < n);
+        u32::try_from(at).unwrap_or(u32::MAX)
+    };
+    let lit = |l: Lit| logic.canon(Lit::new(node(l.node()), l.is_compl()));
+    let adders = w.adders.iter().map(|a| Adder {
+        out: lit(a.out),
+        of: a.of.map(lit),
+        gate: node(a.gate),
+        ..*a
+    });
+    let own = WordProof {
+        after: 0,
+        bits: w.bits.iter().map(|b| b.map(lit)).collect(),
+        adders: adders.collect(),
+    };
+    holds(&logic, &own)
 }
 
 #[cfg(test)]
@@ -297,7 +305,6 @@ mod tests {
     use sc_sat::Budget;
 
     use super::*;
-    use crate::cone::Cone;
     use crate::proof::Step;
     use crate::shared::SharedOpts;
 

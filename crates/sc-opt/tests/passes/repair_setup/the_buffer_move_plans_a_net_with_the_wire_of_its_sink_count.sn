@@ -20,32 +20,32 @@ cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
 cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
-wire_rc 0.002 0.2
+wire_rc 0.002 0.4
 sdc create_clock -name clk -period 0.1
 sdc set_input_delay 0 -clock clk [get_ports {a}]
 sdc set_input_transition 0.05 [get_ports {a}]
 sdc set_output_delay 0 -clock clk [get_ports {y0 y1 y2 y3 y4 y5 y6 y7 y8}]
-die 0 0 800000 100000
+die 0 0 1000000 100000
 pin a 0 50000
-pin y0 600000 0
-pin y1 610000 0
-pin y2 620000 0
-pin y3 630000 0
-pin y4 640000 0
-pin y5 650000 0
-pin y6 660000 0
-pin y7 670000 0
-pin y8 680000 0
+pin y0 800000 0
+pin y1 810000 0
+pin y2 820000 0
+pin y3 830000 0
+pin y4 840000 0
+pin y5 850000 0
+pin y6 860000 0
+pin y7 870000 0
+pin y8 880000 0
 place d 1000 50000
-place s0 600000 10000
-place s1 606000 19000
-place s2 612000 28000
-place s3 600000 37000
-place s4 606000 46000
-place s5 612000 55000
-place s6 600000 64000
-place s7 606000 73000
-place s8 612000 82000
+place s0 800000 10000
+place s1 806000 19000
+place s2 812000 28000
+place s3 800000 37000
+place s4 806000 46000
+place s5 812000 55000
+place s6 800000 64000
+place s7 806000 73000
+place s8 812000 82000
 module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8);
   input a;
   output y0;
@@ -69,10 +69,11 @@ module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8);
   sky130_fd_sc_hd__inv_1 s7 (.A(w0), .Y(y7));
   sky130_fd_sc_hd__inv_1 s8 (.A(w0), .Y(y8));
 endmodule
-# CHECK: place g0 606485 29195
-# CHECK-NEXT: place g1 606485 29195
-# CHECK-NEXT: module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8);
-# CHECK:   sky130_fd_sc_hd__buf_8 d (
-# CHECK:   sky130_fd_sc_hd__buf_8 g0 (
-# CHECK:   sky130_fd_sc_hd__buf_1 g1 (
+# CHECK: place g2 317217 51360
+# CHECK-NEXT: place g3 806485 74195
+# CHECK:   sky130_fd_sc_hd__buf_8 g1 (
+# CHECK-NEXT:     .A(sc_hfn2),
+# CHECK:   sky130_fd_sc_hd__buf_8 g2 (
+# CHECK-NEXT:     .A(w0),
+# CHECK-NEXT:     .X(sc_hfn2)
 # CHECK: // diag OPT0126: 9 endpoints have no move at any driver of their worst path, the first is endpoint 1

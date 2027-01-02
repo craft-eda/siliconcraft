@@ -132,6 +132,7 @@ mod tests {
             ("sc-bundle", vec!["BND"]),
             ("sc-blocks", vec!["BLK"]),
             ("sc-sat", vec!["SAT"]),
+            ("sc-bv", vec!["SBV"]),
             ("sc-check", vec!["CHK"]),
             ("sc-synth", vec!["SYN", "APP"]),
             ("sc-pins", vec!["PIN"]),

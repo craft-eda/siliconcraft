@@ -30,6 +30,7 @@ mod local_ci;
 mod lsf;
 mod merge;
 mod names;
+mod proof;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod prose;
 mod ratchet;
@@ -235,6 +236,12 @@ pub enum Command {
     /// Check that every stored data file has a row with its source and licence in
     /// `data-sources.toml`, and print the counts by licence and the open rows.
     DataSources,
+    /// The formally proved crates: translate the source to Lean again and compare, and check the
+    /// proof. Both need the shell `.#proof`.
+    Proof {
+        #[command(subcommand)]
+        action: proof::Action,
+    },
     /// Fit the table of the signal wire capacitance per um by Steiner length
     /// (`crates/sc-timing/data`) to the extraction of routed runs, with the source of each row.
     WireFit(wire_fit::Options),
@@ -485,6 +492,7 @@ fn run_command(cli: Cli) -> Result<()> {
         } => run_build_time(target_dir, runs, only, out, record),
         Command::Ratchet { bless } => ratchet::run(&workspace_root(), bless),
         Command::DataSources => datasources::run(&workspace_root()),
+        Command::Proof { action } => proof::run(&workspace_root(), &action),
         Command::WireFit(options) => wire_fit::run(&options),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),

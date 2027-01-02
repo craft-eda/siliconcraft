@@ -1,5 +1,5 @@
 //! The certificate check: gives the files of a proof to the checker of `sc-equiv-cert`, with the
-//! solver and the proof checker beside the pinned certifaiger, and maps its answer to the codes of this
+//! solver beside the pinned certifaiger, and maps its answer to the codes of this
 //! crate.
 
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ fn work_dir(log: &Path) -> Result<(PathBuf, TmpDir), Diagnostic> {
     }
 }
 
-/// The solver and the proof checker next to the pinned certifaiger script, until the time limit.
+/// The solver next to the pinned certifaiger script, until the time limit.
 fn process_solver(check_script: &Path, tmp: PathBuf, time: Duration) -> ProcessSolver {
     let mut solver = ProcessSolver::beside(check_script, tmp);
     #[allow(
@@ -71,13 +71,13 @@ fn process_solver(check_script: &Path, tmp: PathBuf, time: Duration) -> ProcessS
 }
 
 /// Checks the files of a proof (`step.aig`, `step.claims` and `cones.cert`) for the compared
-/// bits in `want`, on `threads` workers, with the `CaDiCaL` and lrat-trim next to the pinned
+/// bits in `want`, on `threads` workers, with the `CaDiCaL` next to the pinned
 /// certifaiger script `check_script`, and writes the checker log to `log`.
 ///
 /// # Errors
 ///
 /// - `EQV0006` when the checker does not accept the certificate.
-/// - `EQV0009` when a solver or proof checker process fails.
+/// - `EQV0009` when the solver fails or its proof is not verified.
 /// - `EQV0010` when the time limit passes, `EQV0015` when `cancel` is set, `EQV0013` when a file cannot be written.
 /// - `EQV0019` when it cannot read the design.
 pub fn check_cones(

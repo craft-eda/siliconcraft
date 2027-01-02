@@ -90,6 +90,9 @@ pub enum EngineFault {
     /// The rebuffer move plans a net with the wire of a net of one sink, whatever its sinks
     /// (`engine.rebuf_one_sink`).
     RebufOneSink,
+    /// The rebuffer move reads the input pin of a buffer at the place of its cell: a buffer
+    /// size has no wire to its pin in its capacitance (`engine.rebuf_pin_at_cell`).
+    RebufPinAtCell,
     /// The removal of a buffer reads the slews of the two nets and of the joined net with the
     /// wire of a net of one sink (`engine.unbuffer_one_sink`).
     UnbufferOneSink,
@@ -538,6 +541,27 @@ pub enum DatapathFault {
     SharedFullArea,
 }
 
+/// A fault of the pass `tree_arrival`, the counter trees rebuilt from arrival times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeFault {
+    /// The counters take their inputs by index, not by arrival (`tree_arrival.by_index`).
+    ByIndex,
+    /// The sum and the carry of every counter are swapped (`tree_arrival.sum_carry_swapped`).
+    SumCarrySwapped,
+    /// The first counter of each tree is left out (`tree_arrival.counter_dropped`).
+    CounterDropped,
+    /// The plan reads every arrival as 0 (`tree_arrival.arrivals_ignored`).
+    ArrivalsIgnored,
+    /// The check of the rebuilt regions is not made (`tree_arrival.check_skipped`).
+    CheckSkipped,
+    /// The roles of the final adder of a rebuilt region are not set again
+    /// (`tree_arrival.stale_roles`).
+    StaleRoles,
+    /// Every plan is taken, whether its rows are ready earlier than the Dadda tree or not
+    /// (`tree_arrival.no_judgement`).
+    NoJudgement,
+}
+
 /// A fault of the cofactoring of the late roots (pass `late_cofactor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LateCofactorFault {
@@ -984,6 +1008,14 @@ pub enum Fault {
     RemapUnit(RemapUnitFault),
     /// A fault of the pass `late_cofactor`.
     LateCofactor(LateCofactorFault),
+    /// A fault of the pass `tree_arrival`.
+    Tree(TreeFault),
+}
+
+impl From<TreeFault> for Fault {
+    fn from(f: TreeFault) -> Fault {
+        Fault::Tree(f)
+    }
 }
 
 impl From<RemapUnitFault> for Fault {
@@ -1099,7 +1131,7 @@ mod bits {
         BandFault, DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, JointFault,
         LateCofactorFault, LogicalFault, PhaseFault, RebufferFault, RecoverBuffersFault,
         RecoverFault, RelaxFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault,
-        TreesFault, TrialFault,
+        TreeFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u16 = 0;
@@ -1125,7 +1157,8 @@ mod bits {
     pub(super) const BAND: u16 = SIZE + SizeFault::COUNT as u16;
     pub(super) const JOINT: u16 = BAND + BandFault::COUNT as u16;
     pub(super) const RECOVER_BUFFERS: u16 = JOINT + JointFault::COUNT as u16;
-    pub(super) const END: u16 = RECOVER_BUFFERS + RecoverBuffersFault::COUNT as u16;
+    pub(super) const TREE: u16 = RECOVER_BUFFERS + RecoverBuffersFault::COUNT as u16;
+    pub(super) const END: u16 = TREE + TreeFault::COUNT as u16;
 
     // A base is a `u16`, so the table has room past the bits of the armed set and this is the
     // one bound.
@@ -1157,6 +1190,7 @@ impl Fault {
             Fault::Band(f) => bits::BAND + f as u16,
             Fault::Joint(f) => bits::JOINT + f as u16,
             Fault::RecoverBuffers(f) => bits::RECOVER_BUFFERS + f as u16,
+            Fault::Tree(f) => bits::TREE + f as u16,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1327,6 +1361,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_crit_window",
     "engine.rank_no_wire",
     "engine.rebuf_one_sink",
+    "engine.rebuf_pin_at_cell",
     "engine.unbuffer_one_sink",
     "remap.corrupt_splices",
     "remap.band_of_slack",
@@ -1528,6 +1563,13 @@ pub const MUTATION_NAMES: &[&str] = &[
     "datapath.shared_gates_killed",
     "datapath.shared_check_blind",
     "datapath.shared_full_area",
+    "tree_arrival.by_index",
+    "tree_arrival.sum_carry_swapped",
+    "tree_arrival.counter_dropped",
+    "tree_arrival.arrivals_ignored",
+    "tree_arrival.check_skipped",
+    "tree_arrival.stale_roles",
+    "tree_arrival.no_judgement",
     "remap.unit_unseeded",
     "remap.unit_top_keeps_blocks",
     "remap.unit_stale_top_seeds",
@@ -1647,6 +1689,10 @@ mod bit_tests {
                 Fault::RecoverBuffers(RecoverBuffersFault::NoneGoes),
                 Fault::RecoverBuffers(RecoverBuffersFault::NamedInputGoes),
             ),
+            (
+                Fault::Tree(TreeFault::ByIndex),
+                Fault::Tree(TreeFault::NoJudgement),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1681,6 +1727,13 @@ impl LateCofactorFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `NoPeriodNoteDropped` changes this line.
     const COUNT: u8 = LateCofactorFault::NoPeriodNoteDropped as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl TreeFault {
+    /// The number of variants: the last one plus one. A variant added after `NoJudgement`
+    /// changes this line.
+    const COUNT: u8 = TreeFault::NoJudgement as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

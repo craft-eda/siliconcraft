@@ -708,3 +708,53 @@ fn a_root_that_no_other_cell_implements_takes_the_group_inside_the_margin() {
     // The carry has cells of its own and is inside the margin: it stays off the group.
     assert!(fa[0].partners.is_empty(), "{:?}", c.gates);
 }
+
+/// A full adder as the pass `tree_arrival` builds one (`tdm::gate_counter`: the sum is
+/// `(a ^ b) ^ c` and the carry `a & b | c & (a ^ b)`), with the late input `late`.
+fn counter_in(late: usize) -> (BitIr, BModuleId, Vec<Lit>, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i: Vec<Lit> = (0..3).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+    // The plan puts the latest signal on the third input, the fast pin of the gates.
+    let mut ins = [i[0], i[1], i[2]];
+    ins.swap(late, 2);
+    let (s, co) = {
+        let mut sink = sc_synth::adders::BitSink::new(&mut ir, m, None);
+        let s = sc_synth::tdm::gate_counter(&mut sink, false, ins, sc_synth::tdm::CounterOut::Sum)
+            .unwrap();
+        let co =
+            sc_synth::tdm::gate_counter(&mut sink, false, ins, sc_synth::tdm::CounterOut::Carry)
+                .unwrap();
+        (s, co)
+    };
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, co).unwrap();
+    (ir, m, i, s, co)
+}
+
+/// The counters of the pass `tree_arrival` are full adder cells in the delay cover, and the late
+/// input is on a fastest pin of the cell whatever its node number: the mapper binds the pins by
+/// arrival, so the order of the gates decides no pin.
+#[test]
+fn the_late_input_of_a_counter_of_the_arrival_tree_is_on_a_fastest_pin() {
+    let lib = lib();
+    for late in 0..3 {
+        let (ir, m, inputs, s, co) = counter_in(late);
+        let times = vec![(inputs[late], 300_000)];
+        let c = timed_arriving(
+            &ir,
+            m,
+            &lib,
+            &real(),
+            times,
+            vec![(s, 5_000_000), (co, 5_000_000)],
+        );
+        let fa: Vec<_> = c.gates.iter().filter(|g| name(g.cell) == "fa_1").collect();
+        assert_eq!(fa.len(), 1, "{late}: {:?}", names(&c));
+        assert!(
+            late_on_fastest_pin(&lib, fa[0], inputs[late]),
+            "leaf {late}: {:?}",
+            fa[0].inputs
+        );
+    }
+}
