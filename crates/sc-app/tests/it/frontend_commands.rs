@@ -237,7 +237,7 @@ fn frontend_knobs_are_registered() {
     assert_eq!(vhdl_std.default, KnobValue::Str("vhdl-2008".into()));
     assert!(vhdl_std.check(&KnobValue::Str("vhdl-1987".into())).is_err());
     let vhdl_relaxed = reg.knob("frontend.vhdl_relaxed").unwrap();
-    assert_eq!(vhdl_relaxed.default, KnobValue::Bool(false));
+    assert_eq!(vhdl_relaxed.default, KnobValue::Bool(true));
 }
 
 // ----- read -----
@@ -1745,47 +1745,12 @@ fn read_vhdl_library_mixed_and_missing_compilation_unit() {
     assert_eq!(e.code().as_str(), "RTL0016");
 }
 
+/// A design of VHDL alone needs no worker. The recorded request is the one of `downto`.
 #[test]
-fn elaborate_vhdl_through_standin_worker() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn elaborate_vhdl_needs_no_worker() {
     let reg = registry();
-    let dir = tempfile::tempdir().unwrap();
-    let fixture = format!("{}/vhdl_exchange/counter.json", frontend_tests());
     let vhd = format!("{}/vhdl/counter.vhd", frontend_tests());
-    let script = dir.path().join("sc-ghdl-worker");
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nexport PATH='{path}'\n\
-             [ \"$1 $2 $3 $4 $5 $6\" = \"--request bundle.json --out exchange.json --sandbox-report sandbox.txt\" ] || exit 2\n\
-             echo landlock > sandbox.txt\n\
-             grep -q '\"sc-ghdl-request\"' bundle.json || exit 2\n\
-             cp '{fixture}' exchange.json\n"
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let digest = blake3::hash(&std::fs::read(&script).unwrap())
-        .to_hex()
-        .to_string();
-    let manifest = dir.path().join("workers.json");
-    std::fs::write(
-        &manifest,
-        json!({
-            "format": 1,
-            "workers": {"ghdl": {"path": script.to_str().unwrap(), "version": "fake", "blake3": digest}}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let w = sc_worker::Workers::from_manifest(&manifest).unwrap();
-    let scratch = dir.path().join("scratch");
-    std::fs::create_dir(&scratch).unwrap();
-    let mut c = ctx(&reg, Some((&w, &scratch)));
-
+    let mut c = ctx(&reg, None);
     let root = format!("SRC={}", Path::new(&vhd).parent().unwrap().display());
     call(
         &reg,
@@ -1794,18 +1759,34 @@ fn elaborate_vhdl_through_standin_worker() {
         json!({"sources": [&vhd], "roots": [&root]}),
     )
     .unwrap();
-    let out = call(
-        &reg,
-        &mut c,
-        "elaborate",
-        json!({"top": ["counter"], "parameters": []}),
-    )
-    .unwrap();
+    let params = json!({"top": ["counter"], "parameters": ["WIDTH=6"]});
+    let out = call(&reg, &mut c, "elaborate", params).unwrap();
     assert_eq!(out["modules"], 1);
     assert_eq!(out["tops"], json!(["counter"]));
+    assert_eq!(emitted(&mut c), []);
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
-    assert!(printed.contains("en %5 rst async %8, %3"), "{printed}");
+    // The enable and the asynchronous reset are on the register.
+    let line = |l: &&str| l.contains("reg \"cnt[5:0]\"");
+    let register = printed.lines().find(line).unwrap();
+    assert!(register.contains(" en %"), "{register}");
+    assert!(register.contains(" rst async "), "{register}");
+    let bundle = d
+        .ext::<sc_frontend::elab_bundle::ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+        .unwrap()
+        .bytes();
+    let bundle = String::from_utf8(bundle).unwrap();
+    assert!(
+        bundle.starts_with(r#"{"format":"sc-downto-request""#),
+        "{bundle}"
+    );
+
+    // The top may name its library.
+    let e = call(&reg, &mut c, "elaborate", json!({"top": ["work.gone"]})).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0452");
+    // The checks of the parameters are those of the other languages.
+    let e = call(&reg, &mut c, "elaborate", json!({"top": []})).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0008");
 }
 
 #[test]

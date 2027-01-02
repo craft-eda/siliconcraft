@@ -68,7 +68,7 @@ sequenceDiagram
 
 ## The GHDL worker
 
-`workers/ghdl` is the worker `ghdl`: one binary, `sc-ghdl-worker`, linking the C++ driver (`sandbox.cpp`, `json.cpp`, `request.cpp`, `builder.cpp`, `main.cpp`) with the Ada elaborator (`sc_ghdl_elab.adb`) against `libghdl` from GHDL 6.0.0 (`GPL-2.0-or-later`, licence in `THIRD_PARTY.md`). It runs only as a worker process and is never linked into Rust.
+`workers/ghdl` is the worker `ghdl`, which reads the VHDL of a mixed design: one binary, `sc-ghdl-worker`, linking the C++ driver (`sandbox.cpp`, `json.cpp`, `request.cpp`, `builder.cpp`, `main.cpp`) with the Ada elaborator (`sc_ghdl_elab.adb`) against `libghdl` from GHDL 6.0.0 (`GPL-2.0-or-later`, licence in `THIRD_PARTY.md`). It runs only as a worker process and is never linked into Rust.
 
 - **Pin.** GHDL 6.0.0 from nixpkgs (`ghdl-mcode` + `libghdl` Ada sources). The worker version is `workers/ghdl/VERSION`, `ghdl-6.0.0 worker-<n>`; it is compiled in, written into every exchange and recorded in `workers.json` by `nix/sc-workers.nix`.
 - **Sandbox and libraries.** Before the sandbox is applied, the worker loads the precompiled `std` and `ieee` packages for the requested VHDL standard (`vhdl-1993`, `vhdl-2008` or `vhdl-2019`) from the GHDL store prefix into memory and opens its output file. the shared `sandbox.cpp` then denies it every file access as it does for `sc-slang-worker` (Landlock, else seccomp with the note `RTL0436`; exit code 4 and `RTL0437` when neither can be set up), so user VHDL sources are analyzed from memory under their logical paths and target libraries with no filesystem access.

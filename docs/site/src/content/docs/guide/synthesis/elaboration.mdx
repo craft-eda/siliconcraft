@@ -87,9 +87,11 @@ read -sources {rtl/pkg.vhd rtl/alu.vhd rtl/top.sv} -compilation_unit single -lib
 elaborate -top top
 ```
 
-`-library` is the VHDL library of the files, `work` when you do not give it. `frontend.vhdl_std` chooses the edition of the language (`vhdl-1993`, `vhdl-2008` or `vhdl-2019`; `vhdl-2008` by default).
+`-library` is the VHDL library of the files, `work` when you do not give it.
 
-VHDL is read by its own worker process, and the release archives carry only the SystemVerilog worker. With a release, `elaborate` of a design with VHDL files stops with `WRK0001`, a worker that is not installed. This example is not run when the docs are built.
+A design of VHDL alone is read in the process of the tool, so it needs no worker. `-top` names the entity as `entity` or `library.entity`. The language is VHDL-2008. `frontend.vhdl_relaxed` is on by default: the tool then also accepts forms that the standard does not allow but that other tools read, the doubtful ones with a warning (`RTL0449`). Set it to `false` for the strict rules of IEEE 1076-2008, which refuse common code such as `others` in an element of another aggregate.
+
+A mixed design needs a worker for each language, and the release archives carry only the SystemVerilog worker. With a release, `elaborate` of a mixed design stops with `WRK0001`, a worker that is not installed. `frontend.vhdl_std` chooses the edition of its VHDL files (`vhdl-1993`, `vhdl-2008` or `vhdl-2019`; `vhdl-2008` by default). This example is not run when the docs are built.
 </GuideSection>
 
 ## The frontend worker

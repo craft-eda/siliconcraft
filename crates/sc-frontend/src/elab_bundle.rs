@@ -1,10 +1,10 @@
-//! The request bundle that `elaborate` sent to the slang worker, kept next to the frozen
-//! Word IR.
+//! The request bundle of an elaboration, kept next to the frozen Word IR.
 //!
 //! The bytes are the exact `bundle.json` of the elaboration: the sources, the tops, the
 //! parameter overrides and the slang options. A later check of the frozen Word IR against its
 //! RTL runs the worker on these bytes, so it checks the RTL that the Word IR came from and not a
-//! request rebuilt from other settings. The value is stored as the extension [`ELAB_BUNDLE`].
+//! request rebuilt from other settings. For a design of VHDL alone they are all that the library
+//! `downto` read, from which it gives the same Word IR again. The value is stored as the extension [`ELAB_BUNDLE`].
 
 use std::sync::Arc;
 

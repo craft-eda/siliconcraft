@@ -1,7 +1,5 @@
 //! `elaborate` of a VHDL design with `sc-downto`, in this process: the sources read by `downto`,
 //! and what it says of them as diagnostics.
-//!
-//! No command calls it: the VHDL of a design is read by the GHDL worker.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +11,7 @@ use sc_downto::{
 use sc_frontend::codes::{
     DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_SIZE, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
     DOWNTO_WARNING, RTL0301, VHDL_ARCHITECTURE, VHDL_DIVISION, VHDL_DRIVERS_MERGED,
-    VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
+    VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_UNDRIVEN,
 };
 use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{Lowered, Peaks};
@@ -139,8 +137,8 @@ impl Request {
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
     /// `RTL0454`, `RTL0467`, or a code of a component or an entity that stands for a library cell.
-    /// The warnings of `downto` are among them (`RTL0449`), and the notes of the relaxed rules
-    /// (`RTL0450`) and of the skipped regions (`RTL0459`) are first.
+    /// The warnings of `downto` are among them (`RTL0449`), and the note of the skipped regions
+    /// (`RTL0459`) is first.
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -164,11 +162,6 @@ impl Request {
         };
         let places = Places::new(&sources);
         let mut diags = Vec::new();
-        if self.options.relaxed {
-            let message = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow \
-                           are accepted, some of them with a warning";
-            diags.push(Diagnostic::new(VHDL_RELAXED, message));
-        }
         let read = sc_downto::word(&sources, of, entity, options);
         let skipped = read
             .as_ref()

@@ -207,7 +207,7 @@ fn a_design_is_stored_with_its_request() {
             "sources": [{"library": "work", "path": "reg.vhd", "text": REG}],
             "top": ["Reg"],
             "generics": [{"name": "N", "value": "3"}],
-            "options": {"std": "vhdl-2008", "relaxed": false, "translate_off": true},
+            "options": {"std": "vhdl-2008", "relaxed": true, "translate_off": true},
         })
     );
     let print = |r: &Request| {
@@ -666,10 +666,6 @@ package body p is
   procedure step (n : integer := seed) is begin end procedure;
 end package body;
 ";
-/// The note of a run with the relaxed rules.
-const RELAXED: &str = "the relaxed rules are on: forms that IEEE Std 1076-2008 does not allow are \
-                       accepted, some of them with a warning";
-
 /// What `downto` says of [`DEVIATION`].
 const NOT_STATIC: &str = "the default expression of an interface object is not static, as seed is \
                           an impure function: it must be static (LRM 6.5.2, 9.4)";
@@ -752,15 +748,12 @@ begin
 end architecture;
 ";
     let mut c = with(&[("work", "z.vhd", DEVIATION), ("work", "a.vhd", text)]);
-    let knob = "frontend.vhdl_relaxed".to_owned();
-    c.env.knobs.insert(knob, KnobValue::Bool(true));
     let message = "black box `cell` as cell `cell`: no library set is loaded";
     // The first error is the one that the command returns, and the others follow in their order.
     assert_eq!(
         refused(&mut c, json!({"top": ["t"]})),
         [
             said("RTL0267", message, &["a.vhd: u"]),
-            said("RTL0450", RELAXED, &[]),
             said("RTL0449", NOT_STATIC, &["z.vhd: seed"]),
             said("RTL0267", message, &["a.vhd: v"]),
         ]
@@ -862,8 +855,9 @@ fn a_setting_that_is_not_taken_stops_the_run() {
 }
 
 /// The knob `frontend.vhdl_relaxed` decides what becomes of a form outside the standard: the
-/// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is an error or a warning. A note
-/// says that it is on.
+/// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is a warning or, with
+/// the knob off, an error. An aggregate with `others` in an element of another aggregate (9.3.3.3)
+/// is common and has no warning.
 #[test]
 fn the_relaxed_rules_turn_an_error_into_a_warning() {
     let text = "entity t is
@@ -874,17 +868,39 @@ begin
   y <= a;
 end architecture;
 ";
-    let mut c = with(&[("work", "p.vhd", DEVIATION), ("work", "t.vhd", text)]);
+    let files = [("work", "p.vhd", DEVIATION), ("work", "t.vhd", text)];
+    let strict = |files| {
+        let mut c = with(files);
+        let knob = "frontend.vhdl_relaxed".to_owned();
+        c.env.knobs.insert(knob, KnobValue::Bool(false));
+        c
+    };
+    let mut c = with(&files);
     let top = json!({"top": ["t"]});
     let of = |code| said(code, NOT_STATIC, &["p.vhd: seed"]);
-    assert_eq!(refused(&mut c, top.clone()), [of("RTL0448")]);
-    let knob = "frontend.vhdl_relaxed".to_owned();
-    c.env.knobs.insert(knob, KnobValue::Bool(true));
-    run(&mut c, top).unwrap();
+    run(&mut c, top.clone()).unwrap();
     let all = emitted(&mut c);
-    let on = said("RTL0450", RELAXED, &[]);
-    assert_eq!(shown(&c, &all), [on, of("RTL0449")]);
-    assert_eq!(all[1].payload, json!({"downto": "DT0902"}));
+    assert_eq!(shown(&c, &all), [of("RTL0449")]);
+    assert_eq!(all[0].payload, json!({"downto": "DT0902"}));
+    assert_eq!(refused(&mut strict(&files), top.clone()), [of("RTL0448")]);
+
+    let text = "entity t is
+  port (y : out bit_vector(1 downto 0));
+end entity;
+architecture rtl of t is
+  type words is array (0 to 1) of bit_vector(1 downto 0);
+  constant ones : words := (others => (others => '1'));
+begin
+  y <= ones(0);
+end architecture;
+";
+    let files = [("work", "t.vhd", text)];
+    let mut c = with(&files);
+    run(&mut c, top.clone()).unwrap();
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+    let all = refused(&mut strict(&files), top);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].0, "RTL0448");
 }
 
 /// A cancel commits nothing, before the reading or after it.

@@ -376,8 +376,8 @@ pub const INVALID_NO_ERROR: Code = Code::error("RTL0447");
 pub const DOWNTO_ERROR: Code = Code::error("RTL0448");
 /// A warning that `downto` reports in the sources.
 pub const DOWNTO_WARNING: Code = Code::warning("RTL0449");
-/// The relaxed rules of VHDL are on.
-pub const VHDL_RELAXED: Code = Code::note("RTL0450");
+// `RTL0450` (the relaxed rules of VHDL are on) is retired and never reused: they are the default, and
+// each doubtful form that they accept has its own warning.
 /// A construct that the lowering of `downto` has no form for.
 pub const DOWNTO_UNSUPPORTED: Code = Code::error("RTL0451");
 /// A top entity or a generic that `downto` does not find or cannot set.
@@ -495,7 +495,8 @@ pub const CODES: &[CodeInfo] = &[
         code: BLACK_BOX_ENTRY,
         summary: "black-box entry is malformed",
         explanation: "An entry of `black_boxes` of `elaborate` has a module name that is \
-                      not an identifier, an empty cell name, a parameter that is not written \
+                      not an identifier (in a design of VHDL alone: not `entity` or \
+                      `library.entity`), an empty cell name, a parameter that is not written \
                       `NAME=VALUE` with an identifier as the name, or a name in `ignore` that is \
                       not an identifier. The message names the entry. Severity: error.",
     },
@@ -1440,11 +1441,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A warning that the VHDL library `downto` reports while it analyses or elaborates the sources, such as a form that the standard does not have and that the relaxed rules accept. The result does not depend on it, except for a limit of the library that leaves a value unknown: each use of such a value is an error. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Severity: warning.",
     },
     CodeInfo {
-        code: VHDL_RELAXED,
-        summary: "relaxed VHDL rules are on",
-        explanation: "The knob `frontend.vhdl_relaxed` is on, so forms are accepted that IEEE Std 1076-2008 does not allow and other tools read. Some of them have a warning at their place (`RTL0449`), others have none. A design that the standard rejects is read as the other tools read it; check that the meaning is the intended one. Severity: note.",
-    },
-    CodeInfo {
         code: DOWNTO_UNSUPPORTED,
         summary: "VHDL construct without a form in the Word IR",
         explanation: "The design uses a VHDL construct that `downto` or the lowering of its design does not turn into hardware, such as a `wait` statement in a loop, a register with two clocks or a directive `translate_off` without its `translate_on`. There is one error per use, with its location, and nothing is left out in silence. A reason that `downto` gives has its code in the message. The page of the crate `sc-downto` lists the constructs. Rewrite the source. Severity: error.",
@@ -1710,7 +1706,6 @@ mod tests {
             (ASTLI_NO_EFFECT, "note"),
             (DOWNTO_ERROR, "error"),
             (DOWNTO_WARNING, "warning"),
-            (VHDL_RELAXED, "note"),
             (DOWNTO_UNSUPPORTED, "error"),
             (DOWNTO_TOP, "error"),
             (DOWNTO_SETTING, "error"),

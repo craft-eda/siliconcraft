@@ -33,21 +33,30 @@ impl VhdlStd {
 }
 
 /// How VHDL sources are read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VhdlOptions {
     /// The language edition.
     pub std: VhdlStd,
-    /// Accept forms outside the text of the standard. Off by default.
+    /// Accept forms outside the text of the standard. On by default.
     pub relaxed: bool,
+}
+
+impl Default for VhdlOptions {
+    fn default() -> Self {
+        VhdlOptions {
+            std: VhdlStd::default(),
+            relaxed: true,
+        }
+    }
 }
 
 sc_api::knobs! {
     /// Knobs of the options that change what VHDL is read.
     pub struct VhdlKnobs in "frontend" {
-        /// The VHDL language edition (`--std` of GHDL): `vhdl-1993`, `vhdl-2008` (default) or `vhdl-2019`.
-        vhdl_std: String = "vhdl-2008", one_of("vhdl-1993", "vhdl-2008", "vhdl-2019"), literature("IEEE Std 1076-2008 and GHDL command-line reference, --std"), experimental, semantic;
-        /// Relax strict VHDL semantic checks (`-frelaxed` of GHDL). Off by default; a note says when it is on.
-        vhdl_relaxed: bool = false, any, literature("GHDL command-line reference, -frelaxed"), experimental, semantic;
+        /// The edition of the VHDL standard: `vhdl-1993`, `vhdl-2008` (default) or `vhdl-2019`. A design of VHDL alone is read as `vhdl-2008` only.
+        vhdl_std: String = "vhdl-2008", one_of("vhdl-1993", "vhdl-2008", "vhdl-2019"), literature("IEEE Std 1076-2008"), experimental, semantic;
+        /// Accept VHDL that IEEE 1076-2008 does not allow and that other tools read, the doubtful forms with a warning. On by default. Off means the strict rules of the standard, which refuse common code such as `others` in an element of another aggregate.
+        vhdl_relaxed: bool = true, any, literature("IEEE Std 1076-2008, 9.3.3.3"), experimental, semantic;
     }
 }
 
@@ -89,7 +98,7 @@ mod tests {
         assert_eq!(defs[0].name, "frontend.vhdl_std");
         assert_eq!(defs[0].default, KnobValue::Str("vhdl-2008".into()));
         assert_eq!(defs[1].name, "frontend.vhdl_relaxed");
-        assert_eq!(defs[1].default, KnobValue::Bool(false));
+        assert_eq!(defs[1].default, KnobValue::Bool(true));
         for d in &defs {
             assert_eq!(d.class, KnobClass::Semantic, "{}", d.name);
             assert!(
@@ -107,12 +116,12 @@ mod tests {
             "frontend.vhdl_std".into(),
             KnobValue::Str("vhdl-1993".into()),
         );
-        v.insert("frontend.vhdl_relaxed".into(), KnobValue::Bool(true));
+        v.insert("frontend.vhdl_relaxed".into(), KnobValue::Bool(false));
         assert_eq!(
             VhdlOptions::from_knobs(&v),
             Ok(VhdlOptions {
                 std: VhdlStd::Vhdl1993,
-                relaxed: true,
+                relaxed: false,
             })
         );
         v.insert(

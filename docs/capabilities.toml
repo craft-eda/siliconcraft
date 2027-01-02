@@ -391,7 +391,7 @@ need = "VHDL input"
 reference = "Yosys ghdl plugin (external)"
 status = "done"
 issues = []
-note = "Pinned GHDL worker (file access denied by Landlock, else seccomp) elaborating IEEE 1076-2008 to canonical exchange v1 and lowering to Word IR, including mixed SystemVerilog and VHDL hierarchy."
+note = "The library downto reads IEEE 1076-2008 in-process and gives Word IR. A mixed SystemVerilog and VHDL hierarchy goes through the slang worker and a pinned GHDL worker (file access denied by Landlock, else seccomp)."
 
 [[capability]]
 guide = "synthesis/elaboration#the-frontend-worker"

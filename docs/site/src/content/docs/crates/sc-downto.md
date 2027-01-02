@@ -46,7 +46,7 @@ Both return a `Failure` when there is no result:
 
 Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
-No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.
+`elaborate` of a design of VHDL alone uses the crate, through the module `downto` of `sc-cmd-synth`. The VHDL of a mixed design is read through `sc-ghdl` and `sc-frontend`. The crate has no codes.
 
 ## What `word` maps
 
