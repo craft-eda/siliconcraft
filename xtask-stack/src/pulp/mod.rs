@@ -14,6 +14,7 @@ pub(crate) mod explain;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
+pub(crate) mod groups;
 pub(crate) mod host;
 pub(crate) mod identity;
 pub(crate) mod kit;
@@ -460,6 +461,48 @@ pub enum Action {
         #[arg(long)]
         lef: Vec<PathBuf>,
     },
+    /// Reports the worst setup slack of each endpoint group of a synthesised variant after
+    /// sizing with no wires: the corpus flow up to the placed pins (step `pins`), then
+    /// `optimize` with the phases `design_rules`, `rebuffer` and `setup` only (no
+    /// restructuring, no timing remap, no area recovery) with `timing.wire = "none"`, then the
+    /// slack of every endpoint, grouped by the hierarchy name of its register or port without
+    /// the bit index. One worst slack shows the slowest cone only; the groups show a change in
+    /// one cone while another one is slower. Prints the first `--top` groups and writes
+    /// `groups.tsv` and `groups.json` to `<run-dir>/<variant>/groups/`. A measurement: nothing
+    /// is recorded. Needs `nix develop .#synth`.
+    Groups {
+        /// A variant (`design.variant`); repeatable, at least one.
+        #[arg(long = "variant", value_name = "ID", required = true)]
+        variants: Vec<String>,
+        /// The technology kit, a kit of `bench/reference/synth.toml`.
+        #[arg(long, default_value = "sky130")]
+        kit: kit::Kit,
+        /// `run.threads` of every run. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// A knob for the steps of the flow and the sizing run, `NAME=VALUE` (a TOML value).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// The clock period in ps of every variant, instead of the one of the manifest;
+        /// repeatable. With several periods each runs in the folder `p<ps>` of the run folder
+        /// and the command also prints, for each group, the median over the runs of the period
+        /// less its worst slack, with the range: a change is judged by that median, because
+        /// the slack of a group moves from one period to the next.
+        #[arg(long = "period-ps", value_name = "PS")]
+        periods: Vec<u64>,
+        /// The CPU time limit of the flow run of a variant, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 14000)]
+        cpu_limit: u64,
+        /// The number of groups printed, the worst first.
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        top: usize,
+        /// The folder of the run, empty or new: the flow folders and the group files go there.
+        #[arg(long, value_name = "DIR")]
+        run_dir: std::path::PathBuf,
+        /// The `sc` binary of every run, instead of the one the workspace builds.
+        #[arg(long, value_name = "FILE")]
+        sc: Option<std::path::PathBuf>,
+    },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `siliconcraft`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
     /// 0.14.1 tools (`SC_TRACY_TOOLS`, `nix develop .#synth`). Writes `<step>.tracy`, the CSV
@@ -758,6 +801,69 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::OrfsNightly { targets, dry } => orfs_nightly::run(root, targets, *dry),
         Action::Stale { force, main } => stale::run(root, main, *force),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
+        Action::Groups {
+            variants,
+            kit,
+            threads,
+            set,
+            periods,
+            cpu_limit,
+            top,
+            run_dir,
+            sc,
+        } => {
+            let run_dir = std::path::absolute(run_dir)?;
+            let options = pnr::Options {
+                variants: variants.clone(),
+                to: std::collections::BTreeMap::new(),
+                after_row: None,
+                after_design: None,
+                snapshots: None,
+                resume: false,
+                max_cells: rtl_bench::parse_cells("5M")?,
+                max_size: "5M".to_owned(),
+                cpu_limit_s: Some(*cpu_limit),
+                mem_cap_mib: None,
+                jobs: 1,
+                dry: true,
+                record: false,
+                kit: *kit,
+                threads: threads.map_or_else(host::physical_cores, |t| t.max(1)),
+                compare: false,
+                extra_sets: set.clone(),
+                stop_after: Some(groups::LAST_STEP.to_owned()),
+                from: None,
+                from_dir: None,
+                orfs_no_repair: false,
+                front: pnr::FrontMode::Off,
+                front_at: Vec::new(),
+                arm: pnr::Arm {
+                    sc: sc.clone(),
+                    targets: Vec::new(),
+                },
+                margin: pnr::Margin::Meet,
+                flow: pnr::Flow::Ours,
+                keep_steps: Vec::new(),
+                logs: Some(run_dir.clone()),
+                period_ps: None,
+                macro_def: None,
+                macro_placer: None,
+                timing_steps: Vec::new(),
+                buffer_order: pnr::resolve_order(None, pnr::Flow::Ours, *kit, false),
+                buffer_order_given: false,
+                equiv: None,
+                summary: None,
+            };
+            groups::run(
+                root,
+                &options,
+                &groups::Args {
+                    run_dir,
+                    top: *top,
+                    periods: periods.clone(),
+                },
+            )
+        }
         Action::Profile {
             variant,
             to,

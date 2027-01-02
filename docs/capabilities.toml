@@ -1330,6 +1330,15 @@ issues = [1231]
 note = "`set_input_delay` and `set_output_delay` honour source and network latency options and reference pins, and `timing.set_io_latency` sets the I/O latency of propagated clocks."
 
 [[capability]]
+docs = "design/frontend-and-synthesis/timing-driven/endpoint-groups"
+name = "Slack by endpoint group after sizing"
+need = "A measurement that shows a synthesis change in the cone it works on while another cone is slower: the design sized with no wires, the worst setup slack of each register bank and port"
+reference = "none"
+status = "done"
+issues = []
+note = "`bench corpus groups` runs the corpus flow to the placed pins, sizes the design with the design rule, rebuffer and setup phases of `optimize` with no wire model and no restructuring, and reports the worst setup slack of each endpoint group; over several clock periods it reports the median of the period less that slack."
+
+[[capability]]
 docs = "design/platform/scheduled-benchmarks"
 name = "I/O latency in the corpus flow"
 need = "The latency of the clock at the ports after clock tree synthesis, set in the place-and-route flow before the timing repairs"

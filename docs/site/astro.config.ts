@@ -208,6 +208,7 @@ export default defineConfig({
                     "design/frontend-and-synthesis/timing-driven/placed-area-recovery",
                     "design/frontend-and-synthesis/timing-driven/logic-and-datapath",
                     "design/frontend-and-synthesis/timing-driven/late-cofactoring",
+                    "design/frontend-and-synthesis/timing-driven/endpoint-groups",
                     "design/frontend-and-synthesis/timing-driven/verification",
                     "design/frontend-and-synthesis/timing-driven/extension-points",
                   ],
