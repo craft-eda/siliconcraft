@@ -536,3 +536,37 @@ fn metal_ahead_has_one_last_distance() {
         assert_eq!(ask(&v, &[]), Ok(()), "{name:?}");
     }
 }
+
+/// Without patterns of crossing wires a side with metal has a lack, also when none of the metal is needed, and also with an
+/// empty list. Without metal there is none.
+#[test]
+fn metal_has_patterns_of_crossing_wires() {
+    let mut v = file();
+    patterns(&mut v).retain(|r| !r["pattern"].as_str().unwrap().contains("crossed by m4"));
+    let kit = read(&v).unwrap();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let wire = Wire {
+        mask: Some(1),
+        ..plain(&rule, "m3")
+    };
+    let far = [Shape {
+        across: [40.0, 41.0],
+        along: [0.0, 1.0],
+        mask: Some(1),
+    }];
+    let ask = |above: First<'_>| {
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p).unwrap();
+        let around = Around {
+            first: [First::Nothing, above],
+            second: [Second::Share(1.0); 2],
+            third: [Third::NoLayer; 2],
+        };
+        rule.per_um(&mut p, &around, 1.0, &mut scratch)
+    };
+    for metal in [&far[..], &[]] {
+        let why = ask(First::Metal(metal)).unwrap_err().why;
+        assert_eq!(why, "no patterns with crossing wires");
+    }
+    assert!(ask(First::Nothing).is_ok());
+}

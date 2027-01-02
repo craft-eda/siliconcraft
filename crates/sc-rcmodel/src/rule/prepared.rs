@@ -5,11 +5,12 @@
     reason = "the names are those of the page of the rule"
 )]
 
-use super::curve::{Curve, ROUNDED, Surface, blend, parabola};
+use super::curve::{Curve, Surface, blend, parabola};
 use super::lack::{Lack, Marks, Where, Word, absent, number, numbers, range, unsolved};
 use super::load::{Layer, Pair, Reaches, SMALL};
 use super::next::{Known, Near};
 use super::sort::{Plane, Span};
+use crate::check::SAME;
 
 /// A wire in silicon, and how it differs from the plain patterns.
 #[derive(Clone, Copy, Debug, Default)]
@@ -551,14 +552,15 @@ impl Prepared {
                 over.make(r, &state);
             }
             let ln = open(spacing).ln();
-            let inside = |axis: &[f64], x: f64| {
-                let (low, high) = (x + ROUNDED, x - ROUNDED);
-                axis.first().is_some_and(|a| *a <= low) && axis.last().is_some_and(|b| high <= *b)
+            // A file has rounded sizes, so one that is the last point can lie a little beyond it.
+            let inside = |axis: &[f64], x: f64, size: fn(f64) -> f64| {
+                axis.first().is_some_and(|a| size(*a) <= x + SAME)
+                    && axis.last().is_some_and(|b| x - SAME <= size(*b))
             };
-            let solved = inside(&r.ws, state.width)
-                && inside(&r.widths, width)
-                && inside(&r.spacings, ln)
-                && state.gaps.iter().all(|g| *g >= r.least_gap - ROUNDED);
+            let solved = inside(&r.ws, state.width, |x| x)
+                && inside(&r.widths, width, |x| x)
+                && inside(&r.spacings, open(spacing), f64::exp)
+                && state.gaps.iter().all(|g| *g >= r.least_gap - SAME);
             if !solved {
                 marks.add(Word::Beyond, if up { Where::Above } else { Where::Below });
             }

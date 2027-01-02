@@ -501,6 +501,26 @@ struct Going {
     seen: u32,
 }
 
+/// A place that is worth no more than this does not count. All of them together are worth 1, and an answer is good to 1e-7
+/// of its total. Rounding stays below it: a place at 1e4 um has its last digit at 2e-12 um, and over a few hundredths of a
+/// um, the least distance between two planes, that is 1e-10 of all.
+const NOTHING: f64 = 1e-9;
+
+/// Whether one of the places between two counts for one of some terms, by what those between two are worth. It does not
+/// go by the sum, as places can be worth less than nothing. Sides that act at one place by their definition have
+/// nothing between them, whatever rounding makes of it.
+pub(crate) fn counts<const N: usize>(
+    [from, to]: [u32; 2],
+    mut worth: impl FnMut([u32; 2]) -> [f64; N],
+) -> bool {
+    let mut some = |at: [u32; 2]| {
+        // More than so many places without a count can be worth together is from one that counts.
+        let least = NOTHING * f64::from(at[1] - at[0]);
+        worth(at).iter().any(|x| x.abs() > least)
+    };
+    some([from, to]) || (from..to).any(|i| some([i, i + 1]))
+}
+
 /// What all places up to each one are worth for one piece and each term, worked out when it is asked for: most metal is
 /// beside the piece and needs none. Each has the number of the piece that it is for.
 #[derive(Clone, Debug, Default)]
@@ -625,6 +645,7 @@ impl Span {
 }
 
 impl Rows {
+    #[cfg(test)]
     /// What changes at each place, in order.
     pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = &Edge> + ExactSizeIterator {
         self.places.iter().map(|(_, e)| e)
@@ -638,11 +659,16 @@ impl Rows {
     /// What metal covers of the piece of the wire, each place by its worth, when its ends act as `acts` says. There are
     /// two cases and several terms at once, because all but the ends and the worth is the same in them. What each
     /// rectangle has of it goes to `mine`. `acts` is told which ends are needed: one past an end of the piece adds
-    /// nothing to it.
+    /// nothing to it. Only the terms that are `used` are asked for: metal that counts for none of them is left out, and the sums
+    /// of the others are not whole then.
     pub(crate) fn on(
         &self,
         piece: [f64; 2],
-        (worth, up_to): (&mut Worth, impl Fn(f64, &Edge) -> [f64; TERMS]),
+        (worth, up_to, used): (
+            &mut Worth,
+            impl Fn(f64, &Edge) -> [f64; TERMS],
+            [bool; TERMS],
+        ),
         mine: &mut Mine,
         mut acts: impl FnMut(&Row, [bool; 2]) -> Acts,
     ) -> [[f64; TERMS]; 2] {
@@ -653,10 +679,19 @@ impl Rows {
             if b + 0.5 * after <= from || a - 0.5 * before >= to {
                 continue;
             }
-            let worth = worth.between(self, *places, &up_to);
-            if worth.iter().all(|x| x.abs() <= 0.0) {
+            let needed = counts(*places, |at| {
+                let mut worth = worth.between(self, at, &up_to);
+                worth.iter_mut().zip(used).for_each(|(x, used)| {
+                    if !used {
+                        *x = 0.0;
+                    }
+                });
+                worth
+            });
+            if !needed {
                 continue;
             }
+            let worth = worth.between(self, *places, &up_to);
             let drawn = on.part(a, b);
             // An end that is not before the other end of the piece adds nothing.
             let acts = acts(row, [a > from, b < to]);

@@ -1301,3 +1301,67 @@ fn metal_without_a_gap_in_silicon_has_a_value() {
     assert!(none[0] > a && a > b && b > c);
     assert!(((none[0] - a) - (a - b)).abs() < 1e-10 && ((a - b) - (b - c)).abs() < 1e-10);
 }
+
+/// Metal is needed when one of its places lies where places count, also when they come to 0 in all, and not when all of
+/// them lie further to one side. What is not needed has no lack and no mark, and never a say in a number.
+#[test]
+fn metal_is_needed_by_its_places_and_not_by_their_sum() {
+    let kit = kit();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let wire = Wire {
+        layer: rule.layer("m3").unwrap(),
+        width: 0.2,
+        mask: Some(1),
+        sides: [None; 2],
+    };
+    let ask = |metal: &[Shape], begin: f64| {
+        let moved = |m: &Shape| Shape {
+            along: m.along.map(|y| y + begin),
+            ..*m
+        };
+        let metal: Vec<Shape> = metal.iter().map(moved).collect();
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p).unwrap();
+        rule.next_metal(wire.layer, Side::Above, &metal, &mut scratch)
+            .unwrap();
+        let around = before_plates(1, First::Window(begin));
+        rule.per_um(&mut p, &around, 1.0, &mut scratch)
+    };
+    let of = |across: [f64; 2], along: [f64; 2], mask: u32| Shape {
+        across,
+        along,
+        mask: Some(mask),
+    };
+    let is_beyond = |found: &PerUm| found.marks.iter().any(|m| m.0 == Word::Beyond);
+    // The places of the last one come to 0. It is wider than all that were solved, or has no table for its mask.
+    let metal = [
+        of([-3.8, 1.86], [-0.18, 1.02], 2),
+        of([2.01, 3.92], [3.22, 4.42], 1),
+        of([-2.41, 1.91], [3.32, 4.52], 2),
+        of([1.6, 2.37], [0.42, 1.62], 1),
+    ];
+    // Here the sides of the last one act at one place, and nothing counts between them.
+    let none = [
+        of([-1.01, 3.04], [2.04, 2.14], 2),
+        of([-2.79, -2.55], [3.47, 3.99], 1),
+        of([-1.01, 3.04], [3.82, 3.92], 3),
+    ];
+    for begin in [0.0, 0.3, 0.7, 1.1] {
+        assert!(is_beyond(&ask(&metal, begin).unwrap()), "{begin}");
+        let plain = ask(&metal[..3], begin).unwrap();
+        let [a, b, c, last] = metal;
+        let no_table = Shape {
+            mask: Some(3),
+            ..last
+        };
+        let found = ask(&[a, b, c, no_table], begin);
+        assert_eq!(found.unwrap_err().why, "no table for this pair of masks");
+        // The same one far to the side has no say at all.
+        let far = Shape {
+            across: last.across.map(|x| x + 40.0),
+            ..no_table
+        };
+        assert_eq!(ask(&[a, b, c, far], begin), Ok(plain), "{begin}");
+        assert!(ask(&none, begin).is_ok(), "{begin}");
+    }
+}

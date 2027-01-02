@@ -43,6 +43,7 @@ use self::sort::{MOST_COMPARED, Role as Use, Sorted, Sorter, Span, Tip};
 use self::tip::Targets;
 use self::walls::{AskedCut, Counts, Place, Walls};
 use crate::Kit;
+use crate::check::SAME;
 use crate::content::{
     self, Capacitor, Coefficients, Cover, CutBias, Direction, Metal, Quantity, Role, Table,
     ViaResistance, ViaValue, WireResistance, find,
@@ -827,7 +828,13 @@ impl Rule {
                     Second::Metal(_) => [true; 2],
                 };
                 let q = self.question(l, up == 1, above)?;
-                Some(scratch.memory[up].parts(p, &q, near, [from, from + length], behind))
+                Some(scratch.memory[up].parts(
+                    p,
+                    &q,
+                    near,
+                    ([from, from + length], [true; 4]),
+                    behind,
+                ))
             } else {
                 None
             };
@@ -985,7 +992,7 @@ impl Rule {
         let width = wire(&self.metal(layer)?.bias, stop.width, mask, [None; 2])?.width;
         let mut out = End::default();
         let [narrow, wide] = targets.widths;
-        if !(narrow - EQUAL..=wide + EQUAL).contains(&width) {
+        if !(narrow - SAME..=wide + SAME).contains(&width) {
             out.marks.add(Word::Beyond, Where::Ends);
         }
         let left = Self::left(l, p, piece)?;
@@ -1399,7 +1406,11 @@ impl Rule {
                 }
                 let q = self.question(l, up == 1, above)?;
                 let on = on.map(|x| from + x);
-                let [found, _] = scratch.memory[up].parts(p, &q, near, on, [true, false]);
+                // The coupling to the metal is used here, and for the side below how much of a plate the wires above
+                // are, when there is one layer above.
+                let below = !matches!(end.first[0], First::Nothing) && l.sides[1].len() == 1;
+                let used = [true, false, up == 1 && below, false];
+                let [found, _] = scratch.memory[up].parts(p, &q, near, (on, used), [true, false]);
                 found.parts(&mut marks)?
             } else {
                 [0.0; 4]
