@@ -1515,8 +1515,183 @@ def Gates.ashr
   let i ← top x
   Gates.shift_right self x y i
 
+/-- [blast::{blast::Gates}::divide_step]:
+    Source: 'proved.rs', lines 734:4-746:5 -/
+def Gates.divide_step
+  (self : Gates) (rest : Slice Std.I32) (bit : Std.I32) (not_y : Slice Std.I32)
+  :
+  Result ((core.result.Result ((alloc.vec.Vec Std.I32) × Std.I32) BlastError)
+    × Gates)
+  := do
+  let low ← alloc.vec.Vec.push (alloc.vec.Vec.new Std.I32) bit
+  let i := Slice.len rest
+  let i1 ← i - 1#usize
+  let s ←
+    core.slice.index.Slice.index (core.slice.index.SliceIndexRangeToUsizeSlice
+      Std.I32) rest { «end» := i1 }
+  let low1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneI32 low s
+  let s1 := alloc.vec.Vec.deref low1
+  let (r, self1) ← Gates.adder self s1 not_y TRUE
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | core.ops.control_flow.ControlFlow.Continue val =>
+    let (less, fits) := val
+    let s2 := alloc.vec.Vec.deref less
+    let s3 := alloc.vec.Vec.deref low1
+    let (r1, self2) ← Gates.ite_word self1 fits s2 s3
+    let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+    match cf1 with
+    | core.ops.control_flow.ControlFlow.Continue val1 =>
+      ok (core.result.Result.Ok (val1, fits), self2)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r2 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((alloc.vec.Vec Std.I32) × Std.I32) (core.convert.FromSame
+          BlastError) residual
+      ok (r2, self2)
+  | core.ops.control_flow.ControlFlow.Break residual =>
+    let r1 ←
+      core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+        ((alloc.vec.Vec Std.I32) × Std.I32) (core.convert.FromSame BlastError)
+        residual
+    ok (r1, self1)
+
+/-- [blast::{blast::Gates}::divide]: loop body 0:
+    Source: 'proved.rs', lines 754:8-761:5 -/
+@[rust_loop_body]
+def Gates.divide_loop.body
+  (x : Slice Std.I32) (not_y : Slice Std.I32) (self : Gates)
+  (rest : alloc.vec.Vec Std.I32) (quotient : alloc.vec.Vec Std.I32)
+  (i : Std.Usize) :
+  Result (ControlFlow (Gates × (alloc.vec.Vec Std.I32) × (alloc.vec.Vec
+    Std.I32) × Std.Usize) ((core.result.Result ((alloc.vec.Vec Std.I32) ×
+    (alloc.vec.Vec Std.I32)) BlastError) × Gates))
+  := do
+  if i > 0#usize
+  then
+    let i1 ← i - 1#usize
+    let s := alloc.vec.Vec.deref rest
+    let i2 ← Slice.index_usize x i1
+    let (r, self1) ← Gates.divide_step self s i2 not_y
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let (next, fits) := val
+      let quotient1 ← alloc.vec.Vec.push quotient fits
+      ok (cont (self1, next, quotient1, i1))
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+          (core.convert.FromSame BlastError) residual
+      ok (done (r1, self1))
+  else
+    let s := alloc.vec.Vec.deref quotient
+    let v ← reversed s
+    ok (done (core.result.Result.Ok (v, rest), self))
+
+/-- [blast::{blast::Gates}::divide]: loop 0:
+    Source: 'proved.rs', lines 754:8-761:5 -/
+@[rust_loop]
+def Gates.divide_loop
+  (self : Gates) (x : Slice Std.I32) (not_y : Slice Std.I32)
+  (rest : alloc.vec.Vec Std.I32) (quotient : alloc.vec.Vec Std.I32)
+  (i : Std.Usize) :
+  Result ((core.result.Result ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec
+    Std.I32)) BlastError) × Gates)
+  := do
+  loop
+    (fun (self1, rest1, quotient1, i1) => Gates.divide_loop.body x not_y self1
+      rest1 quotient1 i1)
+    (self, rest, quotient, i)
+
+/-- [blast::{blast::Gates}::divide]:
+    Source: 'proved.rs', lines 749:4-761:5 -/
+def Gates.divide
+  (self : Gates) (x : Slice Std.I32) (not_y : Slice Std.I32) :
+  Result ((core.result.Result ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec
+    Std.I32)) BlastError) × Gates)
+  := do
+  let i := Slice.len x
+  let rest ← alloc.vec.from_elem_global core.clone.CloneI32 FALSE i
+  let i1 := Slice.len x
+  Gates.divide_loop self x not_y rest (alloc.vec.Vec.new Std.I32) i1
+
+/-- [blast::{blast::Gates}::udivrem]:
+    Source: 'proved.rs', lines 769:4-786:5
+    Visibility: public -/
+def Gates.udivrem
+  (self : Gates) (x : Slice Std.I32) (y : Slice Std.I32)
+  (quotient : Slice Std.I32) (rest : Slice Std.I32) :
+  Result ((core.result.Result ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec
+    Std.I32)) BlastError) × Gates)
+  := do
+  let i := Slice.len x
+  let i1 := Slice.len y
+  if i != i1
+  then ok (core.result.Result.Err BlastError.Width, self)
+  else
+    let r ← Gates.not_word self y
+    let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+    match cf with
+    | core.ops.control_flow.ControlFlow.Continue val =>
+      let s := alloc.vec.Vec.deref val
+      let (r1, self1) ← Gates.divide self x s
+      let cf1 ← core.result.Result.Insts.CoreOpsTry.branch r1
+      match cf1 with
+      | core.ops.control_flow.ControlFlow.Continue val1 =>
+        let (q, r2) := val1
+        let i2 := Slice.len y
+        let zero ← alloc.vec.from_elem_global core.clone.CloneI32 FALSE i2
+        let s1 := alloc.vec.Vec.deref zero
+        let (r3, self2) ← Gates.eq self1 y s1
+        let cf2 ← core.result.Result.Insts.CoreOpsTry.branch r3
+        match cf2 with
+        | core.ops.control_flow.ControlFlow.Continue val2 =>
+          let s2 := alloc.vec.Vec.deref q
+          let (r4, self3) ← Gates.ite_word self2 val2 quotient s2
+          let cf3 ← core.result.Result.Insts.CoreOpsTry.branch r4
+          match cf3 with
+          | core.ops.control_flow.ControlFlow.Continue val3 =>
+            let s3 := alloc.vec.Vec.deref r2
+            let (r5, self4) ← Gates.ite_word self3 val2 rest s3
+            let cf4 ← core.result.Result.Insts.CoreOpsTry.branch r5
+            match cf4 with
+            | core.ops.control_flow.ControlFlow.Continue val4 =>
+              ok (core.result.Result.Ok (val3, val4), self4)
+            | core.ops.control_flow.ControlFlow.Break residual =>
+              let r6 ←
+                core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                  ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+                  (core.convert.FromSame BlastError) residual
+              ok (r6, self4)
+          | core.ops.control_flow.ControlFlow.Break residual =>
+            let r5 ←
+              core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+                ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+                (core.convert.FromSame BlastError) residual
+            ok (r5, self3)
+        | core.ops.control_flow.ControlFlow.Break residual =>
+          let r4 ←
+            core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+              ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+              (core.convert.FromSame BlastError) residual
+          ok (r4, self2)
+      | core.ops.control_flow.ControlFlow.Break residual =>
+        let r2 ←
+          core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+            ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+            (core.convert.FromSame BlastError) residual
+        ok (r2, self1)
+    | core.ops.control_flow.ControlFlow.Break residual =>
+      let r1 ←
+        core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+          ((alloc.vec.Vec Std.I32) × (alloc.vec.Vec Std.I32))
+          (core.convert.FromSame BlastError) residual
+      ok (r1, self)
+
 /-- [blast::{blast::Gates}::clause]:
-    Source: 'proved.rs', lines 734:4-740:5
+    Source: 'proved.rs', lines 791:4-797:5
     Visibility: public -/
 def Gates.clause
   (self : Gates) (var : Std.U32) (k : Std.U32) : Result (Option Clause) := do
@@ -1533,7 +1708,7 @@ def Gates.clause
   else ok none
 
 /-- [blast::{blast::Gates}::write_gate]: loop body 0:
-    Source: 'proved.rs', lines 745:8-752:5 -/
+    Source: 'proved.rs', lines 802:8-809:5 -/
 @[rust_loop_body]
 def Gates.write_gate_loop.body
   {S : Type _} (SinkInst : Sink S) (self : Gates) (var : Std.U32) (k : Std.U32)
@@ -1553,7 +1728,7 @@ def Gates.write_gate_loop.body
     else ok (done (core.result.Result.Err BlastError.Refused, sink1))
 
 /-- [blast::{blast::Gates}::write_gate]: loop 0:
-    Source: 'proved.rs', lines 745:8-752:5 -/
+    Source: 'proved.rs', lines 802:8-809:5 -/
 @[rust_loop]
 def Gates.write_gate_loop
   {S : Type _} (SinkInst : Sink S) (k : Std.U32) (self : Gates) (var : Std.U32)
@@ -1565,7 +1740,7 @@ def Gates.write_gate_loop
     (k, sink)
 
 /-- [blast::{blast::Gates}::write_gate]:
-    Source: 'proved.rs', lines 743:4-752:5 -/
+    Source: 'proved.rs', lines 800:4-809:5 -/
 @[reducible]
 def Gates.write_gate
   {S : Type _} (SinkInst : Sink S) (self : Gates) (var : Std.U32) (sink : S) :
@@ -1574,7 +1749,7 @@ def Gates.write_gate
   Gates.write_gate_loop SinkInst 0#u32 self var sink
 
 /-- [blast::{blast::Gates}::write]: loop body 0:
-    Source: 'proved.rs', lines 762:8-767:5
+    Source: 'proved.rs', lines 819:8-824:5
     Visibility: public -/
 @[rust_loop_body]
 def Gates.write_loop.body
@@ -1601,7 +1776,7 @@ def Gates.write_loop.body
   else ok (done (core.result.Result.Ok (), sink))
 
 /-- [blast::{blast::Gates}::write]: loop 0:
-    Source: 'proved.rs', lines 762:8-767:5
+    Source: 'proved.rs', lines 819:8-824:5
     Visibility: public -/
 @[rust_loop]
 def Gates.write_loop
@@ -1614,7 +1789,7 @@ def Gates.write_loop
     (sink, i)
 
 /-- [blast::{blast::Gates}::write]:
-    Source: 'proved.rs', lines 760:4-767:5
+    Source: 'proved.rs', lines 817:4-824:5
     Visibility: public -/
 @[reducible]
 def Gates.write
@@ -1625,13 +1800,13 @@ def Gates.write
   Gates.write_loop SinkInst self vars sink 0#usize
 
 /-- [blast::{impl core::default::Default for blast::Gates}::default]:
-    Source: 'proved.rs', lines 771:4-773:5
+    Source: 'proved.rs', lines 828:4-830:5
     Visibility: public -/
 def Gates.Insts.CoreDefaultDefault.default : Result Gates := do
   Gates.new
 
 /-- Trait implementation: [blast::{impl core::default::Default for blast::Gates}]
-    Source: 'proved.rs', lines 770:0-774:1 -/
+    Source: 'proved.rs', lines 827:0-831:1 -/
 @[reducible]
 def Gates.Insts.CoreDefaultDefault : core.default.Default Gates := {
   default := Gates.Insts.CoreDefaultDefault.default

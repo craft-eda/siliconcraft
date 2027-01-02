@@ -8,7 +8,7 @@ Layer 0, see `xtask/layers.toml`. A bit-blaster, formally proved: operators on w
 
 - `src/proved.rs`: the gates, the operators on words, the clauses and `write`, which gives them to a `Sink`. Proved, and the only part that is.
 - `src/error.rs`: the texts of `BlastError`. Not proved.
-- `lean/`: the Lake package `ScBlast`, which uses the package `ScLrat` of `sc-lrat` for the meaning of assignments, literals and clauses. `ScBlast/Proved.lean` is the translation of `src/proved.rs`; never edit it. `Spec.lean` has the definitions that the theorems use and `Theorems.lean` the theorems: a reader has to check these two and `ScLrat/Spec.lean` only. `Gates.lean` is the proof of the gates (`Inv` is the invariant, `Gives` what a gate function does; start there), `Words.lean` of `ite_word`, the sum and the product, `Bits.lean` of the operators that work bit by bit, the comparisons and the words without gates, `Shifts.lean` of the shifts, `Clauses.lean` of the clauses and of `write`.
+- `lean/`: the Lake package `ScBlast`, which uses the package `ScLrat` of `sc-lrat` for the meaning of assignments, literals and clauses. `ScBlast/Proved.lean` is the translation of `src/proved.rs`; never edit it. `Spec.lean` has the definitions that the theorems use and `Theorems.lean` the theorems: a reader has to check these two and `ScLrat/Spec.lean` only. `Gates.lean` is the proof of the gates (`Inv` is the invariant, `Gives` what a gate function does; start there), `Words.lean` of `ite_word`, the sum and the product, `Bits.lean` of the operators that work bit by bit, the comparisons and the words without gates, `Shifts.lean` of the shifts, `Division.lean` of `udivrem`, `Clauses.lean` of the clauses and of `write`.
 - `lean/proved.b3`: the digests of the source, of the translation, of the proof, of the files of `sc-lrat` and of the pins of the tools, written by `cargo xtask proof prove --write` after the proof held. `cargo xtask ci --light` compares them.
 
 ## Rules
@@ -16,7 +16,7 @@ Layer 0, see `xtask/layers.toml`. A bit-blaster, formally proved: operators on w
 - The mark "formally proved" stands for `src/proved.rs` and the theorems as written. Claim no more, and keep code without a proof out of that file. Not proved: that the clauses refute what is false, and that a call with good operands is not refused. The tests cover both.
 - A change of `src/proved.rs`, `lean/`, the pins or the proof of `sc-lrat`: run `./dev .#proof cargo xtask proof prove --write` and commit what it writes. Never write a digest by hand.
 - `src/proved.rs` stays in the subset that Aeneas reads, see the AGENTS.md of `sc-lrat`. An `enum` must not have the name of one in `sc-lrat` (`Error`): both translations then define the same instance, and no file can import both.
-- A new operator: the function in `src/proved.rs`, its theorem in `Words.lean`, `Bits.lean` or `Shifts.lean`, a constructor of `Op` in `Spec.lean`, its case in `Op.sound` and `calls_return`, a row of `OPERATORS` in the tests and a mutant.
+- A new operator: the function in `src/proved.rs`, its theorem in one of these files, a constructor of `Op` in `Spec.lean`, its case in `Op.sound` and `calls_return`, a row of `OPERATORS` in the tests and a mutant.
 - No `sorry` and no axiom but `propext`, `Classical.choice` and `Quot.sound`: the end of `Theorems.lean` checks this for each theorem. A new theorem goes there too.
 - No workspace crate and no external crate, dev-dependencies included.
 - Do not run `lake` by hand in `lean/`, see the AGENTS.md of `sc-lrat`.

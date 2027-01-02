@@ -728,6 +728,63 @@ impl Gates {
         self.shift_right(x, y, top(x))
     }
 
+    /// One step of the division: the remainder gets `bit` from below and loses the divisor when that
+    /// fits. Returns the new remainder and whether it did. `not_y` is the negated divisor. The highest
+    /// bit of `rest` is 0 in each step, because `rest` is not more than the bits of the dividend so far.
+    fn divide_step(
+        &mut self,
+        rest: &[i32],
+        bit: i32,
+        not_y: &[i32],
+    ) -> Result<(Vec<i32>, i32), BlastError> {
+        let mut low = Vec::new();
+        low.push(bit);
+        low.extend_from_slice(&rest[..rest.len() - 1]);
+        let (less, fits) = self.adder(&low, not_y, TRUE)?;
+        let next = self.ite_word(fits, &less, &low)?;
+        Ok((next, fits))
+    }
+
+    /// The division by a word that is not zero. `not_y` is the negated divisor.
+    fn divide(&mut self, x: &[i32], not_y: &[i32]) -> Result<(Vec<i32>, Vec<i32>), BlastError> {
+        let mut rest = vec![FALSE; x.len()];
+        // The highest bit first.
+        let mut quotient = Vec::new();
+        let mut i = x.len();
+        while i > 0 {
+            i -= 1;
+            let (next, fits) = self.divide_step(&rest, x[i], not_y)?;
+            rest = next;
+            quotient.push(fits);
+        }
+        Ok((reversed(&quotient), rest))
+    }
+
+    /// The quotient and the remainder of `x` by `y`, as numbers without sign, and the words `quotient`
+    /// and `rest` when `y` is zero. It is a restoring division.
+    ///
+    /// # Errors
+    ///
+    /// [`BlastError::Literal`], [`BlastError::Width`] and [`BlastError::Limit`].
+    pub fn udivrem(
+        &mut self,
+        x: &[i32],
+        y: &[i32],
+        quotient: &[i32],
+        rest: &[i32],
+    ) -> Result<(Vec<i32>, Vec<i32>), BlastError> {
+        if x.len() != y.len() {
+            return Err(BlastError::Width);
+        }
+        let not_y = self.not_word(y)?;
+        let (q, r) = self.divide(x, &not_y)?;
+        let zero = vec![FALSE; y.len()];
+        let by_zero = self.eq(y, &zero)?;
+        let q = self.ite_word(by_zero, quotient, &q)?;
+        let r = self.ite_word(by_zero, rest, &r)?;
+        Ok((q, r))
+    }
+
     /// The clause number `k`, from 0, of the gate that defines the variable, or `None` when it has no
     /// more. An unknown variable and one of the caller have none.
     #[must_use]

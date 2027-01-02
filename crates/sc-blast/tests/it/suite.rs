@@ -313,6 +313,18 @@ const OPERATORS: &[Operator] = &[
         call: |g, x, y, _| g.ashr(x, y),
         number: |x, y, _, w| (signed(x, w) >> y.min(127)).cast_unsigned(),
     },
+    Operator {
+        name: "udiv",
+        operands: 3,
+        call: |g, x, y, c| Ok(g.udivrem(x, y, &vec![c; x.len()], x)?.0),
+        number: |x, y, c, _| x.checked_div(y).unwrap_or(if c { u128::MAX } else { 0 }),
+    },
+    Operator {
+        name: "urem",
+        operands: 2,
+        call: |g, x, y, _| Ok(g.udivrem(x, y, y, x)?.1),
+        number: |x, y, _, _| x.checked_rem(y).unwrap_or(x),
+    },
 ];
 
 /// The operator with both words as inputs, and the operands to compare it at.
@@ -453,6 +465,15 @@ fn laws() -> Result<(), String> {
                 let n = g.neg(y).unwrap();
                 g.add(x, &n).unwrap()
             },
+        ),
+        (
+            "x / y * y + x % y = x",
+            |g, x, y| {
+                let (q, r) = g.udivrem(x, y, x, x).unwrap();
+                let p = g.mul(&q, y).unwrap();
+                g.add(&p, &r).unwrap()
+            },
+            |_, x, _| x.to_vec(),
         ),
         (
             "x < y or y <= x",

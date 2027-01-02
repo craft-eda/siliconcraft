@@ -1,4 +1,4 @@
-import ScBlast.Shifts
+import ScBlast.Division
 import ScBlast.Clauses
 import ScLrat.Theorems
 open Aeneas Aeneas.Std Result
@@ -52,6 +52,31 @@ theorem carry_word (n : Nat) (b : Bool) :
 theorem two_of_three (x y z : Bool) :
     (x && y || x && z || y && z) = decide (2 ≤ x.toNat + y.toNat + z.toNat) := by
   cases x <;> cases y <;> cases z <;> rfl
+
+/-- The quotient and the remainder as bit vectors. -/
+theorem divided (a : Assignment) {x y q0 r0 q m : List I32}
+    (h : (y.length = x.length ∧ q0.length = x.length ∧ r0.length = x.length ∧
+        q.length = x.length ∧ m.length = x.length) ∧
+      value a q = (if value a y = 0 then value a q0 else value a x / value a y) ∧
+      value a m = (if value a y = 0 then value a r0 else value a x % value a y)) :
+    (y.length = x.length ∧ q0.length = x.length ∧ r0.length = x.length ∧
+        q.length = x.length ∧ m.length = x.length) ∧
+      let n := x.length
+      word a n q = (if word a n y = 0#n then word a n q0 else word a n x / word a n y) ∧
+      word a n m = (if word a n y = 0#n then word a n r0 else word a n x % word a n y) := by
+  obtain ⟨len, hq, hm⟩ := h
+  obtain ⟨l1, l2, l3, l4, l5⟩ := id len
+  have zero : word a x.length y = 0#x.length ↔ value a y = 0 := by
+    rw [← BitVec.toNat_inj, toNat_word a l1]; simp
+  refine ⟨len, BitVec.eq_of_toNat_eq ?_, BitVec.eq_of_toNat_eq ?_⟩
+  · rw [toNat_word a l4, hq]
+    by_cases h : value a y = 0
+    · simp [zero, h, toNat_word a l2]
+    · simp [zero, h, toNat_word a l1, toNat_word a (rfl : x.length = _)]
+  · rw [toNat_word a l5, hm]
+    by_cases h : value a y = 0
+    · simp [zero, h, toNat_word a l3]
+    · simp [zero, h, toNat_word a l1, toNat_word a (rfl : x.length = _)]
 
 theorem binary {r : Answer (alloc.vec.Vec I32) × blast.Gates} {g : blast.Gates} {x y : Slice I32}
     {f : (n : Nat) → BitVec n → BitVec n → BitVec n}
@@ -115,6 +140,9 @@ theorem Op.sound {g f g'} (h : Op g f g') (hg : Inv g.gates.val) :
     exact (of_spec (lshr_spec _ _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
   | ashr e =>
     exact (of_spec (ashr_spec _ _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
+  | udivrem e =>
+    exact (of_spec (udivrem_spec _ _ _ _ _ hg) e).imp id
+      fun h a ha q m hz => divided a (h q m hz a ha)
   | neg e =>
     exact (of_spec (neg_spec' _ _ hg) e).imp id fun h a ha z hz => ⟨(h z hz).1, (h z hz).2 a ha⟩
   | not_word e =>
@@ -273,6 +301,7 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     (∀ x y, ∃ r, blast.Gates.shl g x y = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.lshr g x y = ok r) ∧
     (∀ x y, ∃ r, blast.Gates.ashr g x y = ok r) ∧
+    (∀ x y q m, ∃ r, blast.Gates.udivrem g x y q m = ok r) ∧
     (∃ r, blast.Gates.vars g = ok r) ∧
     (∀ v k, ∃ r, blast.Gates.clause g v k = ok r ∧
       ∀ c, r = some c → ∃ s, blast.Clause.literals c = ok s) :=
@@ -289,6 +318,7 @@ theorem calls_return {I W P g} (h : Run I W P g) :
     fun x y => returns (ule_word g x y i), fun x y => returns (slt_word g x y i),
     fun x y => returns (sle_word g x y i), fun x y => returns (shl_spec g x y i),
     fun x y => returns (lshr_spec g x y i), fun x y => returns (ashr_spec g x y i),
+    fun x y q m => returns (udivrem_spec g x y q m i),
     returns (vars_spec g i), fun v k => by
       obtain ⟨r, e⟩ := returns (clause_spec g v k i)
       exact ⟨r, e, fun c hc => returns (literals_spec c (of_spec (clause_spec g v k i) e c hc).1)⟩⟩

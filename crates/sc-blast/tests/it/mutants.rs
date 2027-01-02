@@ -30,6 +30,11 @@ mutants! {
     shift_far: "far = self.or(far, y[i])?;" => "far = y[i];";
     shift_fill: "self.shift_right(x, y, top(x))" => "self.shift_right(x, y, FALSE)";
     shift_up: "Ok(reversed(&word))" => "Ok(word)";
+    divide_carry: "self.adder(&low, not_y, TRUE)?" => "self.adder(&low, not_y, FALSE)?";
+    divide_kept: "self.ite_word(fits, &less, &low)?" => "self.ite_word(fits, &low, &less)?";
+    divide_order: "Ok((reversed(&quotient), rest))" => "Ok((quotient, rest))";
+    zero_quotient: "self.ite_word(by_zero, quotient, &q)?" => "self.ite_word(FALSE, quotient, &q)?";
+    zero_rest: "self.ite_word(by_zero, rest, &r)?" => "self.ite_word(by_zero, quotient, &r)?";
     concat_order: "let mut word = low.to_vec();\n    word.extend_from_slice(high);" => "let mut word = high.to_vec();\n    word.extend_from_slice(low);";
     extract_low: "x[low..low + width]" => "x[..width]";
     sign_lost: "extend(x, width, top(x))" => "extend(x, width, FALSE)";

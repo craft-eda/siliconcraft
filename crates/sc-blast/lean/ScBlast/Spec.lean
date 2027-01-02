@@ -89,6 +89,16 @@ inductive Op : blast.Gates → Fact → blast.Gates → Prop
       Op g (Shift x y r fun _ _ a b => a >>> b) g'
   | ashr {g x y r g'} : blast.Gates.ashr g x y = ok (r, g') →
       Op g (Shift x y r fun _ _ a b => a.sshiftRight b.toNat) g'
+  | udivrem {g x y q0 r0 r g'} : blast.Gates.udivrem g x y q0 r0 = ok (r, g') →
+      Op g (fun s => ∀ q m, r = .Ok (q, m) →
+        (y.val.length = x.val.length ∧ q0.val.length = x.val.length ∧
+          r0.val.length = x.val.length ∧ q.val.length = x.val.length ∧
+          m.val.length = x.val.length) ∧
+        let n := x.val.length
+        word s n q.val = (if word s n y.val = 0#n then word s n q0.val
+          else word s n x.val / word s n y.val) ∧
+        word s n m.val = (if word s n y.val = 0#n then word s n r0.val
+          else word s n x.val % word s n y.val)) g'
   | neg {g x r g'} : blast.Gates.neg g x = ok (r, g') →
       Op g (fun s => ∀ z, r = .Ok z → z.val.length = x.val.length ∧
         word s x.val.length z.val = -word s x.val.length x.val) g'
