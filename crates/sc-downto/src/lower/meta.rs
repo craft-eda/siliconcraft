@@ -3,36 +3,19 @@
 //! An element of a constant table at a moving index, a moving slice of one and the result of a
 //! choice can be a metavalue for some inputs. Its bits are undefined, so an operation that looks
 //! at the values of the type cannot read it from them. [`Ops::kinds`] says which metavalues each
-//! bit can have, and [`Ops::marks`] makes the logic that says where there is one now. It follows
-//! the ops that made the value, and ends at the placeholder of a signal: a metavalue that is
-//! assigned is free (IEEE 1076-2008 16.8.2.4.9).
+//! bit can have, and [`Ops::marks`] makes the logic that says where there is one now. The marks
+//! themselves and the results of [`Body::answer`] are no metavalues, whatever they are made from.
 
 use sc_word::{OpKind, OpSpec, Pred, ValueId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::R;
-use super::emit::{DRIVEN, Ops, Place, is_meta};
+use super::emit::{DRIVEN, Ops, Place};
 use super::expr::{Node, Val};
+use super::kinds::{Kinds, Known, OPEN, kind};
 use super::unit::Body;
-use crate::vhdl::{LOGIC_ANY, LOGIC_UNKNOWN, LOGIC_UNSET};
-
-/// Any metavalue, by an operation that [`Ops::marks`] has no logic for.
-const OPEN: u16 = u16::MAX;
-
-/// The set of the one metavalue `cell`.
-pub(super) const fn kind(cell: u8) -> u16 {
-    1 << cell
-}
-
-/// The result of an operation on elements that can have the metavalues `of`: `'U'` may stay, and
-/// any other one gives `'X'`.
-fn worked(of: u16) -> u16 {
-    match of {
-        0 | OPEN => of,
-        _ => kind(LOGIC_UNKNOWN) | (of & kind(LOGIC_UNSET)),
-    }
-}
+use crate::vhdl::LOGIC_ANY;
 
 /// Where a value has a metavalue now, one bit for each of its bits.
 #[derive(Clone, Copy, Debug)]
@@ -46,8 +29,9 @@ pub(super) struct Marks {
 /// What is known of the values that were looked at.
 #[derive(Default)]
 pub(super) struct Metas {
-    /// The metavalues that each bit can have, the lowest first, if one can have any.
-    kinds: BTreeMap<ValueId, Option<Rc<[u16]>>>,
+    pub(super) kinds: Known,
+    /// Zeros, by their number.
+    zeros: BTreeMap<u32, ValueId>,
     marks: BTreeMap<ValueId, Marks>,
     /// Results that are no metavalue though an operand can be one.
     clean: BTreeSet<ValueId>,
@@ -110,7 +94,7 @@ impl Ops<'_> {
     }
 
     /// Calls `make` for `v` and each value below it that `is_done` does not know, operands first.
-    fn below(
+    pub(super) fn below(
         &mut self,
         v: ValueId,
         is_done: impl Fn(&Self, ValueId) -> bool,
@@ -133,140 +117,65 @@ impl Ops<'_> {
         Ok(())
     }
 
-    /// The metavalues that each bit of `v` can have, the lowest first, if one can have any.
-    pub(super) fn kinds(&mut self, v: ValueId) -> Option<Rc<[u16]>> {
-        if !self.has_odd() {
-            return None;
-        }
-        let is_done = |ops: &Self, v: ValueId| ops.metas.kinds.contains_key(&v);
-        let done = self.below(v, is_done, |ops, v, args| {
-            let kinds = ops.kinds_of(v, args);
-            ops.metas.kinds.insert(v, kinds);
-            Ok(())
-        });
-        done.ok()?;
-        self.metas.kinds.get(&v)?.clone()
-    }
-
-    /// See [`Ops::kinds`]; those of the operands `args` are known.
-    fn kinds_of(&self, v: ValueId, args: &[ValueId]) -> Option<Rc<[u16]>> {
-        let width = self.width(v) as usize;
-        if let Some(cells) = self.fixed(v) {
-            let kinds = cells.iter().map(|c| if is_meta(*c) { kind(*c) } else { 0 });
-            return cells.iter().any(|c| is_meta(*c)).then(|| kinds.collect());
-        }
-        let of = |a: ValueId| self.metas.kinds.get(&a).and_then(Option::as_deref);
-        if args.iter().all(|a| of(*a).is_none()) {
-            return None;
-        }
-        if self.metas.is_sum(v) {
-            let is_open = args
-                .iter()
-                .any(|a| of(*a).is_some_and(|k| k.contains(&OPEN)));
-            let all = if is_open { OPEN } else { kind(LOGIC_UNKNOWN) };
-            return Some(vec![all; width].into());
-        }
-        let op = self.ir.value_op(v);
-        // The bit `i` of operand `a`.
-        let bit = |a: ValueId, i: usize| of(a).map_or(0, |k| k[i]);
-        let all = |a: ValueId| of(a).map_or(0, |k| k.iter().fold(0, |all, k| all | k));
-        // What the bits from `i` up, or those up to `i`, can bring to bit `i`.
-        let from = |a: ValueId, up: bool| -> Vec<u16> {
-            let count = self.width(a) as usize;
-            let mut out = vec![0; count];
-            let mut sum = 0;
-            for i in 0..count {
-                let i = if up { i } else { count - 1 - i };
-                sum |= bit(a, i);
-                out[i] = sum;
-            }
-            out
-        };
-        let own = self.width(args[0]) as usize;
-        let out: Vec<u16> = match (self.ir.op_kind(op), args) {
-            (OpKind::Extract, [a]) => {
-                let low = self.ir.op_attr(op)[0] as usize;
-                (low..low + width).map(|i| bit(*a, i)).collect()
-            }
-            (OpKind::Concat, _) => {
-                let parts = args.iter().rev();
-                let bits = parts.flat_map(|a| (0..self.width(*a) as usize).map(|i| bit(*a, i)));
-                bits.collect()
-            }
-            (OpKind::Replicate, [a]) => (0..width).map(|i| bit(*a, i % own)).collect(),
-            (OpKind::Zext, [a]) => (0..width)
-                .map(|i| if i < own { bit(*a, i) } else { 0 })
-                .collect(),
-            (OpKind::Sext, [a]) => (0..width).map(|i| bit(*a, i.min(own - 1))).collect(),
-            (OpKind::Bitcast, [a]) => (0..width).map(|i| bit(*a, i)).collect(),
-            (OpKind::Mux | OpKind::OnehotMux, [sel, data @ ..]) if of(*sel).is_none() => (0..width)
-                .map(|i| data.iter().fold(0, |all, a| all | bit(*a, i)))
-                .collect(),
-            (OpKind::ArrayGet, [a, i]) if of(*i).is_none() => {
-                let mut out = vec![0; width];
-                for i in 0..own {
-                    out[i % width] |= bit(*a, i);
-                }
-                out
-            }
-            (OpKind::ArrayInject, [a, i, v]) if of(*i).is_none() => {
-                let elem = self.width(*v) as usize;
-                (0..width).map(|i| bit(*a, i) | bit(*v, i % elem)).collect()
-            }
-            (OpKind::Shiftx | OpKind::ShrU | OpKind::ShrS, [a, n]) if of(*n).is_none() => {
-                let mut out = from(*a, false);
-                out.truncate(width);
-                out
-            }
-            (OpKind::Shl, [a, n]) if of(*n).is_none() => from(*a, true),
-            (OpKind::Not, [a]) => (0..width).map(|i| worked(bit(*a, i))).collect(),
-            (OpKind::And | OpKind::Or | OpKind::Xor, [a, b]) => (0..width)
-                .map(|i| worked(bit(*a, i) | bit(*b, i)))
-                .collect(),
-            (OpKind::AndR | OpKind::OrR | OpKind::XorR, [a]) => vec![worked(all(*a))],
-            // An operation that this has no rule for.
-            _ => vec![OPEN; width],
-        };
-        out.iter().any(|k| *k != 0).then(|| out.into())
-    }
-
     /// The logic that says where `v` has a metavalue. That of a bit with the kind [`OPEN`] says
-    /// nothing.
+    /// nothing. [`Ops::kinds`] was called for `v`.
     fn marks(&mut self, v: ValueId, at: Place<'_>) -> R<Marks> {
-        let is_done = |ops: &Self, v: ValueId| ops.metas.marks.contains_key(&v);
+        let is_done = |ops: &Self, v: ValueId| {
+            ops.metas.marks.contains_key(&v) || ops.metas.kinds.get(v).is_none()
+        };
         self.below(v, is_done, |ops, v, args| {
             let marks = ops.marks_of(v, args, at)?;
+            ops.metas.clean.extend([marks.meta, marks.any]);
             ops.metas.marks.insert(v, marks);
             Ok(())
         })?;
-        self.metas.marks.get(&v).copied().ok_or(super::Stop)
+        self.marks_at(v, at)
     }
 
-    /// See [`Ops::marks`]; those of the operands `args` are known.
-    fn marks_of(&mut self, v: ValueId, args: &[ValueId], at: Place<'_>) -> R<Marks> {
-        let width = self.width(v);
-        let none = self.number(0, width, at)?;
-        let Some(kinds) = self.kinds(v).filter(|k| !k.iter().all(|k| *k == OPEN)) else {
-            return Ok(Marks {
-                meta: none,
-                any: none,
-            });
-        };
-        let is_any = |k: &u16| *k != OPEN && k & kind(LOGIC_ANY) != 0;
-        if self.fixed(v).is_some() {
-            return Ok(Marks {
-                meta: self.bits(width, |i| kinds[i as usize] != 0, at)?,
-                any: self.bits(width, |i| is_any(&kinds[i as usize]), at)?,
-            });
+    /// The marks of `v` that are made, which are zeros if it can have no metavalue.
+    fn marks_at(&mut self, v: ValueId, at: Place<'_>) -> R<Marks> {
+        if let Some(marks) = self.metas.marks.get(&v) {
+            return Ok(*marks);
         }
-        let of: Vec<Marks> = args.iter().map(|a| self.metas.marks[a]).collect();
-        let metas: Vec<ValueId> = of.iter().map(|m| m.meta).collect();
-        let meta = self.marked(v, (args, &metas), at)?;
-        let any = if kinds.iter().any(is_any) {
-            let anys: Vec<ValueId> = of.iter().map(|m| m.any).collect();
-            self.marked(v, (args, &anys), at)?
+        let zero = self.zeros(self.width(v), at)?;
+        Ok(Marks {
+            meta: zero,
+            any: zero,
+        })
+    }
+
+    /// The one constant of `width` zeros.
+    fn zeros(&mut self, width: u32, at: Place<'_>) -> R<ValueId> {
+        if let Some(zeros) = self.metas.zeros.get(&width) {
+            return Ok(*zeros);
+        }
+        let zeros = self.number(0, width, at)?;
+        self.metas.zeros.insert(width, zeros);
+        Ok(zeros)
+    }
+
+    /// See [`Ops::marks`]; those of the operands `args` are made.
+    fn marks_of(&mut self, v: ValueId, args: &[ValueId], at: Place<'_>) -> R<Marks> {
+        let kinds = self.metas.kinds.get(v).ok_or(super::Stop)?.clone();
+        let mut of = Vec::with_capacity(args.len());
+        for a in args {
+            of.push(self.marks_at(*a, at)?);
+        }
+        let mut made = |is_in: &dyn Fn(u16) -> bool, of: Vec<ValueId>| {
+            if self.fixed(v).is_some() {
+                let sets: Vec<bool> = kinds.iter().map(is_in).collect();
+                return self.bits(self.width(v), |i| sets[i as usize], at);
+            }
+            self.marked(v, (args, &of), at)
+        };
+        let meta = made(&|k| k != 0, of.iter().map(|m| m.meta).collect())?;
+        let any = if kinds.all == kind(LOGIC_ANY) {
+            meta
+        } else if kinds.all & kind(LOGIC_ANY) != 0 {
+            let of = of.iter().map(|m| m.any).collect();
+            made(&|k| k & kind(LOGIC_ANY) != 0, of)?
         } else {
-            none
+            self.zeros(self.width(v), at)?
         };
         Ok(Marks { meta, any })
     }
@@ -333,7 +242,7 @@ impl Ops<'_> {
             (OpKind::XorR, _, [m]) => self.nary(OpKind::OrR, &[*m], at),
             (OpKind::Bitcast | OpKind::Not, _, [m]) => Ok(*m),
             // Every bit of it is open.
-            _ => self.number(0, width, at),
+            _ => self.zeros(width, at),
         }
     }
 
@@ -341,30 +250,29 @@ impl Ops<'_> {
     fn unless(&mut self, inverted: bool, v: ValueId, at: Place<'_>) -> R<ValueId> {
         if inverted { self.not(v, at) } else { Ok(v) }
     }
+}
 
-    /// Says that `v` is no metavalue, though an operand of its op can be one.
-    fn clean(&mut self, v: ValueId) {
-        self.metas.clean.insert(v);
-    }
+const fn equality(is_equal: bool) -> Pred {
+    if is_equal { Pred::Eq } else { Pred::Ne }
 }
 
 /// A value that can have a metavalue which the hardware chooses.
 pub(super) struct Suspect {
     /// The metavalues that each bit can have.
-    kinds: Rc<[u16]>,
+    kinds: Kinds,
     pub(super) marks: Marks,
 }
 
 impl Body<'_, '_> {
     /// The metavalues that the bits of `val` can have, if the hardware chooses one.
-    fn chosen_kinds(&mut self, val: &Val) -> Option<Rc<[u16]>> {
+    fn chosen_kinds(&mut self, val: &Val) -> Option<Kinds> {
         let Node::Word(v) = val.node else {
             return None;
         };
         let kinds = self.ops.kinds(v)?;
         let cells = self.ops.cells(v);
-        let mut pairs = kinds.iter().zip(&cells);
-        pairs.any(|(k, c)| *k != 0 && *c == DRIVEN).then_some(kinds)
+        let is_chosen = (kinds.iter().zip(&cells)).any(|(k, c)| k != 0 && *c == DRIVEN);
+        is_chosen.then_some(kinds)
     }
 
     /// Whether `val` can have a metavalue that the hardware chooses.
@@ -383,7 +291,7 @@ impl Body<'_, '_> {
     ) -> R<()> {
         let allowed = allowed.iter().fold(0, |all, c| all | kind(*c));
         let kinds = self.chosen_kinds(val);
-        if kinds.is_some_and(|k| k.iter().any(|k| k & !allowed != 0)) {
+        if kinds.is_some_and(|k| k.all & !allowed != 0) {
             return self.refuse(at, format!("{what} a value that can be a metavalue"));
         }
         Ok(())
@@ -394,7 +302,7 @@ impl Body<'_, '_> {
         let (Some(kinds), Node::Word(v)) = (self.chosen_kinds(val), val.node) else {
             return Ok(None);
         };
-        if kinds.contains(&OPEN) {
+        if kinds.all == OPEN {
             let text = "operation on a value that an operation with a metavalue can have made";
             return self.refuse(at, text);
         }
@@ -444,21 +352,23 @@ impl Body<'_, '_> {
         Ok(())
     }
 
-    /// `v` where `bad` is not set, and zeros elsewhere. The result is no metavalue.
-    pub(super) fn without(&mut self, v: ValueId, bad: ValueId, at: Place<'_>) -> R<ValueId> {
-        let good = self.ops.not(bad, at)?;
-        let good = self.ops.replicate(good, self.ops.width(v), at)?;
-        let v = self.ops.nary(OpKind::And, &[v, good], at)?;
-        self.ops.clean(v);
+    /// What an operation that looks at a value gives: `v`, or `if_meta` in each bit while `bad`
+    /// says that there is a metavalue. The result is no metavalue. Each such operation ends here.
+    pub(super) fn answer(
+        &mut self,
+        v: ValueId,
+        (bad, if_meta): (Option<ValueId>, bool),
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let Some(bad) = bad else {
+            return Ok(v);
+        };
+        let side = self.ops.unless(!if_meta, bad, at)?;
+        let side = self.ops.replicate(side, self.ops.width(v), at)?;
+        let kind = if if_meta { OpKind::Or } else { OpKind::And };
+        let v = self.ops.nary(kind, &[v, side], at)?;
+        self.ops.metas.clean.insert(v);
         Ok(v)
-    }
-
-    /// The condition `equal`, which is false where `bad` is set, or its inverse.
-    fn condition(&mut self, is_equal: bool, equal: &Val, bad: ValueId, at: Place<'_>) -> R<Val> {
-        let equal = self.word_of(equal, at)?;
-        let equal = self.without(equal, bad, at)?;
-        let word = self.ops.unless(!is_equal, equal, at)?;
-        Ok(self.truth(word))
     }
 
     /// The predefined `=` or `/=` of two values of one shape, if the hardware chooses a metavalue
@@ -477,7 +387,7 @@ impl Body<'_, '_> {
         let (kinds_a, kinds_b) = (self.ops.kinds(x), self.ops.kinds(y));
         let mut is_same = false;
         if let (Some(kinds_a), Some(kinds_b)) = (kinds_a, kinds_b) {
-            let both = || (kinds_a.iter().zip(&*kinds_b)).filter(|(a, b)| **a != 0 && **b != 0);
+            let both = || (kinds_a.iter().zip(kinds_b.iter())).filter(|(a, b)| *a != 0 && *b != 0);
             is_same = both().any(|(a, b)| a & b != 0);
             let is_one = both().all(|(a, b)| (a | b).is_power_of_two());
             let is_static = self.odd_cells(a).is_some() || self.odd_cells(b).is_some();
@@ -487,9 +397,11 @@ impl Body<'_, '_> {
             }
         }
         if !is_same {
-            let equal = self.equal_bits(true, [x, y], at)?;
-            let bad = self.has_meta_now(&[a, b], at)?.ok_or(super::Stop)?;
-            return self.condition(is_equal, &equal, bad, at).map(Some);
+            let equal = self.equal_bits(is_equal, [x, y], at)?;
+            let equal = self.word_of(&equal, at)?;
+            let bad = self.has_meta_now(&[a, b], at)?;
+            let word = self.answer(equal, (bad, !is_equal), at)?;
+            return Ok(Some(self.truth(word)));
         }
         // Each place has one metavalue at most, so the two are equal where both have it.
         let [Some(a), Some(b)] = suspects.map(|s| s.map(|s| s.marks.meta)) else {
@@ -500,10 +412,10 @@ impl Body<'_, '_> {
             let known = self.ops.not(meta, at)?;
             *side = self.ops.nary(OpKind::And, &[*side, known], at)?;
         }
-        let equal = self.ops.icmp(Pred::Eq, sides, at)?;
+        let equal = self.ops.icmp(equality(is_equal), sides, at)?;
         let bad = self.ops.icmp(Pred::Ne, [a, b], at)?;
-        let equal = self.truth(equal);
-        self.condition(is_equal, &equal, bad, at).map(Some)
+        let word = self.answer(equal, (Some(bad), !is_equal), at)?;
+        Ok(Some(self.truth(word)))
     }
 
     /// `std_match`, or a matching relation if not `is_function`, of two values with the same number
@@ -521,8 +433,8 @@ impl Body<'_, '_> {
         if suspects.is_empty() {
             return Ok(None);
         }
-        let is_other = |k: &u16| k & !kind(LOGIC_ANY) != 0;
-        let has_other = suspects.iter().any(|s| s.kinds.iter().any(is_other));
+        let is_other = |s: &Suspect| s.kinds.all & !kind(LOGIC_ANY) != 0;
+        let has_other = suspects.iter().any(is_other);
         if has_other && !is_function {
             // The result is `'X'`, unless another element decides it.
             let text = "matching relation with a value that can be a metavalue other than '-'";
@@ -538,19 +450,18 @@ impl Body<'_, '_> {
         for side in &mut sides {
             *side = self.ops.nary(OpKind::And, &[*side, kept], at)?;
         }
-        let equal = self.ops.icmp(Pred::Eq, sides, at)?;
-        let equal = self.truth(equal);
-        let mut bad = Vec::with_capacity(2);
-        for suspect in &suspects {
-            let here = self
-                .ops
-                .nary(OpKind::And, &[suspect.marks.meta, kept], at)?;
-            bad.push(self.ops.nary(OpKind::OrR, &[here], at)?);
+        let equal = self.ops.icmp(equality(is_equal), sides, at)?;
+        let mut bad = None;
+        for suspect in suspects.iter().filter(|s| is_other(s)) {
+            let here = [suspect.marks.meta, kept];
+            let here = self.ops.nary(OpKind::And, &here, at)?;
+            let here = self.ops.nary(OpKind::OrR, &[here], at)?;
+            bad = Some(match bad {
+                None => here,
+                Some(bad) => self.ops.nary(OpKind::Or, &[bad, here], at)?,
+            });
         }
-        let bad = match *bad {
-            [one] => one,
-            _ => self.ops.nary(OpKind::Or, &bad, at)?,
-        };
-        self.condition(is_equal, &equal, bad, at).map(Some)
+        let word = self.answer(equal, (bad, !is_equal), at)?;
+        Ok(Some(self.truth(word)))
     }
 }

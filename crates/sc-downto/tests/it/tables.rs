@@ -31,35 +31,7 @@ struct Table {
 impl Table {
     fn new(gen_: &mut Gen) -> Self {
         let (last, is_wide) = last(gen_);
-        let change = gen_.one(&[
-            "",
-            "",
-            "",
-            "",
-            "v := not v;",
-            "v := v and a;",
-            "v := v or b;",
-            "v := v xor b;",
-            "v := std_ulogic_vector(unsigned(v) + unsigned(a));",
-            "v := std_ulogic_vector(-signed(v));",
-            "v := std_ulogic_vector(abs signed(v));",
-            "v := std_ulogic_vector(signed(v) mod signed(a or \"0001\"));",
-            "v := std_ulogic_vector(unsigned(v) / (m + 1));",
-            "v := std_ulogic_vector(resize(unsigned(v) * unsigned(b), 4));",
-            "v(1 downto 0) := std_ulogic_vector(unsigned(v(1 downto 0)) + 1);",
-            "v := std_ulogic_vector(shift_left(unsigned(v), m));",
-            "v := std_ulogic_vector(shift_right(signed(v), m));",
-            "v := std_ulogic_vector(rotate_left(unsigned(v), m));",
-            "if b(0) = '1' then v := a; end if;",
-            "v(m) := b(0);",
-            "v(2) := b(0);",
-            "v := std_ulogic_vector(resize(signed(v(2 downto 0)), 4));",
-            "v := v(0) & v(3 downto 1);",
-            "v := a and v;",
-            "v := b or v;",
-            "v(m) := v(0);",
-            "v := std_ulogic_vector(resize(unsigned(v(2 downto 0)), 4));",
-        ]);
+        let (change, chosen) = (change(gen_), chosen(gen_));
         // A weak value is the strong one in the hardware, and the predefined relations tell them
         // apart.
         let mut cells = vec!["0", "1", "0", "1", "0", "1", "-", "X", "-"];
@@ -69,7 +41,8 @@ impl Table {
             cells.extend(["U", "Z", "W"]);
         }
         // The body of `mod` compares a sign with `'1'`.
-        if last.contains("-- strong") && !change.contains(" mod ") {
+        let is_strong = !chosen.contains("v = ") && !chosen.contains("v /= ");
+        if last.contains("-- strong") && is_strong && !change.contains(" mod ") {
             cells.extend(["L", "H"]);
         }
         let mut row = || -> String { (0..4).map(|_| gen_.one(&cells)).collect() };
@@ -87,7 +60,7 @@ impl Table {
                  when 2 => return \"{}\"; when others => return \"{}\"; end case;
              end;
              variable v, w, x : vec; variable t : rom(0 to 3); variable r : std_ulogic;
-             variable o : std_ulogic_vector(3 downto 0);",
+             variable o : std_ulogic_vector(3 downto 0); variable y : vec; variable g : cube;",
             quoted(&one),
             quoted(&two),
             two.concat(),
@@ -104,26 +77,12 @@ impl Table {
             one[3],
             two[1],
         );
-        let source = |gen_: &mut Gen| {
-            gen_.one(&[
-                "k(n)",
-                "k(n)",
-                "k2(n)",
-                "flat(4 * n to 4 * n + 3)",
-                "flat(3 * n + m to 3 * n + m + 3)",
-                "p(n).v",
-                "c(n mod 2)(m mod 2)",
-                "pick(n)",
-                "pick(n)",
-                "k(n)(3 downto 2) & k2(m)(1 downto 0)",
-                "a(1 downto 0) & k(n)(2 downto 1)",
-                "t(n)",
-            ])
-        };
         let (first, second) = (source(gen_), source(gen_));
+        let write = write(gen_);
         let body = format!(
-            "t := k; t(m) := b; r := '0'; o := \"0000\"; v := {first}; w := {second}; x := a;
+            "t := k; g := c; {write} r := '0'; o := \"0000\"; v := {first}; w := {second}; x := a;
              {change}
+             {chosen}
              {last}
 "
         );
@@ -146,6 +105,96 @@ impl Table {
             self.declarations, self.body
         )
     }
+}
+
+/// What changes `v`.
+fn change(gen_: &mut Gen) -> String {
+    gen_.one(&[
+        "",
+        "",
+        "",
+        "",
+        "v := not v;",
+        "v := v and a;",
+        "v := v or b;",
+        "v := v xor b;",
+        "v := std_ulogic_vector(unsigned(v) + unsigned(a));",
+        "v := std_ulogic_vector(-signed(v));",
+        "v := std_ulogic_vector(abs signed(v));",
+        "v := std_ulogic_vector(signed(v) mod signed(a or \"0001\"));",
+        "v := std_ulogic_vector(unsigned(v) / (m + 1));",
+        "v := std_ulogic_vector(resize(unsigned(v) * unsigned(b), 4));",
+        "v(1 downto 0) := std_ulogic_vector(unsigned(v(1 downto 0)) + 1);",
+        "v := std_ulogic_vector(shift_left(unsigned(v), m));",
+        "v := std_ulogic_vector(shift_right(signed(v), m));",
+        "v := std_ulogic_vector(rotate_left(unsigned(v), m));",
+        "if b(0) = '1' then v := a; end if;",
+        "v(m) := b(0);",
+        "v(2) := b(0);",
+        "v := std_ulogic_vector(resize(signed(v(2 downto 0)), 4));",
+        "v := v(0) & v(3 downto 1);",
+        "v := a and v;",
+        "v := b or v;",
+        "v(m) := v(0);",
+        "v := std_ulogic_vector(resize(unsigned(v(2 downto 0)), 4));",
+    ])
+}
+
+/// An answer about a metavalue that chooses a value which is compared later.
+fn chosen(gen_: &mut Gen) -> String {
+    let answer = gen_.one(&[
+        "v = a",
+        "v /= a",
+        "is_x(v)",
+        "not is_x(v and a)",
+        "unsigned(v and w) /= 0",
+        "unsigned(v or b) /= unsigned(a)",
+        "unsigned(v) = unsigned(w and b)",
+        "signed(w) >= signed(a)",
+        "std_match(w, a)",
+        "is_x(w) or v = b",
+    ]);
+    match gen_.below(6) {
+        0 => format!("if {answer} then x := b; else x := a; end if; y := x; v := y;"),
+        1 => format!("if {answer} then v := a; end if;"),
+        2 => format!("if {answer} then w := b; elsif is_x(w) then w := a; end if;"),
+        3 => format!("x(0) := '0'; if {answer} then x(0) := '1'; end if; v := x;"),
+        _ => String::new(),
+    }
+}
+
+/// Writes to the tables `t` and `g`.
+fn write(gen_: &mut Gen) -> String {
+    gen_.one(&[
+        "t(m) := b;",
+        "t(m) := b; t(n) := k2(m);",
+        "t := (others => b); t(m) := k2(n); t((m + 1) mod 4) := k(m);",
+        "if b(1) = '1' then t(m) := k2(n); end if;",
+        "if b(1) = '1' then t := (others => a); else t(n) := k2(m); end if;",
+        "g(m mod 2) := k(0 to 1); g(n mod 2)(m mod 2) := a;",
+        "g := (others => (others => a)); g(m mod 2) := k2(3 downto 2);
+             g(m mod 2)(n mod 2) := k(m);",
+    ])
+}
+
+/// A value that the hardware chooses.
+fn source(gen_: &mut Gen) -> String {
+    gen_.one(&[
+        "k(n)",
+        "k(n)",
+        "k2(n)",
+        "flat(4 * n to 4 * n + 3)",
+        "flat(3 * n + m to 3 * n + m + 3)",
+        "p(n).v",
+        "c(n mod 2)(m mod 2)",
+        "pick(n)",
+        "pick(n)",
+        "k(n)(3 downto 2) & k2(m)(1 downto 0)",
+        "a(1 downto 0) & k(n)(2 downto 1)",
+        "t(n)",
+        "t(n)",
+        "g(n mod 2)(m mod 2)",
+    ])
 }
 
 /// The last operation, and whether its result is a vector. Those with the mark `strong` give the
@@ -410,6 +459,7 @@ fn a_comparison_looks_at_the_metavalue_of_a_table() {
         ("is_x(resize(unsigned(y(n)), 3)(2))", "00000000"),
         ("is_x(resize(signed(y(n)), 3)(2))", "00001111"),
         ("is_x(shift_left(unsigned(k(n)), 1 - n)(1))", "11110000"),
+        ("is_x(shift_right(unsigned(y(n)), n)(0))", "00001111"),
         ("is_x(shift_left(unsigned(k(n)), 1 - n)(0))", "00000000"),
     ] {
         assert_eq!(truth(condition), want, "{condition}");
@@ -467,6 +517,109 @@ fn a_metavalue_that_is_assigned_stays_free() {
     assert!(free.contains("undef"), "{free}");
     let plain = text("v <= a; q <= '1' when sure(n) = a else '0';");
     assert!(!plain.contains("and") && !plain.contains("orr"), "{plain}");
+}
+
+/// An answer about a metavalue is none itself, so what it chooses can be compared.
+#[test]
+fn an_answer_about_a_metavalue_is_no_metavalue() {
+    for answer in [
+        "unsigned(v and w) /= 0",
+        "unsigned(v and w) = 0",
+        "unsigned(v or w) < 2",
+        "is_x(v and w)",
+        "(v and w) = \"10\"",
+        "(v and w) /= \"10\"",
+        "std_match(v and w, \"10\")",
+        "((v or a) ?= a) = '1'",
+        "to_integer(unsigned(v and w)) = 1",
+        "(or (v and w)) = '1'",
+    ] {
+        // `v` is `a` or `"--"`, and `w` is `"01"` or `"--"`.
+        let body = format!(
+            "process (all) is variable v, w, r : std_ulogic_vector(1 downto 0); begin
+               v := (others => '-'); w := (others => '-');
+               case n is when 0 => v := a; when others => w := \"01\"; end case;
+               if {answer} then r := a; else r := \"10\"; end if;
+               if r = \"10\" then q <= '1'; else q <= '0'; end if;
+               if unsigned(r) < 3 then v <= r; else v <= \"00\"; end if;
+             end process;"
+        );
+        let body = body.replace(" v <= ", " out_v <= ");
+        let ports = PORTS.replace("; v : out", "; out_v : out");
+        let found = try_run("top", &top(&ports, ROM, &body));
+        if answer.contains("?=") {
+            // `'-' or '0'` is `'X'`.
+            assert!(found.is_err());
+            continue;
+        }
+        assert!(found.is_ok(), "{answer}: {:?}", found.err());
+    }
+}
+
+/// A write at a moving index brings the metavalues of its value to every element.
+#[test]
+fn a_moving_write_brings_its_metavalues() {
+    let conditional = "t := k; if a(0) = '1' then t(n) := y(1 - n); end if;";
+    let other = "t := k; if a(0) = '0' then b := a; else t(n) := y(1 - n); end if;";
+    let both = "t := sure; t(n) := k(n); t(1 - n) := y(1 - n);";
+    let nested = "c := (sure, sure); c(n) := k; c(n)(1 - n) := y(1 - n);";
+    // The bits are read before the write too, when only `'-'` can be there.
+    let twice = "b := k(n); if is_x(b(1 - n)) then v <= b; end if; b(n) := x(n)(0);";
+    for (writes, condition) in [
+        (both, "is_x(t(n)(0))"),
+        (both, "is_x(t(1 - n)(1))"),
+        (conditional, "is_x(t(n)(1))"),
+        (other, "is_x(t(n)(1))"),
+        (nested, "is_x(c(n)(1 - n)(1))"),
+        ("c := (sure, sure); c(n) := k;", "is_x(c(n)(n)(0))"),
+        ("c := (sure, sure); c(n) := y;", "is_x(c(n)(1 - n)(1))"),
+        ("b := \"00\"; b(n) := k(n)(0);", "is_x(b(n))"),
+        (twice, "not std_match(b(n), not a(0))"),
+    ] {
+        let beside = format!("{ROM} type cube is array (0 to 1) of rom(0 to 1);");
+        let body = format!(
+            "process (all) is variable t : rom(0 to 1); variable c : cube;
+               variable b : std_ulogic_vector(1 downto 0); begin
+               v <= a; q <= '0'; {writes} if {condition} then q <= '1'; end if;
+             end process;"
+        );
+        let found = run("top", &top(PORTS, &beside, &body));
+        let mut machine = Machine::new(&found.ir);
+        let got = [0, 1].map(|n| {
+            machine.set("a", 1);
+            machine.set("n", n);
+            machine.step();
+            machine.get("q")
+        });
+        assert_eq!(got, [1, 0], "{writes} {condition}");
+    }
+}
+
+/// A `'-'` matches, so only another metavalue makes `std_match` false.
+#[test]
+fn a_dash_makes_no_match_false() {
+    for (table, want) in [("k", false), ("x", true), ("z", true)] {
+        let body = format!("v <= a; q <= '1' when std_match(a, {table}(n)) else '0';");
+        let found = ops(&run("top", &top(PORTS, ROM, &body)).ir);
+        let has_false = found.iter().any(|o| o.contains("or_r"));
+        assert_eq!(has_false, want, "{table}\n{}", found.join("\n"));
+    }
+}
+
+/// A `'-'` needs one mask, and the table is read once for it and once for its value.
+#[test]
+fn a_table_with_one_metavalue_has_one_mask() {
+    for (table, want) in [("k", 2), ("x", 2), ("z", 3)] {
+        let body = format!(
+            "process (all) is variable r : std_ulogic_vector(1 downto 0); begin
+               v <= a; q <= '0'; r := {table}(n);
+               if std_match(a, r) and (a(0) = '1' or not is_x(r)) then q <= '1'; end if;
+             end process;"
+        );
+        let found = ops(&run("top", &top(PORTS, ROM, &body)).ir);
+        let reads = found.iter().filter(|o| o.contains("array_get")).count();
+        assert_eq!(reads, want, "{table}\n{}", found.join("\n"));
+    }
 }
 
 #[test]

@@ -220,7 +220,7 @@ impl Body<'_, '_> {
         let mut hit = self.ops.icmp(Pred::Eq, [side, value], at)?;
         if let Some(meta) = meta {
             let meta = self.ops.nary(OpKind::OrR, &[meta], at)?;
-            hit = self.without(hit, meta, at)?;
+            hit = self.answer(hit, (Some(meta), false), at)?;
         }
         met.hits.push(hit);
         met.strong.insert(bits);

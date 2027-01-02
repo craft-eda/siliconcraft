@@ -173,10 +173,8 @@ impl Body<'_, '_> {
                     let (one, meta) = (is_one(*cell), is_meta(*cell));
                     return Ok(self.decided(one, meta, at));
                 }
-                let mut word = self.word_of(a, at)?;
-                if let Some(meta) = self.has_meta_now(&[a], at)? {
-                    word = self.without(word, meta, at)?;
-                }
+                let (word, meta) = (self.word_of(a, at)?, self.has_meta_now(&[a], at)?);
+                let word = self.answer(word, (meta, false), at)?;
                 Ok(self.truth(word))
             }
             UnaryOp::Not => self.not(a, at),

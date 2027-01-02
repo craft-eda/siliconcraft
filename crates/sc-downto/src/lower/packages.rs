@@ -275,10 +275,8 @@ impl Body<'_, '_> {
                 if width == 0 || has_meta {
                     return Ok(Some(Val::integer(0)));
                 }
-                let mut word = self.operand(a, at)?;
-                if let Some(meta) = self.has_meta_now(&[a], at)? {
-                    word = self.without(word, meta, at)?;
-                }
+                let (word, meta) = (self.operand(a, at)?, self.has_meta_now(&[a], at)?);
+                let word = self.answer(word, (meta, false), at)?;
                 self.val(word, Rc::new(Shape::integer(width, signed)))
             }
             ("to_unsigned" | "to_signed", [a, n]) => {
@@ -531,14 +529,8 @@ impl Body<'_, '_> {
             }
         }
         let bad = self.has_meta_now(&[&vals[0], &vals[1]], at)?;
-        let mut word = self.compare(relation, &vals[0], &vals[1], at)?;
-        if let Some(bad) = bad {
-            word = if relation == Relation::Ne {
-                self.ops.nary(OpKind::Or, &[word, bad], at)?
-            } else {
-                self.without(word, bad, at)?
-            };
-        }
+        let word = self.compare(relation, &vals[0], &vals[1], at)?;
+        let word = self.answer(word, (bad, relation == Relation::Ne), at)?;
         Ok(self.val(word, boolean()))
     }
 
