@@ -104,6 +104,20 @@ impl<S: SatSolver> Lifter<S> {
         Ok(s)
     }
 
+    /// Drops the parts one after the other and says what each held (`Ic3::into_heap_parts`).
+    pub(crate) fn heap_parts(self, live: &dyn Fn() -> isize, h: &mut crate::heap::HeapParts) {
+        let Self {
+            sat,
+            leaf,
+            domain,
+            loaded,
+            ..
+        } = self;
+        h.count("lifter variables", u64::from(sat.num_vars()));
+        h.drop_part("lifter sat solver", live, sat);
+        h.drop_part("lifter tables", live, (leaf, domain, loaded));
+    }
+
     fn load_vars(&mut self) {
         while (self.sat.num_vars() as usize) < self.loaded.len() {
             self.sat.new_var();

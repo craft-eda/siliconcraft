@@ -8,6 +8,8 @@
 //! - `--cpu <s>`: stop after that much processor time. The verdict is then `stopped`, with the
 //!   counts up to there. The clock is read here and only ends the run; the engine has none.
 //! - `--record <file>`: write the calls.
+//! - `--parts`: after the run, the table of where the memory of the engine is (words of eight
+//!   bytes) and the memory that the check of the invariant needs on top of the engine.
 //!
 //! `cargo run --release -p fc-ic3 --example solve_aiger -- replay <recording>` makes the calls of
 //! a recording again and gives the time of the solver alone. A verdict that differs from the
@@ -47,13 +49,15 @@
     reason = "a tool for hand use: a failure ends it, and the clock measures or ends a run"
 )]
 
+mod heap;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fc_ic3::{Config, Ic3, Ic3Error};
+use fc_ic3::{Config, Ic3, Ic3Error, check_invariant};
 use fc_ts::{Outcome, Ts};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
@@ -253,6 +257,30 @@ impl<S: SatSolver> SatSolver for Counted<S> {
     }
 }
 
+/// The table of the memory of the engine, and the memory of the check of the invariant on top
+/// of it.
+fn parts_report(
+    ic3: Ic3<Counted<impl SatSolver + 'static>>,
+    ts: &Ts,
+    cfg: &Config,
+    proof: Option<&fc_ts::Proof>,
+    job: &Job,
+) {
+    let unit = heap::unit();
+    println!("allocator peak of the run {} words", heap::ALLOC.peak() / 8);
+    if let Some(fc_ts::Proof::Invariant(inv)) = proof {
+        let before = heap::live();
+        heap::ALLOC.reset_peak();
+        let make = || factory();
+        check_invariant(ts, cfg.property, inv, &make, job).expect("the invariant");
+        println!(
+            "check of the invariant: {} words on top of the engine",
+            (heap::ALLOC.peak() - before) / 8
+        );
+    }
+    heap::table(&ic3.into_heap_parts(&heap::live), &unit);
+}
+
 /// Processor time of the process.
 fn cpu() -> f64 {
     let text = std::fs::read_to_string("/proc/self/stat").expect("the times of the process");
@@ -262,10 +290,15 @@ fn cpu() -> f64 {
     ticks / 100.0
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "options, run and report in one place"
+)]
 fn run(args: &[String]) {
     let file = args.first().expect("a file");
     let mut cfg = Config::default();
     let (mut limit, mut record) = (None, None);
+    let mut parts = false;
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().expect("a value").as_str();
@@ -282,6 +315,7 @@ fn run(args: &[String]) {
             "--abs-cst" => cfg.abs_cst = true,
             "--ctp" => cfg.ctp = true,
             "--self-check" => cfg.self_check = true,
+            "--parts" => parts = true,
             "--dynamic" => (cfg.dynamic, cfg.drop_po) = (true, false),
             o => panic!("unknown option {o}"),
         }
@@ -313,16 +347,27 @@ fn run(args: &[String]) {
     });
     let shared = tally.clone();
     let make = move || Counted::new(factory(), &shared);
+    if parts {
+        heap::ALLOC.start();
+    }
     let mut ic3 = Ic3::new(&ts, &cfg, make, &job).expect("the engine");
+    let mut proof = None;
     let verdict = match ic3.check() {
-        Ok(Outcome::Holds(_)) => "holds",
+        Ok(Outcome::Holds(p)) => {
+            proof = Some(p);
+            "holds"
+        }
         Ok(Outcome::Fails(_)) => "fails",
         Ok(_) => "unknown",
         Err(Ic3Error::Job(_)) => "stopped",
         Err(e) => panic!("{e}"),
     };
     let r = ic3.report();
-    drop(ic3);
+    if parts {
+        parts_report(ic3, &ts, &cfg, proof.as_ref(), &job);
+    } else {
+        drop(ic3);
+    }
     if let Some(o) = &tally.out {
         o.borrow_mut().to.flush().expect("write");
     }

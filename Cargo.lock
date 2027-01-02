@@ -1624,6 +1624,7 @@ dependencies = [
  "fc-oracle",
  "fc-ts",
  "sc-aiger",
+ "sc-alloc-probe",
  "sc-api",
  "sc-kernel",
  "sc-sat",

@@ -22,6 +22,8 @@
     reason = "a tool for hand use: a failure ends it"
 )]
 
+mod heap;
+
 use fc_ic3::{Config, Ic3, Limits};
 use fc_ts::{Lit, TsBuilder};
 use sc_kernel::Job;
@@ -54,6 +56,8 @@ impl Lcg {
 }
 
 fn main() {
+    heap::ALLOC.start();
+    let unit = heap::unit();
     let a: Vec<usize> = std::env::args()
         .skip(1)
         .map(|s| s.parse().unwrap())
@@ -110,6 +114,7 @@ fn main() {
     let used = status_kb("VmRSS") * 128 - base;
     let rep = ic3.report();
     let (loaded, whole) = ic3.frame_gates();
+    let peak_live = heap::ALLOC.peak();
     println!(
         "inputs {inputs} ands {} frames_built {} queries {} | new {} words (3 solvers), end {} words, peak {} words, per frame {} words | gates loaded {loaded} of {whole} | {}",
         ts.num_ands(),
@@ -125,4 +130,6 @@ fn main() {
             _ => "fails",
         },
     );
+    println!("allocator peak {} words", peak_live / 8);
+    heap::table(&ic3.into_heap_parts(&heap::live), &unit);
 }

@@ -224,6 +224,47 @@ impl<S: SatSolver + 'static> Ic3<S> {
         (loaded, self.solvers.len() * self.ctx.gates.len())
     }
 
+    /// Takes the engine apart, one part after the other, and says what each held, in bytes that
+    /// `live` reports (for a measurement: the caller installs the counting allocator). The
+    /// counts say what the bytes are made of.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn into_heap_parts(self, live: &dyn Fn() -> isize) -> crate::heap::HeapParts {
+        let mut h = crate::heap::HeapParts::default();
+        let Self {
+            ts,
+            truth,
+            ctx,
+            sh,
+            solvers,
+            inf_solver,
+            inf_clauses,
+            init_check,
+            lift,
+            predprop,
+            localabs,
+            frame,
+            pos,
+            obligations,
+            activity,
+            ..
+        } = self;
+        for s in solvers {
+            s.heap_parts(live, &mut h);
+        }
+        inf_solver.heap_parts(live, &mut h);
+        init_check.heap_parts(live, &mut h);
+        lift.heap_parts(live, &mut h);
+        h.drop_part("other engines", live, (predprop, localabs));
+        h.drop_part("lemmas of the frames", live, frame);
+        h.drop_part("obligations", live, (pos, obligations));
+        h.drop_part("lemma clauses of the infinite frame", live, inf_clauses);
+        h.drop_part("activity", live, activity);
+        h.drop_part("copy of the system", live, (ts, truth));
+        h.drop_part("cone of the property", live, (ctx, sh));
+        h
+    }
+
     pub(crate) fn level(&self) -> usize {
         self.solvers.len() - 1
     }

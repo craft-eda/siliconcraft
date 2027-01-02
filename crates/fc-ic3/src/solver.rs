@@ -288,6 +288,38 @@ impl<S: SatSolver> FrameSolver<S> {
         self.gates_loaded
     }
 
+    /// Drops the parts one after the other and says what each held (`Ic3::into_heap_parts`).
+    pub(crate) fn heap_parts(self, live: &dyn Fn() -> isize, h: &mut crate::heap::HeapParts) {
+        let Self {
+            sat,
+            clauses,
+            acts,
+            model,
+            core,
+            assump,
+            relind,
+            domain,
+            loaded,
+            gates_loaded,
+            ..
+        } = self;
+        h.count("frame solvers", 1);
+        h.count("solver variables", u64::from(sat.num_vars()));
+        h.count("variables of loaded gates", gates_loaded as u64);
+        h.count("activation variables", u64::from(acts));
+        h.count("nodes of the system", loaded.len() as u64);
+        h.count("lemma clauses", clauses.len() as u64);
+        h.drop_part("sat solver", live, sat);
+        h.drop_part("lemma clauses kept for renewal", live, clauses);
+        h.drop_part(
+            "model, core, assumptions",
+            live,
+            (model, core, assump, relind),
+        );
+        h.drop_part("domain", live, domain);
+        h.drop_part("loaded marks", live, loaded);
+    }
+
     /// Adds the clause of a lemma.
     pub(crate) fn add_clause(&mut self, clause: &[Lit]) {
         assert!(!self.domain_set, "a clause while the domain is set");

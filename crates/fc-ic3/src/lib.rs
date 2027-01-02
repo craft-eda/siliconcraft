@@ -25,6 +25,7 @@ mod config;
 mod ctx;
 mod domain;
 mod frame;
+mod heap;
 mod ic3;
 mod lift;
 mod litvec;
@@ -39,6 +40,7 @@ mod utils;
 
 pub use certify::{InvariantError, check_invariant, check_trace, witness};
 pub use config::{Config, Fault, Limits};
+pub use heap::HeapParts;
 pub use ic3::{Ic3, Ic3Error, Report, check};
 pub use proofoblig::PoStats;
 pub use utils::Statistic;

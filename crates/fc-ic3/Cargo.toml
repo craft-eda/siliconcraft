@@ -17,3 +17,4 @@ sc-sat = { path = "../sc-sat" }
 [dev-dependencies]
 fc-oracle = { path = "../fc-oracle" }
 sc-aiger = { path = "../sc-aiger" }
+sc-alloc-probe = { path = "../sc-alloc-probe" }
