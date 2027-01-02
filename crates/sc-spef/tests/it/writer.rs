@@ -1,6 +1,6 @@
 use sc_spef::{
-    Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner, write_spef,
-    write_spef_string,
+    NetWriter, Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner,
+    write_spef, write_spef_string,
 };
 
 fn header(name_map: bool) -> SpefHeader {
@@ -610,7 +610,7 @@ fn nonfinite_is_spf0002() {
             assert_eq!(code, "SPF0002", "{what} {v}");
             assert_eq!(
                 msg,
-                format!("the {what} {v} is not a finite number"),
+                format!("net \"n1\": the {what} {v} is not a finite number"),
                 "{what} {v}"
             );
         }
@@ -630,7 +630,69 @@ fn nonfinite_is_spf0002() {
         (code.as_str(), msg.as_str()),
         (
             "SPF0002",
-            "the total capacitance NaN is not a finite number"
+            "net \"n1\": the total capacitance NaN is not a finite number"
         )
     );
+}
+
+/// Net by net, in any order, the text is that of all nets at once, with the same errors.
+#[test]
+fn net_by_net_is_the_same_text() {
+    let mut other = two_pin_net();
+    other.name = "n2".to_owned();
+    other.caps.push(SpefCap {
+        a: SpefNode::Internal(1),
+        b: Some(SpefPartner::Node {
+            net: "n1".to_owned(),
+            bit: None,
+            n: 1,
+        }),
+        ff: 0.25,
+    });
+    let nets = [two_pin_net(), other];
+    let header = SpefHeader {
+        ports: vec![("a".to_owned(), SpefDir::Input)],
+        ..header(false)
+    };
+    let names = || nets.iter().map(|n| (n.name.as_str(), n.bit));
+    let (writer, mut text) = NetWriter::new(&header.design, &header.ports, names()).unwrap();
+    let last = writer.text(&nets[1]).unwrap();
+    text += &writer.text(&nets[0]).unwrap();
+    text += &last;
+    assert_eq!(text, write_spef_string(&header, &nets).unwrap());
+
+    // A net in parts.
+    let caps = &nets[1].caps;
+    let bare = SpefNet {
+        caps: Vec::new(),
+        ..nets[1].clone()
+    };
+    let sum = caps.iter().map(|c| c.ff).sum();
+    let mut parts = writer.begin(&bare, (caps.len(), sum)).unwrap();
+    for (i, c) in caps.iter().enumerate() {
+        parts += &writer.caps(&bare, i, std::slice::from_ref(c)).unwrap();
+    }
+    parts += &writer.end(&bare).unwrap();
+    assert_eq!(parts, last);
+    let mut nan = caps[0].clone();
+    nan.ff = f64::NAN;
+    let d = writer.caps(&bare, 0, &[nan]).unwrap_err();
+    assert!(d.message.starts_with("net \"n2\": "), "{}", d.message);
+
+    // A partner in a net that is not written, a value, a name twice, a design without a name.
+    let (one, _) = NetWriter::new("top", &[], [("n2", None)].into_iter()).unwrap();
+    assert_eq!(one.text(&nets[1]).unwrap_err().code().as_str(), "SPF0008");
+    let mut bad = two_pin_net();
+    bad.res[0].2 = f64::INFINITY;
+    let d = writer.text(&bad).unwrap_err();
+    assert_eq!(d.code().as_str(), "SPF0002");
+    assert!(d.message.starts_with("net \"n1\": "), "{}", d.message);
+    let code = |design: &str, names: &[&str]| {
+        let names = names.iter().map(|n| (*n, None));
+        let made = NetWriter::new(design, &[], names);
+        made.err().map(|d| d.code().as_str().to_owned())
+    };
+    assert_eq!(code("top", &["n1", "n1"]).as_deref(), Some("SPF0003"));
+    assert_eq!(code("", &["n1"]).as_deref(), Some("SPF0001"));
+    assert_eq!(code("top", &["n1", "n2"]), None);
 }

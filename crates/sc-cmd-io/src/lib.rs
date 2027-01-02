@@ -25,7 +25,7 @@ mod write_spef;
 
 pub use codes::CODES;
 pub use gds::write_stream as write_gds_stream;
-pub use spef::{WrittenNet, spef_nets};
+pub use spef::{SpefNets, WrittenNet, spef_nets, write_spef_nets};
 
 /// Adds the commands and the knobs of every format to `reg`. `tool_version` is the text of the
 /// build id, which `io.read_bookshelf` records in its synthetic library.

@@ -673,79 +673,356 @@ pub struct WrittenNet {
 /// # Errors
 /// `TIM0001` when a capacitor names a net that is not in `nets` or a node that it lacks.
 pub fn spef_nets(d: &Design, nets: &[(NetId, &RcNet)]) -> Result<Vec<WrittenNet>, Diagnostic> {
-    // Ports and pins of each net from the design.
-    let pins = d.net_pins();
-    let mut port_nets: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
-    if let Some(top) = d.top {
-        for q in d.module_ports(top) {
-            let id = PortId::new(q);
-            if let Some(n) = d.ports.net_of(id) {
-                port_nets.entry(n.raw()).or_default().push(id);
-            }
-        }
-    }
-    let cost = |rc: &RcNet| (rc.nodes.len() + rc.res.len() + rc.couple.len()) as u64;
-    let made = try_map_costed(
+    let nodes: Vec<_> = nets
+        .iter()
+        .map(|(n, rc)| (*n, rc.nodes.as_slice()))
+        .collect();
+    let of = SpefNets::new(d, &nodes)?;
+    try_map_costed(
         nets,
-        |(_, rc)| cost(rc),
-        |_, &(net, rc)| {
-            let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
-            Ok(spef_net(d, net, rc, on_net, pins.row(net.index())))
-        },
-    )?;
-    // The partners need the names of the nodes of the other nets, so they come second.
-    let coupled = try_map_costed(
-        nets,
-        |(_, rc)| rc.couple.len() as u64,
-        |i, &(net, rc)| {
-            rc.couple
-                .iter()
-                .map(|&(node, other, there, ff)| {
-                    let a = made[i].1.get(node as usize);
-                    let b = nets
-                        .binary_search_by_key(&other, |n| n.0)
-                        .ok()
-                        .and_then(|k| Some((&made[k].0.net, made[k].1.get(there as usize)?)));
-                    let (Some(a), Some((other, b))) = (a, b) else {
-                        return Err(Diagnostic::new(
-                            sc_timing::codes::INVARIANT,
-                            format!(
-                                "net {} has a coupling capacitor to a node that is not in the networks to write",
-                                d.net_name(net)
-                            ),
-                        ));
-                    };
-                    Ok(SpefCap {
-                        a: a.clone(),
-                        b: Some(partner(other, b)),
-                        ff,
-                    })
-                })
-                .collect::<Result<Vec<SpefCap>, Diagnostic>>()
-        },
-    )?;
-    Ok(made
-        .into_iter()
-        .zip(coupled)
-        .map(|((mut w, _), caps)| {
-            w.net.caps.extend(caps);
-            w
-        })
-        .collect())
+        |(_, rc)| (rc.nodes.len() + rc.res.len() + rc.couple.len()) as u64,
+        |i, (_, rc)| of.net(i, rc),
+    )
 }
 
-/// The node `node` of `net` as the partner of a coupling capacitor.
-fn partner(net: &SpefNet, node: &SpefNode) -> SpefPartner {
+/// What a node of a network is in a SPEF file. The text of it is in the design.
+#[derive(Clone, Copy)]
+enum NodeName {
+    Port(PortId),
+    Pin(PinId),
+    /// Numbered from 1 in node order.
+    Internal(u32),
+}
+
+/// The names that the networks of some nets need in a SPEF file, so that each net can be made by itself. A coupling
+/// capacitor needs the name of a node on another net. This keeps 8 bytes for each node of all nets and no text.
+pub struct SpefNets<'a> {
+    d: &'a Design,
+    /// In net order.
+    nets: Vec<NetId>,
+    pins: craft_db::Csr<PinId>,
+    ports: BTreeMap<u32, Vec<PortId>>,
+    /// The names of the nodes of each net, and how many of its ports have none.
+    nodes: Vec<(Box<[NodeName]>, u64)>,
+}
+
+impl<'a> SpefNets<'a> {
+    /// Of nets with the nodes of their networks, in net order.
+    ///
+    /// # Errors
+    /// The diagnostic of a cancelled job.
+    pub fn new(d: &'a Design, nets: &[(NetId, &[RcNode])]) -> Result<Self, Diagnostic> {
+        let pins = d.net_pins();
+        let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
+        if let Some(top) = d.top {
+            for q in d.module_ports(top) {
+                let id = PortId::new(q);
+                if let Some(n) = d.ports.net_of(id) {
+                    ports.entry(n.raw()).or_default().push(id);
+                }
+            }
+        }
+        let nodes = try_map_costed(
+            nets,
+            |(_, nodes)| nodes.len() as u64,
+            |_, (net, nodes)| {
+                let ports = ports.get(&net.raw()).map_or(&[][..], Vec::as_slice);
+                Ok(node_names(d, nodes, ports, pins.row(net.index())))
+            },
+        )?;
+        Ok(Self {
+            d,
+            nets: nets.iter().map(|n| n.0).collect(),
+            pins,
+            ports,
+            nodes,
+        })
+    }
+
+    /// How many nets there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.nets.len()
+    }
+
+    /// Whether there is none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nets.is_empty()
+    }
+
+    fn ports_of(&self, net: NetId) -> &[PortId] {
+        self.ports.get(&net.raw()).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The ports of all nets with their direction, by name, for the header.
+    #[must_use]
+    pub fn ports(&self) -> BTreeMap<String, SpefDir> {
+        let all = self.nets.iter().flat_map(|n| self.ports_of(*n));
+        all.map(|p| port_of(self.d, *p)).collect()
+    }
+
+    /// The net with this index, with its network `rc`, whose nodes are those of [`SpefNets::new`].
+    ///
+    /// # Errors
+    /// `TIM0001` when a capacitor names a net that is not among these or a node that it lacks.
+    pub fn net(&self, i: usize, rc: &RcNet) -> Result<WrittenNet, Diagnostic> {
+        let mut net = self.bare(i, rc);
+        net.caps = self.caps(i, rc, 0..caps_of(rc))?;
+        let ports = self.ports_of(self.nets[i]).iter();
+        Ok(WrittenNet {
+            net,
+            ports: ports.map(|p| port_of(self.d, *p)).collect(),
+            ports_without_node: self.nodes[i].1,
+        })
+    }
+
+    /// The net without its capacitors.
+    fn bare(&self, i: usize, rc: &RcNet) -> SpefNet {
+        let net = self.nets[i];
+        let on = (self.ports_of(net), self.pins.row(net.index()));
+        spef_net(self.d, net, rc, on, &self.nodes[i].0)
+    }
+
+    /// Some of the capacitors of a net: those to ground come first, by node, then the couplings.
+    fn caps(
+        &self,
+        i: usize,
+        rc: &RcNet,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<SpefCap>, Diagnostic> {
+        let (d, names) = (self.d, &self.nodes[i].0);
+        let count = rc.gnd.len();
+        let mut caps = Vec::with_capacity(range.len());
+        for k in range {
+            if k < count {
+                caps.push(SpefCap {
+                    a: node_text(d, names[k]),
+                    b: None,
+                    ff: rc.gnd[k],
+                });
+                continue;
+            }
+            let (node, other, there, ff) = rc.couple[k - count];
+            let partner = || {
+                let k = self.nets.binary_search(&other).ok()?;
+                Some(partner(d, other, *self.nodes[k].0.get(there as usize)?))
+            };
+            let (Some(a), Some(b)) = (names.get(node as usize), partner()) else {
+                return Err(Diagnostic::new(
+                    sc_timing::codes::INVARIANT,
+                    format!(
+                        "net {} has a coupling capacitor to a node that is not in the networks to write",
+                        d.net_name(self.nets[i])
+                    ),
+                ));
+            };
+            caps.push(SpefCap {
+                a: node_text(d, *a),
+                b: Some(b),
+                ff,
+            });
+        }
+        Ok(caps)
+    }
+
+    /// The name and the bit of each net, in order.
+    fn names(&self) -> Vec<(String, Option<i32>)> {
+        let of = |n: &NetId| (self.d.net_name(*n).to_string(), self.d.nets.bit_of(*n));
+        self.nets.iter().map(of).collect()
+    }
+}
+
+/// How many capacitors a network has.
+fn caps_of(rc: &RcNet) -> usize {
+    rc.gnd.len() + rc.couple.len()
+}
+
+/// Writes the nets of `of` with their networks as a SPEF file, each made from `rc` when its turn comes. `cost` is how
+/// many capacitors, resistors and nodes a net has, or a little more.
+///
+/// The nets are made in batches, in parallel, and written in order, so the file is the same at any number of threads. What is
+/// held beside `of` is the networks and the text of one batch, about 130,000 parts for each thread. A net with more than that
+/// is by itself: its network is there as a whole, and its text in parts. An error leaves no file, and an older one at the path
+/// as it was.
+///
+/// # Errors
+/// What `rc`, [`SpefNets::net`] and [`sc_spef::NetWriter`] give, `IO0002` when the file cannot be written, and the
+/// diagnostic of the job.
+pub fn write_spef_nets(
+    path: &str,
+    design: &str,
+    of: &SpefNets<'_>,
+    cost: impl Fn(usize) -> u64 + Sync,
+    rc: impl Fn(usize) -> RcNet + Sync,
+    job: &craft_kernel::Job,
+) -> Result<(), Diagnostic> {
+    /// The parts of a batch for each thread. Each is a line of the file, of some 100 bytes.
+    const BATCH: u64 = 1 << 17;
+    let names = of.names();
+    let ports: Vec<_> = of.ports().into_iter().collect();
+    let all = names.iter().map(|(name, bit)| (name.as_str(), *bit));
+    let (writer, head) = sc_spef::NetWriter::new(design, &ports, all)?;
+    let most = BATCH * craft_kernel::pool::threads() as u64;
+    replace_file(path, |out| {
+        // `net` is the one whose text it is.
+        let mut put = |text: &str, net: Option<usize>, is_last: bool| {
+            let done = out.write_all(text.as_bytes());
+            // With the last text of a batch also what the file has not taken yet.
+            let done = done.and_then(|()| if is_last { out.flush() } else { Ok(()) });
+            done.map_err(|e| {
+                let at = net.map(|i| format!(" at net {}", of.d.net_name(of.nets[i])));
+                let at = at.unwrap_or_default();
+                Diagnostic::new(IO0002, format!("cannot write {path}{at}: {e}"))
+            })
+        };
+        put(&head, None, of.is_empty())?;
+        let mut from = 0;
+        while from < of.len() {
+            job.check()?;
+            if cost(from) > BATCH {
+                write_large(of, from, &rc(from), &writer, job, &mut put)?;
+                from += 1;
+                continue;
+            }
+            let (mut to, mut sum) = (from, 0);
+            while to < of.len() && cost(to) <= BATCH && sum + cost(to) <= most {
+                sum += cost(to);
+                to += 1;
+            }
+            let batch: Vec<usize> = (from..to).collect();
+            let made = try_map_costed(
+                &batch,
+                |i| cost(*i),
+                |_, i| writer.text(&of.net(*i, &rc(*i))?.net),
+            )?;
+            for (i, text) in batch.iter().zip(made) {
+                put(&text, Some(*i), i + 1 == to)?;
+            }
+            from = to;
+        }
+        Ok(())
+    })
+}
+
+/// Writes one net with the text of its capacitors in parts, which are made in parallel, a few for each thread at a time.
+fn write_large(
+    of: &SpefNets<'_>,
+    i: usize,
+    rc: &RcNet,
+    writer: &sc_spef::NetWriter<'_>,
+    job: &craft_kernel::Job,
+    put: &mut impl FnMut(&str, Option<usize>, bool) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    const PART: usize = 1 << 14;
+    let (net, count) = (of.bare(i, rc), caps_of(rc));
+    // In the order of the capacitors, so that it is the sum that `NetWriter::text` makes of them.
+    let all = rc.gnd.iter().copied().chain(rc.couple.iter().map(|c| c.3));
+    put(&writer.begin(&net, (count, all.sum()))?, Some(i), false)?;
+    let parts: Vec<usize> = (0..count).step_by(PART).collect();
+    for some in parts.chunks(8 * craft_kernel::pool::threads()) {
+        job.check()?;
+        let made = craft_kernel::try_map(some, |_, &k| {
+            writer.caps(&net, k, &of.caps(i, rc, k..count.min(k + PART))?)
+        })?;
+        for text in made {
+            put(&text, Some(i), false)?;
+        }
+    }
+    put(&writer.end(&net)?, Some(i), true)
+}
+
+/// Lets `write` write a file that then takes the place of `path`. Until all is written it is beside it with a name of its own,
+/// `<name>.<some letters>.partial`, so two runs do not meet, a reader sees a whole file, and an error leaves nothing; only a
+/// run that is killed leaves that file. What is at the path and no plain file, like a pipe, is written to as it is.
+fn replace_file(
+    path: &str,
+    write: impl FnOnce(&mut dyn std::io::Write) -> Result<(), Diagnostic>,
+) -> Result<(), Diagnostic> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let failed = |e: std::io::Error| {
+        Diagnostic::new(craft_format::IO0002, format!("cannot write {path}: {e}"))
+    };
+    // A link stays one, also when the file that it names is not there yet.
+    let mut to = std::path::PathBuf::from(path);
+    let mut links = 0;
+    while let Ok(next) = std::fs::read_link(&to) {
+        links += 1;
+        if links > 40 {
+            return Err(failed(std::io::Error::other("a link that leads to itself")));
+        }
+        to = to.parent().map_or_else(|| next.clone(), |p| p.join(&next));
+    }
+    let old = std::fs::metadata(&to).ok();
+    if old.is_some() {
+        // A file that may not be written is not replaced, though its folder would allow it.
+        let may = std::fs::OpenOptions::new().write(true).open(&to);
+        may.map_err(failed)?;
+    }
+    if old.as_ref().is_some_and(|m| !m.is_file()) {
+        let file = std::fs::OpenOptions::new().write(true).open(&to);
+        return write(&mut std::io::BufWriter::new(file.map_err(failed)?));
+    }
+    let dir = to.parent().filter(|p| !p.as_os_str().is_empty());
+    // The rights of the old file, or those of any new one.
+    let rights = old.map_or_else(
+        || std::fs::Permissions::from_mode(0o666),
+        |m| m.permissions(),
+    );
+    let mut name = to.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    let file = tempfile::Builder::new()
+        .prefix(&name)
+        .suffix(".partial")
+        .permissions(rights)
+        .tempfile_in(dir.unwrap_or_else(|| std::path::Path::new(".")))
+        .map_err(failed)?;
+    let mut out = std::io::BufWriter::new(file);
+    write(&mut out)?;
+    let file = out.into_inner().map_err(|e| failed(e.into_error()))?;
+    // Some file systems say only now that there was no space.
+    file.as_file().sync_all().map_err(failed)?;
+    file.persist(&to).map_err(|e| failed(e.error))?;
+    Ok(())
+}
+
+/// The name and the direction of a port.
+fn port_of(d: &Design, port: PortId) -> (String, SpefDir) {
+    let dir = match *d.ports.dir.get(port.raw()) {
+        PortDir::Input => SpefDir::Input,
+        PortDir::Output => SpefDir::Output,
+        PortDir::Inout => SpefDir::Both,
+    };
+    (d.port_names(port.raw()).0.clone(), dir)
+}
+
+/// The names of the instance and of the pin of it.
+fn pin_of(d: &Design, pin: PinId) -> (String, String) {
+    let inst = d.pins.inst.get(pin.raw()).raw();
+    let name = d.names.get(d.pins.port.get(pin.raw()).raw());
+    (d.inst_name(inst).to_string(), name.to_string())
+}
+
+fn node_text(d: &Design, node: NodeName) -> SpefNode {
     match node {
-        SpefNode::Port(name) => SpefPartner::Port(name.clone()),
-        SpefNode::Pin { inst, pin } => SpefPartner::Pin {
-            inst: inst.clone(),
-            pin: pin.clone(),
-        },
+        NodeName::Port(p) => SpefNode::Port(port_of(d, p).0),
+        NodeName::Pin(p) => {
+            let (inst, pin) = pin_of(d, p);
+            SpefNode::Pin { inst, pin }
+        }
+        NodeName::Internal(n) => SpefNode::Internal(n),
+    }
+}
+
+/// A node of a net as the partner of a coupling capacitor.
+fn partner(d: &Design, net: NetId, node: NodeName) -> SpefPartner {
+    match node_text(d, node) {
+        SpefNode::Port(name) => SpefPartner::Port(name),
+        SpefNode::Pin { inst, pin } => SpefPartner::Pin { inst, pin },
         SpefNode::Internal(n) => SpefPartner::Node {
-            net: net.name.clone(),
-            bit: net.bit,
-            n: *n,
+            net: d.net_name(net).to_string(),
+            bit: d.nets.bit_of(net),
+            n,
         },
     }
 }
@@ -764,139 +1041,113 @@ fn only_of<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
     by.get(i + 1).is_none_or(|e| e.0 != key).then_some(here.1)
 }
 
-/// The SPEF net of the network `rc` of `net` without its coupling capacitors, and the names of
-/// its nodes.
-///
-/// The ports of the net come first in `*CONN`, then its pins in pin order. A pin is the first
-/// node with that pin (a second node of a pin becomes an internal node); a port is the only
-/// node without a pin at the place of its I/O pin, the rule of the timer, and a port with no such
-/// node or with two is in `*CONN` but names no node (`ports_without_node`). Every other node is
-/// internal, numbered from 1 in node order. Cost: the nodes sorted once, then a search for each
-/// port and pin.
-#[allow(
-    clippy::too_many_lines,
-    reason = "ports, pins, internal nodes, capacitors and resistors of one net in order"
-)]
+/// What each node of a network is, and how many of `ports` no node stands for. A node with a pin is that pin, the first
+/// one when several have it; one without a pin at the place of a port, and the only one there, is the port; all others are
+/// internal, numbered from 1 in node order. Cost: the nodes sorted once, then a search for each port and pin.
+fn node_names(
+    d: &Design,
+    nodes: &[RcNode],
+    ports: &[PortId],
+    pins: &[PinId],
+) -> (Box<[NodeName]>, u64) {
+    let mut by_at: Vec<((i32, i32), u32)> = Vec::new();
+    for (i, n) in (0_u32..).zip(nodes) {
+        if n.pin.is_none() {
+            by_at.push(((n.at.x, n.at.y), i));
+        }
+    }
+    by_at.sort_unstable();
+    let by_pin = nodes_of_pins(nodes);
+    let mut names = vec![NodeName::Internal(0); nodes.len()];
+    let mut without = 0_u64;
+    for &port in ports {
+        let found = port_at(d, port)
+            .and_then(|a| only_of(&by_at, (a.x, a.y)))
+            .filter(|&i| matches!(names[i as usize], NodeName::Internal(_)));
+        match found {
+            Some(i) => names[i as usize] = NodeName::Port(port),
+            None => without += 1,
+        }
+    }
+    for &pin in pins {
+        if let Some(i) = first_of(&by_pin, pin.raw()) {
+            names[i as usize] = NodeName::Pin(pin);
+        }
+    }
+    let mut count = 0;
+    for name in &mut names {
+        if let NodeName::Internal(n) = name {
+            count += 1;
+            *n = count;
+        }
+    }
+    (names.into_boxed_slice(), without)
+}
+
+/// The nodes that stand for a pin, by pin and then in order.
+fn nodes_of_pins(nodes: &[RcNode]) -> Vec<(u32, u32)> {
+    let all = (0_u32..).zip(nodes);
+    let mut by_pin: Vec<(u32, u32)> = all.filter_map(|(i, n)| Some((n.pin?.raw(), i))).collect();
+    by_pin.sort_unstable();
+    by_pin
+}
+
+/// The SPEF net of one network with its ports, pins and resistors, without capacitors. `names` are those of its nodes.
 fn spef_net(
     d: &Design,
     net: NetId,
     rc: &RcNet,
-    ports: &[PortId],
-    pins_of_net: &[PinId],
-) -> (WrittenNet, Vec<SpefNode>) {
+    (ports, pins): (&[PortId], &[PinId]),
+    names: &[NodeName],
+) -> SpefNet {
     let um = f64::from(d.libs.as_ref().map_or(1000, |l| l.dbu_per_micron()));
-    let mut by_pin: Vec<(u32, u32)> = Vec::new();
-    let mut by_at: Vec<((i32, i32), u32)> = Vec::new();
-    for (i, n) in rc.nodes.iter().enumerate() {
-        let i = u32::try_from(i).unwrap_or(u32::MAX);
-        match n.pin {
-            Some(p) => by_pin.push((p.raw(), i)),
-            None => by_at.push(((n.at.x, n.at.y), i)),
-        }
-    }
-    by_pin.sort_unstable();
-    by_at.sort_unstable();
-    let mut node: Vec<Option<SpefNode>> = vec![None; rc.nodes.len()];
-    let mut conns = Vec::new();
-    let mut header = Vec::with_capacity(ports.len());
-    let mut without = 0_u64;
+    let xy = |a: Point| (f64::from(a.x) / um, f64::from(a.y) / um);
+    let by_pin = nodes_of_pins(&rc.nodes);
+    let mut conns = Vec::with_capacity(ports.len() + pins.len());
     for &port in ports {
-        let (name, _) = d.port_names(port.raw());
-        let dir = match *d.ports.dir.get(port.raw()) {
-            PortDir::Input => SpefDir::Input,
-            PortDir::Output => SpefDir::Output,
-            PortDir::Inout => SpefDir::Both,
-        };
-        let at = port_at(d, port);
-        let found = at
-            .and_then(|a| only_of(&by_at, (a.x, a.y)))
-            .filter(|&i| node[i as usize].is_none());
-        if let Some(i) = found {
-            node[i as usize] = Some(SpefNode::Port(name.clone()));
-        } else {
-            without += 1;
-        }
-        header.push((name.clone(), dir));
+        let (name, dir) = port_of(d, port);
         conns.push(SpefConn::Port {
             name,
             dir,
-            xy: at.map(|a| (f64::from(a.x) / um, f64::from(a.y) / um)),
+            xy: port_at(d, port).map(xy),
         });
     }
-    for &pin in pins_of_net {
-        let inst = d.pins.inst.get(pin.raw()).raw();
-        let inst_name = d.inst_name(inst).to_string();
-        let pin_name = d.names.get(d.pins.port.get(pin.raw()).raw()).to_string();
-        let (cell, dir) = match *d.insts.master.get(inst) {
+    for &pin in pins {
+        let (inst, name) = pin_of(d, pin);
+        let (cell, dir) = match *d.insts.master.get(d.pins.inst.get(pin.raw()).raw()) {
             MasterRef::LibCell(c) => d.libs.as_ref().filter(|l| c.raw() < l.cell_count()).map_or(
                 (None, SpefDir::Both),
                 |l| {
                     let m = l.master(c);
-                    (
-                        Some(m.name.clone()),
-                        m.pins
-                            .iter()
-                            .find(|p| p.name == pin_name)
-                            .map_or(SpefDir::Both, |p| pin_dir(p.direction)),
-                    )
+                    let of = m.pins.iter().find(|p| p.name == name);
+                    let dir = of.map_or(SpefDir::Both, |p| pin_dir(p.direction));
+                    (Some(m.name.clone()), dir)
                 },
             ),
             MasterRef::Module(_) => (None, SpefDir::Both),
         };
-        let first = first_of(&by_pin, pin.raw());
-        let at = first.map(|i| rc.nodes[i as usize].at);
-        if let Some(i) = first {
-            node[i as usize] = Some(SpefNode::Pin {
-                inst: inst_name.clone(),
-                pin: pin_name.clone(),
-            });
-        }
+        let at = first_of(&by_pin, pin.raw()).map(|i| rc.nodes[i as usize].at);
         conns.push(SpefConn::Pin {
-            inst: inst_name,
-            pin: pin_name,
+            inst,
+            pin: name,
             dir,
-            xy: at.map(|a| (f64::from(a.x) / um, f64::from(a.y) / um)),
+            xy: at.map(xy),
             cell,
         });
     }
-    let mut internal = 0_u32;
-    let nodes: Vec<SpefNode> = node
-        .into_iter()
-        .map(|n| {
-            n.unwrap_or_else(|| {
-                internal += 1;
-                SpefNode::Internal(internal)
-            })
-        })
-        .collect();
-    let caps = rc
-        .gnd
-        .iter()
-        .enumerate()
-        .map(|(i, &ff)| SpefCap {
-            a: nodes[i].clone(),
-            b: None::<SpefPartner>,
-            ff,
-        })
-        .collect();
-    let res = rc
-        .res
-        .iter()
-        .map(|&(a, b, r)| (nodes[a as usize].clone(), nodes[b as usize].clone(), r))
-        .collect();
-    let written = WrittenNet {
-        net: SpefNet {
-            name: d.net_name(net).to_string(),
-            bit: d.nets.bit_of(net),
-            escaped: false,
-            conns,
-            caps,
-            res,
-        },
-        ports: header,
-        ports_without_node: without,
-    };
-    (written, nodes)
+    let text = |n: u32| node_text(d, names[n as usize]);
+    SpefNet {
+        name: d.net_name(net).to_string(),
+        bit: d.nets.bit_of(net),
+        escaped: false,
+        conns,
+        caps: Vec::new(),
+        res: rc
+            .res
+            .iter()
+            .map(|&(a, b, r)| (text(a), text(b), r))
+            .collect(),
+    }
 }
 
 /// The text of a SPEF file: the file, read by position, or the text of a gzip file in a mapped
@@ -961,5 +1212,106 @@ fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<SpefInput, D
             format!("cannot decompress {path}: {e}"),
         )),
         (Err(e), None) => Err(cannot_read(e)),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn put(path: &std::path::Path, text: &str) -> Result<(), Diagnostic> {
+        replace_file(path.to_str().unwrap(), |out| {
+            out.write_all(text.as_bytes()).unwrap();
+            Ok(())
+        })
+    }
+
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let all = std::fs::read_dir(dir).unwrap();
+        let mut all: Vec<String> = all
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// An error after a part is written: no file, no temporary one, and an older file as it was.
+    #[test]
+    fn an_error_in_the_middle_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spef");
+        let fail = || {
+            replace_file(path.to_str().unwrap(), |out| {
+                out.write_all("x".repeat(100_000).as_bytes()).unwrap();
+                let is_part = |f: &String| f.starts_with("a.spef.") && f.ends_with(".partial");
+                assert!(files(dir.path()).iter().any(is_part));
+                Err(Diagnostic::new(IO0002, "the middle"))
+            })
+        };
+        assert_eq!(fail().unwrap_err().message, "the middle");
+        assert_eq!(files(dir.path()), [""; 0]);
+        put(&path, "old").unwrap();
+        fail().unwrap_err();
+        assert_eq!(files(dir.path()), ["a.spef"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+
+    /// Two writers of one path at the same time have a temporary file each, and the last one to end is what is there.
+    #[test]
+    fn two_writers_of_one_path_do_not_meet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.spef");
+        replace_file(path.to_str().unwrap(), |out| {
+            out.write_all("x".repeat(50_000).as_bytes()).unwrap();
+            replace_file(path.to_str().unwrap(), |other| {
+                other.write_all(b"the other").unwrap();
+                assert_eq!(files(dir.path()).len(), 2);
+                Ok(())
+            })?;
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "the other");
+            out.write_all("y".repeat(50_000).as_bytes()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let want = "x".repeat(50_000) + &"y".repeat(50_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
+        assert_eq!(files(dir.path()), ["a.spef"]);
+    }
+
+    /// The rights are those that any new file has, or those of the older file, and a link stays one.
+    #[test]
+    fn the_file_has_the_rights_of_a_plain_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, plain) = (dir.path().join("a.spef"), dir.path().join("plain"));
+        let rights = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode();
+        std::fs::write(&plain, "").unwrap();
+        put(&path, "new").unwrap();
+        assert_eq!(rights(&path), rights(&plain));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        put(&link, "newer").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer");
+        assert_eq!(rights(&path) & 0o777, 0o600);
+        // The file that the link names is not there yet.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("a.spef", &link).unwrap();
+        put(&link, "first").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        // A file that may not be written stays, and so does a link to itself.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert_eq!(put(&path, "no").unwrap_err().code(), IO0002);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        let own = dir.path().join("own");
+        std::os::unix::fs::symlink("own", &own).unwrap();
+        let d = put(&own, "no").unwrap_err();
+        assert!(d.message.contains("a link that leads to itself"), "{d:?}");
+        assert_eq!(files(dir.path()), ["a.spef", "link", "own", "plain"]);
     }
 }

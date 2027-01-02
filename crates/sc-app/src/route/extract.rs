@@ -390,7 +390,7 @@ fn from_model(
         write_file(path, &made.pairs_text(d)?)?;
     }
     if let Some(path) = &p.spef {
-        write_file(path, &spef_text(ctx, d, &made)?)?;
+        write_spef(ctx, d, &made, path)?;
     }
     let sum = |f: fn(&sc_extract::Coverage) -> f64| made.coverage.iter().map(f).sum::<f64>();
     let sums = ModelSums {
@@ -450,29 +450,32 @@ fn nets_text(d: &craft_db::Design, made: &sc_extract::Extraction) -> String {
     text
 }
 
-/// The networks with their coupling capacitors as SPEF.
-fn spef_text(
+/// Writes the networks with their coupling capacitors as SPEF, net by net: each network with its capacitors is made when it is
+/// written, so the memory does not go with the size of the file.
+fn write_spef(
     ctx: &Ctx,
     d: &craft_db::Design,
     made: &sc_extract::Extraction,
-) -> Result<String, Diagnostic> {
-    let nets = made.coupled()?;
-    let refs: Vec<_> = nets.iter().map(|(n, rc)| (*n, rc)).collect();
-    let mut ports = BTreeMap::new();
-    let mut written = Vec::with_capacity(refs.len());
-    for w in sc_cmd_io::spef_nets(d, &refs)? {
-        ports.extend(w.ports);
-        written.push(w.net);
-    }
+    path: &str,
+) -> Result<(), Diagnostic> {
+    let coupled = made.coupled_nets()?;
+    let nodes: Vec<_> = made
+        .nets
+        .iter()
+        .map(|n| (n.net, n.rc.nodes.as_slice()))
+        .collect();
+    let names = sc_cmd_io::SpefNets::new(d, &nodes)?;
     let design = d.top.map_or_else(String::new, |m| {
         ctx.db.name(*d.modules.name.get(m.raw())).to_owned()
     });
-    let header = sc_spef::SpefHeader {
-        design,
-        name_map: false,
-        ports: ports.into_iter().collect(),
-    };
-    sc_spef::write_spef_string(&header, &written)
+    sc_cmd_io::write_spef_nets(
+        path,
+        &design,
+        &names,
+        |i| coupled.cost(i),
+        |i| coupled.net(i),
+        &ctx.env.job,
+    )
 }
 
 /// The networks from the pattern tables, with the terms written when `p` asks for them.

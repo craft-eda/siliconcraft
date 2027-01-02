@@ -73,7 +73,8 @@ use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
 pub use coupled::{
-    CoupledNet, Coupling, Couplings, Coverage, Extraction, Keep, Lacks, PairCap, net_label,
+    CoupledNet, CoupledNets, Coupling, Couplings, Coverage, Extraction, Keep, Lacks, PairCap,
+    net_label,
 };
 pub use file_model::FileModel;
 pub use model::{

@@ -39,7 +39,7 @@ pub enum Keep {
 /// The couplings of a net as its own wires see them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Couplings {
-    /// By node, then by the other net.
+    /// By the other net, then by node, so that a pair of nets has its couplings in one place.
     ByNode(Vec<Coupling>),
     /// The sums alone ([`Keep::Nets`]).
     Summed {
@@ -52,9 +52,13 @@ pub enum Couplings {
 
 impl Couplings {
     /// The couplings of a net with `count` nodes, as `keep` says.
-    pub(crate) fn new(all: Vec<Coupling>, count: usize, keep: Keep) -> Self {
+    pub(crate) fn new(mut all: Vec<Coupling>, count: usize, keep: Keep) -> Self {
         match keep {
-            Keep::Nodes => Self::ByNode(all),
+            Keep::Nodes => {
+                all.sort_unstable_by_key(|c| (c.net, c.node));
+                all.shrink_to_fit();
+                Self::ByNode(all)
+            }
             Keep::Nets => {
                 let (nets, nodes) = sums(&all, count);
                 Self::Summed { nets, nodes }
@@ -235,20 +239,6 @@ pub(crate) const LEAST: f64 = 1e-9;
 /// A capacitance in fF that is taken for rounding, the least value of a SPEF file.
 const ROUNDING: f64 = 1e-12;
 
-/// A coupling of a pair of nets, in the row of the net with the lower ID.
-#[derive(Clone, Copy)]
-struct View {
-    /// The net with the higher ID.
-    other: NetId,
-    /// True when `node` is on `other`.
-    from_other: bool,
-    node: u32,
-    ff: f64,
-}
-
-/// A capacitor of a coupled network: this node, the other net, its node and the value.
-type Capacitor = (u32, NetId, u32, f64);
-
 /// The name of a net as text: a bus bit has its bit in brackets after the name.
 #[must_use]
 pub fn net_label(d: &Design, net: NetId) -> String {
@@ -258,8 +248,8 @@ pub fn net_label(d: &Design, net: NetId) -> String {
     }
 }
 
-fn sum(views: &[View]) -> Option<f64> {
-    let s: f64 = views.iter().map(|v| v.ff).sum();
+fn sum(view: &[Coupling]) -> Option<f64> {
+    let s: f64 = view.iter().map(|v| v.ff).sum();
     (s > 0.0).then_some(s)
 }
 
@@ -284,63 +274,6 @@ impl Extraction {
                 (n.net, n.rc)
             })
             .collect()
-    }
-
-    /// The couplings by the lower net of the pair.
-    fn views(&self) -> Result<Csr<View>, Diagnostic> {
-        let mut rows = 0;
-        let mut all: Vec<(u32, View)> = Vec::new();
-        for n in &self.nets {
-            for c in n.couplings.by_node()? {
-                let from_other = c.net < n.net;
-                let (row, other) = if from_other {
-                    (c.net, n.net)
-                } else {
-                    (n.net, c.net)
-                };
-                rows = rows.max(row.index() + 1);
-                all.push((
-                    row.raw(),
-                    View {
-                        other,
-                        from_other,
-                        node: c.node,
-                        ff: c.ff,
-                    },
-                ));
-            }
-        }
-        csr_from_pairs(rows, &all)
-    }
-
-    /// Runs `f` for every pair of nets, in the order of the pairs: the lower net, the other and
-    /// the couplings from the lower net and from the other. In parallel over the lower nets;
-    /// memory is the couplings of the design once more.
-    fn each_pair<T: Send>(
-        &self,
-        f: impl Fn(NetId, NetId, &[View], &[View]) -> T + Sync,
-    ) -> Result<Vec<T>, Diagnostic> {
-        let views = self.views()?;
-        let rows: Vec<u32> = (0..views.rows())
-            .filter(|&i| !views.row(i).is_empty())
-            .filter_map(|i| u32::try_from(i).ok())
-            .collect();
-        let made = try_map_costed(
-            &rows,
-            |&r| views.row(r as usize).len() as u64,
-            |_, &r| {
-                let mut row = views.row(r as usize).to_vec();
-                row.sort_by_key(|v| (v.other, v.from_other, v.node));
-                Ok(row
-                    .chunk_by(|x, y| x.other == y.other)
-                    .map(|pair| {
-                        let (a, b) = pair.split_at(pair.partition_point(|v| !v.from_other));
-                        f(NetId::new(r), pair[0].other, a, b)
-                    })
-                    .collect::<Vec<T>>())
-            },
-        )?;
-        Ok(made.into_iter().flatten().collect())
     }
 
     /// The coupling of each pair of nets, ordered by the two nets. Each net is summed by other net first, so the
@@ -428,66 +361,160 @@ impl Extraction {
     /// a network, as a supply net, is added to ground, because it has no node. A ground
     /// capacitance below 1e-12 fF, which is rounding, is 0.
     ///
+    /// This holds all networks at once. A writer takes them from [`Extraction::coupled_nets`] one after the other.
+    ///
     /// # Errors
-    /// `EXT0132` when the couplings by node were not kept, and `KRN0007` for more than `u32::MAX` of them.
+    /// As [`Extraction::coupled_nets`].
     pub fn coupled(&self) -> Result<Vec<(NetId, RcNet)>, Diagnostic> {
-        let at = |net: NetId| self.nets.binary_search_by_key(&net, |n| n.net).ok();
-        let made = self.each_pair(|a, b, va, vb| {
-            let ff = pair_value(sum(va), sum(vb));
-            let (na, nb) = (at(a), at(b));
-            let caps = match (na, nb) {
-                (Some(ia), Some(ib)) => {
-                    let (ra, rb) = (&self.nets[ia].rc.nodes, &self.nets[ib].rc.nodes);
-                    match (va.is_empty(), vb.is_empty()) {
-                        (false, false) => matched(&spread(va, ra, ff), &spread(vb, rb, ff)),
-                        (_, true) => va
-                            .iter()
-                            .map(|v| (v.node, nearest(ra, v.node, rb), v.ff))
-                            .collect(),
-                        (true, _) => vb
-                            .iter()
-                            .map(|v| (nearest(rb, v.node, ra), v.node, v.ff))
-                            .collect(),
-                    }
+        let of = self.coupled_nets()?;
+        try_map_costed(
+            &self.nets,
+            |n| n.rc.nodes.len() as u64,
+            |i, n| Ok((n.net, of.net(i))),
+        )
+    }
+
+    /// The same networks, each made when it is asked for. Beside the extraction this keeps 4 bytes for each
+    /// coupling of a net to another one that has a network, and 12 while it is made.
+    ///
+    /// # Errors
+    /// `EXT0132` when the couplings by node were not kept, and `KRN0007` when the nets have more than
+    /// `u32::MAX` couplings to other nets, each net counted once for each other.
+    pub fn coupled_nets(&self) -> Result<CoupledNets<'_>, Diagnostic> {
+        let lists = self
+            .nets
+            .iter()
+            .map(|n| n.couplings.by_node())
+            .collect::<Result<Vec<_>, _>>()?;
+        let parts = |n: &CoupledNet| n.rc.nodes.len() + n.rc.res.len() + n.rc.gnd.len();
+        let mut costs: Vec<u64> = self.nets.iter().map(|n| parts(n) as u64).collect();
+        let mut all = Vec::new();
+        for (i, list) in (0_u32..).zip(&lists) {
+            costs[i as usize] += list.len() as u64;
+            for same in list.chunk_by(|x, y| x.net == y.net) {
+                if let Some(other) = self.at(same[0].net) {
+                    costs[other] += same.len() as u64;
+                    all.push((u32::try_from(other).unwrap_or(u32::MAX), i));
                 }
-                // Only one net has a network, so there is one view: to ground, below.
-                (Some(_), None) => va.iter().map(|v| (v.node, 0, v.ff)).collect(),
-                _ => vb.iter().map(|v| (0, v.node, v.ff)).collect(),
+            }
+        }
+        Ok(CoupledNets {
+            of: self,
+            lists,
+            costs,
+            seen_by: csr_from_pairs(self.nets.len(), &all)?,
+        })
+    }
+
+    /// Where a net is in the list, if it has a network.
+    fn at(&self, net: NetId) -> Option<usize> {
+        self.nets.binary_search_by_key(&net, |n| n.net).ok()
+    }
+}
+
+/// The networks with their coupling capacitors, one at a time ([`Extraction::coupled_nets`]).
+pub struct CoupledNets<'a> {
+    of: &'a Extraction,
+    /// The couplings of each net as its own wires see them, by other net.
+    lists: Vec<&'a [Coupling]>,
+    /// See [`CoupledNets::cost`].
+    costs: Vec<u64>,
+    /// For each net those that have a coupling to it, in order.
+    seen_by: Csr<u32>,
+}
+
+impl CoupledNets<'_> {
+    /// At most how many nodes, resistors and capacitors the network of the net with this index has: two views of a pair
+    /// of nets give as many capacitors as both have nodes, at most.
+    #[must_use]
+    pub fn cost(&self, i: usize) -> u64 {
+        self.costs[i]
+    }
+
+    /// The network of the net with this index in [`Extraction::nets`].
+    ///
+    /// A pair of nets is worked out for each of the two by itself, and both have the same capacitors to the last
+    /// bit: they come from the two views in the same roles, the lower net first, whichever of the two is asked
+    /// for, and from nothing else. So it does not matter in which order or on which thread the nets are made.
+    #[must_use]
+    pub fn net(&self, i: usize) -> RcNet {
+        let (own, nets) = (&self.of.nets[i], &self.of.nets);
+        let mut rc = own.rc.clone();
+        let mut couple = Vec::new();
+        // All nets that the net sees, or that see it, each once and in order.
+        let seen = self.lists[i].chunk_by(|x, y| x.net == y.net);
+        let mut others: Vec<NetId> = seen.map(|c| c[0].net).collect();
+        others.extend(self.seen_by.row(i).iter().map(|&k| nets[k as usize].net));
+        others.sort_unstable();
+        others.dedup();
+        for other in others {
+            let k = self.of.at(other);
+            let is_lower = own.net < other;
+            let (low, high) = if is_lower {
+                ((own.net, Some(i)), (other, k))
+            } else {
+                ((other, k), (own.net, Some(i)))
             };
-            ((a, na), (b, nb), caps)
-        })?;
-        let mut rows: Vec<(u32, Capacitor)> = Vec::new();
-        let mut out: Vec<(NetId, RcNet)> =
-            self.nets.iter().map(|n| (n.net, n.rc.clone())).collect();
-        for ((a, ia), (b, ib), caps) in made {
-            for (x, y, ff) in caps {
-                match (ia, ib) {
-                    (Some(ia), Some(ib)) => {
-                        rows.push((u32::try_from(ia).unwrap_or(u32::MAX), (x, b, y, ff)));
-                        rows.push((u32::try_from(ib).unwrap_or(u32::MAX), (y, a, x, ff)));
-                    }
-                    (Some(i), None) => out[i].1.gnd[x as usize] += ff,
-                    (None, Some(i)) => out[i].1.gnd[y as usize] += ff,
-                    (None, None) => {}
+            for (a, b, ff) in self.pair(low, high) {
+                let (here, there) = if is_lower { (a, b) } else { (b, a) };
+                if k.is_some() {
+                    couple.push((here, other, there, ff));
+                } else {
+                    rc.gnd[here as usize] += ff;
                 }
             }
         }
-        let rows = csr_from_pairs(out.len(), &rows)?;
-        for (i, (_, rc)) in out.iter_mut().enumerate() {
-            rc.couple = rows.row(i).to_vec();
-            rc.couple.sort_by_key(|c| (c.0, c.1, c.2));
-            for g in rc.gnd.iter_mut().filter(|g| **g < ROUNDING) {
-                *g = 0.0;
-            }
+        couple.sort_by_key(|c| (c.0, c.1, c.2));
+        rc.couple = couple;
+        for g in rc.gnd.iter_mut().filter(|g| **g < ROUNDING) {
+            *g = 0.0;
         }
-        Ok(out)
+        rc
+    }
+
+    /// What one net has to another, by node.
+    fn view(&self, from: Option<usize>, to: NetId) -> &[Coupling] {
+        let Some(list) = from.map(|i| self.lists[i]) else {
+            return &[];
+        };
+        let begin = list.partition_point(|c| c.net < to);
+        let count = list[begin..].partition_point(|c| c.net == to);
+        &list[begin..begin + count]
+    }
+
+    /// The capacitors of a pair of nets, the lower one first: a node on each of them and the value. A net without a
+    /// network has the node 0.
+    fn pair(
+        &self,
+        (a, ia): (NetId, Option<usize>),
+        (b, ib): (NetId, Option<usize>),
+    ) -> Vec<(u32, u32, f64)> {
+        let (va, vb) = (self.view(ia, b), self.view(ib, a));
+        let (Some(ia), Some(ib)) = (ia, ib) else {
+            // Only one net has a network, so there is one view.
+            let only = va.iter().map(|c| (c.node, 0, c.ff));
+            return only.chain(vb.iter().map(|c| (0, c.node, c.ff))).collect();
+        };
+        let ff = pair_value(sum(va), sum(vb));
+        let [ra, rb] = [ia, ib].map(|i| self.of.nets[i].rc.nodes.as_slice());
+        match (va.is_empty(), vb.is_empty()) {
+            (false, false) => matched(&spread(va, ra, ff), &spread(vb, rb, ff)),
+            (_, true) => va
+                .iter()
+                .map(|c| (c.node, nearest(ra, c.node, rb), c.ff))
+                .collect(),
+            (true, _) => vb
+                .iter()
+                .map(|c| (nearest(rb, c.node, ra), c.node, c.ff))
+                .collect(),
+        }
     }
 }
 
 /// The nodes of a view in the order of their place, scaled so that they add up to `ff`.
-fn spread(views: &[View], nodes: &[RcNode], ff: f64) -> Vec<(u32, f64)> {
-    let scale = sum(views).map_or(0.0, |s| ff / s);
-    let mut v: Vec<(u32, f64)> = views.iter().map(|v| (v.node, v.ff * scale)).collect();
+fn spread(view: &[Coupling], nodes: &[RcNode], ff: f64) -> Vec<(u32, f64)> {
+    let scale = sum(view).map_or(0.0, |s| ff / s);
+    let mut v: Vec<(u32, f64)> = view.iter().map(|c| (c.node, c.ff * scale)).collect();
     v.sort_by_key(|&(n, _)| (nodes[n as usize].at, n));
     v
 }
@@ -542,5 +569,137 @@ mod tests {
         assert_eq!(caps, [(0, 5, 0.25), (0, 6, 0.25), (1, 6, 0.75)]);
         let both = matched(&[(0, 0.3), (1, 0.7)], &[(5, 0.1 + 0.2), (6, 0.7)]);
         assert_eq!(both.len(), 2, "{both:?}");
+    }
+    /// A design's worth of made-up networks: each net has nodes on a small grid, so that some lie at one place, and couplings
+    /// to nets before and after it, to itself never, and to supply nets without a network. Some are seen from one side only.
+    fn made_up(count: u32, mut state: u32) -> Extraction {
+        let mut next = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % n
+        };
+        let mut nets = Vec::new();
+        for i in 0..count {
+            let nodes: Vec<RcNode> = (0..=next(5))
+                .map(|_| RcNode {
+                    at: craft_core::geom::Point {
+                        x: i32::try_from(next(4)).unwrap(),
+                        y: i32::try_from(next(3)).unwrap(),
+                    },
+                    layer: None,
+                    pin: None,
+                })
+                .collect();
+            let mut all: BTreeMap<(u32, NetId), f64> = BTreeMap::new();
+            for _ in 0..next(12) {
+                // Even nets have a network, the others are supplies.
+                let other = NetId::new(next(2 * count));
+                if other != NetId::new(2 * i) {
+                    let node = next(u32::try_from(nodes.len()).unwrap());
+                    all.insert((node, other), f64::from(1 + next(1000)) * 0.001_37);
+                }
+            }
+            let gnd = nodes.iter().map(|_| f64::from(next(3)) * 3e-13).collect();
+            let all = all
+                .into_iter()
+                .map(|((node, net), ff)| Coupling { node, net, ff });
+            nets.push(CoupledNet {
+                net: NetId::new(2 * i),
+                couplings: Couplings::new(all.collect(), nodes.len(), Keep::Nodes),
+                rc: RcNet {
+                    gnd,
+                    nodes,
+                    ..RcNet::default()
+                },
+            });
+        }
+        Extraction {
+            nets,
+            coverage: Vec::new(),
+            lacks: Lacks::default(),
+            too_small: 0,
+            diags: Vec::new(),
+        }
+    }
+
+    /// The plain way: every pair of nets once, its capacitors put into both networks, and then each network in order.
+    fn plain(e: &Extraction) -> Vec<(NetId, RcNet)> {
+        let mut pairs: BTreeMap<(NetId, NetId), [Vec<Coupling>; 2]> = BTreeMap::new();
+        for n in &e.nets {
+            for c in n.couplings.by_node().unwrap() {
+                let is_high = c.net < n.net;
+                let key = (c.net.min(n.net), c.net.max(n.net));
+                pairs.entry(key).or_default()[usize::from(is_high)].push(*c);
+            }
+        }
+        let mut out: Vec<(NetId, RcNet)> = e.nets.iter().map(|n| (n.net, n.rc.clone())).collect();
+        for ((a, b), [va, vb]) in pairs {
+            let ff = pair_value(sum(&va), sum(&vb));
+            let (Some(ia), Some(ib)) = (e.at(a), e.at(b)) else {
+                for (i, view) in [(e.at(a), va), (e.at(b), vb)] {
+                    for c in view {
+                        out[i.unwrap()].1.gnd[c.node as usize] += c.ff;
+                    }
+                }
+                continue;
+            };
+            let (ra, rb) = (&e.nets[ia].rc.nodes, &e.nets[ib].rc.nodes);
+            let caps = if vb.is_empty() {
+                va.iter()
+                    .map(|c| (c.node, nearest(ra, c.node, rb), c.ff))
+                    .collect()
+            } else if va.is_empty() {
+                vb.iter()
+                    .map(|c| (nearest(rb, c.node, ra), c.node, c.ff))
+                    .collect()
+            } else {
+                matched(&spread(&va, ra, ff), &spread(&vb, rb, ff))
+            };
+            for (x, y, ff) in caps {
+                out[ia].1.couple.push((x, b, y, ff));
+                out[ib].1.couple.push((y, a, x, ff));
+            }
+        }
+        for (_, rc) in &mut out {
+            rc.couple.sort_by_key(|c| (c.0, c.1, c.2));
+            for g in rc.gnd.iter_mut().filter(|g| **g < ROUNDING) {
+                *g = 0.0;
+            }
+        }
+        out
+    }
+
+    /// A network that is made by itself has the bits of one that is made with all others, and both nets of a pair have
+    /// the same capacitors.
+    #[test]
+    fn a_net_by_itself_is_that_of_the_whole() {
+        let mut count = 0;
+        for seed in 0..200 {
+            let e = made_up(12, seed);
+            let wanted = plain(&e);
+            let of = e.coupled_nets().unwrap();
+            // In no order, as the threads take them.
+            for i in (0..e.nets.len()).rev() {
+                let rc = of.net(i);
+                let parts = rc.nodes.len() + rc.res.len() + rc.gnd.len() + rc.couple.len();
+                assert!(of.cost(i) >= parts as u64, "{seed} {i}: {parts}");
+                assert_eq!(
+                    format!("{rc:?}"),
+                    format!("{:?}", wanted[i].1),
+                    "{seed} {i}"
+                );
+            }
+            assert_eq!(format!("{:?}", e.coupled().unwrap()), format!("{wanted:?}"));
+            for (net, rc) in &wanted {
+                for &(node, other, there, ff) in &rc.couple {
+                    let back = &wanted[e.at(other).unwrap()].1.couple;
+                    assert!(
+                        back.contains(&(there, *net, node, ff)),
+                        "{seed} {net:?} {other:?}"
+                    );
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 5000, "{count}");
     }
 }
