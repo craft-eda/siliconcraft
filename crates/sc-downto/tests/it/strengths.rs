@@ -70,7 +70,10 @@ fn a_shift_gives_what_its_operand_has() {
     }
     for data in [
         "std_logic_vector(shift_left(unsigned'(\"HHHH\"), n))",
+        "std_logic_vector(shift_left(unsigned'(\"LLLL\"), n))",
+        "std_logic_vector(shift_right(signed'(\"HHHH\"), n))",
         "std_logic_vector'(\"HLHL\") ror n",
+        "std_logic_vector(maximum(unsigned'(\"HLHL\"), unsigned(d0)))",
         "std_logic_vector(minimum(unsigned(d0), unsigned'(\"HLHL\")))",
     ] {
         check_refused(&driven("", "", data), IS_WEAK);
@@ -98,14 +101,45 @@ fn a_shift_in_an_entity_gives_what_its_input_has() {
     }
 }
 
+/// An entity can give a `'Z'` of an input on and not its weak value.
+#[test]
+fn an_entity_gives_each_strength_on_by_itself() {
+    let unit = format!(
+        "{HEAD}entity pair is port (a, c : in std_logic_vector(3 downto 0);
+           x, z : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of pair is begin x <= a; z <= to_x01z(c); end;
+         {HEAD}entity merges is port (e, f : in std_logic; a, c : in std_logic_vector(3 downto 0);
+           y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of merges is begin
+           y <= to_x01z(a) when e else \"ZZZZ\"; y <= c when f else \"ZZZZ\"; end;"
+    );
+    // The weak value is at the other input, or at the one that gives no weak value on.
+    for map in ["d0, s, t, open", "s, d0, open, t", "d0, s, open, t"] {
+        let first = format!("{WEAK} u : entity work.pair port map ({map});");
+        assert_eq!(
+            merged(&built(&driven(&unit, &first, "t"))).len(),
+            1,
+            "{map}"
+        );
+    }
+    // So has the one that is in several drivers there.
+    let merges = |bus: &str| {
+        let body = format!("{bus} u : entity work.merges port map (e0, e1, s, d0, y);");
+        design(&unit, SIGNALS, &body)
+    };
+    check_refused(&merges(OFF), "can be 'Z'");
+    assert_eq!(merged(&built(&merges(WEAK))).len(), 1);
+}
+
 /// The values that are `'0'`, `'1'` or `'X'` whatever the operand is.
-const STRONG: [&str; 8] = [
+const STRONG: [&str; 9] = [
     "to_x01(s)",
     "to_ux01(s)",
     "to_x01(to_x01z(s))",
     "std_logic_vector(to_01(unsigned(s)))",
     "to_stdlogicvector(to_bitvector(s))",
     "std_logic_vector(to_unsigned(to_integer(unsigned(s)), 4))",
+    "std_logic_vector(abs signed(s))",
     "(s and \"1111\")",
     "(not s)",
 ];
@@ -169,12 +203,13 @@ fn a_strength_conversion_in_an_entity_is_a_driver_of_its_own() {
 fn a_port_of_another_type_is_always_on() {
     let text = format!(
         "{HEAD}entity top is port (e : in std_logic; d : in std_logic_vector(3 downto 0);
-           b : out bit_vector(3 downto 0); n : out natural range 0 to 15); end;
+           b : out bit_vector(3 downto 0); n : out natural range 0 to 15; c : out boolean); end;
          architecture rtl of top is signal s : std_logic_vector(3 downto 0); begin
-           s <= d when e else \"ZZZZ\"; b <= to_bitvector(s); n <= to_integer(unsigned(s)); end;"
+           s <= d when e else \"ZZZZ\"; b <= to_bitvector(s); n <= to_integer(unsigned(s));
+           c <= ?? s(0); end;"
     );
     let all = ops(&built(&text).ir);
-    for name in ["b", "n"] {
+    for name in ["b", "n", "c"] {
         let start = format!("output \"{name}\" ");
         let output = all.iter().find_map(|l| l.strip_prefix(&start)).unwrap();
         let off = format!("{output} = tristate");
@@ -243,6 +278,14 @@ fn a_weak_value_in_a_store_is_weak() {
             ),
             "\"HLHL\"",
         ),
+        // Both branches have the same bits.
+        (
+            format!(
+                "t <= \"1111\" when d0(1) else \"HHHH\" when d0(0) else \"1111\";
+                 process (e2) begin if {edge} then s <= t; end if; end process;"
+            ),
+            "\"HHHH\"",
+        ),
     ] {
         let text = driven("", &stores, "s");
         let start = text.find(weak).unwrap();
@@ -260,6 +303,12 @@ fn a_weak_value_in_a_store_is_weak() {
         );
         assert_eq!(merged(&built(&text)), Vec::<&str>::new());
     }
+    // A reset to a strong value is none.
+    let stores = format!(
+        "process (e2, d0) begin if d0(0) then s <= \"0010\"; elsif {edge} then s <= d1; end if;
+         end process;"
+    );
+    assert_eq!(merged(&built(&driven("", &stores, "s"))).len(), 1);
     // A bus that is stored is a value of the hardware.
     let stores = format!("{OFF} process (e2) begin if {edge} then t <= s; end if; end process;");
     assert_eq!(merged(&built(&driven("", &stores, "t"))).len(), 1);
@@ -324,4 +373,11 @@ fn a_driver_that_is_off_in_each_branch_is_never_on() {
         all.contains(&"%6 = tristate %1, %4 : i4".to_owned()),
         "{all:#?}"
     );
+    // One that is off in some bits of each branch is on in the others.
+    let text = design(
+        "",
+        "",
+        "y <= \"ZZ11\" when e0 else \"ZZ00\"; y <= d1 when e1 else \"ZZZZ\";",
+    );
+    check_refused(&text, IS_ON);
 }

@@ -589,6 +589,11 @@ fn a_value_that_can_be_off_is_found_behind_what_moves_it() {
             format!("process (all) begin r <= (d0, d1, d2, d0); r({at}) <= s; end process;"),
             "r(1)".to_owned(),
         ),
+        (
+            ROWS,
+            format!("process (all) begin r <= (d0, d1, s, d0); r({at}) <= d2; end process;"),
+            "r(2)".to_owned(),
+        ),
     ] {
         for (first, want) in [
             (
