@@ -861,12 +861,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
         }
     };
     // The notes of the technology are about rules the short check does not use.
-    let (tech, _) = sc_drc::Tech::new(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, _) = sc_drc::Tech::for_checker(libs);
     let (kept, mut notes) = sc_drc::extract::shapes_where(d, libs, &supply, &keep)?;
     let drc = sc_drc::check_tiled_shorts(tech, kept, sc_drc::Scope::Wiring, job)?;
     notes.extend(drc.warnings);

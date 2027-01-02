@@ -1121,13 +1121,7 @@ pub(super) fn prepare(
             .with_payload(serde_json::json!({ "nets": with_pins })),
         );
     }
-    let (mut tech, notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
-    tech.wrong_way_widths(libs);
+    let (mut tech, notes) = Tech::for_router(libs);
     for n in notes {
         ctx.env.emit(n);
     }

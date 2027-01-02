@@ -6,18 +6,22 @@
 
 use serde_json::json;
 
-use crate::timing_driven::{new_ctx, run, sclib, standard};
+use crate::timing_driven::{new_ctx, run, sclib, standard, wider_sclib};
 
 const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed.def");
 
 fn loaded(text: &str, dir: &std::path::Path) -> sc_kernel::Ctx {
+    loaded_with(text, dir, sclib(&standard()))
+}
+
+fn loaded_with(text: &str, dir: &std::path::Path, lib: &str) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
         &reg,
         "lib.load",
         &mut ctx,
-        json!({"corner": "tt", "sclib": [sclib(&reg)]}),
+        json!({"corner": "tt", "sclib": [lib]}),
     )
     .unwrap();
     let def = dir.join("design.def");
@@ -108,6 +112,36 @@ fn a_long_wire_gets_a_hop_and_the_result_passes_both_checks() {
         drc_after["violations"], drc_before["violations"],
         "{drc_after}"
     );
+}
+
+/// Breaks when the repair makes a wire against the direction of a layer that asks for a wider one there: DEF 5.8 cannot
+/// write it, as it has no width for a wire that is not the default one.
+#[test]
+fn a_repaired_design_can_be_written_where_wires_against_the_direction_are_wider() {
+    let long = ROUTED.replace(
+        "+ ROUTED met3 ( 460 19380 0 ) ( 3910 * )",
+        "+ ROUTED met3 ( 460 19380 0 ) ( 300000 * )",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let reg = standard();
+    let path = wider_sclib(&reg, dir.path(), &["met4", "met5"]);
+    let mut ctx = loaded_with(&long, dir.path(), &path);
+    let out = run(
+        &reg,
+        "route.antenna",
+        &mut ctx,
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    assert!(out["violations_before"].as_u64().unwrap() >= 1, "{out}");
+    let def = dir.path().join("out.def").display().to_string();
+    run(
+        &reg,
+        "io.write_def",
+        &mut ctx,
+        json!({"out": def, "def_version": "5.8"}),
+    )
+    .unwrap();
 }
 
 #[test]

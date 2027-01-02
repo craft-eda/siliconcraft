@@ -369,7 +369,7 @@ pub struct LayerTech {
     pub right_way_on_grid: Option<RightWayOnGridOnly>,
     /// The layer has a rule for wires against its direction that this checker does not
     /// check: a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with
-    /// `WRONGDIRECTION`, or a width of its own for such wires ([`Tech::wrong_way_widths`]).
+    /// `WRONGDIRECTION`, or a width of its own for such wires, which [`Tech::new`] does not know.
     pub wrong_direction_rules: bool,
     /// The `MINIMUMCUT` rules.
     pub minimum_cut: Vec<MinimumCut>,
@@ -493,9 +493,33 @@ pub struct Tech {
 }
 
 impl Tech {
+    /// The rules of a library set for a router, which gives its wires no mask ([`Tech::ignoring_masks`]).
+    #[must_use]
+    pub fn for_router(libs: &sc_db::LibSet) -> (Tech, Vec<Diagnostic>) {
+        Self::of_libs(libs, false)
+    }
+
+    /// The rules of a library set for a check of the finished layout, with the masks of its shapes ([`Tech::new`]).
+    #[must_use]
+    pub fn for_checker(libs: &sc_db::LibSet) -> (Tech, Vec<Diagnostic>) {
+        Self::of_libs(libs, true)
+    }
+
+    fn of_libs(libs: &sc_db::LibSet, masks: bool) -> (Tech, Vec<Diagnostic>) {
+        let (mut tech, notes) = Self::compile(
+            libs.layers(),
+            libs.layer_rules(),
+            libs.dbu_per_micron(),
+            libs.manufacturing_grid(),
+            masks,
+        );
+        tech.wrong_way_widths(libs);
+        (tech, notes)
+    }
+
     /// Marks the layers of `libs` on which a wire against the direction has another default width:
     /// a wire of the width of the layer is too narrow there.
-    pub fn wrong_way_widths(&mut self, libs: &sc_db::LibSet) {
+    fn wrong_way_widths(&mut self, libs: &sc_db::LibSet) {
         for (i, l) in (0..).zip(&mut self.layers) {
             let id = sc_core::id::LayerId::new(i);
             l.wrong_direction_rules |=
@@ -507,6 +531,9 @@ impl Tech {
     /// or none) with `dbu_per_um` DBU per micron and the manufacturing grid `grid`. Returns
     /// the notes `DRC0101` for the stored rules that are not checked, in layer order. The
     /// checks of this technology read the masks of the shapes.
+    ///
+    /// The layers and rules alone do not say how wide a wire against the direction of a layer is. What has a library
+    /// set takes [`Tech::for_checker`] or [`Tech::for_router`].
     #[must_use]
     pub fn new(
         layers: &[Layer],

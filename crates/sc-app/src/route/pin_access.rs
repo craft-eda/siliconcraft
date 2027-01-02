@@ -396,12 +396,7 @@ pub(crate) fn build(
     let (fixed, fixed_notes) = fixed_wiring(d, libs, &ids)?;
     notes.extend(fixed_notes);
     let grid = libs.manufacturing_grid().max(1);
-    let (tech, tech_notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, tech_notes) = Tech::for_router(libs);
     notes.extend(tech_notes);
     let rules = DrcRules::new(tech);
     Ok(Built {

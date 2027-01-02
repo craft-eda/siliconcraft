@@ -143,7 +143,7 @@ pub(crate) enum Masks {
     /// `route.check`: a shape without a mask on a layer with several is a violation, and the
     /// mask clauses of the rules are checked.
     Check,
-    /// The judge of the detailed router, which gives its wires no mask (`Tech::ignoring_masks`).
+    /// The judge of the detailed router, which gives its wires no mask (`Tech::for_router`).
     Ignore,
 }
 
@@ -176,15 +176,10 @@ pub(crate) fn check_of(
         ));
     };
     let compile = match masks {
-        Masks::Check => Tech::new,
-        Masks::Ignore => Tech::ignoring_masks,
+        Masks::Check => Tech::for_checker,
+        Masks::Ignore => Tech::for_router,
     };
-    let (tech, tech_notes) = compile(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, tech_notes) = compile(libs);
     notes.extend(tech_notes);
     let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
     let mut tech = tech;
