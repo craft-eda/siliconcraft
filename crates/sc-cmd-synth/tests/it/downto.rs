@@ -483,6 +483,113 @@ end architecture;
     );
 }
 
+/// A package with the default of a parameter that is not static (IEEE 1076-2008 6.5.2), which the
+/// relaxed rules take with a warning.
+const DEVIATION: &str = "package p is
+  impure function seed return integer;
+  procedure step (n : integer := seed);
+end package;
+package body p is
+  impure function seed return integer is begin return 1; end function;
+  procedure step (n : integer := seed) is begin end procedure;
+end package body;
+";
+/// What `downto` says of [`DEVIATION`].
+const NOT_STATIC: &str = "the default expression of an interface object is not static, as seed is \
+                          an impure function: it must be static (LRM 6.5.2, 9.4)";
+
+/// A limit of the static evaluation leaves a value unknown, and the error at its use does not say
+/// why. The warning that does comes with it, once, where it is in the sources.
+#[test]
+fn a_refusal_comes_with_the_limit_that_led_to_it() {
+    let package = "package p is
+  function f (n : integer) return integer;
+end package;
+package body p is
+  function f (n : integer) return integer is
+    variable i : integer := 0;
+  begin
+    while true loop
+      i := n;
+    end loop;
+    return i;
+  end function;
+end package body;
+";
+    let text = "entity t is
+  port (a, b : in bit; q : out bit; y, z : out integer);
+end entity;
+architecture rtl of t is
+  constant c : integer := work.p.f(1);
+begin
+  process (a, b) is
+  begin
+    if a'event and a = '1' then
+      q <= '0';
+    end if;
+    if b'event and b = '1' then
+      q <= '1';
+    end if;
+  end process;
+  process is
+  begin
+    wait for 1 ns;
+    y <= 1;
+  end process;
+  z <= c;
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", package), ("work", "a.vhd", text)]);
+    let unknown = "the value of constant c is not evaluated (limit) (in work.t(rtl))";
+    let limit = "evaluation stopped: more than 10000000 steps, in the call of f";
+    let wait = "not supported: the process waits for a time (DT0707)";
+    let used = format!(
+        "not supported: the design does not know the value of constant c (DT0700): {unknown}"
+    );
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            said(
+                "RTL0451",
+                "not supported: register with several clocks",
+                &["a.vhd: q <= '0';"]
+            ),
+            said("RTL0449", unknown, &["a.vhd: c"]),
+            said("RTL0449", limit, &["a.vhd: work.p.f(1)"]),
+            said("RTL0451", wait, &["a.vhd: wait for 1 ns;"]),
+            said("RTL0451", &used, &["a.vhd: c"]),
+        ]
+    );
+}
+
+/// The warnings come with every kind of error, here with that of a component that has no cell.
+#[test]
+fn a_component_without_a_cell_comes_with_the_warnings_before_it() {
+    let text = "entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+  component cell is port (a : in bit; y : out bit); end component;
+begin
+  u : cell port map (a => a, y => y);
+  v : cell port map (a => a, y => z);
+end architecture;
+";
+    let mut c = with(&[("work", "z.vhd", DEVIATION), ("work", "a.vhd", text)]);
+    let knob = "frontend.vhdl_relaxed".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(true));
+    let message = "black box `cell` as cell `cell`: no library set is loaded";
+    // The first error is the one that the command returns, and the others follow in their order.
+    assert_eq!(
+        refused(&mut c, json!({"top": ["t"]})),
+        [
+            said("RTL0267", message, &["a.vhd: u"]),
+            said("RTL0449", NOT_STATIC, &["z.vhd: seed"]),
+            said("RTL0267", message, &["a.vhd: v"]),
+        ]
+    );
+}
+
 /// With the knob `frontend.translate_off` off, a region is refused and not read.
 #[test]
 fn a_region_is_refused_without_the_knob() {
@@ -577,15 +684,7 @@ fn a_setting_that_is_not_taken_stops_the_run() {
 /// default of a parameter that is not static (IEEE 1076-2008 6.5.2) is an error or a warning.
 #[test]
 fn the_relaxed_rules_turn_an_error_into_a_warning() {
-    let text = "package p is
-  impure function seed return integer;
-  procedure step (n : integer := seed);
-end package;
-package body p is
-  impure function seed return integer is begin return 1; end function;
-  procedure step (n : integer := seed) is begin end procedure;
-end package body;
-entity t is
+    let text = "entity t is
   port (a : in bit; y : out bit);
 end entity;
 architecture rtl of t is
@@ -593,11 +692,9 @@ begin
   y <= a;
 end architecture;
 ";
-    let mut c = with(&[("work", "t.vhd", text)]);
+    let mut c = with(&[("work", "p.vhd", DEVIATION), ("work", "t.vhd", text)]);
     let top = json!({"top": ["t"]});
-    let message = "the default expression of an interface object is not static, as seed is an \
-                   impure function: it must be static (LRM 6.5.2, 9.4)";
-    let of = |code| said(code, message, &["t.vhd: seed"]);
+    let of = |code| said(code, NOT_STATIC, &["p.vhd: seed"]);
     assert_eq!(refused(&mut c, top.clone()), [of("RTL0448")]);
     let knob = "frontend.vhdl_relaxed".to_owned();
     c.env.knobs.insert(knob, KnobValue::Bool(true));

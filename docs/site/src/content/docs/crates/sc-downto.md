@@ -38,6 +38,8 @@ Both return a `Failure` when there is no result:
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | A fault of `downto` or of this crate: a panic, whose text is in it, or a part of the design without a result and without a reason. Or the system gave no thread to run on. |
 
+`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`.
+
 Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
 No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.

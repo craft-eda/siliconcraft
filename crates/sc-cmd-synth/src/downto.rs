@@ -5,9 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic, Location};
+use sc_api::diag::{Code, Diagnostic, Location, text_index};
 use sc_downto::{
-    Failure, Finding, Library, Note, NoteKind, Options, Severity, Source, Unsupported, VhdlStd,
+    Failure, Finding, Library, Note, NoteKind, Options, Refused, Severity, Source, Unsupported,
+    VhdlStd,
 };
 use sc_frontend::codes::{
     DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_NOTE, DOWNTO_SETTING, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
@@ -138,7 +139,7 @@ impl Request {
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
     /// `RTL0454`, or a code of a component or an entity that stands for a library cell. The warnings
-    /// and notes of `downto` come only with its errors (`RTL0448`).
+    /// of `downto` are among them (`RTL0449`).
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -189,7 +190,7 @@ impl Request {
                     peaks: Peaks::default(),
                 })
             }
-            Err(failure) => Err(places.failure(failure)),
+            Err(refused) => Err(places.refused(refused)),
         }
     }
 
@@ -341,29 +342,42 @@ impl<'a> Places<'a> {
         self.at(DOWNTO_UNSUPPORTED, message, (&found.path, found.range))
     }
 
-    /// The reasons of `failure`, with at least one error.
-    fn failure(&self, failure: Failure) -> Vec<Diagnostic> {
-        let fault = |message| vec![Diagnostic::new(DOWNTO_FAULT, message)];
+    /// The reasons of `refused`, with at least one error, and the findings beside them.
+    fn refused(&self, Refused { failure, findings }: Refused) -> Vec<Diagnostic> {
+        let mut all: Ordered = findings.into_iter().map(|f| self.finding(f)).collect();
         match failure {
-            Failure::Request(why) => vec![Diagnostic::new(DOWNTO_TOP, why)],
+            Failure::Request(why) => all.push(self.placed(Diagnostic::new(DOWNTO_TOP, why))),
             Failure::Sources(findings) => {
                 let is_error = |f: &Finding| f.diagnostic.severity == Severity::Error;
-                let mut diags = if findings.iter().any(is_error) {
-                    Vec::new()
-                } else {
-                    fault("`downto` gives no design and no error".to_owned())
-                };
-                let findings = findings.into_iter().map(|f| self.finding(f));
-                diags.extend(in_order(findings.collect()));
-                diags
+                if !findings.iter().any(is_error) {
+                    let why = "`downto` gives no design and no error";
+                    all.push(self.placed(Diagnostic::new(DOWNTO_FAULT, why)));
+                }
+                all.extend(findings.into_iter().map(|f| self.finding(f)));
             }
             Failure::Unsupported(uses) => {
-                in_order(uses.into_iter().map(|u| self.unsupported(u)).collect())
+                all.extend(uses.into_iter().map(|u| self.unsupported(u)));
             }
-            Failure::Cells(diags) | Failure::Pads(diags) => diags,
-            Failure::Word(diag) => vec![diag],
-            Failure::Internal(why) => fault(why),
+            Failure::Cells(diags) | Failure::Pads(diags) => {
+                all.extend(diags.into_iter().map(|d| self.placed(d)));
+            }
+            Failure::Word(diag) => all.push(self.placed(diag)),
+            Failure::Internal(why) => all.push(self.placed(Diagnostic::new(DOWNTO_FAULT, why))),
         }
+        in_order(all)
+    }
+
+    /// A diagnostic with the order of its first place. One without a place is before the others.
+    fn placed(&self, diag: Diagnostic) -> (Order, Diagnostic) {
+        let order = match diag.locations.first() {
+            Some(Location::Span { file, start, end }) => {
+                let position = self.positions.get(&**file).copied();
+                let position = position.unwrap_or(usize::MAX);
+                (position, text_index(*start), text_index(*end))
+            }
+            _ => (0, 0, 0),
+        };
+        (order, diag)
     }
 }
 
@@ -396,7 +410,7 @@ mod tests {
 
     /// The code, the message and the places of each diagnostic of `failure`.
     fn said(failure: Failure) -> Vec<(String, String, Vec<Location>)> {
-        let diags = Places::new(&SOURCES).failure(failure);
+        let diags = Places::new(&SOURCES).refused(failure.into());
         let parts = |d: Diagnostic| (d.code().as_str().to_owned(), d.message, d.locations);
         diags.into_iter().map(parts).collect()
     }

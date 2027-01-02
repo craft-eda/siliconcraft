@@ -595,7 +595,7 @@ fn check(seed: u64) -> bool {
         text,
     };
     let verdict = design.verdict();
-    let found = match word(&[source], "work", "top", Options::default()) {
+    let found = match word(&[source], "work", "top", Options::default()).map_err(|e| e.failure) {
         Ok(found) => found,
         Err(Failure::Unsupported(all)) => {
             let whys = [

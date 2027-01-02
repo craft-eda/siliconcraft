@@ -187,6 +187,26 @@ pub enum Failure {
     Internal(String),
 }
 
+/// Why [`word`] gives no Word IR, with what `downto` found before the lowering stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    /// The reason.
+    pub failure: Failure,
+    /// The warnings and notes of `downto` beside the reason, such as the limit that left a value
+    /// unknown. One that a use in [`Failure::Unsupported`] already says is not in them. Empty for
+    /// [`Failure::Sources`], which has every diagnostic.
+    pub findings: Vec<Finding>,
+}
+
+impl From<Failure> for Refused {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure,
+            findings: Vec::new(),
+        }
+    }
+}
+
 /// The use of a construct that is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
@@ -269,14 +289,14 @@ pub fn elaborate(
 /// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
 /// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
 /// that stands for a library cell does not fit it, [`Failure::Pads`] when logic is on a pad wire,
-/// and [`Failure::Word`] when the Word IR refuses an op.
+/// and [`Failure::Word`] when the Word IR refuses an op. The warnings of `downto` come with it.
 pub fn word(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
     options: Options<'_>,
-) -> Result<Elaborated, Failure> {
-    read(sources, options, |sources, skipped| {
+) -> Result<Elaborated, Refused> {
+    let (lowered, findings, skipped) = read(sources, options, |sources, skipped| {
         for source in sources {
             check_length(source.path, source.text.len())?;
         }
@@ -292,8 +312,11 @@ pub fn word(
         if report.design.top.is_none() {
             return Err(Failure::Sources(findings));
         }
-        let lowered = lower::lower(&report.design, report.units, sources, options.library)?;
-        Ok(Elaborated {
+        let lowered = lower::lower(&report.design, report.units, sources, options.library);
+        Ok((lowered, findings, skipped))
+    })?;
+    match lowered {
+        Ok(lowered) => Ok(Elaborated {
             ir: lowered.ir,
             top: lowered.top,
             parameter_sets: lowered.parameter_sets,
@@ -302,8 +325,29 @@ pub fn word(
             unused: lowered.unused,
             pads: lowered.pads,
             skipped,
-        })
-    })
+        }),
+        Err(failure) => Err(Refused {
+            findings: beside(findings, &failure),
+            failure,
+        }),
+    }
+}
+
+/// The findings without the warnings on what `downto` refuses that `failure` has as uses.
+fn beside(mut findings: Vec<Finding>, failure: &Failure) -> Vec<Finding> {
+    let Failure::Unsupported(uses) = failure else {
+        return findings;
+    };
+    let places: BTreeSet<_> = uses
+        .iter()
+        .map(|u| (&*u.path, u.range.start, u.range.end))
+        .collect();
+    findings.retain(|Finding { path, diagnostic }| {
+        let range = &diagnostic.span.range;
+        !diagnostic.code.starts_with(REFUSAL)
+            || !places.contains(&(&**path, range.start, range.end))
+    });
+    findings
 }
 
 /// Runs `work` in [`guard::run`] on the sources as `options` says to read them, and on the number

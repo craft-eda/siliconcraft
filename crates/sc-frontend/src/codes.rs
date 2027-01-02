@@ -1431,7 +1431,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DOWNTO_WARNING,
         summary: "downto warning",
-        explanation: "A warning that the VHDL library `downto` reports while it analyses or elaborates the sources, such as a form that the standard does not have and that the relaxed rules accept. The result does not depend on it. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Severity: warning.",
+        explanation: "A warning that the VHDL library `downto` reports while it analyses or elaborates the sources, such as a form that the standard does not have and that the relaxed rules accept. The result does not depend on it, except for a limit of the library that leaves a value unknown: each use of such a value is an error. The location is the span in the source file, more locations are the places that the message names after it, and the payload has the code of `downto`. Severity: warning.",
     },
     CodeInfo {
         code: DOWNTO_NOTE,
