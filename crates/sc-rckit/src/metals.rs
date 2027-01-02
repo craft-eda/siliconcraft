@@ -1,6 +1,6 @@
 //! The metals of a design in a file.
 
-use sc_rcmodel::rule::{LayerId, Side};
+use sc_rcmodel::rule::{LayerId, LayerInfo, Side};
 
 use crate::Rule;
 
@@ -28,22 +28,69 @@ pub struct Break {
     pub file: Option<LayerId>,
 }
 
+/// The names of a design that do not give one layer of a file each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// Those that no layer has, by its own name or in LEF files.
+    pub missing: Vec<String>,
+    /// Those that several layers have in LEF files, with the names of these.
+    pub ambiguous: Vec<(String, Vec<String>)>,
+}
+
+impl Lost {
+    /// What is wrong, to follow on the name of the file. `layers` are the layers of wires of the file.
+    #[must_use]
+    pub fn text(&self, layers: &str) -> String {
+        let mut text = Vec::new();
+        if !self.missing.is_empty() {
+            text.push(format!(
+                "has no layer {}; its layers of wires are {layers}",
+                self.missing.join(", ")
+            ));
+        }
+        for (name, all) in &self.ambiguous {
+            text.push(format!(
+                "has no layer {name}, and {} have this name in LEF files",
+                all.join(", ")
+            ));
+        }
+        text.join("; it ")
+    }
+}
+
+/// The layer of a file with this name, or else the one that has it in LEF files. The names of all of them when there are
+/// several, or none.
+fn layer(rule: &Rule, name: &str) -> Result<LayerId, Vec<String>> {
+    if let Some(layer) = rule.layer(name) {
+        return Ok(layer);
+    }
+    let in_lef = |l: &LayerInfo| l.aliases.iter().any(|(file, n)| file == "lef" && n == name);
+    let all: Vec<_> = rule.layers().filter(|(_, l)| in_lef(l)).collect();
+    match all[..] {
+        [(layer, _)] => Ok(layer),
+        _ => Err(all.iter().map(|(_, l)| l.name.clone()).collect()),
+    }
+}
+
 /// The metals of a design, from metal 1 up, whose layers in the file have the names `names`, and where the
-/// two stacks differ. A layer without patterns has no next one and no difference: it has no capacitance at
+/// two stacks differ. A name that no layer of the file has can be the one that a layer has in LEF files (`aliases`). A layer without patterns has no next one and no difference: it has no capacitance at
 /// all.
 ///
 /// # Errors
-/// The names that the file does not have.
-pub fn metals(rule: &Rule, names: &[&str]) -> Result<(Vec<Metal>, Vec<Break>), Vec<String>> {
-    let lost: Vec<String> = names
-        .iter()
-        .filter(|n| rule.layer(n).is_none())
-        .map(|n| (*n).to_owned())
-        .collect();
-    if !lost.is_empty() {
+/// The names without one layer in the file.
+pub fn metals(rule: &Rule, names: &[&str]) -> Result<(Vec<Metal>, Vec<Break>), Lost> {
+    let mut lost = Lost::default();
+    let mut layers = Vec::with_capacity(names.len());
+    for name in names {
+        match layer(rule, name) {
+            Ok(layer) => layers.push(layer),
+            Err(all) if all.is_empty() => lost.missing.push((*name).to_owned()),
+            Err(all) => lost.ambiguous.push(((*name).to_owned(), all)),
+        }
+    }
+    if lost != Lost::default() {
         return Err(lost);
     }
-    let layers: Vec<LayerId> = names.iter().filter_map(|n| rule.layer(n)).collect();
     let mut breaks = Vec::new();
     let mut metals = Vec::with_capacity(layers.len());
     for (i, &layer) in layers.iter().enumerate() {

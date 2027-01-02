@@ -1848,7 +1848,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0180,
         summary: "routing layer not in the model file",
-        explanation: "The model file of `rc_model` has no wire layer with the name of a routing layer of the technology LEF. The message names the layers and lists those of the file. Give the other name in `layer_map` as `layer=name`, or `layer=` to leave the layer out; it then has no resistance and capacitance at all. Severity: error.",
+        explanation: "The model file of `rc_model` has no wire layer with the name of a routing layer of the technology LEF: no layer has it as its own name or as the one for LEF files (`aliases`), or several have it there. The message names the layers and lists those of the file. Give the other name in `layer_map` as `layer=name`, or `layer=` to leave the layer out; it then has no resistance and capacitance at all. Severity: error.",
     },
     CodeInfo {
         code: LB0181,

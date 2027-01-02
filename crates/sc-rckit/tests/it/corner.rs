@@ -585,3 +585,31 @@ fn a_design_that_the_process_shrinks_has_the_answers_of_the_shrunk_one() {
     }
     assert!(values > 100, "{values}");
 }
+
+/// Breaks when a name that only LEF files have is not found, when it goes before the layer that has it as its own, or when
+/// one of several layers is taken for it.
+#[test]
+fn a_layer_is_found_by_the_name_that_lef_files_have() {
+    let made = |lef: [(&str, &str); 3]| {
+        let mut file = content(&["a", "b", "c"], Second::Plates);
+        for (layer, name) in lef {
+            let found = file.layers.iter_mut().find(|l| l.0 == layer).unwrap();
+            found.1.aliases = [("gds", "M3"), ("lef", name)]
+                .map(|(file, name)| (file.to_owned(), name.to_owned()))
+                .into();
+        }
+        ready(file)
+    };
+    // `b` is the name of a layer, so the one that LEF files call so is not asked for.
+    let c = made([("a", "M1"), ("b", "M2"), ("c", "b")]);
+    let (found, breaks) = metals(c.rule(), &["M1", "b"]).unwrap();
+    let found: Vec<LayerId> = found.iter().map(|m| m.layer).collect();
+    assert_eq!(found, [layer_of(&c, "a"), layer_of(&c, "b")]);
+    assert_eq!(breaks, []);
+    let c = made([("a", "M1"), ("b", "M2"), ("c", "M1")]);
+    let lost = metals(c.rule(), &["M1", "M2", "M3", "x"]).unwrap_err();
+    assert_eq!(
+        lost.text("a, b, c"),
+        "has no layer M3, x; its layers of wires are a, b, c; it has no layer M1, and a, c have this name in LEF files"
+    );
+}

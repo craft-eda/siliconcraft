@@ -5,7 +5,7 @@ use std::sync::Arc;
 use craft_api::diag::Diagnostic;
 use sc_rckit::Corner;
 use sc_rckit::expected::{Design, NoMean, Tracks};
-use sc_rckit::metals::{Break, Metal, metals};
+use sc_rckit::metals::{Break, Lost, Metal, metals};
 use sc_rckit::vias::Stacks;
 use serde::{Deserialize, Serialize};
 
@@ -135,8 +135,8 @@ impl RcModel {
     /// The metals of the library layers `layers` with `dbu` units per micron.
     ///
     /// # Errors
-    /// The names that the model does not have.
-    pub fn stack(&self, layers: &[Layer], dbu: f64) -> Result<RcStack, Vec<String>> {
+    /// The names without one layer in the model.
+    pub fn stack(&self, layers: &[Layer], dbu: f64) -> Result<RcStack, Lost> {
         let mut in_file = self.choices.layers.iter();
         let (mut names, mut tracks) = (Vec::new(), Vec::new());
         let metal_of_layer = layers
@@ -186,7 +186,10 @@ impl RcModel {
         }
         match self.stack(layers, 1.0) {
             Ok(_) => Ok(()),
-            Err(lost) => bad(&format!("the file has no layer {}", lost.join(", "))),
+            Err(lost) => bad(&format!(
+                "the file {}",
+                lost.text(&self.corner.layer_names())
+            )),
         }
     }
 }

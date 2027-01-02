@@ -54,7 +54,7 @@ impl ModelRates {
     fn new(rc: &RcModel, layers: &[Layer], vias: &[ViaDef], dbu: f64) -> Result<Self, String> {
         let stack = rc
             .stack(layers, dbu)
-            .map_err(|lost| format!("the model has no layer {}", lost.join(", ")))?;
+            .map_err(|lost| format!("the model {}", lost.text(&rc.corner().layer_names())))?;
         let routing = || {
             layers
                 .iter()
