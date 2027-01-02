@@ -988,3 +988,42 @@ fn the_activity_of_the_clauses_stays_finite_over_a_long_call_with_temporary_clau
         "no order: {act:?}"
     );
 }
+
+/// A job that is cancelled while a call of the engine runs ends the call at its next conflict,
+/// and the call after it has the right answer.
+#[test]
+fn a_cancelled_job_ends_a_call_at_its_next_conflict() {
+    let (num, clauses) = pigeons(6);
+    let dc = Rc::new(DagCnf::from_gates(num, |_| None));
+    let mut s = DagCnfSolver::new(&dc);
+    for c in &clauses {
+        s.add_clause(c);
+    }
+    let job = Job::default();
+    let cfg = crate::Config::default();
+    let sh = crate::solver::Shared::new(Rc::new(BatSolver::new), job.clone(), &cfg).unwrap();
+    let res = sh.gip_call(&mut s, |s| {
+        job.cancel();
+        s.solve_with_constraint(&[], Vec::new())
+    });
+    assert!(matches!(res, Err(crate::solver::Stop::Job(_))));
+    assert!(s.stopped());
+    assert_eq!(s.statistic().conflicts, 1);
+    s.set_limit(None, None);
+    assert_eq!(s.solve_with_constraint(&[], Vec::new()), Some(false));
+}
+
+/// A call whose temporary clauses are false at the root has an empty core, not that of the call
+/// before it.
+#[test]
+fn a_call_with_a_false_temporary_clause_has_an_empty_core() {
+    let dc = Rc::new(DagCnf::from_gates(4, |_| None));
+    let mut s = DagCnfSolver::new(&dc);
+    let [a, b] = [Var::new(1).lit(), Var::new(2).lit()];
+    s.add_clause(&[!a, !b]);
+    assert_eq!(s.solve_with_constraint(&[a, b], Vec::new()), Some(false));
+    assert!(s.unsat_has(a) && s.unsat_has(b));
+    let empty = vec![Vec::new()];
+    assert_eq!(s.solve_with_constraint(&[a, b], empty), Some(false));
+    assert!(!s.unsat_has(a) && !s.unsat_has(b));
+}
