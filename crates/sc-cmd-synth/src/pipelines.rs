@@ -20,6 +20,7 @@ use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
+use sc_opt::datapath::tree::TreeArrival;
 use sc_opt::late_cofactor::LateCofactor;
 use sc_opt::relax_area::RelaxArea;
 use sc_synth::{
@@ -190,7 +191,7 @@ pub(crate) const DATAPATH: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "datapath",
     meta: Some(|| DatapathCmd.meta()),
-    passes: &[Datapath::META],
+    passes: &[TreeArrival::META, Datapath::META],
     subject: runner_codes,
     defaults: &[],
 };

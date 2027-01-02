@@ -91,6 +91,7 @@ mod sroa;
 mod stored;
 mod strash;
 mod tdm;
+mod tree_arrival;
 mod width_reduce;
 mod width_reduce_facts;
 mod width_reduce_rules;

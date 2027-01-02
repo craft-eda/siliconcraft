@@ -417,6 +417,14 @@ pub const SYN1412: Code = Code::error("SYN1412");
 pub const SYN1413: Code = Code::error("SYN1413");
 /// The check of a rebuilt adder region was not decided.
 pub const SYN1414: Code = Code::warning("SYN1414");
+/// A counter tree rebuilt from arrival times differs from the region it replaces.
+pub const SYN1415: Code = Code::error("SYN1415");
+/// The check of a counter tree rebuilt from arrival times was not decided.
+pub const SYN1416: Code = Code::warning("SYN1416");
+/// The pass `tree_arrival` leaves sum regions as lowered.
+pub const SYN1417: Code = Code::note("SYN1417");
+/// The library lacks a cell that the delay model of the pass `tree_arrival` reads.
+pub const SYN1418: Code = Code::note("SYN1418");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
@@ -1658,6 +1666,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1414,
         summary: "the check of a rebuilt adder region was not decided",
         explanation: "The stage `datapath` compares each rebuilt adder region with the region it replaces (`SYN1401`). The two differ for some value of the operands, and the solver did not decide within `sat.inproc_conflicts` whether the logic that drives the operands can give such a value. The result stays, and `synth.check` compares the netlist with the design. The message gives the number of outputs that are not decided and the first one. The limit is a count of conflicts, never time. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1415,
+        summary: "a counter tree rebuilt from arrival times differs from the region it replaces",
+        explanation: "The pass `tree_arrival` of the stage `datapath` builds the counter tree of a sum region again from the arrival times of its bits, closes it with the adder of the table and compares the result with the region it replaces: the sum literals of both are simulated on patterns over the operand role nodes (all zeros, all ones and random patterns), and an output that differs there is compared again with the logic that drives the operands, down to the inputs and registers of the module. The error is a difference that this comparison proves and replays, or a plan that cannot be built from the bits of the region. It is a fault of the builder, the plan or the splice. The message names the region and the first output that differs. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1416,
+        summary: "the check of a counter tree rebuilt from arrival times was not decided",
+        explanation: "The pass `tree_arrival` compares each sum region it rebuilds with the region it replaces (`SYN1415`). The two differ for some value of the operands, and the solver did not decide within `sat.inproc_conflicts` whether the logic that drives the operands can give such a value. The result stays, and `synth.check` compares the netlist with the design. The message gives the number of outputs that are not decided and the first one. The limit is a count of conflicts, never time. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1417,
+        summary: "sum regions left as lowered by the pass `tree_arrival`",
+        explanation: "The pass `tree_arrival` rebuilds the counter tree only of a sum region whose record names its addends, that holds one final adder region, whose operand roles hold every bit the record names and whose boundary is intact (the rule of the adder regions, `SYN1402`, over the region and its final adder). A region whose sum bit is an operand or a constant that the rebuilt tree would give as another signal is left too. The message counts the regions left as they are by reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1418,
+        summary: "the delay model of the pass `tree_arrival` is not the library's",
+        explanation: "The pass `tree_arrival` plans a counter tree with the delays of the smallest full adder and half adder cells of the library, from each input pin to the sum and the carry, and puts a partial product at the later of its factors plus the delay of the smallest AND cell of two inputs. The usable library lacks one of these cells, so the plan takes the counters of the gate-level model (half units of an XOR delay) or an AND of no delay instead. The message names what is missing. Severity: note.",
     },
     CodeInfo {
         code: SYN1002,

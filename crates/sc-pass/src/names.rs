@@ -68,6 +68,7 @@ pub const PASS_NAMES: &[&str] = &[
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",
+    "tree_arrival",
     "datapath",
     "techmap",
     "uniquify",

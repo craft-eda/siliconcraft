@@ -98,6 +98,7 @@ pub mod tdm;
 pub mod techmap;
 pub mod timing;
 pub mod tops;
+pub mod tree_arrival;
 pub mod tree_row;
 pub mod uniquify;
 pub mod word;

@@ -1,6 +1,9 @@
-//! The pass test host of `datapath`: [`run_datapath`] runs `word(lower),bit(datapath)` on a Word
-//! IR text: the lowering marks the adders, and the pass chooses their architecture with the trial
-//! map against the library set of the case and the constraints of its `SDC:` file.
+//! The pass test host of `datapath` and `tree_arrival`: [`run_datapath`] runs
+//! `word(lower),bit(datapath)`, `word(lower),bit(tree_arrival)` or
+//! `word(lower),bit(tree_arrival,datapath)` on a Word IR text: the lowering marks the adders and
+//! the sum regions, `tree_arrival` builds the counter trees again from the arrival times of a
+//! trial map and `datapath` chooses the architecture of the adders, against the library set of
+//! the case and the constraints of its `SDC:` file.
 
 use std::sync::Arc;
 
@@ -17,6 +20,7 @@ use sc_synth::{
     DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib, WordSubject,
 };
 
+use sc_opt::datapath::tree::{TreeArrival, TreeOut, rebuild_trees_of};
 use sc_opt::datapath::{Datapath, DatapathOut, choose_architectures};
 
 /// What [`run_datapath`] made: the Bit IR as lowered and as the pass left it, the database that
@@ -119,8 +123,9 @@ pub(crate) fn set_knob(env: &mut sc_kernel::Env, name: &str, v: &str) {
     env.knobs.insert(name.to_owned(), value);
 }
 
-/// The `datapath` pass of `pipeline`, which has to be `word(lower),bit(datapath)`.
-fn datapath_spec(pipeline: &str) -> Result<PassSpec, Diagnostic> {
+/// The passes of the Bit IR segment of `pipeline`, which has to be `word(lower),bit(datapath)`,
+/// `word(lower),bit(tree_arrival)` or `word(lower),bit(tree_arrival,datapath)`.
+fn datapath_spec(pipeline: &str) -> Result<Vec<PassSpec>, Diagnostic> {
     let parsed = Pipeline::parse(pipeline).map_err(|e| {
         Diagnostic::new(
             SYN1501,
@@ -137,15 +142,38 @@ fn datapath_spec(pipeline: &str) -> Result<PassSpec, Diagnostic> {
     let [(IrKind::Word, first), (IrKind::Bit, second)] = &segments[..] else {
         return Err(shape());
     };
-    let ([Item::Pass(lower)], [Item::Pass(spec)]) = (first, second) else {
+    let [Item::Pass(lower)] = &first[..] else {
         return Err(shape());
     };
-    if lower.name != "lower" || spec.name != Datapath::META.name {
-        let wrong = if lower.name == "lower" { spec } else { lower };
+    let mut specs: Vec<&PassSpec> = Vec::new();
+    let second: &[Item] = second;
+    for item in second {
+        let Item::Pass(spec) = item else {
+            return Err(shape());
+        };
+        specs.push(spec);
+    }
+    let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+    let known = [
+        &[Datapath::META.name][..],
+        &[TreeArrival::META.name][..],
+        &[TreeArrival::META.name, Datapath::META.name][..],
+    ];
+    if lower.name != "lower" || !known.contains(&&names[..]) {
+        let wrong = if lower.name == "lower" {
+            specs
+                .iter()
+                .find(|s| s.name != Datapath::META.name && s.name != TreeArrival::META.name)
+                .or(specs.last())
+                .copied()
+                .unwrap_or(lower)
+        } else {
+            lower
+        };
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}`, column {}: `{}` is no pass of this pipeline, which is `word(lower),bit(datapath)`",
+                "pipeline `{pipeline}`, column {}: `{}` is no pass of this pipeline, which is `word(lower),bit(datapath)`, `word(lower),bit(tree_arrival)` or `word(lower),bit(tree_arrival,datapath)`",
                 wrong.column, wrong.name
             ),
         ));
@@ -156,12 +184,16 @@ fn datapath_spec(pipeline: &str) -> Result<PassSpec, Diagnostic> {
             format!("column {}: `lower` has no option `{k}`", lower.column),
         ));
     }
-    Ok(spec.clone())
+    Ok(specs.into_iter().cloned().collect())
 }
 
 /// The lines of the report: the notes of the pass (`SYN14xx`; the trial map and the timer note
 /// their own things) and one line for each region.
-fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
+fn report_lines(
+    env: &mut sc_kernel::Env,
+    out: &DatapathOut,
+    tree: Option<&TreeOut>,
+) -> Vec<String> {
     let (emitted, _) = env.events.take_sorted();
     let mut lines: Vec<String> = emitted
         .into_iter()
@@ -181,6 +213,24 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
         })
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();
+    if let Some(t) = tree {
+        let skipped: Vec<String> = t.skipped.iter().map(|(k, v)| format!("{v} {k}")).collect();
+        lines.push(format!(
+            "tree: {} regions, {} sites, {} rebuilt, {} checked, {} open, {} full adders, {} half adders, skipped: {}",
+            t.regions,
+            t.sites,
+            t.rebuilt,
+            t.checked,
+            t.check_open,
+            t.full_adders,
+            t.half_adders,
+            if skipped.is_empty() {
+                "none".to_owned()
+            } else {
+                skipped.join(", ")
+            }
+        ));
+    }
     for r in &out.report {
         lines.push(format!(
             "region {} width {} {}: {} -> {}",
@@ -352,35 +402,51 @@ pub(crate) fn run_datapath(
 ) -> Result<Datapathed, Diagnostic> {
     let (pipeline, extras) = split_extras(pipeline);
     let blocks = extras.blocks;
-    let spec = datapath_spec(&pipeline)?;
+    let specs = datapath_spec(&pipeline)?;
     let mut env = datapath_env();
     for (k, v) in &extras.knobs {
         set_knob(&mut env, k, v);
     }
-    for (k, v) in &spec.options {
-        let knob = format!("datapath.{k}");
-        if !DatapathKnobs::defs().iter().any(|d| d.name == knob) {
-            return Err(Diagnostic::new(
-                SYN1504,
-                format!("column {}: `datapath` has no option `{k}`", spec.column),
-            ));
+    // The options of both passes are the knobs `datapath.*` of the run.
+    for spec in &specs {
+        for (k, v) in &spec.options {
+            let knob = format!("datapath.{k}");
+            if !DatapathKnobs::defs().iter().any(|d| d.name == knob) {
+                return Err(Diagnostic::new(
+                    SYN1504,
+                    format!("column {}: `{}` has no option `{k}`", spec.column, spec.name),
+                ));
+            }
+            env.knobs.insert(knob, v.clone());
         }
-        env.knobs.insert(knob, v.clone());
     }
+    let has = |name: &str| specs.iter().any(|s| s.name == name);
     let (mut before, mut db) = lower_into_db(&mut env, word, sdc, libs, &blocks)?;
     if extras.prune {
         before = prune_unread(&mut db, before)?;
     }
-    // The body of the stage `datapath`.
-    let out = choose_architectures(&mut env, &mut db)?;
+    // The body of the stage `datapath`: the counter trees, then the adders.
+    let tree = if has(TreeArrival::META.name) {
+        Some(rebuild_trees_of(&mut env, &mut db)?)
+    } else {
+        None
+    };
+    let out = if has(Datapath::META.name) {
+        choose_architectures(&mut env, &mut db)?
+    } else {
+        DatapathOut::default()
+    };
     let after = db
         .snapshot()
         .design
         .ext::<BitIr>(&sc_bit::BIT)
         .cloned()
         .unwrap_or_else(|| before.clone());
-    let mut lines = report_lines(&mut env, &out);
+    let mut lines = report_lines(&mut env, &out, tree.as_ref());
     lines.extend(record_lines(&db));
+    if tree.is_some() {
+        lines.extend(depth_lines(&after));
+    }
     Ok(Datapathed {
         before,
         after,
@@ -388,4 +454,69 @@ pub(crate) fn run_datapath(
         lines,
         out,
     })
+}
+
+/// One line for each input port name of the top module: the most gates (AND and XOR rows) on a
+/// path from a bit of that input to an output port, so a case can check how deep a late row
+/// goes into a counter tree.
+fn depth_lines(ir: &BitIr) -> Vec<String> {
+    use sc_bit::{BitPortDir, Lit, NodeId, NodeKind};
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    fn depth(
+        ir: &BitIr,
+        from: &HashSet<u32>,
+        n: NodeId,
+        memo: &mut HashMap<u32, Option<u32>>,
+    ) -> Option<u32> {
+        if from.contains(&n.raw()) {
+            return Some(0);
+        }
+        if let Some(d) = memo.get(&n.raw()) {
+            return *d;
+        }
+        let d = if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            ir.fanins(n)
+                .iter()
+                .filter_map(|f| depth(ir, from, f.node(), memo))
+                .max()
+                .map(|x| x + 1)
+        } else {
+            None
+        };
+        memo.insert(n.raw(), d);
+        d
+    }
+    let Some(&m) = ir.modules().first() else {
+        return Vec::new();
+    };
+    let mut inputs: BTreeMap<String, HashSet<u32>> = BTreeMap::new();
+    let mut outs: Vec<NodeId> = Vec::new();
+    for p in ir.ports_of(m) {
+        let info = ir.port_info(p);
+        let node = Lit::from_raw(info.driver).node();
+        match info.dir {
+            BitPortDir::In => {
+                inputs
+                    .entry(ir.str(info.name).to_owned())
+                    .or_default()
+                    .insert(node.raw());
+            }
+            BitPortDir::Out => outs.push(node),
+            _ => {}
+        }
+    }
+    inputs
+        .iter()
+        .map(|(name, from)| {
+            let mut memo = HashMap::new();
+            let d = outs
+                .iter()
+                .filter_map(|o| depth(ir, from, *o, &mut memo))
+                .max();
+            format!(
+                "depth from input {name}: {}",
+                d.map_or_else(|| "-".to_owned(), |x| x.to_string())
+            )
+        })
+        .collect()
 }

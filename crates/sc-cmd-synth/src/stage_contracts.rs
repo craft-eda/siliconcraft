@@ -14,6 +14,7 @@ use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
+use sc_opt::datapath::tree::TreeArrival;
 use sc_synth::Uniquify;
 
 fn row_of(m: &CommandMeta) -> &'static [Fact] {
@@ -223,9 +224,11 @@ fn datapath_and_uniquify_are_in_the_table_of_pass_names() {
     let rows = [
         (Datapath::META.name, bare::<Datapath<'static>>()),
         (Uniquify::META.name, bare::<Uniquify>()),
+        (TreeArrival::META.name, bare::<TreeArrival<'static>>()),
     ];
     assert_eq!(rows[0].0, "datapath");
     assert_eq!(rows[1].0, "uniquify");
+    assert_eq!(rows[2].0, "tree_arrival");
     for (id, ty) in rows {
         assert!(is_pass_name(id), "`{id}` is not in the table of pass names");
         assert!(is_snake(id), "`{id}` is not lower snake case");

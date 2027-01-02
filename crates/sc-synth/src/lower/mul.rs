@@ -128,6 +128,125 @@ impl Matrix {
             self.cols[col].push(l);
         }
     }
+
+    /// The columns with the constant placed: the constant 1 at the end of every column whose
+    /// bit of the constant is set (the first step of the sum of a matrix, the only way a constant
+    /// enters a column).
+    pub(crate) fn into_columns(self) -> Vec<Vec<Lit>> {
+        let Matrix {
+            mut cols, konst, ..
+        } = self;
+        for (c, k) in cols.iter_mut().zip(konst) {
+            if k {
+                c.push(Lit::TRUE);
+            }
+        }
+        cols
+    }
+}
+
+/// The rows of one addend of a sum, as the record of its `Sum` region states them
+/// ([`sc_db::Addend`]): the one description that the lowering places and that the pass
+/// `tree_arrival` reads back from the record and the role literals of a region.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rows<'a> {
+    /// The bits of one operand, bit `i` at column `i`; with `sign` the top bit weighs
+    /// `-2^(n-1)` (a sign extension), a borrow in the constant.
+    Plain {
+        /// The bits.
+        lits: &'a [Lit],
+        /// The top bit weighs negative.
+        sign: bool,
+    },
+    /// The partial products of two factors of the width of the matrix: the Baugh-Wooley array
+    /// on their `n` and `k` low bits with `signed`, else the unsigned array.
+    Product {
+        /// The first factor.
+        a: &'a [Lit],
+        /// The second factor.
+        b: &'a [Lit],
+        /// Both factors are sign extensions of their `n` and `k` low bits.
+        signed: Option<(usize, usize)>,
+    },
+    /// The shifted copies of `x` at the canonical signed digits of the constant `c`.
+    Constant {
+        /// The other factor.
+        x: &'a [Lit],
+        /// The constant, least significant bit first.
+        c: &'a [bool],
+    },
+}
+
+/// The faults of the tests of [`place_rows`] (`lower.macc_baugh_wooley_sign_positive`,
+/// `lower.macc_csd_sign_flipped`).
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct RowFaults {
+    /// The sign bits of a Baugh-Wooley array keep a positive weight.
+    pub(crate) sign_positive: bool,
+    /// Every digit of a constant has the wrong sign.
+    pub(crate) csd_flipped: bool,
+}
+
+/// Places the rows of one addend into `mat`, shifted left by `shift` and, with `neg`,
+/// subtracted; `and` makes a partial product (it folds and hashes as its caller does). The bits
+/// go into the columns in the order the page "Multiplier architecture" fixes: the operand bits
+/// upward, the partial products by `i` then `j`, the copies by digit then bit.
+///
+/// # Errors
+/// The first error of `and`.
+pub(crate) fn place_rows<E>(
+    mat: &mut Matrix,
+    rows: &Rows<'_>,
+    (neg, shift): (bool, usize),
+    faults: RowFaults,
+    and: &mut dyn FnMut(Lit, Lit) -> Result<Lit, E>,
+) -> Result<(), E> {
+    let w = mat.width();
+    match *rows {
+        Rows::Plain { lits, sign } => {
+            let n = lits.len();
+            for (i, l) in lits.iter().enumerate() {
+                mat.put(i + shift, *l, neg ^ (sign && i + 1 == n));
+            }
+        }
+        Rows::Product {
+            a,
+            b,
+            signed: Some((n, k)),
+        } => {
+            for (i, x) in a.iter().enumerate().take(n) {
+                for (j, y) in b.iter().enumerate().take(k) {
+                    let col = i + j + shift;
+                    if col >= w {
+                        continue;
+                    }
+                    let pp = and(*x, *y)?;
+                    let sign_row = (i == n - 1) != (j == k - 1);
+                    mat.put(col, pp, neg ^ (sign_row && !faults.sign_positive));
+                }
+            }
+        }
+        Rows::Product { a, b, signed: None } => {
+            for (i, x) in a.iter().enumerate() {
+                for (j, y) in b.iter().enumerate() {
+                    let col = i + j + shift;
+                    if col >= w {
+                        break;
+                    }
+                    let pp = and(*x, *y)?;
+                    mat.put(col, pp, neg);
+                }
+            }
+        }
+        Rows::Constant { x, c } => {
+            for (d, negative) in csd(c) {
+                for (i, l) in x.iter().enumerate() {
+                    mat.put(i + d + shift, *l, neg ^ negative ^ faults.csd_flipped);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The digits of the canonical signed form of the unsigned number `bits` (least significant
@@ -349,15 +468,10 @@ impl Lowerer<'_> {
     pub(crate) fn sum_matrix(
         &mut self,
         m: BModuleId,
-        mut mat: Matrix,
+        mat: Matrix,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        for c in 0..mat.cols.len() {
-            if mat.konst[c] {
-                mat.cols[c].push(Lit::TRUE);
-            }
-        }
-        let cols = self.reduce_columns(m, mat.cols, dp)?;
+        let cols = self.reduce_columns(m, mat.into_columns(), dp)?;
         let row = |k: usize| -> Vec<Lit> {
             cols.iter()
                 .map(|c| c.get(k).copied().unwrap_or(Lit::FALSE))
@@ -393,9 +507,13 @@ impl Lowerer<'_> {
         self.in_sum_region(md.b, w, dp, |lw, tag| {
             let mut mat = Matrix::new(w);
             for o in &ops {
-                for (c, l) in o.iter().enumerate() {
-                    mat.push(c, *l);
-                }
+                let rows = Rows::Plain {
+                    lits: o,
+                    sign: false,
+                };
+                place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
+                    lw.and(md.b, x, y, tag)
+                })?;
             }
             let sum = lw.sum_matrix(md.b, mat, tag)?;
             // Every operand is one plain addend.
@@ -451,12 +569,10 @@ impl Lowerer<'_> {
         }
         self.in_sum_region(m, w, dp, |lw, tag| {
             let mut mat = Matrix::new(w);
-            for (i, x) in a.iter().enumerate() {
-                for (j, y) in b.iter().enumerate().take(w - i) {
-                    let pp = lw.and(m, *x, *y, tag)?;
-                    mat.push(i + j, pp);
-                }
-            }
+            let rows = Rows::Product { a, b, signed: None };
+            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
+                lw.and(m, x, y, tag)
+            })?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(product_built(sum, (a, w), (b, w), false, false))
         })
@@ -477,22 +593,17 @@ impl Lowerer<'_> {
         let w = a.len();
         let cols = w.min(n + k);
         let mut out = self.in_sum_region(m, cols, dp, |lw, tag| {
+            // The sign rows are complemented bits and borrows in the constant, which is
+            // `2^(k-1) + 2^(n-1) + 2^(n+k-1)` modulo `2^(n+k)`: the constant of Baugh and Wooley.
             let mut mat = Matrix::new(cols);
-            for (i, x) in a.iter().enumerate().take(n) {
-                for (j, y) in b.iter().enumerate().take(k) {
-                    if i + j >= cols {
-                        continue;
-                    }
-                    let pp = lw.and(m, *x, *y, tag)?;
-                    let negative = (i == n - 1) != (j == k - 1);
-                    mat.push(i + j, if negative { pp.not() } else { pp });
-                }
-            }
-            for c in [k - 1, n - 1, n + k - 1] {
-                if c < cols {
-                    mat.add_const(c);
-                }
-            }
+            let rows = Rows::Product {
+                a,
+                b,
+                signed: Some((n, k)),
+            };
+            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
+                lw.and(m, x, y, tag)
+            })?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(product_built(sum, (a, n), (b, k), true, false))
         })?;
@@ -512,18 +623,14 @@ impl Lowerer<'_> {
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
         let w = x.len();
-        let digits = csd(c);
         self.in_sum_region(m, w, dp, |lw, tag| {
+            // A subtracted copy is its complemented bits and borrows in the constant: the same
+            // matrix as `~(x << k) + 1`.
             let mut mat = Matrix::new(w);
-            for (k, negative) in &digits {
-                let row = shifted(x, *k);
-                for (i, l) in row.iter().enumerate() {
-                    mat.push(i, if *negative { l.not() } else { *l });
-                }
-                if *negative {
-                    mat.add_const(0);
-                }
-            }
+            let rows = Rows::Constant { x, c };
+            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |p, q| {
+                lw.and(m, p, q, tag)
+            })?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             // The constant is the boundary signals of the factor `b`.
             let bits: Vec<Lit> = c
@@ -533,13 +640,6 @@ impl Lowerer<'_> {
             Ok(product_built(sum, (x, w), (&bits, w), false, true))
         })
     }
-}
-
-/// `x << k`, with zeros below, at the width of `x`.
-fn shifted(x: &[Lit], k: usize) -> Vec<Lit> {
-    (0..x.len())
-        .map(|i| if i >= k { x[i - k] } else { Lit::FALSE })
-        .collect()
 }
 
 /// A form of a product by a constant that is Word ops of the shift, `add`, `sub` and `neg`,

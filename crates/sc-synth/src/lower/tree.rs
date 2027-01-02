@@ -26,7 +26,7 @@ use sc_word::{OpId, ValueId};
 
 use super::arith::SumBuilt;
 use super::casts::CastFault;
-use super::mul::{Matrix, ProductForm, csd};
+use super::mul::{Matrix, ProductForm, RowFaults, Rows, place_rows};
 use super::{Lowerer, ModState, R};
 
 /// What one addend of a tree is.
@@ -64,49 +64,6 @@ pub(super) enum Operands {
 type BuiltTree = (Matrix, Vec<(Role, Lit)>, Vec<Addend>);
 
 impl Lowerer<'_> {
-    /// The rows of the partial products of `a * b` (both of the width of the matrix) at the
-    /// columns from `shift`, added or, with `neg`, subtracted. Both operands stated sign
-    /// extensions (`form`): the Baugh-Wooley array, where the sign bits weigh `-2^(n-1)` and
-    /// `-2^(k-1)`; otherwise the unsigned array. Returns the widths and signs the record keeps.
-    fn push_product(
-        &mut self,
-        m: BModuleId,
-        mat: &mut Matrix,
-        (a, b): (&[Lit], &[Lit]),
-        form: &ProductForm,
-        (neg, shift): (bool, usize),
-        dp: Option<DpRegionId>,
-    ) -> R<(usize, usize, bool)> {
-        let w = a.len();
-        if let ProductForm::Signed { n, k } = *form {
-            // Fault of the tests: the sign bits keep a positive weight.
-            let positive_sign = self.cast_fault == CastFault::MaccBaughWooleySignPositive;
-            for (i, x) in a.iter().enumerate().take(n) {
-                for (j, y) in b.iter().enumerate().take(k) {
-                    let col = i + j + shift;
-                    if col >= w {
-                        continue;
-                    }
-                    let pp = self.and(m, *x, *y, dp)?;
-                    let sign_row = (i == n - 1) != (j == k - 1);
-                    mat.put(col, pp, neg ^ (sign_row && !positive_sign));
-                }
-            }
-            return Ok((n, k, true));
-        }
-        for (i, x) in a.iter().enumerate() {
-            for (j, y) in b.iter().enumerate() {
-                let col = i + j + shift;
-                if col >= w {
-                    break;
-                }
-                let pp = self.and(m, *x, *y, dp)?;
-                mat.put(col, pp, neg);
-            }
-        }
-        Ok((w, w, false))
-    }
-
     /// The root of a sum: all the rows in one matrix, the counter tree in the `Sum` region and
     /// one adder after it, an `Add` region inside the `Sum` region. With `log_trees` (the golden
     /// side) no region is made and the tree is logged for its proof; `leaves` holds the operand
@@ -174,6 +131,10 @@ impl Lowerer<'_> {
     ) -> R<BuiltTree> {
         let mut mat = Matrix::new(w);
         mat.sub_pow_noop = self.cast_fault == CastFault::MaccSubPowNoop;
+        let faults = RowFaults {
+            sign_positive: self.cast_fault == CastFault::MaccBaughWooleySignPositive,
+            csd_flipped: self.cast_fault == CastFault::MaccCsdSignFlipped,
+        };
         let mut addends: Vec<Addend> = Vec::with_capacity(tree.terms.len());
         let mut roles: Vec<(Role, Lit)> = Vec::new();
         for (k, (t, ops)) in tree.terms.iter().zip(operands).enumerate() {
@@ -182,10 +143,15 @@ impl Lowerer<'_> {
             match (t.leaf, ops) {
                 (Leaf::Plain(_, ext), Operands::Plain(lits)) => {
                     let n = lits.len();
+                    // The sign bit of a sign extension weighs `-2^(n-1)`.
+                    let rows = Rows::Plain {
+                        lits,
+                        sign: ext == Ext::Sign,
+                    };
+                    place_rows(&mut mat, &rows, (t.neg, sh), faults, &mut |x, y| {
+                        self.and(m, x, y, dp)
+                    })?;
                     for (i, l) in lits.iter().enumerate() {
-                        // The sign bit of a sign extension weighs `-2^(n-1)`.
-                        let sign = ext == Ext::Sign && i + 1 == n;
-                        mat.put(i + sh, *l, t.neg ^ sign);
                         roles.push((Role::FuseA(kk, u32::try_from(i).unwrap_or(u32::MAX)), *l));
                     }
                     addends.push(Addend {
@@ -209,12 +175,10 @@ impl Lowerer<'_> {
                     if let Some((x, cl, c)) = split {
                         // A product by a constant: the shifted copies of the operand of the
                         // canonical signed digits of the constant are rows of this matrix.
-                        let flip = self.cast_fault == CastFault::MaccCsdSignFlipped;
-                        for (d, negative) in csd(c) {
-                            for (i, l) in x.iter().enumerate() {
-                                mat.put(i + d + sh, *l, t.neg ^ negative ^ flip);
-                            }
-                        }
+                        let rows = Rows::Constant { x, c };
+                        place_rows(&mut mat, &rows, (t.neg, sh), faults, &mut |p, q| {
+                            self.and(m, p, q, dp)
+                        })?;
                         for (i, l) in x.iter().enumerate() {
                             roles.push((Role::FuseA(kk, u32::try_from(i).unwrap_or(u32::MAX)), *l));
                         }
@@ -235,8 +199,22 @@ impl Lowerer<'_> {
                         });
                         continue;
                     }
-                    let (wa, wb, signed) =
-                        self.push_product(m, &mut mat, (la, lb), form, (t.neg, sh), dp)?;
+                    // Both operands stated sign extensions (`form`): the Baugh-Wooley array,
+                    // where the sign bits weigh `-2^(n-1)` and `-2^(k-1)`; otherwise the unsigned
+                    // array.
+                    let (wa, wb, signed) = match *form {
+                        ProductForm::Signed { n, k } => (n, k, Some((n, k))),
+                        _ => (w, w, None),
+                    };
+                    let rows = Rows::Product {
+                        a: la,
+                        b: lb,
+                        signed,
+                    };
+                    place_rows(&mut mat, &rows, (t.neg, sh), faults, &mut |x, y| {
+                        self.and(m, x, y, dp)
+                    })?;
+                    let signed = signed.is_some();
                     for (i, x) in la.iter().take(wa).enumerate() {
                         roles.push((Role::FuseA(kk, u32::try_from(i).unwrap_or(u32::MAX)), *x));
                     }

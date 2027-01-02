@@ -183,6 +183,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "datapath",
     },
     FaultEnum {
+        name: "TreeFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "tree_arrival",
+        prefix: "",
+        pass: "tree_arrival",
+    },
+    FaultEnum {
         name: "LateCofactorFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "late_cofactor",

@@ -24,6 +24,7 @@
 
 mod profile;
 mod trial;
+pub mod tree;
 pub mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +54,7 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use self::trial::{Times, site_times};
+use self::trial::{Boundary, Times, site_times};
 use self::truth::{Spec, Truth};
 use crate::codes::{ADDER_PROFILE_TOO_WIDE, ADDER_SERIAL, ADDER_SERIAL_NO_PERIOD};
 use crate::trial_map::{flow_map_opts, map_opts, trial, worst_and_period};
@@ -126,6 +127,10 @@ pub struct DatapathOut {
     pub serial_margin_ps: Option<f64>,
     /// One entry for each adder region, in region order: what the step read, timed and chose.
     pub report: Vec<RegionReport>,
+    /// What the pass `tree_arrival` did before the choice (the metrics
+    /// `synth.datapath.tree.*`).
+    #[serde(skip)]
+    pub tree: tree::TreeOut,
 }
 
 /// The least, the greatest and the spread of a set of times, in ps.
@@ -1028,7 +1033,8 @@ impl Datapath<'_> {
         // The estimate: the trial map with the area-flow pass only, timed.
         let estimate = env.live.phase("estimate");
         let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
-        let times = site_times(env, &mut first, &sites)?;
+        let bounds: Vec<Boundary> = sites.iter().map(Boundary::of_adder).collect();
+        let times = site_times(env, &mut first, &bounds)?;
         // The margin of the serial adder is a share of the longest clock period, read from the
         // timer of the estimate before it goes. With no period there is no margin, and the
         // serial adder is not offered.

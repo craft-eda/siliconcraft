@@ -1,9 +1,10 @@
-//! The trial map of the stage `datapath` and the times a region reads from it.
+//! The trial map of the stage `datapath` and the times a region reads from it: an adder region
+//! of the pass `datapath` or a sum region of the pass `tree_arrival`, each by its boundary.
 
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::Lit;
+use sc_bit::{BModuleId, Lit};
 use sc_core::id::NetId;
 use sc_db::Db;
 use sc_kernel::Env;
@@ -26,6 +27,31 @@ pub(super) struct Times {
     pub(super) slack_ps: f64,
 }
 
+/// The boundary of a region as the times read it: its module, the literals of its operands
+/// (leaves) and of its outputs.
+pub(super) struct Boundary {
+    pub(super) module: BModuleId,
+    pub(super) leaves: Vec<Lit>,
+    pub(super) outs: Vec<Lit>,
+}
+
+impl Boundary {
+    /// The boundary of an adder site: both operands and the carry-in, and its outputs.
+    pub(super) fn of_adder(s: &AdderSite) -> Boundary {
+        Boundary {
+            module: s.module,
+            leaves: s
+                .a
+                .iter()
+                .chain(&s.b)
+                .chain(std::iter::once(&s.cin))
+                .copied()
+                .collect(),
+            outs: s.outs.clone(),
+        }
+    }
+}
+
 /// The times of every site from `trial`: the worst over the original module and its copies
 /// (the latest arrival and load, the earliest required time, the least slack).
 ///
@@ -34,7 +60,7 @@ pub(super) struct Times {
 pub(super) fn site_times(
     env: &Env,
     trial: &mut Trial,
-    sites: &[AdderSite],
+    sites: &[Boundary],
 ) -> Result<Vec<Times>, Diagnostic> {
     let wrong_unit = armed(DatapathFault::UnitWrongSiteUnit);
     let mut out = Vec::with_capacity(sites.len());
@@ -96,14 +122,13 @@ fn site_in(
     env: &Env,
     prov: &mut sc_kernel::Lease<Timing>,
     fork: &Db,
-    s: &AdderSite,
+    s: &Boundary,
     e: &ModuleNets,
 ) -> Result<Times, Diagnostic> {
-    let mut leaf_nodes: Vec<u32> =
-        s.a.iter()
-            .chain(&s.b)
-            .chain(std::iter::once(&s.cin))
-            .map(|l| l.node().raw())
+    let mut leaf_nodes: Vec<u32> = s
+        .leaves
+        .iter()
+        .map(|l| l.node().raw())
             .filter(|n| *n != 0)
             .collect();
     leaf_nodes.sort_unstable();

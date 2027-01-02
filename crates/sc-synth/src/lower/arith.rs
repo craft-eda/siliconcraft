@@ -93,6 +93,22 @@ impl GateSink for Site<'_, '_> {
     }
 }
 
+/// The sum bits of `a + b + cin` as the adder of the table (`AdderArch::CANONICAL`) on any
+/// gate sink: the one builder of the final adder of the lowering, which the pass `tree_arrival`
+/// calls to close a counter tree it rebuilds.
+///
+/// # Errors
+/// The sink's.
+pub(crate) fn table_adder<S: GateSink>(
+    s: &mut S,
+    a: &[Lit],
+    b: &[Lit],
+    cin: Lit,
+) -> Result<Vec<Lit>, S::Error> {
+    let (mut pre, off) = Lowerer::adder_leaves(a, b, cin);
+    pre.sums(s, a.len(), off)
+}
+
 impl Lowerer<'_> {
     /// The adder of the table (`AdderArch::CANONICAL`) of `a + b + cin` and the number of positions below bit 0.
     fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit) -> (Prefix, usize) {
@@ -251,8 +267,7 @@ impl Lowerer<'_> {
         cin: Lit,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        let (mut pre, off) = Self::adder_leaves(a, b, cin);
-        pre.sums(&mut Site { lw: self, m, dp }, a.len(), off)
+        table_adder(&mut Site { lw: self, m, dp }, a, b, cin)
     }
 
     /// The carry-out of `a + b + cin`, with only the gates that it reads. With region marking
