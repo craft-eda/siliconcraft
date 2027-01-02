@@ -359,10 +359,7 @@ fn spans(
             return;
         }
         // Its metal ends where the process puts the end.
-        let drawn = (
-            i64::from(s0) - i64::from(s.longer[0]),
-            i64::from(s1) + i64::from(s.longer[1]),
-        );
+        let drawn = (i64::from(s0) - s.past()[0], i64::from(s1) + s.past()[1]);
         // What lies past an end of the wire is metal in front of it and not beside it.
         let (low, high) = (i64::from(lo), i64::from(hi));
         if end.front && (stops[0] && drawn.1 <= low || stops[1] && drawn.0 >= high) {
@@ -744,6 +741,8 @@ struct Net<'a> {
     gaps: Gaps,
     /// The number of wire ends that the model has no number for, by layer and reason.
     no_ends: BTreeMap<(usize, &'static str), i64>,
+    /// The ends whose length has no number, though it had one when all strips were asked for.
+    no_length: BTreeMap<(usize, &'static str), i64>,
     /// The same for the ends of neighbours that act as drawn.
     no_past: BTreeMap<(usize, &'static str), i64>,
     /// What the model has of the next layers for the strip that is asked for.
@@ -782,6 +781,7 @@ pub(crate) fn net_caps(
         cover: BTreeMap::new(),
         gaps: Gaps::default(),
         no_ends: BTreeMap::new(),
+        no_length: BTreeMap::new(),
         no_past: BTreeMap::new(),
         taken: None,
         no_front: BTreeMap::new(),
@@ -822,6 +822,7 @@ pub(crate) fn net_caps(
     }
     for (kind, ends) in [
         (IssueKind::ModelNoEnd, n.no_ends),
+        (IssueKind::ModelNoLength, n.no_length),
         (IssueKind::ModelNoPast, n.no_past),
         (IssueKind::ModelNoFront, n.no_front),
     ] {
@@ -941,6 +942,7 @@ impl Net<'_> {
             cover: BTreeMap::new(),
             gaps: Gaps::default(),
             no_ends: BTreeMap::new(),
+            no_length: BTreeMap::new(),
             no_past: BTreeMap::new(),
             taken: None,
             no_front: BTreeMap::new(),
@@ -1098,7 +1100,7 @@ impl Net<'_> {
             // An end is where the process puts it.
             let longer = |k: usize| {
                 let along = s.horiz == wire.horiz;
-                i64::from(if along { s.longer[k] } else { 0 })
+                if along { s.past()[k] } else { 0 }
             };
             let (from, to) = if of.high {
                 let (a, b) = (i64::from(along.0) - longer(0), i64::from(along.1));
@@ -1131,6 +1133,7 @@ impl Net<'_> {
         }
         let of = [
             (&mut self.no_ends, other.no_ends),
+            (&mut self.no_length, other.no_length),
             (&mut self.no_past, other.no_past),
             (&mut self.no_front, other.no_front),
         ];
@@ -1524,7 +1527,10 @@ impl Net<'_> {
                     };
                     let free = outside.ends[k];
                     self.tip((node, free), (q, &tip), (s, &found, sides), &nets);
-                    self.longer((node, free), q, &tip, &per_um);
+                    // An end without a number was counted with those of all strips.
+                    if strip.strip.longer[k].is_some() {
+                        self.longer((node, free), q, &tip, &per_um);
+                    }
                 }
             }
         }
@@ -1562,7 +1568,7 @@ impl Net<'_> {
                 along[1] <= tip
             };
             // Only an end that runs towards the wire moves along it.
-            let more = i64::from(s.longer[usize::from(!high)]);
+            let more = s.past()[usize::from(!high)];
             let drawn = along;
             if past && s.horiz == wire.horiz {
                 along[usize::from(!high)] += if high { -more } else { more };
@@ -1666,7 +1672,7 @@ impl Net<'_> {
                 let slot = self.tech.metals.iter().find(|m| m.0 == q.metal);
                 let why = other.map_or_else(|e| e.reason, |_| BAD_VALUE);
                 if let Some(&(_, slot)) = slot {
-                    self.count_ends(slot, why);
+                    *self.no_length.entry((slot, why)).or_insert(0) += 1;
                 }
             }
         }

@@ -578,3 +578,76 @@ fn an_end_keeps_its_capacitance_without_an_answer_for_metal_ahead() {
     assert!(to_b > 0.0);
     assert_eq!(notes, [""; 0]);
 }
+
+/// Breaks when an end whose mask has no table of lengths is taken as drawn without a word, loses the charge that the file has
+/// for it, or is counted for a net that has one.
+#[test]
+fn an_end_without_a_length_keeps_its_charge_and_is_told() {
+    let w = |mask: u8| {
+        let mut w = World::new();
+        // `c` is special wiring: it is not extracted, and other nets see where it ends.
+        w.route(["a", "b", "c"], |t, [a, b, c]| {
+            for (net, y, mask) in [(a, 0, mask), (b, 9_000, 1), (c, 18_000, mask)] {
+                let mut s = wire(net, M1, pt(70, y), pt(1_930, y), 140);
+                s.mask = std::num::NonZeroU8::new(mask);
+                if net == c {
+                    s.kind = sc_db::RouteKind::Special;
+                }
+                t.add_seg(s).unwrap();
+            }
+        });
+        w
+    };
+    // The tables of `m3` are for its first mask alone.
+    let mut file = with_front().content().clone();
+    let metals = file.geometry.iter_mut().flat_map(|g| &mut g.1.metals);
+    for (_, metal) in metals.filter(|m| m.0 == "m3") {
+        if let Some(ends) = &mut metal.line_ends {
+            for table in &mut ends.by_masks {
+                table.pairs = Some(vec![[1, 1], [1, 2]]);
+            }
+        }
+    }
+    let bytes = testing::bytes(file);
+    let of = |mask: u8| {
+        let corner = Corner::read("made-up.json", &bytes, "typical", &[]).unwrap();
+        ask(&w(mask), corner, &["m3"], &|l| (l == M1).then_some(1)).0
+    };
+    let ground = |e: &Extraction| e.nets[0].rc.gnd.iter().sum::<f64>();
+    let known = of(1);
+    assert_eq!(known.lacks, Lacks::default());
+    assert!(!codes(&known).contains(&"EXT0136"));
+    let open = of(2);
+    assert_eq!(
+        open.lacks,
+        Lacks {
+            lengths: 4,
+            ..Lacks::default()
+        }
+    );
+    let told: Vec<&str> = open.diags.iter().map(|d| d.message.as_str()).collect();
+    let told: Vec<&&str> = told
+        .iter()
+        .filter(|m| m.contains("ends of metal"))
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", open.diags);
+    assert!(
+        told[0].starts_with("layer m1: ") && told[0].contains("; 4 ends of metal"),
+        "{told:?}"
+    );
+    // The charge that the file has for the two ends is there, and only what their length adds is missing.
+    let long = |mask: u8, x: i32| {
+        let mut w = World::new();
+        w.route(["a"], |t, [a]| {
+            let mut s = wire(a, M1, pt(70, 0), pt(x, 0), 140);
+            s.mask = std::num::NonZeroU8::new(mask);
+            t.add_seg(s).unwrap();
+        });
+        let corner = Corner::read("made-up.json", &bytes, "typical", &[]).unwrap();
+        ground(&ask(&w, corner, &["m3"], &|l| (l == M1).then_some(1)).0)
+    };
+    // 2 and 4 um: what is left without the length is the ends.
+    let ends = |mask| 2.0 * long(mask, 1_930) - long(mask, 3_930);
+    assert!(ends(2) > 1e-5, "{}", ends(2));
+    assert!(ends(1) > ends(2) + 1e-6, "{} {}", ends(1), ends(2));
+}

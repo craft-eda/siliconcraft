@@ -44,9 +44,12 @@ use sc_kernel::{try_map, try_map_costed};
 
 use crate::cap::{mask_no, side_of, window};
 use crate::cells::{Cells, EITHER};
-use crate::model::{Ahead, WireEnd, WireModel};
+use crate::model::{Ahead, BAD_VALUE, WireEnd, WireModel};
 use crate::network::{Graph, Piece, ViaMetal, Wire, wire_of};
 use crate::{Tech, port_rect};
+
+/// The ends of metal whose place in silicon the model does not know, by layer index and reason.
+pub(crate) type NoLength = std::collections::BTreeMap<(usize, &'static str), u64>;
 
 /// A straight strip of metal of a net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +62,16 @@ pub(crate) struct Strip {
     pub horiz: bool,
     /// Whether the metal of the net ends at the low and at the high end of the strip.
     pub stops: [bool; 2],
-    /// How much longer than drawn the metal is at each end, where it ends there.
-    pub longer: [Dbu; 2],
+    /// How much longer than drawn the metal is at each end, where it ends there. `None` where the model has no number, and
+    /// the metal ends as it is drawn.
+    pub longer: [Option<Dbu>; 2],
+}
+
+impl Strip {
+    /// How far the metal acts past each end as it is drawn.
+    pub(crate) fn past(&self) -> [i64; 2] {
+        self.longer.map(|um| i64::from(um.unwrap_or(0)))
+    }
 }
 
 impl RTreeObject for Strip {
@@ -218,15 +229,16 @@ impl Strips {
         model: &dyn WireModel,
         cells: &Cells,
         tech: &Tech,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<NoLength, Diagnostic> {
+        let mut unknown = NoLength::new();
         for (slot, layer) in tech.layers.iter().enumerate() {
             let Some(metal) = layer.metal.filter(|m| model.moves_ends(*m)) else {
                 continue;
             };
             let made = |_: usize, s: &Strip| {
-                let mut out = *s;
+                let mut out = (*s, [None; 2]);
                 let (along, across) = side_of(s.horiz, s.rect);
-                for (k, longer) in out.longer.iter_mut().enumerate() {
+                for (k, longer) in out.0.longer.iter_mut().enumerate() {
                     if !s.stops[k] {
                         continue;
                     }
@@ -236,26 +248,32 @@ impl Strips {
                         run_um: tech.um(length(along)),
                         ahead: ahead((self, cells), s, slot, k == 1, tech),
                     };
-                    // What has no number is reported with the end of the net itself.
-                    let um = model.longer(metal, &end).unwrap_or(0.0);
+                    let um = model.longer(metal, &end).map_err(|e| e.reason);
+                    let um = um.and_then(|um| um.is_finite().then_some(um).ok_or(BAD_VALUE));
                     #[allow(clippy::cast_possible_truncation, reason = "a part of a width")]
-                    let units = (um * tech.dbu).round() as Dbu;
-                    *longer = units;
+                    let units = |um: f64| (um * tech.dbu).round() as Dbu;
+                    out.1[k] = um.err();
+                    *longer = um.ok().map(units);
                 }
                 Ok(out)
             };
-            let list = try_map(&self.lists[slot], made)?;
+            let list: Vec<(Strip, [Option<&str>; 2])> = try_map(&self.lists[slot], made)?;
+            for why in list.iter().flat_map(|s| s.1).flatten() {
+                *unknown.entry((slot, why)).or_insert(0) += 1;
+            }
+            let list = list.into_iter().map(|s| s.0).collect();
             let tree = match &self.trees[slot] {
                 Some(tree) => {
                     let all: Vec<Strip> = tree.iter().copied().collect();
-                    Some(RTree::bulk_load(try_map(&all, made)?))
+                    let all = try_map(&all, |k, s| made(k, s).map(|s| s.0))?;
+                    Some(RTree::bulk_load(all))
                 }
                 None => None,
             };
             self.lists[slot] = list;
             self.trees[slot] = tree;
         }
-        Ok(())
+        Ok(unknown)
     }
 
     /// The strips of a net on the layer `slot`, those of one line in a row.
@@ -398,7 +416,7 @@ fn join(
         mask: b.mask,
         horiz,
         stops: [true; 2],
-        longer: [0; 2],
+        longer: [Some(0); 2],
     };
     let rects: Vec<Rect> = metal.iter().map(|m| m.rect).collect();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
@@ -850,7 +868,7 @@ mod tests {
             mask: 1,
             horiz,
             stops: [true; 2],
-            longer: [0; 2],
+            longer: [Some(0); 2],
         };
         // The wire along x ends 70 before the far side of the one along y.
         let lead = [strip(true, (0, 530), (-70, 70))];

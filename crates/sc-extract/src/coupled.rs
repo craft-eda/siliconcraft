@@ -149,6 +149,9 @@ pub struct Lacks {
     pub ahead: u64,
     /// The ends of neighbours that act only as far as they are drawn (`EXT0124`).
     pub neighbours: u64,
+    /// The ends of metal, of every net with wires, that have no number for how much longer than drawn they are (`EXT0136`).
+    /// They end as drawn, with the charge that the model has for the end.
+    pub lengths: u64,
     /// The vias whose cuts add no capacitance (`EXT0131`).
     pub cuts: u64,
     /// The vias whose cuts have the value for a pin of another length (`EXT0134`), which can also be too high.
@@ -166,6 +169,7 @@ impl Lacks {
             ends: sum(IssueKind::ModelNoEnd),
             ahead: sum(IssueKind::ModelNoFront),
             neighbours: sum(IssueKind::ModelNoPast),
+            lengths: sum(IssueKind::ModelNoLength),
             cuts: sum(IssueKind::ModelNoCut),
             other_pins: sum(IssueKind::ModelOtherPin),
         }
@@ -175,6 +179,7 @@ impl Lacks {
         self.ends += of.ends;
         self.ahead += of.ahead;
         self.neighbours += of.neighbours;
+        self.lengths += of.lengths;
         self.cuts += of.cuts;
         self.other_pins += of.other_pins;
     }

@@ -68,6 +68,8 @@ pub const EXT0133: Code = Code::warning("EXT0133");
 pub const EXT0134: Code = Code::warning("EXT0134");
 /// The metal next to wires has sizes that a wire model does not have.
 pub const EXT0135: Code = Code::note("EXT0135");
+/// A wire model does not know how much longer than drawn the metal is at an end.
+pub const EXT0136: Code = Code::warning("EXT0136");
 /// A pin or I/O pin has no shape.
 pub const EXT0113: Code = Code::warning("EXT0113");
 /// A metal layer has no horizontal or vertical preferred direction.
@@ -277,5 +279,10 @@ pub const CODES: &[CodeInfo] = &[
         code: EXT0135,
         summary: "metal next to a wire with a size that the model does not have",
         explanation: "The metal on the next layer below or above a wire is wider or narrower than what the model file was made with, or closer together. A corner or a part of a pad that sticks out counts as narrow metal too. The model takes the nearest size that it has, so there is a value, but nobody has checked it at that size. The message gives the length of such wire of the whole run, with metal below and with metal above. The output `model.nearest_size` of `route.extract` has it by layer. Severity: note.",
+    },
+    CodeInfo {
+        code: EXT0136,
+        summary: "length of the end of metal not in the model",
+        explanation: "The metal of a wire ends elsewhere than it is drawn, and a model file says by how much for each layer, and where a layer has several masks for each of them. It has no number for some ends here, as for a mask without a table. Such an end is incomplete: the charge that the model has for the end is added, and that of the missing length is not, and for other nets the metal ends where it is drawn. The message names the layer, the reason of the model and the number of ends, of all nets with wires. The output `model.no_length_ends` of `route.extract` has the number for all. Use a model file with these tables. Severity: warning.",
     },
 ];

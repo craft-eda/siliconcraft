@@ -271,6 +271,8 @@ pub(crate) enum IssueKind {
     ModelNoRes,
     ModelNoVia,
     ModelNoEnd,
+    /// The model does not know where the metal of an end is in silicon.
+    ModelNoLength,
     /// The model does not know how far a neighbour acts past its end.
     ModelNoPast,
     /// The model knows an end, and not what metal ahead of it does.
@@ -949,7 +951,7 @@ pub fn extract_model(
     let metal = network::ViaMetal::new(d, libs_of(d)?);
     let mut strips = strips::Strips::new(d, &tech, &metal)?;
     let cells = cells::Cells::new(d, libs_of(d)?, &tech, supply)?;
-    strips.lengthen(model, &cells, &tech)?;
+    let no_length = strips.lengthen(model, &cells, &tech)?;
     job.check()?;
     let idle = std::sync::Mutex::default();
     let run = model::ModelRun {
@@ -975,7 +977,10 @@ pub fn extract_model(
     let mut cover: BTreeMap<usize, around::Cover> = BTreeMap::new();
     let mut nets = Vec::with_capacity(made.len());
     let mut sums = BelowZero::default();
-    let mut lacks = Lacks::default();
+    let mut lacks = Lacks {
+        lengths: no_length.values().sum(),
+        ..Lacks::default()
+    };
     for (net, rc, (couplings, of_net, below, of_cuts)) in made {
         sums.add(net, &below);
         lacks.add(&of_cuts);
@@ -998,6 +1003,12 @@ pub fn extract_model(
         });
     }
     diags.extend(nearest_note(&coverage));
+    for ((slot, why), n) in &no_length {
+        diags.push(Diagnostic::new(
+            codes::EXT0136,
+            format!("layer {}: {why}; {}", tech.layers[*slot].name, as_drawn(*n)),
+        ));
+    }
     for (slot, n) in &cells.left_out {
         diags.push(Diagnostic::new(
             codes::EXT0128,
@@ -1028,6 +1039,13 @@ fn nearest_note(coverage: &[Coverage]) -> Option<Diagnostic> {
             ),
         )
     })
+}
+
+/// What the message about `n` ends without a length says of them.
+fn as_drawn(n: u64) -> String {
+    format!(
+        "{n} ends of metal are taken as they are drawn, with the charge that the model has for them"
+    )
 }
 
 /// A length in database units as um.
@@ -1222,6 +1240,13 @@ fn of_model(issue: &Issue, who: &str, dbu: f64) -> (Code, String) {
                 issue.length
             ),
         ),
+        IssueKind::ModelNoLength => (
+            codes::EXT0136,
+            format!(
+                "{who}: layer {what}; {}",
+                as_drawn(u64::try_from(issue.length).unwrap_or(0))
+            ),
+        ),
         IssueKind::ModelNoFront => (
             codes::EXT0133,
             format!(
@@ -1333,6 +1358,7 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
         | IssueKind::ModelNoRes
         | IssueKind::ModelNoVia
         | IssueKind::ModelNoEnd
+        | IssueKind::ModelNoLength
         | IssueKind::ModelNoPast
         | IssueKind::ModelNoFront
         | IssueKind::ModelNoCut

@@ -127,7 +127,7 @@ fn place(s: &Strip, size: Point, o: Orient, at: Point) -> Option<Strip> {
         rect,
         horiz,
         stops: if kept { [low, high] } else { [high, low] },
-        longer: [0; 2],
+        longer: [Some(0); 2],
         ..*s
     })
 }
@@ -342,7 +342,7 @@ mod tests {
             mask: 2,
             horiz: true,
             stops: [true, false],
-            longer: [0; 2],
+            longer: [Some(0); 2],
         };
         let at = Point { x: 1000, y: 2000 };
         // The low end along the strip is an end of metal where the cell keeps its direction.
