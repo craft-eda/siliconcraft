@@ -23,11 +23,11 @@ use sc_sat::{BatSolver, Budget};
 use sc_synth::datapath::adder_sites;
 use sc_synth::host::WordText;
 use sc_synth::tdm::{self, CounterModel, GateArcs, TdmFault};
-use sc_synth::tree_row::dadda_rows;
-use sc_synth::{DontUse, MatchLib};
 use sc_synth::tree_arrival::{
     TreeFaults, TreeModel, TreeSkip, plan_trees, rebuild_trees, sum_sites,
 };
+use sc_synth::tree_row::dadda_rows;
+use sc_synth::{DontUse, MatchLib};
 use sc_synth::{Fs, LowerOpts, lower};
 
 use crate::common::fixture::{asap7_libs, asap7_match_lib, libs, match_lib};
@@ -129,7 +129,10 @@ fn shapes() -> Vec<(&'static str, String)> {
         ),
         (
             "a product of two sign extensions",
-            module(3, &["macc add %0 mul %1 sext, add %2 sext, sub %3 zext : i6"]),
+            module(
+                3,
+                &["macc add %0 mul %1 sext, add %2 sext, sub %3 zext : i6"],
+            ),
         ),
         (
             "a subtracted product with a shift",
@@ -144,7 +147,10 @@ fn shapes() -> Vec<(&'static str, String)> {
             "a lone product of two sign extensions",
             module(3, &["sext %0 : i6", "sext %1 : i6", "mul %4, %5 : i6"]),
         ),
-        ("an add of three operands", module(4, &["add %0, %1, %2 : i4"])),
+        (
+            "an add of three operands",
+            module(4, &["add %0, %1, %2 : i4"]),
+        ),
     ]
 }
 
@@ -250,10 +256,12 @@ fn a_wrong_counter_is_refused_by_the_check() {
             seed: 3,
         };
         let job = Job::default();
-        let e = rebuild_trees(&mut ir, &sites, &plans, 9, Some((&opts, &job)), faults)
-            .unwrap_err();
+        let e = rebuild_trees(&mut ir, &sites, &plans, 9, Some((&opts, &job)), faults).unwrap_err();
         assert_eq!(e.code().as_str(), "SYN1415", "{faults:?}: {e:?}");
-        assert!(e.message.contains("differs from the region it replaces"), "{e:?}");
+        assert!(
+            e.message.contains("differs from the region it replaces"),
+            "{e:?}"
+        );
     }
 }
 
@@ -377,7 +385,8 @@ fn the_counters_of_the_gate_model_are_in_the_time_of_the_library() {
             CounterModel::from_lib(match_lib()).unwrap(),
         ),
     ] {
-        let dont = DontUse::new(&globs.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>()).unwrap();
+        let dont =
+            DontUse::new(&globs.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>()).unwrap();
         let lib = MatchLib::new(libset, &dont).unwrap();
         let gates = GateArcs::from_lib(libset, &lib).unwrap();
         let (m, parts) = CounterModel::of_library(&lib, &gates);
@@ -429,7 +438,9 @@ fn a_product_plus_an_addend_is_no_deeper_and_no_later_than_dadda() {
     for (name, model) in [("asap7", asap7), ("sky130", sky130)] {
         for (arr, cols) in [("equal", &equal), ("spread", &spread)] {
             let ((pl, pt), (dl, dt)) = both(cols, &model);
-            seen.push(format!("{name} {arr}: levels {pl} against {dl}, {pt} fs against {dt}"));
+            seen.push(format!(
+                "{name} {arr}: levels {pl} against {dl}, {pt} fs against {dt}"
+            ));
             ok &= pl <= dl + 3 && pt <= dt;
         }
     }
@@ -449,7 +460,11 @@ fn a_plan_that_gains_nothing_is_not_taken() {
     let zero: Vec<BTreeMap<u32, Fs>> = sites.iter().map(|_| BTreeMap::new()).collect();
     let plans = plan_trees(&bit, &sites, &zero, &model(), TreeFaults::default()).unwrap();
     assert_eq!(plans.len(), 1);
-    assert!(!plans[0].take, "{:?} {:?}", plans[0].planned, plans[0].dadda);
+    assert!(
+        !plans[0].take,
+        "{:?} {:?}",
+        plans[0].planned, plans[0].dadda
+    );
     let mut ir = bit.clone();
     let done = rebuild_trees(&mut ir, &sites, &plans, 9, None, TreeFaults::default()).unwrap();
     assert_eq!(done.kept_no_gain, [0]);

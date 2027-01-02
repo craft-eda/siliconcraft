@@ -503,3 +503,61 @@ fn a_booth_multiply_accumulate_is_proved_by_synth_check() {
     assert_eq!(metric("synth.check.booth_proved"), Some(1.0));
     assert_eq!(metric("synth.check.booth_excluded"), Some(0.0));
 }
+
+/// The multiply-accumulate of `MAC16` with its addend `c` 2 ns later than the factors.
+const MAC16_LATE_C: &str = "set_units -time ps\n\
+    create_clock -name clk -period 10000\n\
+    set_input_delay 0 -clock clk [get_ports {a[*]}]\n\
+    set_input_delay 0 -clock clk [get_ports {b[*]}]\n\
+    set_input_delay 2000 -clock clk [get_ports {c[*]}]\n\
+    set_output_delay 0 -clock clk [get_ports {y[*]}]\n";
+
+/// The Booth multiply-accumulate with the pass `tree_arrival` (`datapath.tree`) and a late
+/// addend: the stage `datapath` builds the counter tree again and records its plan, the golden
+/// side builds the tree of the plan (`plan_replayed`) and proves it, so `synth.check` proves
+/// every output; with the knob off nothing is recorded and every output is proved as before.
+/// Mutation: a golden side that reads no plan leaves outputs behind the tree unproved.
+#[test]
+fn a_rebuilt_counter_tree_is_replayed_and_proved_by_synth_check() {
+    let reg = registry();
+    for tree in [true, false] {
+        let mut c = design(&reg, MAC16, MAC16);
+        c.env.knobs.insert(
+            "synth.word.legalize_booth.mode".into(),
+            KnobValue::Str("always".into()),
+        );
+        c.env
+            .knobs
+            .insert("datapath.tree".into(), KnobValue::Bool(tree));
+        let (cmds, _) = sc_io::sdc::read(MAC16_LATE_C.as_bytes(), "late.sdc").unwrap();
+        let mut t = c.db.begin();
+        t.add_constraints("late.sdc", "default", cmds).unwrap();
+        let _ = t.commit("constraints");
+        flow(&reg, &mut c);
+        let plans =
+            c.db.snapshot()
+                .design
+                .ext::<sc_synth::TreeRecord>(&sc_synth::TREE_ARRIVAL)
+                .map_or(0, |r| r.plans().len());
+        if tree {
+            assert!(plans >= 1, "the late addend makes a plan");
+        } else {
+            assert_eq!(plans, 0);
+        }
+        let _ = c.env.events.take_sorted();
+        let out = check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(out["outputs_unproved"], 0, "tree {tree}: {out}");
+        assert_eq!(out["outputs_different"], 0, "tree {tree}: {out}");
+        let (diags, metrics) = c.env.events.take_sorted();
+        let metric = |n: &str| metrics.iter().find(|m| m.name == n).map(|m| m.value);
+        assert_eq!(metric("synth.check.booth_proved"), Some(1.0));
+        let replayed = metric("synth.check.plan_replayed").unwrap();
+        if tree {
+            assert!(replayed >= 1.0, "{replayed}");
+        } else {
+            assert_eq!(replayed, 0.0);
+        }
+        assert_eq!(metric("synth.check.plan_refused"), Some(0.0), "{diags:?}");
+        assert_eq!(metric("synth.check.plan_unproved"), Some(0.0), "{diags:?}");
+    }
+}

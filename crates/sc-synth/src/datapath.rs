@@ -556,12 +556,10 @@ pub(crate) fn boundary(
             reading += 1;
             first.get_or_insert(Skip::ReadsOutside);
         }
-        let outside_reader =
-            *others > 0
-                || readers.iter().any(|x| {
-                    !ir.node_dp_region(*x)
-                        .is_some_and(|t| cut.tags.contains(&t))
-                });
+        let outside_reader = *others > 0
+            || readers
+                .iter()
+                .any(|x| !ir.node_dp_region(*x).is_some_and(|t| cut.tags.contains(&t)));
         if outside_reader && !cut.outputs.contains(&g.raw()) {
             read += 1;
             first.get_or_insert(Skip::ReadFromOutside);
@@ -569,10 +567,9 @@ pub(crate) fn boundary(
             // A reader that is no gate of an adder region reads the signal as it is.
             plain_reader |= *others > 0
                 || readers.iter().any(|x| {
-                    !ir.node_dp_region(*x)
-                        .is_some_and(|t| {
-                            cut.tags.contains(&t) || shared.is_some_and(|is_add| is_add(t))
-                        })
+                    !ir.node_dp_region(*x).is_some_and(|t| {
+                        cut.tags.contains(&t) || shared.is_some_and(|is_add| is_add(t))
+                    })
                 });
         }
     }

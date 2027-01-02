@@ -724,6 +724,11 @@ pub const SYN1732: Code = Code::note("SYN1732");
 pub const SYN1733: Code = Code::note("SYN1733");
 /// A product that `legalize_booth` rewrote is not proved on the golden side.
 pub const SYN1734: Code = Code::note("SYN1734");
+/// A plan of the record `tree_arrival` is not built on the golden side.
+pub const SYN1735: Code = Code::note("SYN1735");
+/// The counter tree of a plan of the record `tree_arrival` is not proved on the golden side and
+/// its sum is chained adders.
+pub const SYN1736: Code = Code::note("SYN1736");
 
 /// The library has no tie cell for a constant that the design uses.
 pub const TIE_NO_CELL: Code = Code::error("APP0901");
@@ -2395,6 +2400,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1734,
         summary: "a product that legalize_booth rewrote is not proved on the golden side",
         explanation: "The golden side of `synth.check` runs `legalize_booth` as the stage `lower` recorded it and proves each rewritten product against the product it replaced, by reading the new terms back: the terms of each digit against the digit times the multiplicand for every value of the three bits of its window, the digits against the multiplier, and the places, signs and extensions of the terms. A product that is not proved (a term that reads a bit outside its window, a row that is not a multiple of the multiplicand, a wrong digit, terms at other places, a product of one value with itself, a result wider than 256 bits) is not trusted: it stays the product, the pass runs again without it, and the netlist side is compared with that form. The proof never refutes. The message names the module, the op, the index of the product and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1735,
+        summary: "a plan of the record tree_arrival is not built on the golden side",
+        explanation: "The pass `tree_arrival` of the stage `datapath` builds the counter tree of a sum region again from arrival times and records its plan (the extension `tree_arrival`). The golden side of `synth.check` builds the tree of each plan for the `macc` of the same module, width and addends, so the two sides share the points of the tree, and proves it like every tree it builds. This plan is not built: no `macc` of the golden side has the module, width and addends of its region (a sum that the golden side does not merge, a product that is no `macc`, a region of a copy of a module with plans in several occurrences), the region is dissolved or no sum, or the plan does not fit the matrix of the golden side (other column heights, a counter that reads a signal made after it or two columns, a row that names a signal of another column, a signal read twice or by nothing). The golden side builds the Dadda tree of the lowering for that sum, and the comparison decides; the outputs behind the tree may be left unproved. The message names the region and the reason. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1736,
+        summary: "the counter tree of a plan of the record tree_arrival is not proved on the golden side",
+        explanation: "The golden side of `synth.check` built the counter tree of a plan of the record `tree_arrival` (`SYN1735` says when it does not) and proves it as it proves every tree: each full and half adder by its truth table, the rows rewritten backwards through the adders to the operand bits of the `macc` (to the bits of its matrix for a sum with a product, whose rows the lowering places as for the Dadda tree), and the final adder equal to the sum of its rows by SAT within `sat.inproc_conflicts` conflicts, doubled while the calls fit in `check.escalation_conflicts`. This tree is not proved: the plan is wrong, the budget ran out, or a step does not hold (the proof never refutes). The golden side lowers the sum as the ops it was (the root is excluded from `csa_merge`), chained adders, and the comparison decides. The message names the Word IR op of the sum, its width, its module, the region of the plan and the reason. Severity: note.",
     },
     CodeInfo {
         code: TIE_NO_CELL,

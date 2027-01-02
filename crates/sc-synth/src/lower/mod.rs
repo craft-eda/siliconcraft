@@ -39,10 +39,11 @@ mod hier;
 mod logic;
 mod macc;
 mod mul;
-pub use mul::{ConstForm, const_digits};
 pub(crate) use arith::table_adder;
+pub use mul::{ConstForm, const_digits};
 pub(crate) use mul::{Matrix, ProductForm, RowFaults, Rows, place_rows};
 pub mod prove;
+pub mod replay;
 mod select;
 mod shift;
 mod state;
@@ -107,6 +108,11 @@ pub struct LowerOpts {
     /// (`None` in every flow; the lowering itself never reads it).
     #[doc(hidden)]
     pub csa_fault: Option<crate::csa_merge::CsaFault>,
+    /// The golden side of `synth.check`: the plans of the record `tree_arrival` by module
+    /// (`replay::PlanTable`). With `tree_proof`, a `macc` whose sum a plan names is summed by the
+    /// counters of the plan when the plan fits its matrix, else by the Dadda tree; `None` (every
+    /// flow) reads no plan.
+    pub tree_plans: Option<std::sync::Arc<replay::PlanTable>>,
 }
 
 impl Default for LowerOpts {
@@ -122,6 +128,7 @@ impl Default for LowerOpts {
             csa_trees: true,
             csa_exact: true,
             csa_fault: None,
+            tree_plans: None,
         }
     }
 }
@@ -144,6 +151,7 @@ impl LowerOpts {
             csa_trees: true,
             csa_exact: true,
             csa_fault: None,
+            tree_plans: None,
         }
     }
 
@@ -233,6 +241,8 @@ pub struct Lowered {
     /// The log of every counter tree, in lowering order; empty unless
     /// `LowerOpts::tree_proof` is set.
     pub tree_log: Vec<prove::TreeLog>,
+    /// What became of the plans of `LowerOpts::tree_plans`.
+    pub replay: replay::ReplayOut,
 }
 
 /// The enable of one tri-state bit and the `tristate` value it comes from.
@@ -320,6 +330,13 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) last_rows: Option<prove::Rows>,
     /// The logs of the trees lowered so far.
     pub(crate) tree_log: Vec<prove::TreeLog>,
+    /// The plans of the record `tree_arrival` left to take, by module (`LowerOpts::tree_plans`),
+    /// each with the flag that a sum took it.
+    pub(crate) plans: BTreeMap<String, Vec<(replay::Candidate, bool)>>,
+    /// Whether the plans are built without their shape check (a fault of the tests).
+    pub(crate) plans_unchecked: bool,
+    /// What became of the plans so far.
+    pub(crate) replay: replay::ReplayOut,
 }
 
 /// Lowers the Word IR `word` to a Bit IR. `libs` and `lib` give the cells of the library
@@ -390,6 +407,12 @@ pub fn lower_live(
         l.arrays = opts.arrays;
         l.log_trees = opts.tree_proof.is_some();
         l.cast_fault = opts.cast_fault;
+        if l.log_trees
+            && let Some(t) = &opts.tree_plans
+        {
+            l.plans = t.by_module();
+            l.plans_unchecked = t.unchecked;
+        }
         l
     };
     let order = {
@@ -421,6 +444,15 @@ pub fn lower_live(
     if l.failed {
         return Err(l.diags);
     }
+    // The plans no sum took, in region order.
+    let mut unmatched: Vec<(sc_core::id::DpRegionId, String)> = std::mem::take(&mut l.plans)
+        .into_values()
+        .flatten()
+        .filter(|(_, used)| !used)
+        .map(|(c, _)| (c.region, c.name))
+        .collect();
+    unmatched.sort();
+    l.replay.unmatched = unmatched;
     Ok(Lowered {
         bit: l.bit,
         diags: l.diags,
@@ -431,6 +463,7 @@ pub fn lower_live(
         regions: l.arith_new,
         region_addends: l.arith_addends,
         tree_log: l.tree_log,
+        replay: l.replay,
     })
 }
 
@@ -474,6 +507,9 @@ impl<'a> Lowerer<'a> {
             cell_log: Vec::new(),
             last_rows: None,
             tree_log: Vec::new(),
+            plans: BTreeMap::new(),
+            plans_unchecked: false,
+            replay: replay::ReplayOut::default(),
         }
     }
 

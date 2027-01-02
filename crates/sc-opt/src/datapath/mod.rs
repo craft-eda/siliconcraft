@@ -23,8 +23,8 @@
 //! is timed.
 
 mod profile;
-mod trial;
 pub mod tree;
+mod trial;
 pub mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};

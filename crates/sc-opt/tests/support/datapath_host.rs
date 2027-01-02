@@ -424,7 +424,10 @@ pub(crate) fn run_datapath(
             if !DatapathKnobs::defs().iter().any(|d| d.name == knob) {
                 return Err(Diagnostic::new(
                     SYN1504,
-                    format!("column {}: `{}` has no option `{k}`", spec.column, spec.name),
+                    format!(
+                        "column {}: `{}` has no option `{k}`",
+                        spec.column, spec.name
+                    ),
                 ));
             }
             env.knobs.insert(knob, v.clone());

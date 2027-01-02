@@ -129,8 +129,8 @@ fn site_in(
         .leaves
         .iter()
         .map(|l| l.node().raw())
-            .filter(|n| *n != 0)
-            .collect();
+        .filter(|n| *n != 0)
+        .collect();
     leaf_nodes.sort_unstable();
     leaf_nodes.dedup();
     let inputs: Vec<Lit> = leaf_nodes

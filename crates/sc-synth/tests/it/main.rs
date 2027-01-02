@@ -95,6 +95,7 @@ mod stored;
 mod strash;
 mod tdm;
 mod tree_arrival;
+mod tree_replay;
 mod width_reduce;
 mod width_reduce_facts;
 mod width_reduce_rules;

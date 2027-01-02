@@ -20,7 +20,9 @@
 //!   They are the operands `a` and `b` of the final adder of the table with the carry-in 0.
 //!
 //! The record is written by the stage `datapath` and removed by the stages `elaborate` and
-//! `lower`, which make the regions again.
+//! `lower`, which make the regions again. The golden side of `synth.check` reads it
+//! (`lower::replay`): it builds the tree of each plan that fits its own matrix
+//! ([`TreePlan::fit`]) and proves it like every tree it builds.
 
 use std::sync::Arc;
 
@@ -104,9 +106,225 @@ impl TreePlan {
             rows: plan
                 .cols
                 .iter()
-                .map(|c| [c.first().copied().unwrap_or(NONE), c.get(1).copied().unwrap_or(NONE)])
+                .map(|c| {
+                    [
+                        c.first().copied().unwrap_or(NONE),
+                        c.get(1).copied().unwrap_or(NONE),
+                    ]
+                })
                 .collect(),
         }
+    }
+}
+
+/// The faults of the tests of the golden side: a record changed before the golden side reads
+/// it. A reader must refuse each (the shape check of [`TreePlan::fit`]) or build a tree that its
+/// proof does not prove; the comparison of a correct netlist with that golden side is never a
+/// difference.
+#[doc(hidden)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TreeRecordFault {
+    /// The first input of the first counter and the first bit of the next column that has one
+    /// trade places everywhere they are read.
+    SwapColumns,
+    /// [`TreeRecordFault::SwapColumns`], and the reader builds the plan without its shape check:
+    /// the proof of the tree must refuse it.
+    SwapColumnsUnchecked,
+    /// The last counter is left out.
+    DropCounter,
+    /// Row 0 of the first column that has one names the signal of row 0 of the next column that
+    /// has one.
+    WrongRow,
+    /// The first column is one bit higher.
+    HeightOffByOne,
+}
+
+impl TreeRecordFault {
+    /// Whether the reader leaves out the shape check.
+    #[must_use]
+    pub fn unchecked(self) -> bool {
+        self == TreeRecordFault::SwapColumnsUnchecked
+    }
+}
+
+/// Why a plan does not fit a matrix.
+fn refuse(what: String) -> Result<(), String> {
+    Err(what)
+}
+
+impl TreePlan {
+    /// This plan with the fault `fault` of the tests.
+    #[must_use]
+    pub fn faulted(&self, fault: TreeRecordFault) -> TreePlan {
+        let mut p = self.clone();
+        match fault {
+            TreeRecordFault::SwapColumns | TreeRecordFault::SwapColumnsUnchecked => {
+                let first_bit: Vec<u32> = p
+                    .heights
+                    .iter()
+                    .scan(0u32, |at, h| {
+                        let s = *at;
+                        *at += *h;
+                        Some(s)
+                    })
+                    .collect();
+                let Some(c0) = p.counters.first().map(|c| c[0]) else {
+                    return p;
+                };
+                let col_of = |s: u32| first_bit.iter().rposition(|f| *f <= s);
+                let Some(col) = col_of(c0) else { return p };
+                let Some(other) = (col + 1..p.heights.len())
+                    .find(|c| p.heights[*c] > 0)
+                    .map(|c| first_bit[c])
+                else {
+                    return p;
+                };
+                let swap = |x: &mut u32| {
+                    if *x == c0 {
+                        *x = other;
+                    } else if *x == other {
+                        *x = c0;
+                    }
+                };
+                p.counters.iter_mut().flatten().for_each(swap);
+                p.rows.iter_mut().flatten().for_each(swap);
+            }
+            TreeRecordFault::DropCounter => {
+                p.counters.pop();
+            }
+            TreeRecordFault::WrongRow => {
+                let firsts: Vec<usize> = (0..p.rows.len())
+                    .filter(|c| p.rows[*c][0] != NONE)
+                    .take(2)
+                    .collect();
+                if let [a, b] = firsts[..] {
+                    p.rows[a][0] = p.rows[b][0];
+                }
+            }
+            TreeRecordFault::HeightOffByOne => {
+                if let Some(h) = p.heights.first_mut() {
+                    *h += 1;
+                }
+            }
+        }
+        p
+    }
+
+    /// Whether the plan can be built over `inputs` matrix bits without reading a signal that
+    /// does not exist: every counter reads only signals made before it and every row names a
+    /// signal of the plan. This holds for every plan that [`TreePlan::fit`] takes.
+    ///
+    /// # Errors
+    /// The first index that is out of range, in words.
+    pub fn buildable(&self, inputs: usize) -> Result<(), String> {
+        for (k, c) in self.counters.iter().enumerate() {
+            let made = inputs + 2 * k;
+            for (p, s) in c.iter().enumerate() {
+                if p == 2 && *s == NONE {
+                    continue;
+                }
+                if *s as usize >= made {
+                    return refuse(format!(
+                        "counter {k} reads the signal {s}, which is not made before it"
+                    ));
+                }
+            }
+        }
+        let total = inputs + 2 * self.counters.len();
+        if let Some(s) = self
+            .rows
+            .iter()
+            .flatten()
+            .find(|s| **s != NONE && **s as usize >= total)
+        {
+            return refuse(format!(
+                "a row names the signal {s}, which the plan does not make"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The shape check of a reader: whether this plan is a counter tree of a matrix with the
+    /// column heights `heights`, so that its two rows add up to the sum of the matrix modulo
+    /// `2^w` (`w` the number of columns). The heights are those of the plan; every counter reads
+    /// signals made before it, all of one column, and puts its sum in that column and its carry
+    /// in the next; every row names a signal of its own column; every signal of a column below
+    /// `w` is read exactly once (by a counter or a row) and no signal twice. A reader that finds
+    /// a plan that does not fit builds the tree it builds without a record.
+    ///
+    /// # Errors
+    /// The first thing that does not fit, in words.
+    pub fn fit(&self, heights: &[usize]) -> Result<(), String> {
+        let w = heights.len();
+        if self.heights.len() != w {
+            return refuse(format!(
+                "the plan has {} columns and the sum {w}",
+                self.heights.len()
+            ));
+        }
+        if let Some(c) = (0..w).find(|c| self.heights[*c] as usize != heights[*c]) {
+            return refuse(format!(
+                "column {c} has {} bits in the plan and {} in the sum",
+                self.heights[c], heights[c]
+            ));
+        }
+        if self.rows.len() != w {
+            return refuse(format!(
+                "the plan has rows for {} columns and the sum {w}",
+                self.rows.len()
+            ));
+        }
+        let inputs: usize = heights.iter().sum();
+        self.buildable(inputs)?;
+        let total = inputs + 2 * self.counters.len();
+        let mut col: Vec<usize> = Vec::with_capacity(total);
+        for (c, h) in heights.iter().enumerate() {
+            col.extend(std::iter::repeat_n(c, *h));
+        }
+        let mut read = vec![false; total];
+        for (k, c) in self.counters.iter().enumerate() {
+            let used = if c[2] == NONE { 2 } else { 3 };
+            let mut at: Option<usize> = None;
+            for s in &c[..used] {
+                let s = *s as usize;
+                if read[s] {
+                    return refuse(format!("the signal {s} is read twice"));
+                }
+                read[s] = true;
+                match at {
+                    None => at = Some(col[s]),
+                    Some(a) if a != col[s] => {
+                        return refuse(format!("counter {k} reads the columns {a} and {}", col[s]));
+                    }
+                    Some(_) => {}
+                }
+            }
+            let a = at.unwrap_or(0);
+            col.push(a);
+            col.push(a + 1);
+        }
+        for (c, r) in self.rows.iter().enumerate() {
+            for s in r.iter().filter(|s| **s != NONE) {
+                let s = *s as usize;
+                if col[s] != c {
+                    return refuse(format!(
+                        "the row of column {c} names a signal of column {}",
+                        col[s]
+                    ));
+                }
+                if read[s] {
+                    return refuse(format!("the signal {s} is read twice"));
+                }
+                read[s] = true;
+            }
+        }
+        if let Some(s) = (0..total).find(|s| !read[*s] && col[*s] < w) {
+            return refuse(format!(
+                "the signal {s} of column {} is read by nothing",
+                col[s]
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -164,7 +382,11 @@ impl TreeRecord {
     pub fn with(&self, plans: &[TreePlan]) -> TreeRecord {
         let mut all: Vec<TreePlan> = plans.to_vec();
         let new: Vec<DpRegionId> = plans.iter().map(|p| p.region).collect();
-        all.extend(self.plans().into_iter().filter(|p| !new.contains(&p.region)));
+        all.extend(
+            self.plans()
+                .into_iter()
+                .filter(|p| !new.contains(&p.region)),
+        );
         TreeRecord::of(&all)
     }
 
@@ -243,7 +465,10 @@ fn check(s: &TreeRecord) -> Result<(), (&'static str, &'static str)> {
         return Err(("tree_arrival.region", "the regions do not ascend strictly"));
     }
     if !s.counter_in.len().is_multiple_of(3) {
-        return Err(("tree_arrival.counter_in", "not three entries for each counter"));
+        return Err((
+            "tree_arrival.counter_in",
+            "not three entries for each counter",
+        ));
     }
     if s.row.len() != 2 * s.height.len() {
         return Err(("tree_arrival.row", "not two entries for each column"));
@@ -253,7 +478,10 @@ fn check(s: &TreeRecord) -> Result<(), (&'static str, &'static str)> {
         let ce = s.col_end[k] as usize;
         let ke = s.counter_end[k] as usize;
         if ce < col || ce > s.height.len() {
-            return Err(("tree_arrival.col_end", "a running sum that falls or passes the end"));
+            return Err((
+                "tree_arrival.col_end",
+                "a running sum that falls or passes the end",
+            ));
         }
         if ke < ctr || ke > s.counter_in.len() / 3 {
             return Err((
@@ -371,6 +599,43 @@ mod tests {
         assert_eq!(rec2.plans().len(), 2);
         assert!(rec.retag(DpRegionId::new(1), None).is_some());
         assert!(rec.retag(DpRegionId::new(7), None).is_none());
+    }
+
+    /// A plan fits the matrix it was made on, and each fault of the record is refused by the
+    /// shape check of a reader, which a plan over other heights does not fit either. Mutation:
+    /// the column test of the counters left out lets `SwapColumns` through.
+    #[test]
+    fn a_plan_fits_its_matrix_and_each_fault_is_refused() {
+        let arr = vec![
+            vec![0, 0, 0, 5],
+            vec![0, 0, 0, 9, 9],
+            vec![0, 0, 1],
+            vec![2],
+        ];
+        let heights: Vec<usize> = arr.iter().map(Vec::len).collect();
+        let p = plan(&arr, &CounterModel::gates(), TdmFault::None);
+        let tp = TreePlan::of(DpRegionId::new(2), &heights, &p);
+        assert_eq!(tp.fit(&heights), Ok(()));
+        let mut other = heights.clone();
+        other[3] += 1;
+        assert!(tp.fit(&other).unwrap_err().contains("column 3"));
+        for f in [
+            TreeRecordFault::SwapColumns,
+            TreeRecordFault::SwapColumnsUnchecked,
+            TreeRecordFault::DropCounter,
+            TreeRecordFault::WrongRow,
+            TreeRecordFault::HeightOffByOne,
+        ] {
+            let bad = tp.faulted(f);
+            assert_ne!(bad, tp, "{f:?} changes the plan");
+            assert!(bad.fit(&heights).is_err(), "{f:?} fits");
+        }
+        // A swap keeps every index in range: the plan can be built, only the shape is wrong.
+        let n: usize = heights.iter().sum();
+        assert_eq!(
+            tp.faulted(TreeRecordFault::SwapColumns).buildable(n),
+            Ok(())
+        );
     }
 
     /// A counter that reads a signal made after it is refused by the shape check.

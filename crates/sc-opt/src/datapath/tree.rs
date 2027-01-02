@@ -209,7 +209,10 @@ fn faults() -> TreeFaults {
 
 impl TreeArrival<'_> {
     /// The sites, the trial map, the plans and the rebuild.
-    #[allow(clippy::too_many_lines, reason = "one pass: knobs, sites, estimate, plan, rebuild")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass: knobs, sites, estimate, plan, rebuild"
+    )]
     fn rebuild(
         &mut self,
         subject: &mut BitSubject,
@@ -329,7 +332,8 @@ impl TreeArrival<'_> {
         first.discard(an);
         drop(estimate);
         out.trials = 1;
-        let arrive: Vec<BTreeMap<u32, sc_synth::Fs>> = times.into_iter().map(|t| t.arrive).collect();
+        let arrive: Vec<BTreeMap<u32, sc_synth::Fs>> =
+            times.into_iter().map(|t| t.arrive).collect();
 
         let plan_phase = env.live.phase("plan");
         let plans = plan_trees(bit, &sites, &arrive, &model, faults)?;
@@ -362,9 +366,12 @@ impl TreeArrival<'_> {
             env.emit(d);
         }
         if !done.moved.is_empty() {
-            *out
-                .skipped
-                .entry(sc_synth::tree_arrival::TreeSkip::OutputMoved.name().to_owned())
+            *out.skipped
+                .entry(
+                    sc_synth::tree_arrival::TreeSkip::OutputMoved
+                        .name()
+                        .to_owned(),
+                )
                 .or_insert(0) += done.moved.len() as u64;
             env.emit(Diagnostic::new(
                 SYN1417,

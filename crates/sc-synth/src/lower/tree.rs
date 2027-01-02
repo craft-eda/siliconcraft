@@ -87,9 +87,15 @@ impl Lowerer<'_> {
             .iter()
             .any(|t| matches!(t.leaf, Leaf::Product(..)));
         if self.log_trees {
-            // The golden side makes no region: the same rows, one adder.
-            let (mat, ..) = self.build_tree(m, w, tree, operands, dp)?;
-            return self.sum_logged_tree(m, mat, dp, op, w, (leaves, product));
+            // The golden side makes no region: the same rows, one adder; the counters of the plan
+            // of the record `tree_arrival` for this sum when one fits, else the Dadda tree.
+            let (mat, _, addends) = self.build_tree(m, w, tree, operands, dp)?;
+            let cols = mat.into_columns();
+            let module = self.word.module_name(md.w).to_owned();
+            if let Some(plan) = self.take_plan(&module, w, &addends, &cols) {
+                return self.sum_replayed(m, cols, dp, (op, w), (leaves, product), &plan);
+            }
+            return self.sum_logged_tree(m, cols, dp, op, w, (leaves, product));
         }
         self.tree_region(m, w, dp, tree, operands)
     }
@@ -240,20 +246,20 @@ impl Lowerer<'_> {
         Ok((mat, roles, addends))
     }
 
-    /// [`Lowerer::sum_matrix`] of a tree that is logged for the proof of the golden side: a tree
+    /// [`Lowerer::sum_columns`] of a tree that is logged for the proof of the golden side: a tree
     /// with a product is noted as such (its proof is out of scope, so its cells are not kept),
     /// any other tree with its operands, adders, rows and sum.
     fn sum_logged_tree(
         &mut self,
         m: BModuleId,
-        mat: Matrix,
+        cols: Vec<Vec<Lit>>,
         dp: Option<DpRegionId>,
         root: OpId,
         width: usize,
         (leaves, product): (BTreeMap<ValueId, Vec<Lit>>, bool),
     ) -> R<Vec<Lit>> {
         if product {
-            let sum = self.sum_matrix(m, mat, dp)?;
+            let sum = self.sum_columns(m, cols, dp)?;
             self.tree_log.push(super::prove::TreeLog {
                 root,
                 width,
@@ -263,10 +269,12 @@ impl Lowerer<'_> {
                 a: Vec::new(),
                 b: Vec::new(),
                 sum: sum.clone(),
+                plan: None,
+                columns: Vec::new(),
             });
             return Ok(sum);
         }
-        let (sum, logged) = self.sum_logged(m, mat, dp)?;
+        let (sum, logged) = self.sum_logged(m, cols, dp)?;
         if let Some((cells, rows)) = logged {
             self.tree_log.push(super::prove::TreeLog {
                 root,
@@ -277,6 +285,8 @@ impl Lowerer<'_> {
                 a: rows.a,
                 b: rows.b,
                 sum: sum.clone(),
+                plan: None,
+                columns: Vec::new(),
             });
         }
         Ok(sum)

@@ -471,7 +471,18 @@ impl Lowerer<'_> {
         mat: Matrix,
         dp: Option<DpRegionId>,
     ) -> R<Vec<Lit>> {
-        let cols = self.reduce_columns(m, mat.into_columns(), dp)?;
+        self.sum_columns(m, mat.into_columns(), dp)
+    }
+
+    /// [`Lowerer::sum_matrix`] of the columns of a matrix with its constant placed
+    /// ([`Matrix::into_columns`]).
+    pub(crate) fn sum_columns(
+        &mut self,
+        m: BModuleId,
+        cols: Vec<Vec<Lit>>,
+        dp: Option<DpRegionId>,
+    ) -> R<Vec<Lit>> {
+        let cols = self.reduce_columns(m, cols, dp)?;
         let row = |k: usize| -> Vec<Lit> {
             cols.iter()
                 .map(|c| c.get(k).copied().unwrap_or(Lit::FALSE))
@@ -511,9 +522,13 @@ impl Lowerer<'_> {
                     lits: o,
                     sign: false,
                 };
-                place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
-                    lw.and(md.b, x, y, tag)
-                })?;
+                place_rows(
+                    &mut mat,
+                    &rows,
+                    (false, 0),
+                    RowFaults::default(),
+                    &mut |x, y| lw.and(md.b, x, y, tag),
+                )?;
             }
             let sum = lw.sum_matrix(md.b, mat, tag)?;
             // Every operand is one plain addend.
@@ -570,9 +585,13 @@ impl Lowerer<'_> {
         self.in_sum_region(m, w, dp, |lw, tag| {
             let mut mat = Matrix::new(w);
             let rows = Rows::Product { a, b, signed: None };
-            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
-                lw.and(m, x, y, tag)
-            })?;
+            place_rows(
+                &mut mat,
+                &rows,
+                (false, 0),
+                RowFaults::default(),
+                &mut |x, y| lw.and(m, x, y, tag),
+            )?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(product_built(sum, (a, w), (b, w), false, false))
         })
@@ -601,9 +620,13 @@ impl Lowerer<'_> {
                 b,
                 signed: Some((n, k)),
             };
-            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |x, y| {
-                lw.and(m, x, y, tag)
-            })?;
+            place_rows(
+                &mut mat,
+                &rows,
+                (false, 0),
+                RowFaults::default(),
+                &mut |x, y| lw.and(m, x, y, tag),
+            )?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             Ok(product_built(sum, (a, n), (b, k), true, false))
         })?;
@@ -628,9 +651,13 @@ impl Lowerer<'_> {
             // matrix as `~(x << k) + 1`.
             let mut mat = Matrix::new(w);
             let rows = Rows::Constant { x, c };
-            place_rows(&mut mat, &rows, (false, 0), RowFaults::default(), &mut |p, q| {
-                lw.and(m, p, q, tag)
-            })?;
+            place_rows(
+                &mut mat,
+                &rows,
+                (false, 0),
+                RowFaults::default(),
+                &mut |p, q| lw.and(m, p, q, tag),
+            )?;
             let sum = lw.sum_matrix(m, mat, tag)?;
             // The constant is the boundary signals of the factor `b`.
             let bits: Vec<Lit> = c

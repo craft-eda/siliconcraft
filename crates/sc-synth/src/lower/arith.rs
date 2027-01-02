@@ -110,6 +110,19 @@ pub(crate) fn table_adder<S: GateSink>(
 }
 
 impl Lowerer<'_> {
+    /// One output of a counter of a plan of the record `tree_arrival` (`tdm::gate_counter`, the
+    /// one builder of the counters of such a plan), with the gates of the lowering in `m` and
+    /// `dp`.
+    pub(crate) fn counter_out(
+        &mut self,
+        m: BModuleId,
+        dp: Option<DpRegionId>,
+        (half, ins): (bool, [Lit; 3]),
+        out: crate::tdm::CounterOut,
+    ) -> R<Lit> {
+        crate::tdm::gate_counter(&mut Site { lw: self, m, dp }, half, ins, out)
+    }
+
     /// The adder of the table (`AdderArch::CANONICAL`) of `a + b + cin` and the number of positions below bit 0.
     fn adder_leaves(a: &[Lit], b: &[Lit], cin: Lit) -> (Prefix, usize) {
         let (leaves, off) = Prefix::leaves(a, b, cin);

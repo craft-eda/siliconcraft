@@ -124,11 +124,7 @@ impl CounterModel {
     #[must_use]
     pub fn from_gate_arcs(g: &GateArcs) -> CounterModel {
         // The slow pins reach the carry through `a ^ b` then `& c` or through `a & b`.
-        let slow_carry = g
-            .xor
-            .saturating_add(g.and)
-            .max(g.and)
-            .saturating_add(g.or);
+        let slow_carry = g.xor.saturating_add(g.and).max(g.and).saturating_add(g.or);
         let fast_carry = g.and.saturating_add(g.or);
         CounterModel {
             fa: [

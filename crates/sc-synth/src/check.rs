@@ -124,6 +124,29 @@ pub struct TreeCounts {
     /// The products that the stage rewrote and this side leaves as products: not proved
     /// (`SYN1734`), or in a root whose counter tree was not proved.
     pub booth_excluded: u64,
+    /// The plans of the record `tree_arrival` whose counters this side built for the `macc` of
+    /// their sum (`lower::replay`), in the lowering it kept. Each tree is proved as every tree is
+    /// (`proved`, or `out_of_scope` with its counters proved against its matrix for a sum with a
+    /// product).
+    pub plan_replayed: u64,
+    /// The plans this side did not build (`SYN1735`): no `macc` of their module, width and
+    /// addends, or a plan that does not fit its matrix. Their sums are Dadda trees.
+    pub plan_refused: u64,
+    /// The plans whose trees were built and not proved (`SYN1736`): their sums are chained, and
+    /// counted in `chained` too.
+    pub plan_unproved: u64,
+}
+
+/// The test hooks of the golden side: a fault of `legalize_booth` on this side only
+/// (`booth_prove.rs`) and a fault of the record `tree_arrival` as this side reads it
+/// (`lower::replay`). Both `None` in every flow.
+#[doc(hidden)]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct GoldenHooks {
+    /// The fault of `legalize_booth`.
+    pub booth: Option<crate::legalize_booth::BoothFault>,
+    /// The fault of the record.
+    pub record: Option<crate::tree_record::TreeRecordFault>,
 }
 
 /// The options, the unit cost, the hold inputs and the test hook of [`check_golden_hooked`].
@@ -423,6 +446,12 @@ pub struct GoldenBit {
 /// proved, or that sits in a root whose counter tree is not proved, stays a product and is lowered
 /// as its AND rows.
 ///
+/// With `opts.tree_plans` (the plans of the record `tree_arrival`), a `macc` whose sum has a
+/// plan that fits its matrix is summed by the counters of the plan (`lower::replay`) and proved
+/// like every tree; a plan that no sum takes or that does not fit is noted (`SYN1735`) and its
+/// sum is the Dadda tree, and a tree of a plan that is not proved (`SYN1736`) is chained like any
+/// tree that is not proved.
+///
 /// A second round (the pass and the lowering again) runs only after a miss, once per round of
 /// misses. The roots of one round are proved in parallel (`sc_kernel::map_range`, in root order),
 /// as are the counter trees, so the verdicts and the diagnostics are the same at any thread
@@ -447,6 +476,9 @@ fn lower_proved(
     // The products of `legalize_booth` this side leaves alone: those in a root whose counter
     // tree was not proved (the products the proof does not prove are found again each round).
     let mut booth_out: std::collections::BTreeSet<(sc_word::OpId, u32)> =
+        std::collections::BTreeSet::new();
+    // The plans whose trees were built and not proved, in any round.
+    let mut plans_unproved: std::collections::BTreeSet<sc_core::id::DpRegionId> =
         std::collections::BTreeSet::new();
     loop {
         let cfg = crate::csa_merge::CsaCfg {
@@ -486,6 +518,9 @@ fn lower_proved(
         job.check().map_err(|d| vec![d])?;
         if done.unproved.is_empty() {
             notes.extend(booth_side.notes);
+            let refused = plan_notes(opts.tree_plans.as_deref(), &lowered, &plans_unproved);
+            let plan_refused = refused.len() as u64;
+            notes.extend(refused);
             let counts = TreeCounts {
                 proved: done.proved,
                 out_of_scope: done.out_of_scope,
@@ -494,9 +529,13 @@ fn lower_proved(
                 macc_proved_walk: macc.walked,
                 booth_proved: booth_side.proved,
                 booth_excluded: booth_side.excluded + booth_out.len() as u64,
+                plan_replayed: lowered.replay.replayed.len() as u64,
+                plan_refused,
+                plan_unproved: plans_unproved.len() as u64,
             };
             return Ok((lowered, counts, notes));
         }
+        plans_unproved.extend(done.unproved_plans.iter().copied());
         // The roots are ops of the Word IR the Booth rows were made in; the exclusion sets
         // name the ops of the merged Word IR. A root with Booth rows keeps its products next.
         if let Some(bev) = booth_ev {
@@ -516,6 +555,47 @@ fn lower_proved(
     }
 }
 
+/// The notes of the plans of `table` that the lowering `lowered` did not build (`SYN1735`), in
+/// region order: those refused before the lowering, those a sum took and that do not fit its
+/// matrix, and those no sum took, except the plans whose trees were built in an earlier round and
+/// not proved (`unproved`, noted by `SYN1736`: their roots are chained now, so no sum takes them).
+fn plan_notes(
+    table: Option<&crate::lower::replay::PlanTable>,
+    lowered: &Lowered,
+    unproved: &std::collections::BTreeSet<sc_core::id::DpRegionId>,
+) -> Vec<Diagnostic> {
+    let Some(table) = table else {
+        return Vec::new();
+    };
+    let mut out: Vec<(sc_core::id::DpRegionId, String)> = table.refused.clone();
+    out.extend(lowered.replay.refused.iter().cloned());
+    out.extend(
+        lowered
+            .replay
+            .unmatched
+            .iter()
+            .filter(|(r, _)| !unproved.contains(r))
+            .map(|(r, n)| {
+                (
+                    *r,
+                    format!("{n}: no `macc` of the golden side has the module, width and addends of the region"),
+                )
+            }),
+    );
+    out.sort();
+    out.into_iter()
+        .map(|(r, why)| {
+            Diagnostic::new(
+                crate::codes::SYN1735,
+                format!(
+                    "the plan of the counter tree of region {} is not built on the golden side, whose sum is the Dadda tree: {why}",
+                    r.raw()
+                ),
+            )
+        })
+        .collect()
+}
+
 /// The frozen Word IR with the mechanical forms of the memories, arrays and computed extracts
 /// taken apart and the records of the refinements of the free values applied (the frozen copy
 /// itself when it holds none of them), lowered; the trees with their proofs, the notes, and the
@@ -526,7 +606,7 @@ fn lower_golden(
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
     check: Option<&CheckOpts>,
-    booth_fault: Option<crate::legalize_booth::BoothFault>,
+    hooks: GoldenHooks,
     job: &Job,
 ) -> Result<(Lowered, TreeCounts, Vec<Diagnostic>, u64), Vec<Diagnostic>> {
     let faults = crate::golden_word::GoldenFaults {
@@ -535,7 +615,11 @@ fn lower_golden(
         ..crate::golden_word::GoldenFaults::default()
     };
     let expanded = crate::golden_word::golden_word_with(golden, design, job, faults)?;
-    let opts = lower_opts.clone();
+    let mut opts = lower_opts.clone();
+    // The plans of the counter trees that the pass `tree_arrival` rebuilt: the golden side builds
+    // the tree of each plan that fits, so the two sides share its points, and proves it.
+    let plans = crate::lower::replay::PlanTable::of(design, hooks.record);
+    opts.tree_plans = (!plans.is_empty()).then(|| std::sync::Arc::new(plans));
     // The snapshot of the Word IR right before `csa_merge`: the truth of the merge.
     let thawed = expanded.is_none().then(|| golden.thawed());
     let word = expanded
@@ -548,7 +632,7 @@ fn lower_golden(
         .and_then(crate::tops::Tops::booth)
         .unwrap_or(crate::tops::BoothRecord::NOT_RUN);
     let (lowered, trees, mut notes) =
-        lower_proved(word, (libs, lib), &opts, (&booth, booth_fault), job)?;
+        lower_proved(word, (libs, lib), &opts, (&booth, hooks.booth), job)?;
     let open = expanded.as_ref().map_or(0, |g| g.open);
     if let Some(g) = &expanded {
         notes.extend(g.notes.iter().cloned());
@@ -616,11 +700,21 @@ pub fn golden_bit(
     job: &Job,
     check: Option<&CheckOpts>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
-    golden_bit_with(golden, design, libs, lower_opts, (mode, None), job, check)
+    golden_bit_with(
+        golden,
+        design,
+        libs,
+        lower_opts,
+        (mode, GoldenHooks::default()),
+        job,
+        check,
+    )
 }
 
-/// As [`golden_bit`], with a fault of `legalize_booth` on the golden side only (the test hook of
-/// `booth_prove.rs`: a product rewritten wrongly there is not proved and stays a product).
+/// As [`golden_bit`], with the test hooks of the golden side (`GoldenHooks`): a fault of
+/// `legalize_booth` on this side only (a product rewritten wrongly is not proved and stays a
+/// product) and a fault of the record `tree_arrival` (a plan that does not fit is not built, a
+/// tree that is not proved is chained).
 ///
 /// # Errors
 /// As [`golden_bit`].
@@ -629,22 +723,15 @@ pub fn golden_bit_with(
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     lower_opts: &LowerOpts,
-    (mode, booth_fault): (GoldMode, Option<crate::legalize_booth::BoothFault>),
+    (mode, hooks): (GoldMode, GoldenHooks),
     job: &Job,
     check: Option<&CheckOpts>,
 ) -> Result<GoldenBit, Vec<Diagnostic>> {
     // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
-    let (mut lowered, trees, notes, open) = lower_golden(
-        golden,
-        design,
-        (libs, lib),
-        lower_opts,
-        check,
-        booth_fault,
-        job,
-    )?;
+    let (mut lowered, trees, notes, open) =
+        lower_golden(golden, design, (libs, lib), lower_opts, check, hooks, job)?;
     // The stage `lower` propagates the constants of the instances into the modules, so the netlist
     // is compared with the propagated modules, as the Bit IR of the stage `map` is. The pass is
     // checked here as it is in the stage `lower`, so its folding rules are not trusted: the facts

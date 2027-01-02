@@ -107,9 +107,9 @@ pub mod word;
 
 pub use canonicalize::{CanonCounts, Canonicalize, canonicalize, canonicalize_with};
 pub use check::{
-    Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
-    check_golden_inlined, check_golden_units, check_golden_with, check_opts, golden_bit,
-    golden_bit_with,
+    Checked, GoldMode, GoldenBit, GoldenHooks, TreeCounts, check_golden, check_golden_held,
+    check_golden_hooked, check_golden_inlined, check_golden_units, check_golden_with, check_opts,
+    golden_bit, golden_bit_with,
 };
 pub use clock_gate_record::{CLOCK_GATING, ClockGateRecord};
 pub use clock_gating::{
@@ -195,7 +195,6 @@ pub use predecode::{Predecode, PredecodeCounts, PredecodeFault};
 pub use progress::{CheckProgress, LiveProgress};
 pub use refine_undef::{RefineCounts, RefineFault, RefineUndef};
 pub use relax_record::{RELAX_AREA, RelaxRecord, Room};
-pub use tree_record::{TREE_ARRIVAL, TreePlan, TreeRecord};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
 pub use retype_array_reg::{
     RetypeArrayReg, RetypeCounts, RetypeEvidence, RetypeFault, RetypeRefinement,
@@ -226,6 +225,7 @@ pub use tops::{
     ArrayRecord, BoothRecord, CsaRecord, TOPS, Tops, applied_in, blocks_in, is_module_of, pin_rows,
     pins_in, sealed_in, word_ids_of,
 };
+pub use tree_record::{TREE_ARRIVAL, TreePlan, TreeRecord, TreeRecordFault};
 pub use uniquify::{
     Uniquify, UniquifyFault, UniquifyRefinement, UnitRefusal, block_units, needs_copies,
     shared_modules,

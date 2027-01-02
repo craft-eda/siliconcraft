@@ -36,13 +36,13 @@ use sc_core::id::DpRegionId;
 use sc_db::{Addend, ArithKind, DpRegionTable, Ext, Role};
 use sc_kernel::Job;
 
+use crate::Fs;
 use crate::adders::BitSink;
 use crate::codes::{SYN1415, SYN1416};
 use crate::datapath::{
     Cut, Settled, Skip, boundary, check_with_operands, replace_indexed, scratch_of,
 };
 use crate::lower::{Matrix, RowFaults, Rows, place_rows, table_adder};
-use crate::Fs;
 use crate::prefix::GateSink;
 use crate::tdm::{self, CounterModel, CounterOut, Plan, TdmFault};
 use crate::tree_record::TreePlan;
@@ -225,7 +225,9 @@ fn read_sum_roles(ports: &[(Role, Lit)], addends: &[Addend]) -> Result<SumRoles,
         if d.product {
             let bits = take(&b, k, d.width_b, "b")?;
             if d.constant && bits.iter().any(|l| l.node().raw() != 0) {
-                return Err(format!("the constant factor of addend {k} has a signal bit"));
+                return Err(format!(
+                    "the constant factor of addend {k} has a signal bit"
+                ));
             }
             rb.push(bits);
         } else {
@@ -235,11 +237,7 @@ fn read_sum_roles(ports: &[(Role, Lit)], addends: &[Addend]) -> Result<SumRoles,
     if outs.is_empty() {
         return Err("no sum role".to_owned());
     }
-    Ok(SumRoles {
-        a: ra,
-        b: rb,
-        outs,
-    })
+    Ok(SumRoles { a: ra, b: rb, outs })
 }
 
 /// The `Sum` regions of `ir` that the pass rebuilds, in (module, region) order, and the regions
@@ -469,17 +467,18 @@ pub fn plan_trees(
                 .unwrap_or(0)
         };
         let mut next = base;
-        let mat = site
-            .matrix::<Diagnostic>(&mut |x, y| {
-                if let Some(l) = Lit::fold_and(x, y) {
-                    return Ok(l);
-                }
-                let at = time(&times, x).max(time(&times, y)).saturating_add(model.and);
-                let l = Lit::new(NodeId::new(next), false);
-                times.insert(next, at);
-                next += 1;
-                Ok(l)
-            })?;
+        let mat = site.matrix::<Diagnostic>(&mut |x, y| {
+            if let Some(l) = Lit::fold_and(x, y) {
+                return Ok(l);
+            }
+            let at = time(&times, x)
+                .max(time(&times, y))
+                .saturating_add(model.and);
+            let l = Lit::new(NodeId::new(next), false);
+            times.insert(next, at);
+            next += 1;
+            Ok(l)
+        })?;
         let arrivals: Vec<Vec<u64>> = mat
             .into_columns()
             .iter()
@@ -810,7 +809,10 @@ pub fn rebuild_trees(
         let inside: HashSet<u32> = site.gates.iter().map(|g| g.raw()).collect();
         for (o, n) in site.outs.iter().zip(&b.new) {
             if inside.contains(&o.node().raw()) {
-                pairs.push((Lit::new(o.node(), false), if o.is_compl() { n.not() } else { *n }));
+                pairs.push((
+                    Lit::new(o.node(), false),
+                    if o.is_compl() { n.not() } else { *n },
+                ));
             }
         }
         old.extend(site.gates.iter().copied());
@@ -823,11 +825,8 @@ pub fn rebuild_trees(
         if !faults.stale_roles {
             ir.set_arith_ports(site.module, site.adder, b.roles);
         }
-        out.plans.push(TreePlan::of(
-            site.region,
-            &plans[k].heights,
-            &plans[k].plan,
-        ));
+        out.plans
+            .push(TreePlan::of(site.region, &plans[k].heights, &plans[k].plan));
         out.rebuilt.push(k);
     }
     out.killed = old.len() as u64;
