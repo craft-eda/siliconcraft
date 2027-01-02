@@ -67,6 +67,7 @@ impl Unroll {
         }
     }
 
+    #[allow(dead_code, reason = "no engine of this crate takes a simple path; its test is here")]
     pub(crate) fn enable_simple_path(&mut self) {
         assert_eq!(self.num_unroll, 0);
         self.simple_path = Some(Vec::new());
@@ -113,10 +114,6 @@ impl Unroll {
 
     pub(crate) fn var_next(&self, var: Var, num: usize) -> Var {
         self.next_map[var.0 as usize][num].var()
-    }
-
-    pub(crate) fn lits_next(&self, lits: &[Lit], num: usize) -> Vec<Lit> {
-        lits.iter().map(|&l| self.lit_next(l, num)).collect()
     }
 
     fn single_simple_path(&mut self, i: usize, j: usize) {

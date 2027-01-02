@@ -27,12 +27,12 @@ mod frame;
 mod ic3;
 mod lift;
 mod litvec;
+mod localabs;
 mod mic;
 mod predprop;
 mod proofoblig;
 mod propagate;
 mod solver;
-#[allow(dead_code, reason = "the options that use the unrolling come in the next changes")]
 mod unroll;
 mod utils;
 

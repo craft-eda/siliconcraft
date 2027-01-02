@@ -17,6 +17,7 @@ mod common;
 mod faults;
 mod hand;
 mod inn;
+mod localabs;
 mod options;
 mod predprop;
 mod random;

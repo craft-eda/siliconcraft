@@ -19,6 +19,7 @@ use crate::config::{Config, Fault};
 use crate::ctx::{Ctx, ts_lit};
 use crate::frame::Frames;
 use crate::lift::Lifter;
+use crate::localabs::LocalAbs;
 use crate::predprop::PredProp;
 use crate::proofoblig::{PoArena, PoId, ProofObligation, ProofObligationQueue};
 use crate::solver::{Base, FrameSolver, R, Shared, Stop};
@@ -76,6 +77,7 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) init_check: FrameSolver<S>,
     pub(crate) lift: Lifter<S>,
     pub(crate) predprop: Option<PredProp<S>>,
+    pub(crate) localabs: Option<LocalAbs<S>>,
     pub(crate) frame: Frames,
     pub(crate) pos: PoArena,
     pub(crate) obligations: ProofObligationQueue,
@@ -115,9 +117,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         make: impl Fn() -> S + 'static,
         job: &Job,
     ) -> Result<Self, Ic3Error> {
-        if cfg.inn && cfg.pred_prop {
+        if cfg.inn && (cfg.pred_prop || cfg.abs_cst || cfg.abs_trans) {
             return Err(Ic3Error::BadInput(
-                "internal signals do not go with the predicate property",
+                "internal signals do not go with local abstraction or the predicate property",
             ));
         }
         let mut ctx =
@@ -142,6 +144,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let predprop = cfg
             .pred_prop
             .then(|| PredProp::new(&ctx, &sh, cfg.fault));
+        let localabs = (cfg.abs_cst || cfg.abs_trans).then(|| LocalAbs::new(&ctx, cfg, &sh));
         Ok(Self {
             frame: Frames::new(&ctx),
             activity: Activity::new(&ctx),
@@ -156,6 +159,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             init_check,
             lift,
             predprop,
+            localabs,
             pos: PoArena::default(),
             obligations: ProofObligationQueue::new(),
             statistic: Statistic::default(),
@@ -314,6 +318,11 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// The trace of the chain of obligations from `start` (a state with an initial state in
     /// it) to the bad state.
     fn build_trace(&mut self, start: PoId) -> R<Trace> {
+        if let Some(cex) = self.localabs.as_ref().and_then(LocalAbs::cex) {
+            // The path of the abstraction is not a counterexample; the unrolling gave one.
+            let first = cex.state.into_iter().next().unwrap_or_default();
+            return self.trace_of(&first, &cex.input);
+        }
         let mut inputs_seq = Vec::new();
         let mut cur = Some(start);
         while let Some(id) = cur {
@@ -323,10 +332,16 @@ impl<S: SatSolver + 'static> Ic3<S> {
             cur = po.next;
         }
         let cube = self.pos.get(start).state.to_vec();
+        self.trace_of(&cube, &inputs_seq)
+    }
+
+    /// The trace that starts in a state of `cube` (with an initial state in it) and has the
+    /// inputs of each cycle.
+    fn trace_of(&mut self, cube: &[Lit], inputs_seq: &[Vec<Lit>]) -> R<Trace> {
         let mut init = vec![false; self.ts.num_regs() as usize];
         if self.ctx.has_lit_init {
             assert!(
-                self.init_check.solve(&cube)?,
+                self.init_check.solve(cube)?,
                 "the first state of a counterexample has no initial state"
             );
             for &r in &self.ctx.regs {
@@ -335,7 +350,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 }
             }
         } else {
-            for &l in &cube {
+            for &l in cube {
                 if let Some(i) = self.ctx.system_reg(l.var()) {
                     init[i as usize] = !l.is_neg();
                 }

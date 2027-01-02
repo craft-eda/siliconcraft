@@ -95,6 +95,15 @@ impl Frames {
         found
     }
 
+    /// The lemmas forget their obligations (the queue was cleared).
+    pub(crate) fn clear_po(&mut self) {
+        for f in &mut self.frames {
+            for l in f {
+                l.po = None;
+            }
+        }
+    }
+
     /// The lemma of frame `frame - 1` that subsumes `lemma`, the parent of the lemma.
     pub(crate) fn parent_lemma(&self, lemma: &[Lit], frame: usize) -> Option<LitOrdVec> {
         if frame == 1 {

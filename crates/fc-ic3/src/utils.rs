@@ -58,6 +58,10 @@ pub struct Statistic {
     pub num_renew: u64,
     /// Bad states found by the query of the predicate property.
     pub pred_bad: u64,
+    /// Checks of an abstract path to an initial state.
+    pub abs_cex: u64,
+    /// Assumptions and next-state functions that were refined.
+    pub abs_refine: u64,
     /// Internal signals in the state.
     pub num_inn: u64,
     /// Literals over an internal signal in the lemmas that were added.

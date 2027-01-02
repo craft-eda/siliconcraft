@@ -170,6 +170,28 @@ fn a_bad_state_query_with_a_free_second_cycle() {
     planted_with(&Config { pred_prop: true, ..cfg() }, Fault::PredPropSecondCycleFree, true, SEEDS);
 }
 
+#[test]
+fn an_abstract_path_taken_for_a_counterexample() {
+    planted_with(&Config { abs_trans: true, ..cfg() }, Fault::LocalAbsTrustsCex, true, SEEDS);
+}
+
+#[test]
+fn a_check_of_an_abstract_path_that_assumes_nothing() {
+    planted_with(&Config { abs_trans: true, ..cfg() }, Fault::LocalAbsAssumesNothing, true, SEEDS);
+}
+
+#[test]
+fn a_check_of_an_abstract_path_that_refines_nothing() {
+    // The same path is found again and again: a run that is cut at a few queries is caught as
+    // "no answer".
+    let base = Config {
+        abs_trans: true,
+        limits: Limits { max_queries: Some(1500), ..crate::common::bounds() },
+        ..cfg()
+    };
+    planted_with(&base, Fault::LocalAbsNoRefine, true, 0..300);
+}
+
 /// The wide range of seeds, for the numbers of a report: `cargo nextest run --run-ignored all`.
 #[test]
 #[ignore = "slow: numbers for a report"]

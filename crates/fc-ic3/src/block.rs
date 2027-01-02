@@ -43,9 +43,17 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// assumptions of the system.
     pub(crate) fn get_pred(&mut self, frame: usize, strengthen: bool) -> R<(Vec<Lit>, Vec<Lit>)> {
         let solver = &self.solvers[frame - 1];
-        let mut target = solver.get_assump().to_vec();
+        // With a local abstraction only the refined part of the transition relation and of the
+        // assumptions is in the target.
+        let mut assump = solver.get_assump().to_vec();
+        let mut assumptions = self.ctx.assumptions.clone();
+        if let Some(la) = &self.localabs {
+            assump.retain(|l| la.refine_has(l.var()));
+            assumptions.retain(|l| la.refine_has(l.var()));
+        }
+        let mut target = assump.clone();
         if !self.fault(Fault::LiftIgnoresAssumptions) {
-            target.extend_from_slice(&self.ctx.assumptions);
+            target.extend_from_slice(&assumptions);
         }
         let ctx = &self.ctx;
         let activity = &self.activity;
@@ -75,10 +83,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
             true
         };
-        let assump = solver.get_assump().to_vec();
         let (state, input) = self.lift.lift(solver.model(), &target, order)?;
         if self.cfg.self_check {
-            self.check_lift(&state, &input, &assump);
+            self.check_lift(&state, &input, &assump, &assumptions);
         }
         Ok((state, input))
     }
@@ -86,11 +93,11 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// The self-check of a lift, on a fresh solver with the gates only: every state of the
     /// cube, with the inputs, has the assumptions of the system true and goes into the target
     /// `assump`. The target is built here, not taken from the lift.
-    fn check_lift(&self, state: &[Lit], input: &[Lit], assump: &[Lit]) {
+    fn check_lift(&self, state: &[Lit], input: &[Lit], assump: &[Lit], assumptions: &[Lit]) {
         let mut sat = (self.sh.make)();
         self.ctx.load_trans(&mut sat);
         let mut target = assump.to_vec();
-        target.extend_from_slice(&self.ctx.assumptions);
+        target.extend_from_slice(assumptions);
         sat.add_clause(&crate::litvec::negated(&target));
         let mut given = input.to_vec();
         given.extend_from_slice(state);
@@ -170,7 +177,16 @@ impl<S: SatSolver + 'static> Ic3<S> {
             };
             let state = self.pos.get(id).state.to_vec();
             if self.intersects_init(&state)? {
-                return Ok(BlockResult::Failure(id));
+                if self.localabs.is_none() || self.fault(Fault::LocalAbsTrustsCex) {
+                    return Ok(BlockResult::Failure(id));
+                }
+                // The path is one of the abstraction: a real counterexample, or a refinement.
+                if self.check_cex_by_bmc(self.pos.get(id).depth)? {
+                    return Ok(BlockResult::Failure(id));
+                }
+                self.obligations.clear();
+                self.frame.clear_po();
+                continue;
             }
             let po_frame = self.pos.get(id).frame;
             assert!(po_frame > 0, "an obligation at frame 0 has no initial state");

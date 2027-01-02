@@ -1559,6 +1559,15 @@ pages = "70-87"
 year = 2011
 doi = "10.1007/978-3-642-18275-4_7"
 
+[ic3-internal-signals-fmcad21]
+authors = ["Rohit Dureja", "Arie Gurfinkel", "Alexander Ivrii", "Yakir Vizel"]
+title = "IC3 with Internal Signals"
+venue = "Formal Methods in Computer-Aided Design (FMCAD 2021)"
+publisher = "TU Wien Academic Press"
+pages = "63-71"
+year = 2021
+doi = "10.34727/2021/isbn.978-3-85448-046-4_14"
+
 [burch-iccad92]
 authors = ["Jerry R. Burch", "David E. Long"]
 title = "Efficient Boolean Function Matching"

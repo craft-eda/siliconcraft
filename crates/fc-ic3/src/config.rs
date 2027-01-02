@@ -24,12 +24,19 @@ pub struct Config {
     pub parent_lemma: bool,
     /// Internal signals: the gates that no input reaches are part of the state, so a lemma may
     /// be over them ("IC3 with Internal Signals", Dureja, Gurfinkel, Ivrii and Vizel, FMCAD
-    /// 2021).
+    /// 2021). Not with `abs_cst`, `abs_trans` or `pred_prop`.
     pub inn: bool,
     /// Predicate property: the bad literal is taken as an assumption of every frame, and a bad
     /// state is one with a successor where the bad literal is true. The base case is a query
     /// on the initial states. Not with `inn`.
     pub pred_prop: bool,
+    /// Local abstraction of the assumptions: the predecessor of an obligation is lifted over
+    /// the refined assumptions only. A path to an initial state is checked by unrolling the
+    /// system, and the assumptions in the core of a refusal are refined. Not with `inn`.
+    pub abs_cst: bool,
+    /// Local abstraction of the transition relation: the predecessor is lifted over the
+    /// refined next-state functions only (the same check and refinement). Not with `inn`.
+    pub abs_trans: bool,
     /// The seed of the random choices.
     pub seed: u64,
     /// Which property of the system to check.
@@ -76,6 +83,12 @@ pub enum Fault {
     /// The bad state of the predicate property is looked for with no assumption in the second
     /// cycle.
     PredPropSecondCycleFree,
+    /// An abstract path to an initial state is taken for a counterexample without the check.
+    LocalAbsTrustsCex,
+    /// The check of an abstract path assumes none of the unrefined parts of the system.
+    LocalAbsAssumesNothing,
+    /// The check of an abstract path refines nothing.
+    LocalAbsNoRefine,
     /// The next-state literal of an internal signal is the signal itself.
     InnNextIsCurrent,
     /// The initial value of an internal signal that the initial values of the registers fix is
@@ -95,6 +108,8 @@ impl Default for Config {
             parent_lemma: true,
             inn: false,
             pred_prop: false,
+            abs_cst: false,
+            abs_trans: false,
             seed: 0,
             property: 0,
             limits: Limits::default(),

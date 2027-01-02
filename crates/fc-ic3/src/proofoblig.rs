@@ -143,6 +143,10 @@ impl ProofObligationQueue {
         Some(last.id)
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.obligations.clear();
+    }
+
     /// Removes the obligation, whose fields must be those it was added with.
     pub(crate) fn remove(&mut self, arena: &PoArena, id: PoId) -> bool {
         self.obligations.remove(&arena.key(id))
