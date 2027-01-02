@@ -17,7 +17,9 @@ fn ts(text: &str) -> Ts {
 fn a_toggle_fails_after_one_cycle() {
     let t = ts("aag 1 0 1 0 0 1\n2 3\n2\n");
     let (out, _) = run(&t, &cfg()).unwrap();
-    let Outcome::Fails(tr) = out else { panic!("fails") };
+    let Outcome::Fails(tr) = out else {
+        panic!("fails")
+    };
     assert_eq!(tr.cycles(), 2);
 }
 
@@ -43,7 +45,10 @@ fn a_witness_is_a_system_that_holds() {
     for seed in 0..400 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() {
-            let c = Config { property: k as u32, ..cfg() };
+            let c = Config {
+                property: k as u32,
+                ..cfg()
+            };
             let (out, _) = run(&g.ts, &c).unwrap();
             let Outcome::Holds(Proof::Invariant(inv)) = out else {
                 continue;
@@ -67,7 +72,9 @@ fn the_invariant_check_refuses_a_wrong_invariant() {
     use fc_ts::Invariant;
     // A register that is 0 and stays: "not r" is the invariant.
     let t = ts("aag 1 0 1 0 0 1\n2 2\n2\n");
-    let good = Invariant { clauses: vec![vec![fc_ts::Lit::new(1, true)]] };
+    let good = Invariant {
+        clauses: vec![vec![fc_ts::Lit::new(1, true)]],
+    };
     let make = BatSolver::new;
     let job = Job::default();
     assert_eq!(check_invariant(&t, 0, &good, &make, &job), Ok(()));
@@ -78,14 +85,18 @@ fn the_invariant_check_refuses_a_wrong_invariant() {
         Err(fc_ic3::InvariantError::NotSafe)
     );
     // "r": excludes the initial state.
-    let wrong = Invariant { clauses: vec![vec![fc_ts::Lit::new(1, false)]] };
+    let wrong = Invariant {
+        clauses: vec![vec![fc_ts::Lit::new(1, false)]],
+    };
     assert_eq!(
         check_invariant(&t, 0, &wrong, &make, &job),
         Err(fc_ic3::InvariantError::InitNotIncluded)
     );
     // A clause over an input or an AND is not over a register.
     let t2 = ts("aag 2 1 1 0 0 1 1\n2\n4 2\n4\n3\n");
-    let odd = Invariant { clauses: vec![vec![fc_ts::Lit::new(1, true)]] };
+    let odd = Invariant {
+        clauses: vec![vec![fc_ts::Lit::new(1, true)]],
+    };
     assert_eq!(
         check_invariant(&t2, 0, &odd, &make, &job),
         Err(fc_ic3::InvariantError::NotARegister)
@@ -98,7 +109,9 @@ fn the_invariant_check_refuses_a_step_that_leaves_the_invariant() {
     // r starts at 0 and becomes 1; bad is never true (constant), so "not r" is safe but not
     // inductive.
     let t = ts("aag 1 0 1 0 0 1\n2 1\n0\n");
-    let inv = Invariant { clauses: vec![vec![fc_ts::Lit::new(1, true)]] };
+    let inv = Invariant {
+        clauses: vec![vec![fc_ts::Lit::new(1, true)]],
+    };
     assert_eq!(
         check_invariant(&t, 0, &inv, &BatSolver::new, &Job::default()),
         Err(fc_ic3::InvariantError::NotInductive)

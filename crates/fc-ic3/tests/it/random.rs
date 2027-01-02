@@ -35,7 +35,10 @@ fn the_same_input_gives_the_same_result() {
     for seed in 0..200 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() as u32 {
-            let c = Config { property: k, ..cfg() };
+            let c = Config {
+                property: k,
+                ..cfg()
+            };
             let a = crate::common::run(&g.ts, &c).unwrap();
             let b = crate::common::run(&g.ts, &c).unwrap();
             assert_eq!(a.0, b.0, "seed {seed}");

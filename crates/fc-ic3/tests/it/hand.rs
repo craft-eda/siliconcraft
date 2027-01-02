@@ -95,7 +95,9 @@ fn bad_depends_on_two_inputs_at_cycle_zero() {
     b.safety(bad);
     let ts = build(b);
     let (out, _) = run(&ts, &cfg()).unwrap();
-    let Outcome::Fails(t) = out else { panic!("fails") };
+    let Outcome::Fails(t) = out else {
+        panic!("fails")
+    };
     assert_eq!(t.cycles(), 1);
     assert_eq!(t.input_ids, vec![0, 1]);
     assert_eq!(t.inputs[0], vec![true, true]);
@@ -210,13 +212,34 @@ fn the_property_is_chosen_by_index() {
     b.safety(near);
     b.safety(far);
     let ts = build(b);
-    let (o0, _) = run(&ts, &Config { property: 0, ..cfg() }).unwrap();
-    let (o1, _) = run(&ts, &Config { property: 1, ..cfg() }).unwrap();
+    let (o0, _) = run(
+        &ts,
+        &Config {
+            property: 0,
+            ..cfg()
+        },
+    )
+    .unwrap();
+    let (o1, _) = run(
+        &ts,
+        &Config {
+            property: 1,
+            ..cfg()
+        },
+    )
+    .unwrap();
     let (Outcome::Fails(t0), Outcome::Fails(t1)) = (o0, o1) else {
         panic!("both fail");
     };
     assert_eq!((t0.cycles(), t1.cycles()), (3, 8));
-    let e = run(&ts, &Config { property: 2, ..cfg() }).unwrap_err();
+    let e = run(
+        &ts,
+        &Config {
+            property: 2,
+            ..cfg()
+        },
+    )
+    .unwrap_err();
     assert!(matches!(e, Ic3Error::BadInput(_)));
 }
 
@@ -234,7 +257,9 @@ fn registers_outside_the_cone_still_give_a_full_trace() {
     b.safety(r0);
     let ts = build(b);
     let (out, _) = run(&ts, &cfg()).unwrap();
-    let Outcome::Fails(t) = out else { panic!("fails") };
+    let Outcome::Fails(t) = out else {
+        panic!("fails")
+    };
     // The trace lists the cone (register 0, input 0); `extend` gives the rest allowed values.
     assert_eq!(t.reg_ids, vec![0]);
     assert_eq!(t.input_ids, vec![0]);

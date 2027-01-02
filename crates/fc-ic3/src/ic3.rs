@@ -175,8 +175,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let base = if nl == 0 { Base::Init } else { Base::Plain };
         let clauses = self.inf_clauses.clone();
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
-        self.solvers
-            .push(FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume));
+        self.solvers.push(FrameSolver::with_assumptions(
+            &self.ctx, &self.sh, base, clauses, assume,
+        ));
         self.frame.extend();
         if self.level() == 0 {
             for c in self.ctx.init_cubes() {

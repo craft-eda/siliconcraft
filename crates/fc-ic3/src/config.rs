@@ -4,7 +4,10 @@
 //! (BSD-3-Clause, see `LICENSE-RIC3`). The limits are ours: they count work, never time.
 
 /// The options of the engine. `Default` has the defaults of rIC3.
-#[allow(clippy::struct_excessive_bools, reason = "one switch for each option of rIC3")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each option of rIC3"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Dynamic generalisation: the depth of the counterexample to generalisation search follows

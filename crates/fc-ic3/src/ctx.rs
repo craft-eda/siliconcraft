@@ -8,7 +8,6 @@
 use fc_ts::{Cone, Init, NodeKind, Roots, Ts};
 use sc_sat::{Lit, SatSolver, Var, gates};
 
-
 /// The solver literal of a literal of the system.
 pub(crate) fn sat_lit(l: fc_ts::Lit) -> Lit {
     Lit::new(Var(l.node()), !l.is_compl())
@@ -104,10 +103,13 @@ impl Ctx {
             has_lit_init,
             assume_cone: Vec::new(),
         };
-        ctx.num_vars = ctx
-            .num_vars
-            .max(ctx.bad.var().0 + 1)
-            .max(ctx.assumptions.iter().map(|l| l.var().0 + 1).max().unwrap_or(1));
+        ctx.num_vars = ctx.num_vars.max(ctx.bad.var().0 + 1).max(
+            ctx.assumptions
+                .iter()
+                .map(|l| l.var().0 + 1)
+                .max()
+                .unwrap_or(1),
+        );
         ctx.assume_cone = ctx.cone_of(ctx.assumptions.iter().map(|l| l.var()));
         Some(ctx)
     }
@@ -243,5 +245,8 @@ impl Ctx {
 }
 
 fn not_a_register(l: Lit) -> ! {
-    panic!("literal over variable {} is not a register of the cone", l.var().0)
+    panic!(
+        "literal over variable {} is not a register of the cone",
+        l.var().0
+    )
 }

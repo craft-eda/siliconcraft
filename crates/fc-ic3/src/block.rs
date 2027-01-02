@@ -33,7 +33,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
         constraint: Vec<Vec<Lit>>,
     ) -> R<bool> {
         let mut ordered = cube.to_vec();
-        self.activity.sort_by_activity(&self.ctx, &mut ordered, false);
+        self.activity
+            .sort_by_activity(&self.ctx, &mut ordered, false);
         self.solvers[frame - 1].inductive_with_constrain(&ordered, strengthen, constraint)
     }
 
@@ -155,7 +156,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 return Ok(BlockResult::Failure(id));
             }
             let po_frame = self.pos.get(id).frame;
-            assert!(po_frame > 0, "an obligation at frame 0 has no initial state");
+            assert!(
+                po_frame > 0,
+                "an obligation at frame 0 has no initial state"
+            );
             if let Some(bf) = self
                 .frame
                 .trivial_contained(Some(po_frame), &self.pos.get(id).state.clone())

@@ -44,7 +44,10 @@ pub(crate) fn agree(ts: &Ts, k: u32, cfg: &Config) -> Result<bool, String> {
             replay(ts, Target::Safety(k), &t).map_err(|e| format!("replay: {e}"))?;
             // IC3 does not promise the shortest counterexample, but never a shorter one.
             if t.cycles() < depth + 1 {
-                return Err(format!("depth {} but the oracle says {depth}", t.cycles() - 1));
+                return Err(format!(
+                    "depth {} but the oracle says {depth}",
+                    t.cycles() - 1
+                ));
             }
             Ok(false)
         }

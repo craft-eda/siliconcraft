@@ -130,7 +130,10 @@ pub fn check_invariant<S: SatSolver>(
                 }
             }
         }
-        let violated: Vec<Vec<Lit>> = cur.iter().map(|c| c.iter().map(|&l| !l).collect()).collect();
+        let violated: Vec<Vec<Lit>> = cur
+            .iter()
+            .map(|c| c.iter().map(|&l| !l).collect())
+            .collect();
         any_of(&mut sat, &violated);
         if solve(&mut sat, &[], job)? {
             return Err(InvariantError::InitNotIncluded);
@@ -146,7 +149,10 @@ pub fn check_invariant<S: SatSolver>(
         for c in &cur {
             sat.add_clause(c);
         }
-        let violated: Vec<Vec<Lit>> = nxt.iter().map(|c| c.iter().map(|&l| !l).collect()).collect();
+        let violated: Vec<Vec<Lit>> = nxt
+            .iter()
+            .map(|c| c.iter().map(|&l| !l).collect())
+            .collect();
         any_of(&mut sat, &violated);
         if solve(&mut sat, &[], job)? {
             return Err(InvariantError::NotInductive);

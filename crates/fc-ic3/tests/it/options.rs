@@ -10,16 +10,50 @@ use crate::random::sweep;
 #[test]
 fn the_options_agree_with_the_oracle() {
     let variants = [
-        ("no ctg", Config { ctg: false, ..cfg() }),
+        (
+            "no ctg",
+            Config {
+                ctg: false,
+                ..cfg()
+            },
+        ),
         ("ctp", Config { ctp: true, ..cfg() }),
-        ("dynamic", Config { self_check: true, ..Config::dynamic() }),
-        ("no parent lemma", Config { parent_lemma: false, ..cfg() }),
-        ("no drop po", Config { drop_po: false, ..cfg() }),
-        ("ctg 6 and limit 3", Config { ctg_max: 6, ctg_limit: 3, ..cfg() }),
+        (
+            "dynamic",
+            Config {
+                self_check: true,
+                ..Config::dynamic()
+            },
+        ),
+        (
+            "no parent lemma",
+            Config {
+                parent_lemma: false,
+                ..cfg()
+            },
+        ),
+        (
+            "no drop po",
+            Config {
+                drop_po: false,
+                ..cfg()
+            },
+        ),
+        (
+            "ctg 6 and limit 3",
+            Config {
+                ctg_max: 6,
+                ctg_limit: 3,
+                ..cfg()
+            },
+        ),
         (
             "solver renewed at once",
             Config {
-                limits: Limits { renew_after: 1, ..crate::common::bounds() },
+                limits: Limits {
+                    renew_after: 1,
+                    ..crate::common::bounds()
+                },
                 ..cfg()
             },
         ),
@@ -42,7 +76,10 @@ fn a_limit_of_queries_gives_unknown_with_a_sound_bound() {
         for k in 0..g.ts.safety().len() {
             let c = Config {
                 property: k as u32,
-                limits: Limits { max_queries: Some(30), ..crate::common::bounds() },
+                limits: Limits {
+                    max_queries: Some(30),
+                    ..crate::common::bounds()
+                },
                 ..cfg()
             };
             let (out, r) = run(&g.ts, &c).unwrap();
@@ -67,7 +104,10 @@ fn a_limit_of_frames_stops_at_the_bound() {
         for k in 0..g.ts.safety().len() {
             let c = Config {
                 property: k as u32,
-                limits: Limits { max_frames: Some(2), ..crate::common::bounds() },
+                limits: Limits {
+                    max_frames: Some(2),
+                    ..crate::common::bounds()
+                },
                 ..cfg()
             };
             let (out, _) = run(&g.ts, &c).unwrap();
@@ -92,7 +132,11 @@ fn a_limit_of_conflicts_is_a_limit_of_work() {
             continue;
         }
         let c = Config {
-            limits: Limits { max_conflicts: Some(0), conflicts_per_query: Some(0), ..crate::common::bounds() },
+            limits: Limits {
+                max_conflicts: Some(0),
+                conflicts_per_query: Some(0),
+                ..crate::common::bounds()
+            },
             ..cfg()
         };
         let (out, _) = run(&g.ts, &c).unwrap();

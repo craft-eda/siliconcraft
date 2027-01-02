@@ -137,7 +137,12 @@ pub(crate) struct FrameSolver<S: SatSolver> {
 }
 
 impl<S: SatSolver> FrameSolver<S> {
-    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, base: Base, clauses: Vec<Vec<Lit>>) -> Self {
+    pub(crate) fn new(
+        ctx: &Rc<Ctx>,
+        sh: &Rc<Shared<S>>,
+        base: Base,
+        clauses: Vec<Vec<Lit>>,
+    ) -> Self {
         Self::with_assumptions(ctx, sh, base, clauses, true)
     }
 
@@ -337,5 +342,4 @@ impl<S: SatSolver> FrameSolver<S> {
         self.sat.lift_decisions();
         self.domain = None;
     }
-
 }

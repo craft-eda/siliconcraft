@@ -144,7 +144,10 @@ fn the_engine_without_a_fault_is_never_caught() {
     for seed in 0..300 {
         let g = generate(seed);
         for k in 0..g.ts.safety().len() {
-            let conf = Config { property: k as u32, ..cfg() };
+            let conf = Config {
+                property: k as u32,
+                ..cfg()
+            };
             if let Err(e) = run(&g.ts, &conf) {
                 panic!("seed {seed} property {k}: {e}");
             }
