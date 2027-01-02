@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_downto::{Elaborated, Failure, Options, Source, elaborate, exchange, word};
+use sc_downto::{Elaborated, Failure, Options, Source, elaborate, word};
 use sc_word::Bits;
 
 use crate::machine::{Machine, to_text};
@@ -41,16 +41,9 @@ fn run(generics: &[(&str, &str)]) -> Result<Elaborated, Failure> {
         ..Options::default()
     };
     let result = word(&[source], "work", "top", options);
-    // Every way to elaborate takes them.
-    let others = [
-        elaborate(&[source], "work", "top", options).err(),
-        exchange(&[source], "work", "top", options).err(),
-    ];
-    if let Err(failure) = &result {
-        assert_eq!(others, [Some(failure.clone()), Some(failure.clone())]);
-    } else {
-        assert_eq!(others, [None, None]);
-    }
+    // `elaborate` takes them too.
+    let top = elaborate(&[source], "work", "top", options);
+    assert_eq!(top.as_ref().err(), result.as_ref().err());
     result
 }
 

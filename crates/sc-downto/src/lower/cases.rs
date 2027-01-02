@@ -92,7 +92,10 @@ impl Body<'_, '_> {
             return self.refuse(at, "case on a null array or a composite value");
         }
         let word = self.word_of(selector, at)?;
-        let mut is_exact = !matching;
+        let meta = self.suspect(selector, at)?.map(|s| s.marks.meta);
+        let selected = (selector, word, meta);
+        // With the marks of a metavalue the select would not be proved one-hot.
+        let mut is_exact = !matching && meta.is_none();
         let mut of: Vec<(Vec<ValueId>, Val)> = Vec::with_capacity(alternatives.len());
         let mut others = None;
         for alternative in alternatives {
@@ -104,7 +107,7 @@ impl Body<'_, '_> {
             for choice in &alternative.choices {
                 match choice {
                     Choice::Value(value) => {
-                        self.meet(matching, (selector, word), value, &mut met, at)?;
+                        self.meet(matching, selected, value, &mut met, at)?;
                     }
                     Choice::Range(range) => {
                         let (left, right) = (range.left, range.right);
@@ -115,7 +118,7 @@ impl Body<'_, '_> {
                         if is_logic(&selector.shape) {
                             for position in low..=high {
                                 let value = Value::Integer(position);
-                                self.meet(matching, (selector, word), &value, &mut met, at)?;
+                                self.meet(matching, selected, &value, &mut met, at)?;
                             }
                         } else if low <= high {
                             is_exact = false;
@@ -151,7 +154,7 @@ impl Body<'_, '_> {
             cells.is_ok_and(|cells| cells.contains(&LOGIC_OFF))
         }) {
             let text = "a choice with 'Z' never occurs, also for this selector, which can be 'Z'";
-            self.ask(word, at, text);
+            self.ask((word, false), at, text);
         }
         let Some((_, last)) = of.pop() else {
             return self.refuse(at, "case without a choice that can occur");
@@ -178,7 +181,7 @@ impl Body<'_, '_> {
     fn meet(
         &mut self,
         matching: bool,
-        (selector, word): (&Val, ValueId),
+        (selector, word, meta): (&Val, ValueId, Option<ValueId>),
         value: &Value,
         met: &mut Met,
         at: Place<'_>,
@@ -202,6 +205,10 @@ impl Body<'_, '_> {
             .or_else(|e| self.refuse(at, format!("choice: {e}")))?;
         let is_any = |c: u8| matching && c == LOGIC_ANY;
         if cells.iter().any(|c| is_meta(*c) && !is_any(*c)) {
+            if meta.is_some() && !matching {
+                let text = "choice with a metavalue for a value that can be one";
+                return self.refuse(at, text);
+            }
             return Ok(());
         }
         let bits: Vec<bool> = cells.iter().map(|c| is_one(*c)).collect();
@@ -210,14 +217,22 @@ impl Body<'_, '_> {
             return Ok(());
         }
         let width = shape.width();
-        let mut side = word;
+        let (mut side, mut meta) = (word, meta);
         if cells.iter().any(|c| is_any(*c)) {
             let mask = |i: u32| !is_any(cells[i as usize]);
             let mask = self.ops.bits(width, mask, at)?;
             side = self.ops.nary(OpKind::And, &[word, mask], at)?;
+            if let Some(meta) = &mut meta {
+                *meta = self.ops.nary(OpKind::And, &[*meta, mask], at)?;
+            }
         }
         let value = self.ops.bits(width, |i| bits[i as usize], at)?;
-        met.hits.push(self.ops.icmp(Pred::Eq, [side, value], at)?);
+        let mut hit = self.ops.icmp(Pred::Eq, [side, value], at)?;
+        if let Some(meta) = meta {
+            let meta = self.ops.nary(OpKind::OrR, &[meta], at)?;
+            hit = self.verdict(hit, (Some(meta), false), at)?;
+        }
+        met.hits.push(hit);
         met.strong.insert(bits);
         Ok(())
     }

@@ -10,6 +10,7 @@ use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, Ty, ValueId, WModuleId,
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::meta::Metas;
 use super::trace::{OFF, WEAK};
 use super::{R, Stop};
 use crate::vhdl::{LOGIC_OFF, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO};
@@ -100,6 +101,7 @@ pub(super) struct Ops<'b> {
     pub(super) strips: BTreeMap<ValueId, u8>,
     /// The lowest bit of each operand of a concatenation, from the last operand on.
     offsets: BTreeMap<ValueId, Rc<[u32]>>,
+    pub(super) metas: Metas,
 }
 
 impl<'b> Ops<'b> {
@@ -114,6 +116,7 @@ impl<'b> Ops<'b> {
             origins: BTreeMap::new(),
             strips: BTreeMap::new(),
             offsets: BTreeMap::new(),
+            metas: Metas::default(),
         }
     }
 
@@ -344,6 +347,9 @@ impl<'b> Ops<'b> {
     pub(super) fn source(&self, mut a: ValueId, mut low: u32, width: u32) -> (ValueId, u32) {
         for _ in 0..LOOK {
             if low == 0 && width == self.width(a) {
+                break;
+            }
+            if self.metas.is_sum(a) {
                 break;
             }
             let op = self.ir.value_op(a);
@@ -610,6 +616,11 @@ impl<'b> Ops<'b> {
     /// Whether a value of the module can have a cell that its bits do not hold.
     pub(super) fn has_odd(&self) -> bool {
         self.has_odd
+    }
+
+    /// The cells of `v`, the lowest first, if it is a static constant that no move made.
+    pub(super) fn fixed(&self, v: ValueId) -> Option<&[u8]> {
+        self.fixed.get(&v).map(|c| &**c)
     }
 
     /// Whether `v` is a static constant with such a cell.

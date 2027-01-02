@@ -47,13 +47,18 @@ pub(super) struct Driven {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Key {
     Value(ValueId),
+    /// The elements of a value that come from a signal, and not from a static value in it.
+    Signals(ValueId),
     /// What the inputs that pass values through an instance get.
     Through(OpId),
 }
 
-/// A question in the source whether a value is `'Z'`, which the hardware always answers with no.
+/// A question in the source whether a value is `'Z'`, which the hardware answers with no for the
+/// elements of a signal.
 pub(super) struct Question {
-    pub(super) of: ValueId,
+    of: ValueId,
+    /// Whether the answer has the static values in it.
+    knows_static: bool,
     path: Arc<str>,
     range: (u32, u32),
     text: &'static str,
@@ -155,6 +160,13 @@ impl Ops<'_> {
         }
         parts.reverse();
         self.concat(&parts, at)
+    }
+
+    /// Another name of `v`, which [`Body::resolve`] replaces by it.
+    pub(super) fn stand_in(&mut self, v: ValueId, at: Place<'_>) -> R<ValueId> {
+        let name = self.value(sc_word::OpSpec::Freeze { a: v }, at)?;
+        self.strips.insert(name, OFF | WEAK);
+        Ok(name)
     }
 
     /// The value that the placeholder `v` of [`Ops::only`] stands for.
@@ -296,7 +308,7 @@ impl Traces {
         let source = weak.source[*weak.at.get(&key)? as usize]?;
         match weak.keys[source as usize] {
             Key::Value(v) => Some(v),
-            Key::Through(_) => None,
+            Key::Signals(_) | Key::Through(_) => None,
         }
     }
 }
@@ -363,11 +375,20 @@ impl Body<'_, '_> {
                     Some(drivers) => (0, drivers.map(Key::Value).collect()),
                     None => self.sources(trace.what, by, v),
                 },
+                Key::Signals(v) if self.ops.is_static(v) => (0, Vec::new()),
+                Key::Signals(v) => {
+                    let (own, from) = self.sources(trace.what, by, v);
+                    let from = from.into_iter().map(|key| match key {
+                        Key::Value(v) => self.of_signals(v, &merges.of),
+                        key => key,
+                    });
+                    (own, from.collect())
+                }
             };
             for key in from {
                 let to = trace.node(match key {
                     Key::Value(v) => Key::Value(self.last(v, &merges.of)),
-                    Key::Through(_) => key,
+                    Key::Signals(_) | Key::Through(_) => key,
                 });
                 trace.arcs.push(to);
             }
@@ -377,6 +398,16 @@ impl Body<'_, '_> {
         }
         trace.spread();
         trace
+    }
+
+    /// What the signals in `v` bring there. The placeholder of a signal has its value.
+    fn of_signals(&self, v: ValueId, merged: &BTreeMap<ValueId, usize>) -> Key {
+        let last = self.last(v, merged);
+        if last == v && !merged.contains_key(&v) {
+            Key::Signals(v)
+        } else {
+            Key::Value(last)
+        }
     }
 
     /// Whether `v` by itself can be `what`, one of [`OFF`] and [`WEAK`], and what its op moves
@@ -445,20 +476,36 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Keeps the question whether `of` is `'Z'`, for [`Body::answer`].
-    pub(super) fn ask(&mut self, of: ValueId, at: Place<'_>, text: &'static str) {
+    /// Keeps the question whether `of` is `'Z'`, for [`Body::answer`]. With `knows_static` it is
+    /// only about the signals in `of`.
+    pub(super) fn ask(
+        &mut self,
+        (of, knows_static): (ValueId, bool),
+        at: Place<'_>,
+        text: &'static str,
+    ) {
         self.questions.push(Question {
             of,
+            knows_static,
             path: at.path.clone(),
             range: (at.start, at.end),
             text,
         });
     }
 
+    /// What a question is about.
+    pub(super) fn asked(&self, question: &Question, merges: &Merges) -> Key {
+        if question.knows_static {
+            self.of_signals(question.of, &merges.of)
+        } else {
+            Key::Value(self.last(question.of, &merges.of))
+        }
+    }
+
     /// Notes the questions about values that can be `'Z'`.
     pub(super) fn answer(&mut self, merges: &Merges, traces: &Traces) {
         for question in std::mem::take(&mut self.questions) {
-            let key = Key::Value(self.last(question.of, &merges.of));
+            let key = self.asked(&question, merges);
             if traces.of(key) & OFF != 0 {
                 let at = Place {
                     path: &question.path,

@@ -173,8 +173,9 @@ impl Body<'_, '_> {
                     let (one, meta) = (is_one(*cell), is_meta(*cell));
                     return Ok(self.decided(one, meta, at));
                 }
-                let word = self.word_of(a, at)?;
+                let (word, meta) = (self.word_of(a, at)?, self.has_meta_now(&[a], at)?);
                 let word = self.ops.only(word, 0, at)?;
+                let word = self.verdict(word, (meta, false), at)?;
                 Ok(self.truth(word))
             }
             UnaryOp::Not => self.not(a, at),
@@ -197,10 +198,7 @@ impl Body<'_, '_> {
         }
         let word = self.operand(a, at)?;
         let word = self.ops.not(word, at)?;
-        Ok(Val {
-            loose: a.loose,
-            ..self.val(word, Rc::clone(&a.shape))
-        })
+        Ok(self.val(word, Rc::clone(&a.shape)))
     }
 
     pub(super) fn reduce(&mut self, (op, inverted): Logic, a: &Val, at: Place<'_>) -> R<Val> {
@@ -255,7 +253,7 @@ impl Body<'_, '_> {
     }
 
     /// `minimum` and `maximum` of two values that `<` compares, as numbers or in the predefined
-    /// order. The result is one of the operands, so its index range is that of either.
+    /// order.
     pub(super) fn extreme(
         &mut self,
         is_max: bool,
@@ -263,6 +261,9 @@ impl Body<'_, '_> {
         [x, y]: [&Val; 2],
         at: Place<'_>,
     ) -> R<Val> {
+        for val in [x, y] {
+            self.no_choice("minimum or maximum of", val, &[], at)?;
+        }
         let less = if are_numbers {
             self.compare(Relation::Lt, x, y, at)?
         } else {
@@ -290,15 +291,11 @@ impl Body<'_, '_> {
                 _ => other.resized(width),
             },
         };
-        let loose = x.loose || y.loose || x.shape.dim() != y.shape.dim();
-        Ok(Val {
-            loose,
-            ..self.val(word, Rc::new(shape))
-        })
+        Ok(self.val(word, Rc::new(shape)))
     }
 
     /// `a op b`, with the bit of `b` for each element of `a` when `b` is a scalar and `a` is an
-    /// array, and the other way round. The result has the index range of the array on the left.
+    /// array, and the other way round.
     pub(super) fn logical(
         &mut self,
         (op, inverted): Logic,
@@ -339,10 +336,7 @@ impl Body<'_, '_> {
         if inverted {
             word = self.ops.not(word, at)?;
         }
-        Ok(Val {
-            loose: of.loose,
-            ..self.val(word, Rc::clone(&of.shape))
-        })
+        Ok(self.val(word, Rc::clone(&of.shape)))
     }
 
     /// `a relation b` on the numbers that the operands hold, at a width that holds both.
@@ -370,6 +364,9 @@ impl Body<'_, '_> {
     fn order(&mut self, relation: Relation, [a, b]: [&Val; 2], at: Place<'_>) -> R<ValueId> {
         if self.odd_cells(a).is_some() || self.odd_cells(b).is_some() {
             return self.refuse(at, "order of a value other than '0' and '1'");
+        }
+        for val in [a, b] {
+            self.no_choice("order of", val, &[], at)?;
         }
         match (&*a.shape, &*b.shape) {
             (Shape::Scalar(_), Shape::Scalar(_)) => self.compare(relation, a, b, at),
@@ -406,10 +403,13 @@ impl Body<'_, '_> {
                 Ok(self.truth(word))
             }
             BinaryOp::MatchEq | BinaryOp::MatchNe => {
-                let val = self.matching(op == BinaryOp::MatchEq, [a, b], at)?;
+                let val = self.matching((op == BinaryOp::MatchEq, false), [a, b], at)?;
                 self.as_type(&val, ty, at)
             }
             BinaryOp::MatchLt | BinaryOp::MatchLe | BinaryOp::MatchGt | BinaryOp::MatchGe => {
+                for val in [a, b] {
+                    self.no_choice("order of", val, &[], at)?;
+                }
                 let word = self.compare(relation, a, b, at)?;
                 let val = self.truth(word);
                 self.as_type(&val, ty, at)
@@ -458,12 +458,26 @@ impl Body<'_, '_> {
         if !a.shape.is_same(&b.shape) {
             return self.refuse(at, "equality of values of different composite types");
         }
-        let (odd_a, odd_b) = (self.odd_cells(a), self.odd_cells(b));
-        let (x, y) = (self.word_of(a, at)?, self.word_of(b, at)?);
-        if odd_a.is_none() && odd_b.is_none() {
-            let word = self.ops.icmp(relation.pred(false), [x, y], at)?;
+        if let Some(val) = self.equality_now(is_equal, [a, b], at)? {
+            return Ok(val);
+        }
+        let words = [self.word_of(a, at)?, self.word_of(b, at)?];
+        if self.odd_cells(a).is_none() && self.odd_cells(b).is_none() {
+            let word = self.ops.icmp(relation.pred(false), words, at)?;
             return Ok(self.truth(word));
         }
+        self.equal_bits(is_equal, words, at)
+    }
+
+    /// `=` or `/=` of two values with the bits `x` and `y`, of which each element is static or
+    /// driven.
+    pub(super) fn equal_bits(
+        &mut self,
+        is_equal: bool,
+        [x, y]: [ValueId; 2],
+        at: Place<'_>,
+    ) -> R<Val> {
+        let relation = if is_equal { Relation::Eq } else { Relation::Ne };
         let (cells_a, cells_b) = (self.ops.cells(x), self.ops.cells(y));
         let has_meta = cells_a.iter().chain(&cells_b).any(|c| is_meta(*c));
         let pairs: Vec<Pair> = (cells_a.iter().zip(&cells_b))
@@ -517,8 +531,13 @@ impl Body<'_, '_> {
         Ok(self.truth(word))
     }
 
-    /// `?=` and `?/=` of two values of one length, as a condition.
-    pub(super) fn matching(&mut self, is_equal: bool, [a, b]: [&Val; 2], at: Place<'_>) -> R<Val> {
+    /// `?=` and `?/=` of two values of one length, as a condition, or `std_match` if `is_function`.
+    pub(super) fn matching(
+        &mut self,
+        (is_equal, is_function): (bool, bool),
+        [a, b]: [&Val; 2],
+        at: Place<'_>,
+    ) -> R<Val> {
         let width = a.shape.width();
         let is_flat = |v: &Val| matches!(&*v.shape, Shape::Scalar(_) | Shape::Vector { .. });
         if !is_flat(a) || !is_flat(b) || width != b.shape.width() || width == 0 {
@@ -526,9 +545,9 @@ impl Body<'_, '_> {
             return self.refuse(at, text);
         }
         let relation = if is_equal { Relation::Eq } else { Relation::Ne };
-        let is_odd = self.odd_cells(a).is_some() || self.odd_cells(b).is_some();
         let (x, y) = (self.word_of(a, at)?, self.word_of(b, at)?);
-        if !is_odd {
+        let has_choice = self.has_choice(a) || self.has_choice(b);
+        if !has_choice && self.odd_cells(a).is_none() && self.odd_cells(b).is_none() {
             let word = self.ops.icmp(relation.pred(false), [x, y], at)?;
             return Ok(self.truth(word));
         }
@@ -538,6 +557,10 @@ impl Body<'_, '_> {
             .collect();
         if pairs.contains(&Pair::Unknown) {
             return self.refuse(at, "matching relation with a metavalue other than '-'");
+        }
+        let free = |i: u32| pairs[i as usize] == Pair::Same;
+        if let Some(val) = self.matching_now((is_equal, is_function), [a, b], free, at)? {
+            return Ok(val);
         }
         self.masked(relation, [(x, &cells_a), (y, &cells_b)], &pairs, at)
     }
@@ -568,10 +591,7 @@ impl Body<'_, '_> {
                 forward
             }
         };
-        Ok(Val {
-            loose: val.loose,
-            ..Val::new(Node::Word(word), Rc::clone(&val.shape))
-        })
+        Ok(Val::new(Node::Word(word), Rc::clone(&val.shape)))
     }
 
     /// `a` after a shift by the unsigned number `amount`.
@@ -674,8 +694,7 @@ impl Body<'_, '_> {
         if len == 0 {
             return Ok(vals[1].clone());
         }
-        let own = self.first_range(ty, len, at)?;
-        let shape = self.typed(ty, own, at)?;
+        let shape = self.typed(ty, Some(Dim::down(len)), at)?;
         if shape.dim().map(|d| d.len) != Some(len) {
             return self.refuse(
                 at,
@@ -711,24 +730,6 @@ impl Body<'_, '_> {
     fn base(&self, id: ExprId) -> BaseType {
         let ty = self.word.exprs[id.index()].ty;
         self.word.ty(self.du, ty).base
-    }
-
-    /// The index range of a new value of an array type with an open range: it begins at the left
-    /// bound of the index subtype.
-    fn first_range(&mut self, ty: TypeId, len: u32, at: Place<'_>) -> R<Option<Dim>> {
-        let Some(Entry::Open {
-            first: (left, is_down),
-            ..
-        }) = self.types.get(ty.index())
-        else {
-            return Ok(None);
-        };
-        let last = i64::from(len) - 1;
-        let (left, right) = (*left, if *is_down { left - last } else { left + last });
-        match (i32::try_from(left), i32::try_from(right)) {
-            (Ok(left), Ok(right)) => Ok(Some(Dim { left, right, len })),
-            _ => self.refuse(at, "array with an index above 32 bits"),
-        }
     }
 
     /// An operator of an integer type at 32 bits, or at the width of a wider operand. A result
@@ -815,12 +816,18 @@ impl Body<'_, '_> {
     pub(super) fn is_x(&mut self, a: &Val, at: Place<'_>) -> R<Val> {
         let cells = self.odd_cells(a).unwrap_or_default();
         let is_x = cells.iter().any(|c| is_meta(*c));
-        if !is_x && !matches!(a.node, Node::Null | Node::Number(_)) {
-            let word = self.word_of(a, at)?;
-            let text = "`is_x` is always false, also for this value, which can be 'Z'";
-            self.ask(word, at, text);
+        if is_x || matches!(a.node, Node::Null | Node::Number(_)) {
+            return Ok(self.decided(is_x, is_x, at));
         }
-        Ok(self.decided(is_x, is_x, at))
+        let word = self.word_of(a, at)?;
+        if let Some(meta) = self.has_meta_now(&[a], at)? {
+            let text = "`is_x` is false for a signal in this value, also for one that can be 'Z'";
+            self.ask((word, true), at, text);
+            return Ok(self.truth(meta));
+        }
+        let text = "`is_x` is always false, also for this value, which can be 'Z'";
+        self.ask((word, false), at, text);
+        Ok(self.decided(false, false, at))
     }
 
     /// `val` as a value that can be only what `keeps` has of [`OFF`](super::trace::OFF) and

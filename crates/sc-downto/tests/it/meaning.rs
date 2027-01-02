@@ -1,13 +1,14 @@
 //! What the operators mean: the Word IR of an expression of two inputs against the values that
 //! `downto` computes for the same expression of constants, for every value of the inputs.
 //!
-//! `downto` runs the bodies of the IEEE packages to compute a constant, so the two sides share
-//! no code for the operators.
+//! `downto` runs the bodies of the IEEE packages to compute a constant. The value is read from its
+//! design and is not lowered, so the two sides share no code for the operators.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_downto::{Options, Source, exchange, word};
-use sc_frontend::lower::{LowerOptions, lower};
+use downto::api::{Diagnostic, ElabRequest, Session, Severity};
+use downto::design::{Elements, Init, Known, Value};
+use sc_downto::{Options, Source, word};
 use sc_word::{Bits, OpKind, StrId, ValueId, WordIr, eval_comb};
 use std::fmt::Write as _;
 
@@ -122,7 +123,7 @@ impl In {
 }
 
 /// How a result becomes `w` bits of `std_ulogic_vector`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Out {
     /// `unsigned` or `signed`.
     Number,
@@ -135,52 +136,61 @@ pub(crate) enum Out {
 }
 
 impl Out {
+    /// `e` as `width` bits, where `one` is the function of [`ONE`].
+    fn bits(self, package: Package, e: &str, width: u32) -> String {
+        match self {
+            Self::Number => package.vector(e),
+            Self::Vector => format!("std_ulogic_vector({e})"),
+            Self::BitVector => format!("to_stdulogicvector({e})"),
+            Self::Condition => format!("one({e})"),
+            Self::Logic => format!("std_ulogic_vector'(0 => {e})"),
+            Self::Bit => format!("std_ulogic_vector'(0 => to_stdulogic({e}))"),
+            Self::Integer => package.vector(&format!("to_signed({e}, {width})")),
+        }
+    }
+
     fn assign(self, package: Package, target: &str, e: &str, width: u32) -> String {
         match self {
-            Self::Number => format!("{target} <= {};", package.vector(e)),
-            Self::Vector => format!("{target} <= {e};"),
-            Self::BitVector => format!("{target} <= to_stdulogicvector({e});"),
             Self::Condition => format!("{target} <= \"1\" when {e} else \"0\";"),
-            Self::Logic => format!("{target} <= (0 => {e});"),
-            Self::Bit => format!("{target} <= (0 => to_stdulogic({e}));"),
-            Self::Integer => {
-                let e = format!("to_signed({e}, {width})");
-                format!("{target} <= {};", package.vector(&e))
-            }
+            _ => format!("{target} <= {};", self.bits(package, e, width)),
         }
     }
 }
 
-/// How the sources become Word IR.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Path {
-    Exchange,
-    /// From the word stage of `downto`.
-    Word,
-}
+/// A condition as a bit, for the initial value of a constant.
+const ONE: &str = "function one(c : boolean) return std_ulogic_vector is
+    begin if c then return \"1\"; else return \"0\"; end if; end;";
 
-const BOTH: &[Path] = &[Path::Exchange, Path::Word];
-
-impl Path {
-    fn lower(self, text: &str) -> WordIr {
-        match self {
-            Self::Exchange => lowered(text),
-            Self::Word => direct(text),
-        }
-    }
-}
-
-fn lowered(text: &str) -> WordIr {
-    let source = Source {
-        library: "work",
-        path: "top.vhd",
-        text,
+/// The bits of each constant `y` of the architecture `text`, bit 0 first, as `downto` evaluates it.
+fn constants(text: &str) -> Vec<Vec<bool>> {
+    let mut session = Session::default();
+    session.set_file(downto::SourceId(0), "top.vhd", "work", text);
+    let report = session.design(&ElabRequest::new("work", "top")).unwrap();
+    // The packages warn of a number that they cut.
+    let is_error = |d: &Diagnostic| d.severity == Severity::Error;
+    assert!(
+        !report.diagnostics.iter().any(|(_, d)| is_error(d)),
+        "{text}\n{:#?}",
+        report.diagnostics
+    );
+    let of = |init: &Option<Init>| {
+        let Some(Init::Value(Known::Known(Value::Array(array)))) = init else {
+            panic!("a constant is not known: {init:?}\n{text}");
+        };
+        let Elements::Positions(elements) = &array.elements else {
+            panic!("no vector: {array:?}");
+        };
+        // The position numbers of '0' and '1' in `std_ulogic`; a weak value has no place here.
+        let bit = |p: &u8| match p {
+            2 => false,
+            3 => true,
+            _ => panic!("a constant with the element {p}\n{text}"),
+        };
+        elements.iter().rev().map(bit).collect()
     };
-    let ex = exchange(&[source], "work", "top", Options::default())
-        .unwrap_or_else(|e| panic!("{text}\n{e:#?}"));
-    lower(&ex, &LowerOptions::defaults(), None)
-        .unwrap_or_else(|e| panic!("{text}\n{e:#?}"))
-        .ir
+    let objects = report.design.units[0].unit.objects.iter();
+    let constants = objects.filter(|o| o.name.as_str() == "y");
+    constants.map(|o| of(&o.init)).collect()
 }
 
 pub(crate) fn direct(text: &str) -> WordIr {
@@ -232,7 +242,6 @@ pub(crate) struct Case {
     /// The index range of `a`, where it is not `n - 1 downto 0`.
     pub(crate) range: Option<&'static str>,
     pub(crate) values: [Vec<u64>; 2],
-    pub(crate) paths: &'static [Path],
 }
 
 impl Case {
@@ -261,45 +270,44 @@ impl Case {
             width - 1,
             self.assignments(0)
         );
-        let circuits: Vec<_> = (self.paths.iter())
-            .map(|path| (path, path.lower(&circuit)))
-            .collect();
+        let circuit = direct(&circuit);
         let mut pairs = Vec::new();
         let mut blocks = String::new();
+        // The results from the last one, which has the highest bits.
+        let of = |(e, out, width): &(String, Out, u32)| out.bits(package, e, *width);
+        let all: Vec<String> = self.results.iter().rev().map(of).collect();
+        let all = all.join(" & ");
         for &i in &self.values[0] {
             for &j in &self.values[1] {
-                let low = u32::try_from(pairs.len()).unwrap() * width;
                 let _ = writeln!(
                     blocks,
-                    "p{low} : block constant a : {ta} := {}; constant b : {tb} := {}; begin {} \
-                     end block;",
+                    "p{} : block constant a : {ta} := {}; constant b : {tb} := {};
+                       constant y : std_ulogic_vector({} downto 0) := {all}; begin end block;",
+                    pairs.len(),
                     a.of(package, i),
                     b.of(package, j),
-                    self.assignments(low)
+                    width - 1
                 );
                 pairs.push((i, j));
             }
         }
-        let table = lowered(&format!(
-            "{head}entity top is port (y : out std_ulogic_vector({} downto 0)); end;
-             architecture rtl of top is {declarations} begin {blocks} end;",
-            pairs.len() * width as usize - 1
+        let table = constants(&format!(
+            "{head}entity top is end;
+             architecture rtl of top is {declarations} {ONE} begin {blocks} end;"
         ));
-        let table = bits(&table, [("", 0); 2]);
-        assert!(table.iter().all(Option::is_some), "a constant is not known");
-        for ((i, j), want) in pairs.into_iter().zip(table.chunks(width as usize)) {
-            for (path, circuit) in &circuits {
-                let got = bits(circuit, [("a", i), ("b", j)]);
-                let mut low = 0;
-                for (e, _, width) in &self.results {
-                    let part = low..low + *width as usize;
-                    low = part.end;
-                    assert_eq!(
-                        got[part.clone()],
-                        want[part],
-                        "{path:?}: {package:?}: {e} with a : {ta} = {i} and b : {tb} = {j}"
-                    );
-                }
+        assert_eq!(table.len(), pairs.len());
+        for ((i, j), want) in pairs.into_iter().zip(table) {
+            let got = bits(&circuit, [("a", i), ("b", j)]);
+            let want: Vec<_> = want.into_iter().map(Some).collect();
+            let mut low = 0;
+            for (e, _, width) in &self.results {
+                let part = low..low + *width as usize;
+                low = part.end;
+                assert_eq!(
+                    got[part.clone()],
+                    want[part],
+                    "{package:?}: {e} with a : {ta} = {i} and b : {tb} = {j}"
+                );
             }
         }
     }
@@ -320,7 +328,6 @@ fn check(e: &str, a: In, b: In, out: Out, width: u32, divides: bool) {
         b,
         range: None,
         values,
-        paths: BOTH,
     }
     .run();
 }
@@ -444,6 +451,15 @@ fn the_shifts_and_rotations() {
         for a in [Unsigned(3), Signed(3)] {
             check(&format!("{f}(a, b)"), a, Natural(3), Out::Number, 3, false);
             check(&format!("{f}(a, 1)"), a, Logic, Out::Number, 3, false);
+            // The result has the range of `a` or that of the body, and both are `2 downto 0`.
+            check(
+                &format!("{f}(a, b)(1)"),
+                a,
+                Natural(2),
+                Out::Logic,
+                1,
+                false,
+            );
         }
     }
     for n in [-4, -1, 0, 2, 5] {
@@ -602,6 +618,10 @@ fn a_dont_care_of_a_constant_matches_every_bit() {
         check(e, Vector(3), Logic, Out::Condition, 1, false);
         check(e, Unsigned(3), Logic, Out::Condition, 1, false);
     }
+    // A weak value matches the strong one (IEEE 1076-2008 16.8.3).
+    for e in ["std_match(a, \"H-L\")", "std_match(\"1-L\", a)"] {
+        check(e, Vector(3), Logic, Out::Condition, 1, false);
+    }
     check("a ?= \"1-0\"", Vector(3), Logic, Out::Logic, 1, false);
     check("a ?/= \"--1\"", Unsigned(3), Logic, Out::Logic, 1, false);
     // An ordinary relation has no wildcard.
@@ -611,13 +631,30 @@ fn a_dont_care_of_a_constant_matches_every_bit() {
 }
 
 /// Checks the expressions in both packages of numbers, for the edges of the values. A divisor
-/// is never 0.
+/// is never 0. In `numeric_std` the `rem` of a natural number that needs more bits than the vector
+/// has is an error: the body of that function (A.30) assigns a result of the length of the vector
+/// to a longer variable (IEEE 1076-2008 10.6.2.2). The bodies of `mod` and of `numeric_bit` resize
+/// it.
 fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
-    let divides = |e: &str| ["/ b", "rem b", "mod b"].iter().any(|op| e.contains(op));
-    let (quotients, others): (Vec<_>, Vec<_>) =
-        results.iter().cloned().partition(|r| divides(&r.0));
+    let group = |ops: &[&str]| -> Vec<(String, Out, u32)> {
+        let all = results.iter();
+        let of = all.filter(|r| ops.iter().any(|op| r.0.contains(op)));
+        of.cloned().collect()
+    };
+    let (divisions, remainders) = (group(&["/ b", "mod b"]), group(&["rem b"]));
+    let mut others = results.to_vec();
+    others.retain(|r| !divisions.contains(r) && !remainders.contains(r));
     for package in [Package::Std, Package::Bit] {
-        for (mut results, from) in [(quotients.clone(), 1), (others.clone(), 0)] {
+        let end = match (package, a, b) {
+            (Package::Std, Natural(_), Unsigned(n)) => 1 << n,
+            _ => u64::MAX,
+        };
+        for (results, from, end) in [
+            (&divisions, 1, u64::MAX),
+            (&remainders, 1, end),
+            (&others, 0, u64::MAX),
+        ] {
+            let mut results = results.clone();
             if results.is_empty() {
                 continue;
             }
@@ -627,6 +664,7 @@ fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
                 }
             }
             let mut values = [a.edges(), b.edges()];
+            values[0].retain(|&i| i < end);
             values[1].retain(|&j| j >= from);
             Case {
                 package,
@@ -636,7 +674,6 @@ fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
                 b,
                 range: None,
                 values,
-                paths: BOTH,
             }
             .run();
         }
@@ -761,7 +798,6 @@ fn every_shift_by_any_number_of_places() {
                 b: Logic,
                 range: None,
                 values: [a.all(), vec![0]],
-                paths: BOTH,
             }
             .run();
         }
@@ -825,7 +861,6 @@ fn check_parts(package: Package, calls: &[(&str, Indexes)], a: In, b: In) {
             b,
             range: Some(range),
             values: [vec![1, 3, 4, 6], vec![0, b.all().pop().unwrap()]],
-            paths: BOTH,
         }
         .run();
     }
@@ -979,23 +1014,6 @@ fn a_metavalue_beside_a_driven_bit_is_compared_as_the_value_it_is() {
     e("(a & 'L') = (b & \"00H\")", a, Out::Condition);
     e("unsigned(a & '-') = 3", a, Out::Condition);
     e("unsigned(a & '-') /= 3", a, Out::Condition);
-    // The values of the type are equal, and by IEEE 1076-2008 16.8.2.4.4 the relation is false.
-    // The word path refuses it.
-    Case {
-        package: Package::Std,
-        declarations: String::new(),
-        results: vec![(
-            "(a(2 downto 1) & '-') = (b & \"1-\")".to_owned(),
-            Out::Condition,
-            1,
-        )],
-        a,
-        b: Logic,
-        range: None,
-        values: [a.all(), Logic.all()],
-        paths: &[Path::Exchange],
-    }
-    .run();
 }
 
 /// The conditions that `call` of `value`, which has the bit `b` in it, equals its result for
@@ -1013,7 +1031,7 @@ fn compared(ty: &str, value: &str, call: &dyn Fn(&str) -> String) -> [(String, O
     [one.clone(), format!("to_x01({one})")].map(|c| (format!("{e} = {c}"), Out::Condition, 1))
 }
 
-fn check_compared(results: Vec<(String, Out, u32)>, paths: &'static [Path]) {
+fn check_compared(results: Vec<(String, Out, u32)>) {
     Case {
         package: Package::Std,
         declarations: String::new(),
@@ -1022,7 +1040,6 @@ fn check_compared(results: Vec<(String, Out, u32)>, paths: &'static [Path]) {
         b: Logic,
         range: None,
         values: [vec![0], Logic.all()],
-        paths,
     }
     .run();
 }
@@ -1050,17 +1067,11 @@ fn a_moved_weak_value_or_metavalue_is_compared_as_the_value_it_is() {
             }
         }
     }
-    for value in ["b & \"HH\"", "'L' & b & 'H'", "\"HL\" & b", "\"-X\" & b"] {
+    for value in ["b & \"HH\"", "'L' & b & 'H'", "\"HL\" & b"] {
         let results = calls
             .iter()
             .flat_map(|(ty, call)| compared(ty, value, &|a| call.replace('@', a)));
-        // Two equal metavalues are refused on the word path, see above.
-        let paths = if value.contains('-') {
-            &[Path::Exchange][..]
-        } else {
-            BOTH
-        };
-        check_compared(results.collect(), paths);
+        check_compared(results.collect());
     }
     // A `'-'` matches any value, so the match says where the driven bit is.
     for value in ["'-' & b & '-'", "\"--\" & b"] {
@@ -1072,7 +1083,37 @@ fn a_moved_weak_value_or_metavalue_is_compared_as_the_value_it_is() {
                 (e, Out::Condition, 1)
             })
         });
-        check_compared(results.collect(), BOTH);
+        check_compared(results.collect());
+    }
+    // A metavalue is only equal to itself, and not to a driven bit, so the relations say where it
+    // and the driven bit are.
+    for value in ["\"-X\" & b", "'X' & b & 'W'", "b & \"U-\""] {
+        let results = calls.iter().flat_map(|(ty, call)| {
+            let e = call.replace('@', &format!("{ty}'({value})"));
+            // `resize` is the one that gives another length.
+            let length = call
+                .rsplit_once(", ")
+                .filter(|_| call.starts_with("resize"));
+            let length = length.map_or(3, |(_, n)| n.trim_end_matches(')').parse().unwrap());
+            (0..length).flat_map(move |i| {
+                let at = format!("at(std_ulogic_vector({e}), {length}, {i})");
+                ["'X'", "'-'", "'W'", "'U'", "'1'"]
+                    .map(|other| (format!("{at} = {other}"), Out::Condition, 1))
+            })
+        });
+        Case {
+            package: Package::Std,
+            declarations: "function at(x : std_ulogic_vector; n, i : natural) return std_ulogic is
+                  variable y : std_ulogic_vector(n - 1 downto 0) := x;
+                begin return y(i); end;"
+                .to_owned(),
+            results: results.collect(),
+            a: Logic,
+            b: Logic,
+            range: None,
+            values: [vec![0], Logic.all()],
+        }
+        .run();
     }
 }
 
@@ -1133,11 +1174,11 @@ fn the_result_for_a_weak_value_has_no_weak_value() {
             Out::Condition,
             1,
         ));
-        check_compared(results, BOTH);
+        check_compared(results);
     }
 }
 
-/// Checks expressions of two values that only the word path maps, for every value of both.
+/// Checks expressions of two values together, for every value of both.
 fn check_direct(results: &[(&str, Out, u32)], a: In, b: In) {
     let divides = results
         .iter()
@@ -1157,7 +1198,6 @@ fn check_direct(results: &[(&str, Out, u32)], a: In, b: In) {
         b,
         range: None,
         values,
-        paths: &[Path::Word],
     }
     .run();
 }
@@ -1242,5 +1282,5 @@ fn a_strength_conversion_maps_each_element() {
             }
         }
     }
-    check_compared(results, &[Path::Word]);
+    check_compared(results);
 }

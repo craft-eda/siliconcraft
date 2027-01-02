@@ -19,7 +19,8 @@ use crate::vhdl::{Class, Dim, LOGIC_OFF, integer_width};
 pub(super) struct Val {
     pub(super) node: Node,
     pub(super) shape: Rc<Shape>,
-    /// Whether the index range depends on values, so that `shape` may have another one.
+    /// Whether `shape` may have another index range. That of an operation is not worked out here:
+    /// `downto` gives the prefix of an index or a slice a subtype that has it.
     pub(super) loose: bool,
 }
 
@@ -51,15 +52,6 @@ impl Val {
     pub(super) fn integer(v: i64) -> Self {
         let (width, signed) = integer_width(v.min(0), v);
         Self::new(Node::Number(v), Rc::new(Shape::integer(width, signed)))
-    }
-
-    /// The same elements with the index range `dim` of the same length.
-    pub(super) fn ranged(self, dim: Dim) -> Self {
-        Self {
-            shape: Rc::new(self.shape.ranged(dim)),
-            loose: false,
-            ..self
-        }
     }
 
     /// The length of an array.
@@ -293,7 +285,11 @@ impl<'a> Body<'_, 'a> {
                 return self.convert(&val, expr.ty, at);
             }
             DesignKind::Aggregate(list) => return self.aggregate(list, expr.ty, at),
-            DesignKind::Call(call) => return self.call(call, expr.ty, at),
+            DesignKind::Call(call) => {
+                let val = self.call(call, expr.ty, at)?;
+                let loose = self.is_open(expr.ty);
+                return Ok(Val { loose, ..val });
+            }
             DesignKind::Attribute { attribute, .. } => {
                 return self.refuse(at, format!("attribute `{attribute}` of a signal"));
             }
@@ -331,6 +327,11 @@ impl<'a> Body<'_, 'a> {
         }
         let cells = self.ops.cells(v);
         (!cells.iter().all(|c| super::emit::is_plain(*c))).then_some(cells)
+    }
+
+    /// Whether the type `ty` leaves its index range open.
+    pub(super) fn is_open(&self, ty: TypeId) -> bool {
+        matches!(self.types.get(ty.index()), Some(Entry::Open { .. }))
     }
 
     /// The shape of the type `ty`. An open index range is that of `from`.
@@ -535,9 +536,8 @@ impl<'a> Body<'_, 'a> {
     /// `val` as a value of the subtype `ty` (IEEE 1076-2008 9.3.5, 9.3.6).
     fn convert(&mut self, val: &Val, ty: TypeId, at: Place<'_>) -> R<Val> {
         let shape = self.typed(ty, val.shape.dim(), at)?;
-        let is_open = matches!(self.types.get(ty.index()), Some(Entry::Open { .. }));
         let mut new = self.fit_to(val, &shape, at)?;
-        new.loose = is_open && val.loose;
+        new.loose = val.loose && self.is_open(ty);
         Ok(new)
     }
 
@@ -638,8 +638,7 @@ impl<'a> Body<'_, 'a> {
         };
         let dim = first.shape.dim();
         let shape = self.typed(ty, dim, at)?;
-        let is_open = matches!(self.types.get(ty.index()), Some(Entry::Open { .. }));
-        let is_loose = is_open && vals.iter().any(|v| v.loose || v.shape.dim() != dim);
+        let is_loose = self.is_open(ty) && vals.iter().any(|v| v.loose || v.shape.dim() != dim);
         for val in vals {
             if val.len() != shape.dim().map(|d| d.len) {
                 return self.refuse(at, "value whose length depends on values");

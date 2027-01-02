@@ -363,6 +363,73 @@ fn a_question_for_an_element_that_is_off_has_a_note() {
     assert_eq!(asks("s <= d2;"), Vec::new());
 }
 
+/// `is_x` says where a table has a metavalue, a `'Z'` too, and takes a signal that is off as driven.
+#[test]
+fn a_question_for_a_table_beside_a_signal_has_a_note_for_the_signal() {
+    for (value, want) in [
+        ("o(n)", 0),
+        ("s & o(n)", 1),
+        ("s & k(n)", 1),
+        ("s(1 downto 0) & k(n) & s(3 downto 2)", 1),
+        ("d1 & o(n)", 0),
+        ("t", 1),
+        ("t2", 0),
+    ] {
+        let text = design(
+            "",
+            SIGNALS,
+            &format!(
+                "{OFF} n <= to_integer(unsigned(d1(1 downto 0))); process (all)
+                   type rom is array (0 to 3) of std_logic_vector(1 downto 0);
+                   constant k : rom := (\"1-\", \"00\", \"X1\", \"01\");
+                   constant o : rom := (\"1-\", \"Z0\", \"X1\", \"01\");
+                   variable t, t2 : std_logic_vector(1 downto 0); begin
+                   t := o(n); t2 := o(n);
+                   if e0 then t := s(1 downto 0); t2 := d2(1 downto 0); end if;
+                   if is_x({value}) then y <= d0; else y <= d1; end if; end process;"
+            ),
+        );
+        let found = built(&text);
+        let notes = found.notes.iter();
+        let notes: Vec<_> = notes.filter(|n| n.message.contains("`is_x`")).collect();
+        assert_eq!(notes.len(), want, "{value} {notes:#?}");
+        // The table is worked out.
+        let all = ops(&found.ir).join("\n");
+        assert!(all.contains("or_r"), "{value}\n{all}");
+    }
+}
+
+/// An element of a table at a moving index as the data of a driver and in a comparison: a `'-'` is
+/// a free value there, a `'Z'` is refused, and a weak one is as that of any other value.
+#[test]
+fn a_table_is_the_data_of_a_driver() {
+    let text = |rows: &str| {
+        let compared = "t(0) <= '1' when k(n) = d2(1 downto 0) else '0';";
+        let data = "k(n) & d2(1 downto 0)";
+        let beside = format!(
+            "{SIGNALS} type rom is array (0 to 3) of std_logic_vector(1 downto 0);
+             constant k : rom := {rows};"
+        );
+        design(
+            "",
+            &beside,
+            &format!(
+                "n <= to_integer(unsigned(d1(1 downto 0))); {compared}
+                 y <= {data} when e0 else \"ZZZZ\"; y <= (others => t(0)) when e1 else \"ZZZZ\";"
+            ),
+        )
+    };
+    let found = built(&text("(\"1-\", \"00\", \"X1\", \"01\")"));
+    assert_eq!(merged(&found).len(), 1);
+    let all = ops(&found.ir).join("\n");
+    assert!(all.contains("or_r"), "{all}");
+    check_refused(
+        &text("(\"1Z\", \"00\", \"11\", \"01\")"),
+        "'Z' where no three-state driver is",
+    );
+    check_refused(&text("(\"1L\", \"00\", \"11\", \"01\")"), IS_WEAK);
+}
+
 /// A driver that is off in each branch is never on.
 #[test]
 fn a_driver_that_is_off_in_each_branch_is_never_on() {

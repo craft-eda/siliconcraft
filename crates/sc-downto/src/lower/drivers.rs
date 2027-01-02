@@ -140,9 +140,9 @@ impl<'a> Body<'_, 'a> {
         }
         let strips = self.ops.strips.keys();
         let strips = strips.filter_map(|v| self.ops.stripped(*v));
-        let asked = self.questions.iter().map(|question| question.of);
-        let also = strips.chain(asked);
-        let also: Vec<Key> = also.map(|v| Key::Value(self.last(v, &merges.of))).collect();
+        let strips = strips.map(|v| Key::Value(self.last(v, &merges.of)));
+        let asked = self.questions.iter().map(|q| self.asked(q, &merges));
+        let also: Vec<Key> = strips.chain(asked).collect();
         let traces = self.traces(&by, &merges, &roots, &also);
         self.answer(&merges, &traces);
         self.unstrip(&merges, &traces);

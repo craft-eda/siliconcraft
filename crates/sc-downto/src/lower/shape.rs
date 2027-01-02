@@ -2,11 +2,10 @@
 //!
 //! Every value is one flat word. An array of single bits has its left element in the most
 //! significant bit. Any other array has the element at its left bound in the lowest bits, and a
-//! record has its first element there, as in the Word IR of the exchange.
+//! record has its first element there.
 
 use downto::design::{
-    ArrayValue, BaseType, Bounds, DesignUnit, Direction, Elements, IndexRange, Selector, Type,
-    TypeId, TypeKind, Value,
+    ArrayValue, BaseType, DesignUnit, Elements, IndexRange, Selector, Type, TypeId, TypeKind, Value,
 };
 use downto::word::WordUnit;
 use sc_word::MAX_WIDTH;
@@ -431,8 +430,6 @@ pub(super) enum Entry {
     Open {
         elem: Rc<Shape>,
         signed: bool,
-        /// The left bound of the index subtype, and whether that subtype is descending.
-        first: (i64, bool),
     },
     /// Why it has no shape.
     Bad(String),
@@ -457,7 +454,7 @@ pub(super) fn table(du: &DesignUnit, word: &WordUnit) -> Vec<Entry> {
     let count = du.unit.types.len() + word.types.len();
     let mut out: Vec<Entry> = Vec::with_capacity(count);
     for ty in du.unit.types.iter().chain(&word.types) {
-        let entry = entry(du, word, ty, &out).unwrap_or_else(Entry::Bad);
+        let entry = entry(du, ty, &out).unwrap_or_else(Entry::Bad);
         out.push(entry);
     }
     out
@@ -472,8 +469,7 @@ fn known(table: &[Entry], id: TypeId) -> Result<&Rc<Shape>, String> {
     }
 }
 
-fn entry(du: &DesignUnit, word: &WordUnit, ty: &Type, table: &[Entry]) -> Result<Entry, String> {
-    let of = |id| word.ty(du, id);
+fn entry(du: &DesignUnit, ty: &Type, table: &[Entry]) -> Result<Entry, String> {
     let scalar = |class, low: i64, high, left| {
         let (width, signed) = match class {
             Class::Enum | Class::Integer => integer_width(low, high),
@@ -513,12 +509,7 @@ fn entry(du: &DesignUnit, word: &WordUnit, ty: &Type, table: &[Entry]) -> Result
                     IndexRange::Static(range) => dims.push(Dim::of(range)?),
                     IndexRange::Open if indexes.len() == 1 => {
                         let signed = is_signed(&base_name(du, ty.base));
-                        let first = first(&of(index.ty).kind)?;
-                        return Ok(Entry::Open {
-                            elem,
-                            signed,
-                            first,
-                        });
+                        return Ok(Entry::Open { elem, signed });
                     }
                     IndexRange::Open => return Err("array with an open index range".to_owned()),
                     IndexRange::Dynamic(_) | IndexRange::Unknown(_) => {
@@ -560,20 +551,6 @@ fn entry(du: &DesignUnit, word: &WordUnit, ty: &Type, table: &[Entry]) -> Result
         TypeKind::File { .. } => return Err("file type".to_owned()),
         TypeKind::Protected => return Err("protected type".to_owned()),
     })
-}
-
-/// The left bound of an index subtype, and whether it is descending.
-fn first(kind: &TypeKind) -> Result<(i64, bool), String> {
-    match kind {
-        TypeKind::Enumeration {
-            range: Bounds::Static(range),
-            ..
-        }
-        | TypeKind::Integer {
-            range: Bounds::Static(range),
-        } => Ok((range.left, range.direction == Direction::Downto)),
-        _ => Err("array with an index type whose range is not static".to_owned()),
-    }
 }
 
 fn wide(width: u64) -> Result<u32, String> {

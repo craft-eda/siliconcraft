@@ -362,7 +362,7 @@ impl<'a> Places<'a> {
             }
             Failure::Cells(diags) | Failure::Pads(diags) => diags,
             Failure::Word(diag) => vec![diag],
-            Failure::Adapter(why) | Failure::Internal(why) => fault(why),
+            Failure::Internal(why) => fault(why),
         }
     }
 }
@@ -404,12 +404,10 @@ mod tests {
     #[test]
     fn a_fault_of_the_reader_is_an_error_with_its_text() {
         let why = "internal error in the VHDL frontend: gone".to_owned();
-        for failure in [
-            Failure::Internal(why.clone()),
-            Failure::Adapter(why.clone()),
-        ] {
-            assert_eq!(said(failure), [("RTL0454".to_owned(), why.clone(), vec![])]);
-        }
+        assert_eq!(
+            said(Failure::Internal(why.clone())),
+            [("RTL0454".to_owned(), why, vec![])]
+        );
     }
 
     #[test]

@@ -48,22 +48,6 @@ fn vector(val: &Val) -> Option<(u32, bool)> {
     }
 }
 
-/// `1 to n`, the index range of most results of `std_logic_1164`.
-fn up(val: Val) -> Val {
-    match vector(&val) {
-        Some((len, _)) => val.ranged(Dim::up(len)),
-        None => val,
-    }
-}
-
-/// `n - 1 downto 0`, the index range of the results of `numeric_std`.
-fn down(val: Val) -> Val {
-    match vector(&val) {
-        Some((len, _)) => val.ranged(Dim::down(len)),
-        None => val,
-    }
-}
-
 /// Whether an operand is a null array. The arithmetic of the packages gives a null array then.
 fn has_null<'a>(vals: impl IntoIterator<Item = &'a Val>) -> bool {
     let mut lengths = vals.into_iter().filter_map(vector);
@@ -134,7 +118,7 @@ impl Body<'_, '_> {
         at: Place<'_>,
     ) -> R<Option<Val>> {
         if let Some(val) = self.logic_operation(name, args, at)? {
-            return Ok(Some(up(val)));
+            return Ok(Some(val));
         }
         let shift = match name {
             "\"sll\"" => Some(Shift::Left),
@@ -144,7 +128,7 @@ impl Body<'_, '_> {
             _ => None,
         };
         if let (Some(shift), [a, n]) = (shift, args) {
-            return self.shift(shift, a, n, at).map(|v| Some(up(v)));
+            return self.shift(shift, a, n, at).map(Some);
         }
         let val = match (name, args) {
             ("\"??\"", [a]) => self.unary(UnaryOp::Condition, a, at)?,
@@ -177,6 +161,14 @@ impl Body<'_, '_> {
         if has_meta && kept.is_none() && !is_copy {
             return self.refuse(at, "strength conversion of a constant metavalue");
         }
+        if !is_copy {
+            let same: &[u8] = match kept {
+                None => &[],
+                Some(None) => &[LOGIC_UNKNOWN],
+                Some(Some(own)) => &[LOGIC_UNKNOWN, own],
+            };
+            self.no_choice("strength conversion of", a, same, at)?;
+        }
         let val = match kept {
             _ if is_copy => a.clone(),
             None => self.mapped(a, strong, at)?,
@@ -200,8 +192,7 @@ impl Body<'_, '_> {
             self.only(&val, keeps, at)?
         };
         let shape = self.typed(ty, val.shape.dim(), at)?;
-        let val = self.fit_to(&val, &shape, at)?;
-        Ok(if kept.is_some() { up(val) } else { down(val) })
+        self.fit_to(&val, &shape, at)
     }
 
     fn numeric(
@@ -212,14 +203,7 @@ impl Body<'_, '_> {
         at: Place<'_>,
     ) -> R<Option<Val>> {
         if let Some(val) = self.logic_operation(name, args, at)? {
-            // With a single bit as an operand the result is that of the operator on the plain
-            // vector: `1 to n` in `std_logic_1164`, and that of the operand for `bit`.
-            let is_single = args.iter().any(|a| vector(a).is_none());
-            return Ok(Some(match (is_single, package) {
-                (false, _) => down(val),
-                (true, Numeric::Std) => up(val),
-                (true, Numeric::Bit) => val,
-            }));
+            return Ok(Some(val));
         }
         if let (Some((relation, matching)), [a, b]) = (relation(name), args) {
             let val = self.numeric_relation(package, (relation, matching), [a, b], at)?;
@@ -252,7 +236,7 @@ impl Body<'_, '_> {
                 if width == 0 {
                     return Ok(Some(a.clone()));
                 }
-                down(self.magnitude(a, width, at)?)
+                self.magnitude(a, width, at)?
             }
             ("\"+\"", [a, b]) => self.numeric_sum(OpKind::Add, [a, b], at)?,
             ("\"-\"", [a, b]) => self.numeric_sum(OpKind::Sub, [a, b], at)?,
@@ -279,8 +263,9 @@ impl Body<'_, '_> {
                 if width == 0 || has_meta {
                     return Ok(Some(Val::integer(0)));
                 }
-                let word = self.operand(a, at)?;
+                let (word, meta) = (self.operand(a, at)?, self.has_meta_now(&[a], at)?);
                 let word = self.ops.only(word, 0, at)?;
+                let word = self.verdict(word, (meta, false), at)?;
                 self.val(word, Rc::new(Shape::integer(width, signed)))
             }
             ("to_unsigned" | "to_signed", [a, n]) => {
@@ -293,12 +278,15 @@ impl Body<'_, '_> {
                 self.val(word, shape)
             }
             ("std_match", [_, _]) if has_null(args) => self.decided(false, false, at),
-            ("std_match", [a, b]) => self.matching(true, [a, b], at)?,
+            ("std_match", [a, b]) => self.matching((true, true), [a, b], at)?,
             ("to_01" | "to_x01" | "to_x01z" | "to_ux01", [a, ..]) => {
                 self.same_bits(name, a, ty, at)?
             }
             _ => return Ok(None),
         };
+        if name == "\"abs\"" || arithmetic.contains(&name) {
+            return self.summed(args, val, at).map(Some);
+        }
         Ok(Some(val))
     }
 
@@ -317,7 +305,7 @@ impl Body<'_, '_> {
             "rotate_right" | "\"ror\"" => (Shift::RotateRight, Shift::RotateRight),
             _ => return Ok(None),
         };
-        let (len, is_signed) = vector(a).ok_or(Stop)?;
+        let (_, is_signed) = vector(a).ok_or(Stop)?;
         let shift = if is_signed { signed } else { unsigned };
         // The count of a function is a NATURAL, and that of an operator can be negative.
         let natural = match &n.node {
@@ -326,29 +314,7 @@ impl Body<'_, '_> {
             _ => Some(self.natural(n, at)?),
         };
         let n = natural.as_ref().unwrap_or(n);
-        let val = self.shift(shift, a, n, at)?;
-        // A shift to the right with the sign gives the operand itself when there is nothing to
-        // shift, and then the result has the index range of the operand.
-        let is_static = matches!(n.node, Node::Number(_));
-        let negative = matches!(n.node, Node::Number(n) if n < 0);
-        let copies = match shift {
-            Shift::RightSigned => !negative,
-            Shift::LeftSigned => negative || !is_static && n.shape.is_signed(),
-            _ => false,
-        };
-        let itself = match n.node {
-            Node::Number(n) => Some(n == 0 || len <= 1),
-            _ if len <= 1 => Some(true),
-            _ => None,
-        };
-        Ok(Some(match (copies, itself) {
-            (true, Some(true)) => val,
-            (true, None) => {
-                let loose = val.loose || val.shape.dim() != Some(Dim::down(len));
-                Val { loose, ..val }
-            }
-            _ => down(val),
-        }))
+        self.shift(shift, a, n, at).map(Some)
     }
 
     /// A number with a sign that is not negative, without the sign.
@@ -402,7 +368,7 @@ impl Body<'_, '_> {
         Ok(out)
     }
 
-    /// A vector with `width` bits and the index range `width - 1 downto 0`.
+    /// A vector with `width` bits.
     fn widened(&mut self, val: &Val, width: u32, at: Place<'_>) -> R<Val> {
         let word = self.fit_elements(val, width, at)?;
         Ok(self.val(word, Rc::new(val.shape.resized(width))))
@@ -504,7 +470,8 @@ impl Body<'_, '_> {
         let mut vals = vals.map(Clone::clone);
         if matching && package == Numeric::Std {
             vals = self.at_length([&vals[0], &vals[1]], lengths, at)?;
-            let is_odd = vals.iter().any(|v| self.odd_cells(v).is_some());
+            let is_odd = vals.iter().any(|v| self.odd_cells(v).is_some())
+                || vals.iter().any(|v| self.has_choice(v));
             if is_odd && is_equality {
                 let width = lengths[0].max(lengths[1]);
                 if lengths[0] != lengths[1] {
@@ -514,7 +481,7 @@ impl Body<'_, '_> {
                     ];
                 }
                 let [a, b] = &vals;
-                return self.matching(relation == Relation::Eq, [a, b], at);
+                return self.matching((relation == Relation::Eq, false), [a, b], at);
             }
         } else if is_equality {
             let odd = vals.iter().filter_map(|v| self.odd_cells(v));
@@ -523,7 +490,14 @@ impl Body<'_, '_> {
                 return Ok(self.decided(relation == Relation::Ne, true, at));
             }
         }
+        if matching {
+            for val in &vals {
+                self.no_choice("order of", val, &[], at)?;
+            }
+        }
+        let bad = self.has_meta_now(&[&vals[0], &vals[1]], at)?;
         let word = self.compare(relation, &vals[0], &vals[1], at)?;
+        let word = self.verdict(word, (bad, relation == Relation::Ne), at)?;
         Ok(self.val(word, boolean()))
     }
 

@@ -16,6 +16,8 @@ mod drivers;
 mod emit;
 mod expr;
 mod inst;
+mod kinds;
+mod meta;
 mod nets;
 mod ops;
 mod outside;
@@ -249,8 +251,9 @@ pub(crate) fn lower(
         .top
         .and_then(|top| build.units.swap_remove(top.index()));
     let Some(top) = top.filter(|_| !build.is_short) else {
-        return Err(Failure::Adapter(
-            "a part of the design was given up without a report".to_owned(),
+        return Err(Failure::Internal(
+            "internal error in the VHDL frontend: a part of the design has no result and no reason"
+                .to_owned(),
         ));
     };
     notes.sort_by(|a, b| {
