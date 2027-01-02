@@ -136,6 +136,14 @@ impl CounterModel {
         }
     }
 
+    /// The delay of the full adder of `lib` from its slowest input to the sum, in fs: from the
+    /// smallest full adder cell with every arc, `None` when the library has no such cell. A
+    /// library with no half adder cell still has this delay.
+    #[must_use]
+    pub fn full_adder_sum(lib: &MatchLib) -> Option<u64> {
+        counter_arcs(lib, 3, 0x96, 0xE8)?.iter().map(|p| p[0]).max()
+    }
+
     /// The model of a library: the full adder and the half adder from their cells where the
     /// library has them ([`CounterModel::from_lib`]), each one that it lacks from the gates `g`
     /// ([`CounterModel::from_gate_arcs`]), all in one unit. Also says which came from a cell.

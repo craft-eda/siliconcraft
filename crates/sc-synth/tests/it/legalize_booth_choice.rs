@@ -198,22 +198,17 @@ fn without_an_and_or_cell_the_select_is_two_levels() {
     assert_eq!(run(&p), (610_000, 540_000, 1, 0));
 }
 
-/// No full adder: the unit delays and a reason for `SYN1732`; `always` and `never` ignore the
-/// estimate.
+/// No full adder cell: the sum of a counter is two XOR of the library (40 ps), in real time
+/// and with no note; `always` and `never` ignore the estimate.
 #[test]
-fn without_a_full_adder_the_estimate_takes_the_unit_delays() {
+fn without_a_full_adder_the_counter_is_two_xor_of_the_library() {
     let libs = library(None, Some(20.0));
     let p = pass(&libs, 0.0);
-    assert_eq!(p.cfg.delays, BoothDelays::units());
-    assert!(
-        p.unit_reason
-            .as_deref()
-            .is_some_and(|r| r.contains("full adder")),
-        "{:?}",
-        p.unit_reason
-    );
-    // Units: T_and = 1 + 6 * 4 = 25, T_booth = 2 + 2 + 5 * 4 = 24.
-    assert_eq!(run(&p), (25, 24, 1, 0));
+    assert!(!p.cfg.delays.unit);
+    assert_eq!(p.cfg.delays.counter_fs, 2 * p.cfg.delays.xor2_fs);
+    assert_eq!(p.unit_reason, None);
+    // T_and = 10 + 6 * 40 = 250 ps, T_booth = 20 + 20 + 5 * 40 = 240 ps.
+    assert_eq!(run(&p), (250_000, 240_000, 1, 0));
     for (mode, rewritten) in [(BoothMode::Always, 1), (BoothMode::Never, 0)] {
         let cfg = BoothCfg {
             mode,

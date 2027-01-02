@@ -55,13 +55,14 @@
 //! rows, or the canonical signed digits of a constant factor), `h_and = rows + others` (`rows`
 //! = the AND rows of the multiplier, its stated width cut to the columns below `w`) and
 //! `h_booth = digits + 1 + others` (the `+ 1` is the row of the carry-ins). `d_fa` is the
-//! delay of the full adder from its slowest input to the sum (`tdm::CounterModel::from_lib`,
-//! the arcs at the gain of the cover), `d(and2)` and `d(xor2)` the delays of the smallest
-//! cells of the classes of the 2-input AND and XOR, and `d(select)` that of the smallest cell of
-//! the class of `a & b | c & d`, or `2 * d(and2)` (its cover by two levels of the AND class,
-//! NAND2 included) when the library has none (`DelayEstimate`). A library without the full
-//! adder and half adder cells, or without an AND or XOR cell, gives the unit delays of
-//! `CounterModel::gates` (XOR 2, AND 1, select 2, full adder 4) and the note `SYN1732`: no
+//! delay of the full adder from its slowest input to the sum (`tdm::CounterModel::full_adder_sum`,
+//! the arcs of the smallest full adder cell at the gain of the cover, or `2 * d(xor2)` when the
+//! library has no full adder cell with every arc), `d(and2)` and `d(xor2)` the delays of the
+//! smallest cells of the classes of the 2-input AND and XOR, and `d(select)` that of the
+//! smallest cell of the class of `a & b | c & d`, or `2 * d(and2)` (its cover by two levels of
+//! the AND class, NAND2 included) when the library has none (`DelayEstimate`). A library
+//! without an AND or XOR cell gives the unit delays of `CounterModel::gates` (XOR 2, AND 1,
+//! select 2, full adder 4) and the note `SYN1732`: no
 //! silent fallback. The first few products of a run get the note `SYN1733` with both
 //! estimates. `rows = false` (it is on by default) and `mode = never` turn the pass off; off it
 //! changes nothing, so a run without it is reproduced bit for bit.
@@ -223,15 +224,10 @@ impl BoothDelays {
     /// The delays of the cells of `lib` (see the module documentation).
     ///
     /// # Errors
-    /// Why the library gives no delays: no full adder and half adder cells with every arc, or
-    /// no usable cell of the 2-input AND or XOR class. The caller takes [`BoothDelays::units`]
+    /// Why the library gives no delays: no usable cell of the 2-input AND or XOR class. The full
+    /// adder is its cell, or two XOR when the library has no full adder cell with every arc. The caller takes [`BoothDelays::units`]
     /// and says so with `SYN1732`.
     pub fn from_lib(lib: &MatchLib) -> Result<BoothDelays, String> {
-        let Some(model) = CounterModel::from_lib(lib) else {
-            return Err(
-                "the library has no full adder and half adder cells with an arc from every input to both outputs".to_owned(),
-            );
-        };
         let d = lib.delays();
         let fs = |ps: f64| crate::map::fs_of_ps(ps).and_then(|v| u64::try_from(v).ok());
         let (Some(and2), Some(xor2)) = (d.and2_ps.and_then(fs), d.xor2_ps.and_then(fs)) else {
@@ -243,7 +239,8 @@ impl BoothDelays {
             and2_fs: and2,
             xor2_fs: xor2,
             select_fs: d.and_or_ps.and_then(fs).unwrap_or(2 * and2),
-            counter_fs: sum_arc(&model),
+            // A library with no full adder cell builds the sum of a counter as two XOR.
+            counter_fs: CounterModel::full_adder_sum(lib).unwrap_or(2 * xor2),
             unit: false,
         })
     }
