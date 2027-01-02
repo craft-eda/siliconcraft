@@ -2191,13 +2191,33 @@ struct TopoRun {
     undos: u64,
 }
 
+/// Inserts buffers on plain data nets, one sync each, until the graph has an overflow or, with a
+/// bound `rebuild` below the default, until a sync has renumbered (`renumbered` syncs did
+/// before): a draw can place all its insertions in spare slots. Returns the number of edits.
+fn force_overflow(d: &mut Design, t: &mut Timer, renumbered: u64, rebuild: f64, e: Edit) -> u64 {
+    let low = rebuild < TimingKnobs::default().overflow_rebuild;
+    let start = t.incr_stats().renumbers;
+    let mut n = 0;
+    while if low {
+        renumbered + t.incr_stats().renumbers == start
+    } else {
+        t.graph().overflow_len() == 0
+    } {
+        assert!(n < 200, "no overflow after {n} insertions");
+        assert!(apply_topology(d, t, Topology::Plain, e.a, e.b));
+        t.sync_db(&d.db, &Job::new(None)).unwrap();
+        n += 1;
+    }
+    n
+}
+
 /// Runs `edits` with topology edits on a design with every construct (`Extra::All`) and
 /// the bound `rebuild` of the overflow, as `run_edits` does: a lazy query after each sync,
 /// the graph and every value against a fresh timer after every fifth edit and at the end.
 /// Edits 0, 1, 5 and 8 are forced to be buffer insertions, edit 10 one on a plain data net,
 /// edit 2 a buffer that a `-through` list matches, edit 4 one on a clock net, edit 6 an
-/// insertion with its undo and edit 7 a removal with its undo; a full update after edit 8
-/// renumbers the graph. A connection that closes a loop is undone. With `check`, every sync runs `timing.check_full`.
+/// insertion with its undo and edit 7 a removal with its undo; after edit 8 more insertions
+/// make an overflow if there is none ([`force_overflow`]), and a full update renumbers the graph. A connection that closes a loop is undone. With `check`, every sync runs `timing.check_full`.
 fn run_topology(
     edits: &[Edit],
     seed: u64,
@@ -2257,6 +2277,9 @@ fn run_topology(
         }
         sync_renumbers += t.incr_stats().renumbers - before.renumbers;
         if i == 8 {
+            let before = t.incr_stats().renumbers;
+            topology_edits += force_overflow(&mut d, &mut t, sync_renumbers, rebuild, e);
+            sync_renumbers += t.incr_stats().renumbers - before;
             // A full update renumbers a graph with overflow.
             t.update_full(&Job::new(None)).unwrap();
         }
@@ -2387,6 +2410,29 @@ proptest! {
     ) {
         check_topology(&edits, seed, correlate, wires, 2_000, true)?;
     }
+}
+
+/// The draw of issue #2243: its insertions before edit 8 all fit in spare slots, so the full
+/// update finds an overflow only when the run forces one.
+#[test]
+fn topology_edits_that_fit_in_spare_slots_still_renumber() {
+    let edits: Vec<Edit> = [
+        (0, 14_866_376_879_674_047_079, 11_360_122_505_978_370_262),
+        (2, 13_748_979_968_275_607_204, 18_087_239_394_756_003_568),
+        (13, 2_911_764_007_671_814_415, 656_760_486_319_031_837),
+        (13, 2_309_285_391_262_343_959, 14_083_635_645_984_485_998),
+        (12, 4_051_694_816_147_760_403, 11_374_425_971_062_427_885),
+        (9, 17_577_986_850_889_022_488, 12_557_614_517_324_834_071),
+        (14, 3_059_455_378_529_543_800, 3_951_564_644_149_925_209),
+        (2, 11_028_691_828_525_243_822, 5_912_474_577_791_354_689),
+        (0, 18_037_122_328_620_062_180, 7_826_240_794_547_505_323),
+        (12, 8_904_824_127_401_934_238, 3_364_705_821_594_407_944),
+        (10, 6_669_434_268_631_153_028, 12_843_528_552_392_304_495),
+        (8, 14_602_268_620_760_834_568, 10_386_311_609_307_658_938),
+    ]
+    .map(|(kind, a, b)| Edit { kind, a, b })
+    .to_vec();
+    check_topology(&edits, 16_951_015_994_636_425_676, false, false, 400, true).unwrap();
 }
 
 /// The setup slack by edge of every timed endpoint, by vertex.
