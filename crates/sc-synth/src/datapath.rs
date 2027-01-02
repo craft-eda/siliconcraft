@@ -470,6 +470,10 @@ pub fn adder_sites_with(
     (sites, skipped)
 }
 
+/// A set of node numbers of one region. It is asked for membership only; a reader that walks
+/// it sorts what it takes, so no output depends on its order.
+pub(crate) type NodeSet = HashSet<u32>;
+
 /// The cut of one region: its tags (the region, and the regions nested in it that are read as
 /// part of it), its gates, its operand role nodes and its output role nodes.
 pub(crate) struct Cut<'a> {

@@ -512,11 +512,7 @@ fn window_bit(y: &FactorRead, j: i64) -> Option<u32> {
     }
 }
 
-/// The proof of one product.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the steps of one proof, in the order of the module documentation"
-)]
+/// The proof of one product: the steps in the order of the module documentation.
 fn prove_one(
     before: &WordIr,
     after: &WordIr,
@@ -564,6 +560,26 @@ fn prove_one(
             "the range of the rows is past the terms".to_owned(),
         ));
     };
+    let groups = placement(range, &t, w)?;
+    let m = groups.keys().next_back().map_or(0, |i| i + 1);
+    let (xa, ya) = (rm.after(x.value), rm.after(y.value));
+    if after.value_width(xa) != x.width || after.value_width(ya) != y.width {
+        return Err((
+            Step::Factors,
+            "the factors have other widths after the pass".to_owned(),
+        ));
+    }
+    digits_and_rows(after, (x, xa), (y, ya), &groups, &t, w)?;
+    recoding(y, m, t.shift, w)
+}
+
+/// Step (d): the rows of the range are plain terms with the sign of the product `t` at the
+/// columns `shift + 2i` below `w`; the terms by digit.
+fn placement(
+    range: &[MaccTerm],
+    t: &MaccTerm,
+    w: u32,
+) -> Result<BTreeMap<u32, Vec<MaccTerm>>, Fail> {
     // (d) Plain terms with the sign of the product at the columns `shift + 2i`.
     let mut groups: BTreeMap<u32, Vec<MaccTerm>> = BTreeMap::new();
     for n in range {
@@ -579,7 +595,7 @@ fn prove_one(
                 "a row has another sign than the product".to_owned(),
             ));
         }
-        if n.shift < t.shift || (n.shift - t.shift) % 2 != 0 || n.shift >= w {
+        if n.shift < t.shift || !(n.shift - t.shift).is_multiple_of(2) || n.shift >= w {
             return Err((
                 Step::Placement,
                 format!(
@@ -590,14 +606,20 @@ fn prove_one(
         }
         groups.entry((n.shift - t.shift) / 2).or_default().push(*n);
     }
+    Ok(groups)
+}
+
+/// Steps (a) and (b): the terms of each digit are the digit times the multiplicand on every
+/// value of its window. `x` and `y` come with their values after the pass.
+fn digits_and_rows(
+    after: &WordIr,
+    (x, xa): (&FactorRead, ValueId),
+    (y, ya): (&FactorRead, ValueId),
+    groups: &BTreeMap<u32, Vec<MaccTerm>>,
+    t: &MaccTerm,
+    w: u32,
+) -> Result<(), Fail> {
     let m = groups.keys().next_back().map_or(0, |i| i + 1);
-    let (xa, ya) = (rm.after(x.value), rm.after(y.value));
-    if after.value_width(xa) != x.width || after.value_width(ya) != y.width {
-        return Err((
-            Step::Factors,
-            "the factors have other widths after the pass".to_owned(),
-        ));
-    }
     // (a) and (b): each digit on every value of its window.
     let empty = Vec::new();
     for i in 0..m {
@@ -669,8 +691,13 @@ fn prove_one(
             }
         }
     }
+    Ok(())
+}
+
+/// Step (c): the `m` digits sum to the multiplier `y`, modulo the columns below `w`.
+fn recoding(y: &FactorRead, m: u32, shift: u32, w: u32) -> Result<(), Fail> {
     // (c) The digits sum to the multiplier, modulo the columns below `w`.
-    let mut digits: Form<u32> = Form::new(w - t.shift);
+    let mut digits: Form<u32> = Form::new(w - shift);
     for i in 0..m {
         let four = pow2(2 * i);
         for (o, k) in [(-1i64, 1i128), (0, 1), (1, -2)] {
@@ -679,7 +706,7 @@ fn prove_one(
             }
         }
     }
-    let mut value: Form<u32> = Form::new(w - t.shift);
+    let mut value: Form<u32> = Form::new(w - shift);
     for j in 0..y.width {
         let mut c = pow2(j);
         if y.signed && j + 1 == y.width {

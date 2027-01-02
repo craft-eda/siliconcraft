@@ -939,11 +939,44 @@ fn booth_row(
     })
 }
 
+/// The bits of the window of a digit: `(neg, y0, ym1)`, `neg` the top one.
+type Window = (Sig, Sig, Sig);
+
+/// The window of the digit at the bits `at - 1`, `at` and `at + 1` of `y` and its selects
+/// `(one, two)`.
+fn digit_selects(
+    b: &mut Build<'_>,
+    y: &Factor,
+    at: i64,
+) -> Result<((Sig, Sig), Window), Diagnostic> {
+    let ym1 = window_bit(b, y, at - 1)?;
+    let y0 = window_bit(b, y, at)?;
+    let neg = window_bit(b, y, at + 1)?;
+    let one = b.xor(y0, ym1)?;
+    let plus = b.and_all(&[neg, y0.not(), ym1.not()])?;
+    let minus = b.and_all(&[neg.not(), y0, ym1])?;
+    let two = b.or(plus, minus)?;
+    Ok(((one, two), (neg, y0, ym1)))
+}
+
+/// The carry-in of the row of a digit with the window bits `(neg, y0, ym1)`: `neg` when the
+/// digit is not 0.
+fn carry_in(
+    b: &mut Build<'_>,
+    (neg, y0, ym1): Window,
+    fault: Option<BoothFault>,
+) -> Result<Sig, Diagnostic> {
+    if fault == Some(BoothFault::CarryInUnmasked) {
+        return Ok(neg);
+    }
+    let zero_digit = b.and(y0, ym1)?;
+    b.and(neg, zero_digit.not())
+}
+
 /// The terms of the Booth rows of the product term `t` of a result of `w` bits.
 #[allow(
     clippy::many_single_char_names,
-    clippy::too_many_lines,
-    reason = "b is the builder, t the term, x and y the factors, w the width, r the row width, p and q the halves of the select"
+    reason = "b is the builder, t the term, x and y the factors, w the width, r the row width"
 )]
 fn booth_terms(
     b: &mut Build<'_>,
@@ -978,15 +1011,8 @@ fn booth_terms(
             break;
         }
         let at = 2 * i64::from(i) + off;
-        let ym1 = window_bit(b, y, at - 1)?;
-        let y0 = window_bit(b, y, at)?;
-        let y1 = window_bit(b, y, at + 1)?;
-        let one = b.xor(y0, ym1)?;
-        let p = b.and_all(&[y1, y0.not(), ym1.not()])?;
-        let q = b.and_all(&[y1.not(), y0, ym1])?;
-        let two = b.or(p, q)?;
-        let neg = y1;
-        let row = booth_row(b, (x1, r), (one, two, neg), fault)?;
+        let ((one, two), window) = digit_selects(b, y, at)?;
+        let row = booth_row(b, (x1, r), (one, two, window.0), fault)?;
         if let Some(row) = row {
             out.push(MaccTerm {
                 sub: t.sub,
@@ -996,13 +1022,7 @@ fn booth_terms(
                 shift: col,
             });
         }
-        // The carry-in: `neg` when the digit is not 0.
-        let carry = if fault == Some(BoothFault::CarryInUnmasked) {
-            neg
-        } else {
-            let zero_digit = b.and(y0, ym1)?;
-            b.and(neg, zero_digit.not())?
-        };
+        let carry = carry_in(b, window, fault)?;
         if carry != Sig::C(false) && fault != Some(BoothFault::NegDropped) {
             let a = b.value(carry)?;
             out.push(MaccTerm {

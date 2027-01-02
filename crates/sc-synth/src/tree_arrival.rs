@@ -27,7 +27,7 @@
 //! regions, one region after the other in region order) and the three batched edits. The check
 //! is parallel by region with memory bounded by the threads times the largest cone copy.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
@@ -40,7 +40,7 @@ use crate::Fs;
 use crate::adders::BitSink;
 use crate::codes::{SYN1415, SYN1416};
 use crate::datapath::{
-    Cut, Settled, Skip, boundary, check_with_operands, replace_indexed, scratch_of,
+    Cut, NodeSet, Settled, Skip, boundary, check_with_operands, replace_indexed, scratch_of,
 };
 use crate::lower::{Matrix, RowFaults, Rows, place_rows, table_adder};
 use crate::prefix::GateSink;
@@ -77,7 +77,7 @@ impl SumSite {
     /// whose arrival times the plan reads.
     #[must_use]
     pub fn operands(&self) -> Vec<Lit> {
-        let mut seen: HashSet<u32> = HashSet::new();
+        let mut seen: NodeSet = NodeSet::default();
         self.a
             .iter()
             .chain(&self.b)
@@ -256,78 +256,13 @@ fn read_sum_roles(ports: &[(Role, Lit)], addends: &[Addend]) -> Result<SumRoles,
 ///
 /// # Errors
 /// A task of the parallel boundary check that fails (none does: it only reads).
-#[allow(
-    clippy::too_many_lines,
-    reason = "one reader: the records, the roles, the gates and the boundary of each region"
-)]
 pub fn sum_sites(
     ir: &BitIr,
     regions: &DpRegionTable,
 ) -> Result<(Vec<SumSite>, Vec<TreeSkipped>), Diagnostic> {
     let mut skipped: Vec<TreeSkipped> = Vec::new();
-    // The final adders by their parent region: one scan of the region table.
-    let mut adders: BTreeMap<u32, Vec<DpRegionId>> = BTreeMap::new();
-    for r in 0..regions.len() {
-        let id = DpRegionId::new(r);
-        if let Some(rec) = regions.record(id)
-            && rec.kind == ArithKind::Add
-            && let Some(p) = rec.parent
-        {
-            adders.entry(p.raw()).or_default().push(id);
-        }
-    }
-    let mut cand: Vec<(BModuleId, DpRegionId, DpRegionId, SumRoles)> = Vec::new();
-    for (m, r, ports) in ir.arith_regions() {
-        let Some(rec) = regions.record(r).filter(|x| x.kind == ArithKind::Sum) else {
-            continue;
-        };
-        let skip = |why: TreeSkip, detail: String| TreeSkipped {
-            region: r,
-            why,
-            detail,
-        };
-        let addends = regions.addends(r);
-        if addends.is_empty() || rec.width == 0 {
-            skipped.push(skip(TreeSkip::NoRecord, "no addends".to_owned()));
-            continue;
-        }
-        let kids = adders.get(&r.raw()).map_or(&[][..], Vec::as_slice);
-        let [adder] = kids else {
-            skipped.push(skip(
-                TreeSkip::NoAdder,
-                format!("{} adder regions inside", kids.len()),
-            ));
-            continue;
-        };
-        match read_sum_roles(ports, addends) {
-            Ok(roles) => cand.push((m, r, *adder, roles)),
-            Err(detail) => skipped.push(skip(TreeSkip::Roles, detail)),
-        }
-    }
-    // The gates of each region and of its adder: one pass over the rows of the modules.
-    let mut tag_of: BTreeMap<u32, usize> = BTreeMap::new();
-    for (k, c) in cand.iter().enumerate() {
-        tag_of.insert(c.1.raw(), k);
-        tag_of.insert(c.2.raw(), k);
-    }
-    let mut gates: Vec<Vec<NodeId>> = vec![Vec::new(); cand.len()];
-    let mut modules: Vec<BModuleId> = cand.iter().map(|c| c.0).collect();
-    modules.dedup();
-    for m in modules {
-        for n in ir.nodes_of(m) {
-            if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
-                continue;
-            }
-            if let Some(t) = ir.node_dp_region(n)
-                && let Some(&k) = tag_of.get(&t.raw())
-            {
-                gates[k].push(n);
-            }
-        }
-    }
-    for g in &mut gates {
-        g.sort_unstable();
-    }
+    let cand = candidates(ir, regions, &mut skipped);
+    let mut gates = gates_of(ir, &cand);
     let all: Vec<NodeId> = gates.iter().flatten().copied().collect();
     let reads = ir.reads_of(&all);
     let mut starts = Vec::with_capacity(gates.len());
@@ -372,6 +307,86 @@ pub fn sum_sites(
     Ok((sites, skipped))
 }
 
+/// A sum region with its final adder and its roles: the module, the region, the adder region.
+type Candidate = (BModuleId, DpRegionId, DpRegionId, SumRoles);
+
+/// The sum regions with a record of their addends, one adder region inside and every operand
+/// role, in region order; the others go to `skipped` with their reason.
+fn candidates(
+    ir: &BitIr,
+    regions: &DpRegionTable,
+    skipped: &mut Vec<TreeSkipped>,
+) -> Vec<Candidate> {
+    // The final adders by their parent region: one scan of the region table.
+    let mut adders: BTreeMap<u32, Vec<DpRegionId>> = BTreeMap::new();
+    for r in 0..regions.len() {
+        let id = DpRegionId::new(r);
+        if let Some(rec) = regions.record(id)
+            && rec.kind == ArithKind::Add
+            && let Some(p) = rec.parent
+        {
+            adders.entry(p.raw()).or_default().push(id);
+        }
+    }
+    let mut cand: Vec<Candidate> = Vec::new();
+    for (m, r, ports) in ir.arith_regions() {
+        let Some(rec) = regions.record(r).filter(|x| x.kind == ArithKind::Sum) else {
+            continue;
+        };
+        let skip = |why: TreeSkip, detail: String| TreeSkipped {
+            region: r,
+            why,
+            detail,
+        };
+        let addends = regions.addends(r);
+        if addends.is_empty() || rec.width == 0 {
+            skipped.push(skip(TreeSkip::NoRecord, "no addends".to_owned()));
+            continue;
+        }
+        let kids = adders.get(&r.raw()).map_or(&[][..], Vec::as_slice);
+        let [adder] = kids else {
+            skipped.push(skip(
+                TreeSkip::NoAdder,
+                format!("{} adder regions inside", kids.len()),
+            ));
+            continue;
+        };
+        match read_sum_roles(ports, addends) {
+            Ok(roles) => cand.push((m, r, *adder, roles)),
+            Err(detail) => skipped.push(skip(TreeSkip::Roles, detail)),
+        }
+    }
+    cand
+}
+
+/// The gates of each candidate and of its adder, ascending: one pass over the rows of the modules.
+fn gates_of(ir: &BitIr, cand: &[Candidate]) -> Vec<Vec<NodeId>> {
+    let mut tag_of: BTreeMap<u32, usize> = BTreeMap::new();
+    for (k, c) in cand.iter().enumerate() {
+        tag_of.insert(c.1.raw(), k);
+        tag_of.insert(c.2.raw(), k);
+    }
+    let mut gates: Vec<Vec<NodeId>> = vec![Vec::new(); cand.len()];
+    let mut modules: Vec<BModuleId> = cand.iter().map(|c| c.0).collect();
+    modules.dedup();
+    for m in modules {
+        for n in ir.nodes_of(m) {
+            if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                continue;
+            }
+            if let Some(t) = ir.node_dp_region(n)
+                && let Some(&k) = tag_of.get(&t.raw())
+            {
+                gates[k].push(n);
+            }
+        }
+    }
+    for g in &mut gates {
+        g.sort_unstable();
+    }
+    gates
+}
+
 /// The output roles of one region and its boundary check, or why it is left as lowered.
 fn site_check(
     ir: &BitIr,
@@ -386,8 +401,8 @@ fn site_check(
             "no live gate carries the tag".to_owned(),
         ));
     }
-    let inside: HashSet<u32> = gates.iter().map(|g| g.raw()).collect();
-    let mut seen: HashSet<u32> = HashSet::new();
+    let inside: NodeSet = gates.iter().map(|g| g.raw()).collect();
+    let mut seen: NodeSet = NodeSet::default();
     for (_, l) in &roles.outs {
         if inside.contains(&l.node().raw()) && !seen.insert(l.node().raw()) {
             return Err((
@@ -396,7 +411,7 @@ fn site_check(
             ));
         }
     }
-    let operands: HashSet<u32> = roles
+    let operands: NodeSet = roles
         .a
         .iter()
         .chain(&roles.b)
@@ -404,7 +419,7 @@ fn site_check(
         .map(|l| l.node().raw())
         .filter(|n| *n != 0)
         .collect();
-    let outputs: HashSet<u32> = roles.outs.iter().map(|(_, l)| l.node().raw()).collect();
+    let outputs: NodeSet = roles.outs.iter().map(|(_, l)| l.node().raw()).collect();
     let tags = [r, adder];
     let cut = Cut {
         tags: &tags,
@@ -470,8 +485,8 @@ pub fn plan_trees(
     let base = ir.node_count();
     sc_kernel::try_map(sites, |k, site| {
         let t0 = &arrive[k];
-        let mut times: HashMap<u32, u64> = HashMap::new();
-        let time = |times: &HashMap<u32, u64>, l: Lit| -> u64 {
+        let mut times: BTreeMap<u32, u64> = BTreeMap::new();
+        let time = |times: &BTreeMap<u32, u64>, l: Lit| -> u64 {
             let n = l.node().raw();
             if n == 0 {
                 return 0;
@@ -603,7 +618,7 @@ impl TreeRebuilt {
 /// One site built: the new output literals, the gates kept and the gates to remove.
 struct Built {
     new: Vec<Lit>,
-    keep: HashSet<u32>,
+    keep: NodeSet,
     drop: Vec<NodeId>,
     roles: Vec<(Role, Lit)>,
 }
@@ -664,12 +679,12 @@ fn build_site(
         new.push(sums.get(bit as usize).copied().unwrap_or(Lit::FALSE));
     }
     // The gates of the rows and of the sum bits that are read; the others go again.
-    let made: HashSet<u32> = tree_made
+    let made: NodeSet = tree_made
         .iter()
         .chain(&adder_made)
         .map(|n| n.raw())
         .collect();
-    let mut keep: HashSet<u32> = HashSet::new();
+    let mut keep: NodeSet = NodeSet::default();
     let mut stack: Vec<NodeId> = new
         .iter()
         .chain(&rows.0)
@@ -776,7 +791,7 @@ pub fn rebuild_trees(
         let plan = &judged.plan;
         let b = build_site(ir, site, plan, faults)?;
         // A sum bit that is no gate of the region (an operand, a constant) stays that signal.
-        let inside: HashSet<u32> = site.gates.iter().map(|g| g.raw()).collect();
+        let inside: NodeSet = site.gates.iter().map(|g| g.raw()).collect();
         let moved = site
             .outs
             .iter()
@@ -784,7 +799,9 @@ pub fn rebuild_trees(
             .any(|(o, n)| !inside.contains(&o.node().raw()) && o != n);
         extra.extend(b.drop.iter().copied());
         if moved {
-            extra.extend(b.keep.iter().map(|n| NodeId::new(*n)));
+            let mut kept: Vec<NodeId> = b.keep.iter().map(|n| NodeId::new(*n)).collect();
+            kept.sort_unstable();
+            extra.extend(kept);
             out.moved.push(k);
             continue;
         }
@@ -833,7 +850,7 @@ pub fn rebuild_trees(
     let mut old: Vec<NodeId> = Vec::new();
     for (k, b) in &builds {
         let site = &sites[*k];
-        let inside: HashSet<u32> = site.gates.iter().map(|g| g.raw()).collect();
+        let inside: NodeSet = site.gates.iter().map(|g| g.raw()).collect();
         for (o, n) in site.outs.iter().zip(&b.new) {
             if inside.contains(&o.node().raw()) {
                 pairs.push((

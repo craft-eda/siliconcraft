@@ -39,7 +39,9 @@ use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
 use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN1403, SYN1404, SYN1417, SYN1418, SYN1419};
 use sc_synth::tdm::{CounterModel, GateArcs};
-use sc_synth::tree_arrival::{TreeFaults, TreeModel, plan_trees, rebuild_trees, sum_sites};
+use sc_synth::tree_arrival::{
+    SumSite, TreeFaults, TreeModel, TreeRebuilt, TreeSkipped, plan_trees, rebuild_trees, sum_sites,
+};
 use sc_synth::{
     BitSubject, DatapathKnobs, DontUse, MapKnobs, MatchLib, SynthKnobs, TREE_ARRIVAL, TreePlan,
     TreeRecord,
@@ -210,10 +212,6 @@ fn faults() -> TreeFaults {
 
 impl TreeArrival<'_> {
     /// The sites, the trial map, the plans and the rebuild.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass: knobs, sites, estimate, plan, rebuild"
-    )]
     fn rebuild(
         &mut self,
         subject: &mut BitSubject,
@@ -236,86 +234,17 @@ impl TreeArrival<'_> {
         let check = CheckKnobs::from_values(&env.knobs)?;
         let sat = SatKnobs::from_values(&env.knobs)?;
         sc_timing::TimingKnobs::from_values(&env.knobs)?;
-        let dont_use = match DontUse::from_knobs(&env.knobs) {
-            Ok(d) => d,
-            Err(diags) => return Err(fail_in(env, diags, "reading synth.dont_use")),
-        };
-        let Some(libs) = subject.libs.clone() else {
-            return Err(Diagnostic::new(
-                SYN1404,
-                "the design holds no library set: run `lib.load` first",
-            ));
-        };
-        let lib = match MatchLib::new(&libs, &dont_use) {
-            Ok(l) => l,
-            Err(diags) => return Err(fail_in(env, diags, "reading the usable library")),
-        };
+        let (libs, lib) = usable_library(env, subject)?;
         let bit = &subject.ir;
         let (sites, skipped) = sum_sites(bit, &subject.regions)?;
-        out.regions = (sites.len() + skipped.len()) as u64;
-        out.sites = sites.len() as u64;
-        for s in &skipped {
-            *out.skipped.entry(s.why.name().to_owned()).or_insert(0) += 1;
-        }
-        if !skipped.is_empty() {
-            let list: Vec<String> = out
-                .skipped
-                .iter()
-                .map(|(k, v)| format!("{v} {k}"))
-                .collect();
-            env.emit(Diagnostic::new(
-                SYN1417,
-                format!(
-                    "{} sum regions keep the counter tree of the lowering: {}; the first is region {} ({})",
-                    skipped.len(),
-                    list.join(", "),
-                    skipped[0].region.raw(),
-                    skipped[0].detail
-                ),
-            ));
-        }
+        note_skipped(env, &mut out, sites.len(), &skipped);
         if sites.is_empty() {
             self.out = out;
             return Ok(());
         }
-        // The delays of the library, all in fs at the gain of the cover: the two-input gates,
-        // the counters from their cells, or from the gates where the library has no cell.
-        let Some(gates) = GateArcs::from_lib(&libs, &lib) else {
-            out.no_gates = true;
-            env.emit(Diagnostic::new(
-                SYN1419,
-                format!(
-                    "the usable library has no cell of two inputs with a timed arc for an XOR, an AND or an OR, so the counter trees of the {} sum regions have no model in time and keep the tree of the lowering",
-                    sites.len()
-                ),
-            ));
+        let Some(model) = tree_model(env, &mut out, &libs, &lib, sites.len()) else {
             self.out = out;
             return Ok(());
-        };
-        let (counters, parts) = CounterModel::of_library(&lib, &gates);
-        if !parts.full_cell || !parts.half_cell {
-            let lacks: Vec<&str> = [
-                (!parts.full_cell).then_some("full adder"),
-                (!parts.half_cell).then_some("half adder"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            out.gate_model = lacks.join(",");
-            env.emit(Diagnostic::new(
-                SYN1418,
-                format!(
-                    "the usable library has no {} cell with an arc from every input to the sum and the carry (or their complements): the plan times it as the gates it is built of, an XOR of {:.1} ps, an AND of {:.1} ps and an OR of {:.1} ps",
-                    lacks.join(" and no "),
-                    ps_of(gates.xor),
-                    ps_of(gates.and),
-                    ps_of(gates.or)
-                ),
-            ));
-        }
-        let model = TreeModel {
-            counters,
-            and: gates.and,
         };
 
         // The estimate: the trial map with the area-flow pass only, timed.
@@ -363,39 +292,8 @@ impl TreeArrival<'_> {
         let effort = self_check.then_some((&effort, &env.job));
         let mut ir = bit.clone();
         let done = rebuild_trees(&mut ir, &sites, &plans, seed, effort, faults)?;
-        if let Some(d) = done.open_warning(&sites) {
-            env.emit(d);
-        }
-        if !done.moved.is_empty() {
-            *out.skipped
-                .entry(
-                    sc_synth::tree_arrival::TreeSkip::OutputMoved
-                        .name()
-                        .to_owned(),
-                )
-                .or_insert(0) += done.moved.len() as u64;
-            env.emit(Diagnostic::new(
-                SYN1417,
-                format!(
-                    "{} sum regions keep the counter tree of the lowering: {} output_moved; the first is region {} (a sum bit that is no gate of the region would be another signal)",
-                    done.moved.len(),
-                    done.moved.len(),
-                    sites[done.moved[0]].region.raw()
-                ),
-            ));
-        }
-        for &k in &done.rebuilt {
-            out.report[k].rebuilt = true;
-        }
-        out.kept_no_gain = done.kept_no_gain.len() as u64;
         self.plans.clone_from(&done.plans);
-        out.rebuilt = done.rebuilt.len() as u64;
-        out.checked = done.checked;
-        out.check_open = done.open.len() as u64;
-        out.full_adders = done.full;
-        out.half_adders = done.half;
-        out.gates_made = done.made;
-        out.gates_killed = done.killed;
+        note_done(env, &mut out, &sites, &done);
         if !done.rebuilt.is_empty() {
             subject.ir = ir;
             self.rebuilt = true;
@@ -403,6 +301,137 @@ impl TreeArrival<'_> {
         self.out = out;
         Ok(())
     }
+}
+
+/// The library set of the subject and its usable cells (`synth.dont_use`).
+fn usable_library(
+    env: &mut Env,
+    subject: &BitSubject,
+) -> Result<(Arc<sc_db::LibSet>, MatchLib), Diagnostic> {
+    let dont_use = match DontUse::from_knobs(&env.knobs) {
+        Ok(d) => d,
+        Err(diags) => return Err(fail_in(env, diags, "reading synth.dont_use")),
+    };
+    let Some(libs) = subject.libs.clone() else {
+        return Err(Diagnostic::new(
+            SYN1404,
+            "the design holds no library set: run `lib.load` first",
+        ));
+    };
+    let lib = match MatchLib::new(&libs, &dont_use) {
+        Ok(l) => l,
+        Err(diags) => return Err(fail_in(env, diags, "reading the usable library")),
+    };
+    Ok((libs, lib))
+}
+
+/// The counts of the regions and the note of those left as lowered (`SYN1417`).
+fn note_skipped(env: &mut Env, out: &mut TreeOut, sites: usize, skipped: &[TreeSkipped]) {
+    out.regions = (sites + skipped.len()) as u64;
+    out.sites = sites as u64;
+    for s in skipped {
+        *out.skipped.entry(s.why.name().to_owned()).or_insert(0) += 1;
+    }
+    if !skipped.is_empty() {
+        let list: Vec<String> = out
+            .skipped
+            .iter()
+            .map(|(k, v)| format!("{v} {k}"))
+            .collect();
+        env.emit(Diagnostic::new(
+            SYN1417,
+            format!(
+                "{} sum regions keep the counter tree of the lowering: {}; the first is region {} ({})",
+                skipped.len(),
+                list.join(", "),
+                skipped[0].region.raw(),
+                skipped[0].detail
+            ),
+        ));
+    }
+}
+
+/// The delays of the library, or `None` with the note `SYN1419` when it has no timed gates.
+fn tree_model(
+    env: &mut Env,
+    out: &mut TreeOut,
+    libs: &sc_db::LibSet,
+    lib: &MatchLib,
+    sites: usize,
+) -> Option<TreeModel> {
+    // The delays of the library, all in fs at the gain of the cover: the two-input gates,
+    // the counters from their cells, or from the gates where the library has no cell.
+    let Some(gates) = GateArcs::from_lib(libs, lib) else {
+        out.no_gates = true;
+        env.emit(Diagnostic::new(
+            SYN1419,
+            format!(
+                "the usable library has no cell of two inputs with a timed arc for an XOR, an AND or an OR, so the counter trees of the {sites} sum regions have no model in time and keep the tree of the lowering"
+            ),
+        ));
+        return None;
+    };
+    let (counters, parts) = CounterModel::of_library(lib, &gates);
+    if !parts.full_cell || !parts.half_cell {
+        let lacks: Vec<&str> = [
+            (!parts.full_cell).then_some("full adder"),
+            (!parts.half_cell).then_some("half adder"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        out.gate_model = lacks.join(",");
+        env.emit(Diagnostic::new(
+            SYN1418,
+            format!(
+                "the usable library has no {} cell with an arc from every input to the sum and the carry (or their complements): the plan times it as the gates it is built of, an XOR of {:.1} ps, an AND of {:.1} ps and an OR of {:.1} ps",
+                lacks.join(" and no "),
+                ps_of(gates.xor),
+                ps_of(gates.and),
+                ps_of(gates.or)
+            ),
+        ));
+    }
+    Some(TreeModel {
+        counters,
+        and: gates.and,
+    })
+}
+
+/// The counts and the notes of the rebuild.
+fn note_done(env: &mut Env, out: &mut TreeOut, sites: &[SumSite], done: &TreeRebuilt) {
+    if let Some(d) = done.open_warning(sites) {
+        env.emit(d);
+    }
+    if !done.moved.is_empty() {
+        *out.skipped
+            .entry(
+                sc_synth::tree_arrival::TreeSkip::OutputMoved
+                    .name()
+                    .to_owned(),
+            )
+            .or_insert(0) += done.moved.len() as u64;
+        env.emit(Diagnostic::new(
+            SYN1417,
+            format!(
+                "{} sum regions keep the counter tree of the lowering: {} output_moved; the first is region {} (a sum bit that is no gate of the region would be another signal)",
+                done.moved.len(),
+                done.moved.len(),
+                sites[done.moved[0]].region.raw()
+            ),
+        ));
+    }
+    for &k in &done.rebuilt {
+        out.report[k].rebuilt = true;
+    }
+    out.kept_no_gain = done.kept_no_gain.len() as u64;
+    out.rebuilt = done.rebuilt.len() as u64;
+    out.checked = done.checked;
+    out.check_open = done.open.len() as u64;
+    out.full_adders = done.full;
+    out.half_adders = done.half;
+    out.gates_made = done.made;
+    out.gates_killed = done.killed;
 }
 
 /// The body of the pass `tree_arrival` in the stage `datapath`, which the pass test host runs
