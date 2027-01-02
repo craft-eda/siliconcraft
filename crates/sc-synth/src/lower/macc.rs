@@ -17,9 +17,9 @@
 //! With `log_trees` (the golden side) a `macc` is logged for the proof of its counter tree and
 //! final adder (`Lowered::tree_log`, `prove::prove_tree`).
 
-use sc_bit::Lit;
-use sc_db::Ext;
-use sc_word::{Ext as WExt, OpId, ValueId};
+use craft_bit::Lit;
+use craft_db::Ext;
+use craft_word::{Ext as WExt, OpId, ValueId};
 
 use super::casts::CastFault;
 use super::tree::{Leaf, Operands, Term, Tree};
@@ -44,7 +44,7 @@ impl Lowerer<'_> {
         let terms = self
             .word
             .macc_terms_checked(op)
-            .map_err(|e| sc_api::diag::Diagnostic::new(crate::codes::SYN0101, e))?;
+            .map_err(|e| craft_api::diag::Diagnostic::new(crate::codes::SYN0101, e))?;
         let w = self
             .word
             .value_width(ValueId::new(self.word.op_results(op).start)) as usize;

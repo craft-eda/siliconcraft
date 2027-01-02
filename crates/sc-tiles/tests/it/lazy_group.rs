@@ -7,8 +7,8 @@ use sc_tiles::serve::{Lazy, batch_reply, tile_reply, tile_reply_with};
 use sc_tiles::{Archive, TileId, hex};
 
 fn archive() -> Archive {
-    use sc_core::geom::{Point, Rect};
-    let mut db = sc_db::Db::new();
+    use craft_core::geom::{Point, Rect};
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_die(Some(Rect::new(
         Point { x: 0, y: 0 },

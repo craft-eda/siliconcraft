@@ -36,7 +36,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use sc_bit::Lit;
+use craft_bit::Lit;
 
 use crate::map::fs_of_ps;
 use crate::matchlib::{MatchLib, MultiCell};
@@ -254,7 +254,7 @@ impl GateArcs {
     /// [`CounterModel::from_lib`] are read at. `None` when the library has no cell of the XOR,
     /// AND or OR class with a timed arc.
     #[must_use]
-    pub fn from_lib(libs: &sc_db::LibSet, lib: &MatchLib) -> Option<GateArcs> {
+    pub fn from_lib(libs: &craft_db::LibSet, lib: &MatchLib) -> Option<GateArcs> {
         let arc = |tt: u64| -> Option<u64> {
             let (cell, _) = crate::prefix_profile::pick(lib, tt, 2)?;
             let master = libs.master(cell);

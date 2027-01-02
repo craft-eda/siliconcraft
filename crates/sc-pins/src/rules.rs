@@ -10,18 +10,18 @@
 //! note `PIN0001`.
 //!
 //! The slots of a layer are on its tracks along the edges: the caller gives the track patterns
-//! of each layer (`sc_db::tracks::tracks_of`, or the tracks a floorplan step is making), and
+//! of each layer (`craft_db::tracks::tracks_of`, or the tracks a floorplan step is making), and
 //! each pattern gives the layer one slot grid, as the reference makes one per track pattern
 //! (`IOPlacer::initCore`, `IOPlacer::findLayerSlots`).
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_core::id::LayerId;
-use sc_core::units::DbuPerMicron;
-use sc_db::LibSet;
-use sc_db::TrackDir;
-use sc_db::library::{Direction, Layer, LayerKind, LayerRules, area_dbu2};
-use sc_db::tracks::TrackPattern;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
+use craft_core::id::LayerId;
+use craft_core::units::DbuPerMicron;
+use craft_db::LibSet;
+use craft_db::TrackDir;
+use craft_db::library::{Direction, Layer, LayerKind, LayerRules, area_dbu2};
+use craft_db::tracks::TrackPattern;
 
 use serde::{Deserialize, Serialize};
 

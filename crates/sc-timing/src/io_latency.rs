@@ -20,8 +20,8 @@
 //! (`TIM0722`). A real clock gets the latency through [`Cmd::SetIoLatency`], which replaces the
 //! network latency the constraints give it at ports (`TIM0723` when there was one).
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{Cmd, EarlyLate, MinMax, ObjSpec, RiseFall, SrcSpan, Unit};
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{Cmd, EarlyLate, MinMax, ObjSpec, RiseFall, SrcSpan, Unit};
 
 use crate::codes::{IO_LATENCY_NONE, IO_LATENCY_REAL, IO_LATENCY_VIRTUAL};
 use crate::cons::{Resolved, Target};

@@ -4,8 +4,8 @@
 
 Layer 1, see `xtask/layers.toml`. The placement bundle: a library-free exchange of a placement problem and its result. Three parts, each a JSON manifest plus raw little-endian column files: netlist (`netlist.rs`, `sc.place.netlist` v1), floorplan (`floorplan.rs`, `sc.place.floorplan` v1), result (`result.rs`, `sc.place.result` v1). Column files with their streamed writer and checked reader (`column.rs`), manifest read and write (`manifest.rs`), codes `BND0001` to `BND0018` (`codes.rs`).
 
-- Depends on `sc-api` (the diagnostic type), `sc-core` (`geom::Orient`; `digest` for the hex form of a hash; `names::plain_file_name`), `blake3` (with `rayon`), `bytemuck`, `rayon`, `serde` and `serde_json`. No database.
-- Columns are read into owned vectors, not mapped: `sc-mmap` maps a private copy for a file another process may touch, which costs the same as the read, and the bundle files are written by other processes.
+- Depends on `craft-api` (the diagnostic type), `craft-core` (`geom::Orient`; `digest` for the hex form of a hash; `names::plain_file_name`), `blake3` (with `rayon`), `bytemuck`, `rayon`, `serde` and `serde_json`. No database.
+- Columns are read into owned vectors, not mapped: `craft-mmap` maps a private copy for a file another process may touch, which costs the same as the read, and the bundle files are written by other processes.
 - Format pages: `formats/placement-bundle.md`. Design page: `design/placement/placement-bundle.md`.
 - Test: `./dev cargo nextest run -p sc-bundle`.
 
@@ -16,7 +16,7 @@ Layer 1, see `xtask/layers.toml`. The placement bundle: a library-free exchange 
 - The netlist columns, the six node columns of the floorplan and the two result columns are read at once (`rayon::join`); the other floorplan columns follow one after the other. Each hash runs on all threads; an error is that of the first column in a fixed order, and a value check names the first bad entry (`position_first`), so diagnostics do not depend on the thread count. The memory of an open part is its columns.
 - References and ranges are checked on open: CSR starts (from 0, never decreasing, ending at their count), pin nodes, clusters, kinds, fixed and anchor flags, box sets, blocks and their parent chains, orientation codes, node sizes, box columns, net weights and caps; the die, the rows and the block table of the manifest. Fields that may be `null` are required (`required` in `floorplan.rs`).
 - Writers write each file under a temporary name, sync it and rename it after the declared count is met; a `ColumnWriter` dropped before `finish` removes its temporary file. The manifest is written last, by rename. Writers do not re-read.
-- Orientation is `sc_core::geom::Orient`; the code of `node_orient` is `orient_code` and `orient_of_code` (N 0, FN 1, FS 2, S 3, W 4, FW 5, E 6, FE 7). No second orientation type.
+- Orientation is `craft_core::geom::Orient`; the code of `node_orient` is `orient_code` and `orient_of_code` (N 0, FN 1, FS 2, S 3, W 4, FW 5, E 6, FE 7). No second orientation type.
 - Node order is the source order and the identity in every part.
 - Counts: nodes fit `u32` (`pin_node`), pins and CSR starts are `u64`.
 - One meaning per code; a new case gets a new code.

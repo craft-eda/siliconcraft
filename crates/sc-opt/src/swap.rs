@@ -5,11 +5,11 @@
 //! ([`mod@crate::verify`]) asks it again, from the operation log, before it accepts the two moved
 //! pins as a swap.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{LibCellId, NetId, PinId};
+use craft_db::LibSet;
+use craft_db::library::{FnVar, Function};
 use sc_buffer::StageSink;
-use sc_core::id::{LibCellId, NetId, PinId};
-use sc_db::LibSet;
-use sc_db::library::{FnVar, Function};
 
 use crate::engine::read::Extra;
 use crate::setup::{Candidate, Env, Move, Stage, score, swap_loads};
@@ -41,7 +41,7 @@ pub fn symmetric(function: &Function, pin_a: u16, pin_b: u16) -> bool {
 /// them, and the cell is not sequential.
 #[must_use]
 pub fn commutative(libs: &LibSet, cell: LibCellId, pin_a: u16, pin_b: u16) -> bool {
-    use sc_db::library::{PinDirection, PinUse};
+    use craft_db::library::{PinDirection, PinUse};
     let m = libs.master(cell);
     if m.seq.is_some() || pin_a == pin_b {
         return false;
@@ -69,7 +69,7 @@ pub fn commutative(libs: &LibSet, cell: LibCellId, pin_a: u16, pin_b: u16) -> bo
 /// The two pins and nets of a swap.
 #[derive(Clone, Copy, Debug)]
 pub struct SwapPlan {
-    pub inst: sc_core::id::InstId,
+    pub inst: craft_core::id::InstId,
     pub pin_a: PinId,
     pub pin_b: PinId,
     pub net_a: NetId,

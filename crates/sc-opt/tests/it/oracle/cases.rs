@@ -21,10 +21,10 @@
     reason = "test code"
 )]
 
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::tree::{Load, StageTree, evaluate};
 use sc_buffer::vg::{Extra, Source, Vg};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_opt::rebuffer::Pick;
 
 use super::limits::{Dir, grade};

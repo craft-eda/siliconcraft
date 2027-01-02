@@ -4,15 +4,15 @@
     reason = "exact float checks; test helpers unwrap"
 )]
 
+use craft_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField, WireRates};
 use sc_grid::tiles::TileGrid;
-use sc_rcx_rules::{Expect, Fill, MetalGeom};
 
-const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+const SKY130HD: &[u8] = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
 /// Two layers on a grid of 3 by 3 tiles of 10 um; tile (1, 0) is crowded, so its rate differs.
 fn field() -> RateField {
-    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let (r, _) = craft_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
     let g = |w, p, h| MetalGeom {
         width_um: w,
         pitch_um: p,

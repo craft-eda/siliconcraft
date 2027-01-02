@@ -1,0 +1,22 @@
+[package]
+autotests = false
+name = "craft-prove"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hashbrown = { version = "0.17.1", default-features = false }
+craft-api = { path = "../craft-api" }
+craft-kernel = { path = "../craft-kernel" }
+craft-sat = { path = "../craft-sat" }
+craft-sim = { path = "../craft-sim" }
+tracing = "0.1.44"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

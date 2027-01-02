@@ -1,0 +1,182 @@
+# Interconnect model file inventory: the keys of the format and the rules on them, one per line, tab separated.
+# name: a key, or a rule that a file can break.
+# context: the object that the key is in (craft_rckit::CONSTRUCTS).
+# version: the version of the format, which this project defines.
+# reference: the file of `craft-rcmodel` that reads it.
+# note: key or rule.
+name	context	version	reference	note
+format	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+version	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+name	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+drawn_scale	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+sources	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+layers	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+vias	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+geometry	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+resistance	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+capacitance	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+corners	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+left_out	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+incomplete	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+notes	file	1	read.rs:content	key: the whole file; `notes` is kept and not read
+title	source	1	read.rs	key: where data comes from
+revision	source	1	read.rs	key: where data comes from
+licence	source	1	read.rs	key: where data comes from
+url	source	1	read.rs	key: where data comes from
+sha256	source	1	read.rs	key: where data comes from
+role	layer	1	read.rs	key: a layer as it is drawn
+direction	layer	1	read.rs	key: a layer as it is drawn
+width	layer	1	read.rs	key: a layer as it is drawn
+spacing	layer	1	read.rs	key: a layer as it is drawn
+masks	layer	1	read.rs	key: a layer as it is drawn
+unmasked	layer	1	read.rs	key: a layer as it is drawn
+stands_for	layer	1	read.rs	key: a layer as it is drawn
+aliases	layer	1	read.rs	key: a layer as it is drawn
+lower	via kind	1	read.rs	key: a kind of via
+upper	via kind	1	read.rs	key: a kind of via
+sizes	via kind	1	read.rs	key: a kind of via
+aliases	via kind	1	read.rs	key: a kind of via
+geometry	corner	1	read.rs	key: the sets of a corner
+resistance	corner	1	read.rs	key: the sets of a corner
+capacitance	corner	1	read.rs	key: the sets of a corner
+from	set	1	read.rs	key: the origin of an entry, and the set that it takes the rest from
+like	set	1	read.rs	key: the origin of an entry, and the set that it takes the rest from
+dielectrics	geometry set	1	read.rs	key: heights and dielectrics
+above	geometry set	1	read.rs	key: heights and dielectrics
+metals	geometry set	1	read.rs	key: heights and dielectrics
+vias	geometry set	1	read.rs	key: heights and dielectrics
+bias	via in silicon	1	read.rs	key: how the cuts of a via kind change in silicon
+shorter	bias of a cut	1	read.rs	key: how far the sides of a cut move outward in silicon
+longer	bias of a cut	1	read.rs	key: how far the sides of a cut move outward in silicon
+name	dielectric	1	read.rs	key: a flat dielectric
+bottom	dielectric	1	read.rs	key: a flat dielectric
+top	dielectric	1	read.rs	key: a flat dielectric
+permittivity	dielectric	1	read.rs	key: a flat dielectric
+bottom	metal	1	read.rs	key: the metal of a layer in silicon
+thickness	metal	1	read.rs	key: the metal of a layer in silicon
+slope	metal	1	read.rs	key: the metal of a layer in silicon
+linings	metal	1	read.rs	key: the metal of a layer in silicon
+damage	metal	1	read.rs	key: the metal of a layer in silicon
+bias	metal	1	read.rs	key: the metal of a layer in silicon
+bottom_move	metal	1	read.rs	key: the metal of a layer in silicon
+thickness_change	metal	1	read.rs	key: the metal of a layer in silicon
+line_ends	metal	1	read.rs	key: the metal of a layer in silicon
+mask_factor	metal	1	read.rs	key: the metal of a layer in silicon
+axes	table	1	read.rs	key: numbers over axes of drawn or silicon sizes
+values	table	1	read.rs	key: numbers over axes of drawn or silicon sizes
+outside	table	1	read.rs	key: numbers over axes of drawn or silicon sizes
+pairs	by masks	1	read.rs	key: a table for some pairs of masks
+table	by masks	1	read.rs	key: a table for some pairs of masks
+ranges	polynomial	1	read.rs	key: the change of a thickness
+sizes	polynomial	1	read.rs	key: the change of a thickness
+density	polynomial	1	read.rs	key: the change of a thickness
+density_limits	polynomial	1	read.rs	key: the change of a thickness
+limits	polynomial	1	read.rs	key: the change of a thickness
+window	polynomial	1	read.rs	key: the change of a thickness
+nominal_temperature	resistance set	1	read.rs	key: resistances by layer and by via
+wires	resistance set	1	read.rs	key: resistances by layer and by via
+vias	resistance set	1	read.rs	key: resistances by layer and by via
+square	wire resistance	1	read.rs	key: the resistance of a wire
+resistivity	wire resistance	1	read.rs	key: the resistance of a wire
+bias	wire resistance	1	read.rs	key: the resistance of a wire
+coefficients	wire resistance	1	read.rs	key: the resistance of a wire
+cuts	via resistance	1	read.rs	key: the resistance of a cut
+per_area	via resistance	1	read.rs	key: the resistance of a cut
+cover	via resistance	1	read.rs	key: the resistance of a cut
+coefficients	via resistance	1	read.rs	key: the resistance of a cut
+geometry	capacitance set	1	read.rs	key: what a solver found for a geometry
+solved_for	capacitance set	1	read.rs	key: what a solver found for a geometry
+by	capacitance set	1	read.rs	key: what a solver found for a geometry
+capacitors	capacitance set	1	read.rs	key: what a solver found for a geometry
+checked	capacitance set	1	read.rs	key: what a solver found for a geometry
+patterns	capacitance set	1	read.rs	key: what a solver found for a geometry
+lower	capacitor	1	read.rs	key: a capacitor between two plates
+upper	capacitor	1	read.rs	key: a capacitor between two plates
+marker	capacitor	1	read.rs	key: a capacitor between two plates
+size	capacitor	1	read.rs	key: a capacitor between two plates
+per_area	capacitor	1	read.rs	key: a capacitor between two plates
+per_edge	capacitor	1	read.rs	key: a capacitor between two plates
+pattern	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+use	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+shapes	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+box	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+per	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+axes	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+fixed	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+drawn	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+charge	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+potential	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+missing	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+asked	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+reached	record	1	read_record.rs	key: a solved pattern; one that breaks the format is left out (RCM0201)
+group	shape	1	read_record.rs	key: a rectangle of a pattern
+layer	shape	1	read_record.rs	key: a rectangle of a pattern
+via	shape	1	read_record.rs	key: a rectangle of a pattern
+permittivity	shape	1	read_record.rs	key: a rectangle of a pattern
+times	shape	1	read_record.rs	key: a rectangle of a pattern
+x	shape	1	read_record.rs	key: a rectangle of a pattern
+y	shape	1	read_record.rs	key: a rectangle of a pattern
+z	shape	1	read_record.rs	key: a rectangle of a pattern
+slope	shape	1	read_record.rs	key: a rectangle of a pattern
+linings	shape	1	read_record.rs	key: a rectangle of a pattern
+damage	shape	1	read_record.rs	key: a rectangle of a pattern
+repeat	shape	1	read_record.rs	key: a rectangle of a pattern
+floating	shape	1	read_record.rs	key: a rectangle of a pattern
+what	left out	1	read.rs	key: what the file says it lacks
+why	left out	1	read.rs	key: what the file says it lacks
+source	origin	1	read.rs	key: where an entry comes from
+class	origin	1	read.rs	key: where an entry comes from
+layer	stand-in	1	read.rs	key: the layer that a layer stands for
+where	stand-in	1	read.rs	key: the layer that a layer stands for
+name	axis	1	read.rs	key: an axis of a table
+sizes	axis	1	read.rs	key: an axis of a table
+points	axis	1	read.rs	key: an axis of a table
+side	lining	1	read.rs	key: a film around the metal
+top	lining	1	read.rs	key: a film around the metal
+rise	lining	1	read.rs	key: a film around the metal
+permittivity	lining	1	read.rs	key: a film around the metal
+bottom	damage	1	read.rs	key: the changed dielectric beside the metal
+top	damage	1	read.rs	key: the changed dielectric beside the metal
+permittivity	damage	1	read.rs	key: the changed dielectric beside the metal
+side	damage	1	read.rs	key: the changed dielectric beside the metal
+up_to	range	1	read.rs	key: a range of a polynomial
+terms	range	1	read.rs	key: a range of a polynomial
+size	window	1	read.rs	key: where the density is taken
+step	window	1	read.rs	key: where the density is taken
+least_ratio	line ends	1	read.rs	key: how much longer the end of a wire is in silicon
+by_masks	line ends	1	read.rs	key: how much longer the end of a wire is in silicon
+cut_apart	line ends	1	read.rs	key: how much longer the end of a wire is in silicon
+size	cut	1	read.rs	key: the resistance of a cut of one size
+ohm	cut	1	read.rs	key: the resistance of a cut of one size
+rule	check	1	read.rs	key: how well a rule gives the patterns of a layer
+layer	check	1	read.rs	key: how well a rule gives the patterns of a layer
+patterns	check	1	read.rs	key: how well a rule gives the patterns of a layer
+mean	check	1	read.rs	key: how well a rule gives the patterns of a layer
+worst	check	1	read.rs	key: how well a rule gives the patterns of a layer
+x	box	1	read_record.rs	key: the space that a pattern was solved in
+y	box	1	read_record.rs	key: the space that a pattern was solved in
+z	box	1	read_record.rs	key: the space that a pattern was solved in
+sides	box	1	read_record.rs	key: the space that a pattern was solved in
+x	sides of a box	1	read_record.rs	key: what its walls do
+y	sides of a box	1	read_record.rs	key: what its walls do
+top	sides of a box	1	read_record.rs	key: what its walls do
+bottom	sides of a box	1	read_record.rs	key: what its walls do
+sets	axis of a record	1	read_record.rs	key: an axis of the solved points
+points	axis of a record	1	read_record.rs	key: an axis of the solved points
+width	drawn	1	read_record.rs	key: the drawn wire of a pattern for a check
+spacing	drawn	1	read_record.rs	key: the drawn wire of a pattern for a check
+mask	drawn	1	read_record.rs	key: the drawn wire of a pattern for a check
+masks	drawn	1	read_record.rs	key: the drawn wire of a pattern for a check
+density	drawn	1	read_record.rs	key: the drawn wire of a pattern for a check
+at	missing point	1	read_record.rs	key: a point without a result
+why	missing point	1	read_record.rs	key: a point without a result
+along	repeat	1	read_record.rs	key: a shape that is there many times
+step	repeat	1	read_record.rs	key: a shape that is there many times
+times	repeat	1	read_record.rs	key: a shape that is there many times
+key twice	text	1	json.rs:parse	rule: two equal keys in one object (RCM0101)
+number that is not finite	text	1	json.rs:parse	rule: infinity and NaN are no JSON (RCM0101)
+beyond the limits	text	1	json.rs:parse	rule: more bytes, depth, axes, points, shapes or values than the limits (RCM0102)
+another version	file	1	read.rs:content	rule: another version has another meaning (RCM0103)
+unknown key	file	1	read.rs:content	rule: a key that the format does not have, outside `notes` and records (RCM0104)
+same pattern twice	capacitance set	1	rule/load.rs	rule: two records with the same shapes at the same points (RCM0108)
+far pattern no further away	capacitance set	1	rule/mod.rs	rule: a cut with a far pattern whose neighbours are as near as those of the close one (RCM0109)

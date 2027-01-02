@@ -39,8 +39,8 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NetId, PinId};
-use sc_db::{Absorbed, CommitCx, Design, Op};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_db::{Absorbed, CommitCx, Design, Op};
 
 use crate::lead::{Leads, out_net};
 use crate::netlist::{
@@ -99,7 +99,7 @@ impl Loads for EditLoads<'_> {
 }
 
 /// The port of I/O pin `pin`, if it is a row of `d`.
-fn io_port(d: &Design, pin: sc_core::id::IoPinId) -> Option<sc_core::id::PortId> {
+fn io_port(d: &Design, pin: craft_core::id::IoPinId) -> Option<craft_core::id::PortId> {
     (pin.raw() < d.io_pins.len()).then(|| *d.io_pins.port.get(pin.raw()))
 }
 
@@ -255,7 +255,7 @@ fn retrace(
         Obj::Pin(p) => pin_live(d, p)
             .then(|| v.master_pin(p))
             .flatten()
-            .filter(|(m, ix, _)| m.pins[*ix].direction == sc_db::library::PinDirection::Output)
+            .filter(|(m, ix, _)| m.pins[*ix].direction == craft_db::library::PinDirection::Output)
             .and_then(|_| pin_net(d, p)),
         Obj::Port(p) => (p.raw() < d.ports.len() && d.ports.is_alive(p))
             .then(|| d.ports.net_of(p))
@@ -365,7 +365,7 @@ fn new_ways(rec: &ClockTreeRecord, d: &Design, connects: &[(u32, PinId)]) -> Vec
         let Ok(from) = u16::try_from(ix) else {
             return false;
         };
-        m.pins[ix].direction != sc_db::library::PinDirection::Output
+        m.pins[ix].direction != craft_db::library::PinDirection::Output
             && (m.is_clock_pin(from)
                 || m.clock_goes_to(from).into_iter().any(|o| {
                     pin_of(d, inst, m, usize::from(o))
@@ -396,7 +396,7 @@ impl Roles<'_> {
         if nets.is_empty() {
             return Ok(());
         }
-        let kernel = |e: sc_api::diag::Diagnostic| (DropReason::Kernel, e.message.clone());
+        let kernel = |e: craft_api::diag::Diagnostic| (DropReason::Kernel, e.message.clone());
         let table = match self.table.take() {
             Some(t) => t,
             None => AllLoads::build(self.cx.after).map_err(kernel)?,
@@ -519,7 +519,7 @@ impl Roles<'_> {
     /// a clock pin. One pass over the sinks, in parallel by tree.
     fn no_sink_leads(&mut self, after: &ClockTreeRecord) -> Result<(), Drop> {
         let view = self.view;
-        let parts = sc_kernel::try_map(after.trees(), |_, t| {
+        let parts = craft_kernel::try_map(after.trees(), |_, t| {
             let mut v = Vec::new();
             for i in 0..t.len() {
                 if let (Role::Sink, Obj::Pin(pin)) = (t.role(i), t.obj(i))
@@ -567,7 +567,7 @@ fn follow(
             "the design has no library set".to_owned(),
         )
     })?;
-    let kernel = |e: sc_api::diag::Diagnostic| (DropReason::Kernel, e.message.clone());
+    let kernel = |e: craft_api::diag::Diagnostic| (DropReason::Kernel, e.message.clone());
     let mut roles = Roles {
         rec,
         cx,
@@ -588,7 +588,7 @@ fn follow(
         Some(l) => l,
         None => &edit_loads,
     };
-    let mut traced = sc_kernel::try_map(&t.trees, |_, &ti| Ok(retrace(rec, ti, &view, loads)))
+    let mut traced = craft_kernel::try_map(&t.trees, |_, &ti| Ok(retrace(rec, ti, &view, loads)))
         .map_err(kernel)?
         .into_iter()
         .collect::<Result<Vec<Traced>, Drop>>()?;

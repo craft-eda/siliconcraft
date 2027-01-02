@@ -9,22 +9,22 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::{Point, Rect, turn_rect};
-use sc_core::id::{InstId, LayerId, LibCellId};
-use sc_db::library::{
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::{Point, Rect, turn_rect};
+use craft_core::id::{InstId, LayerId, LibCellId};
+use craft_db::library::{
     Direction, LayerKind, Master, MasterClass, PinUse, ViaRule, enclosure_choices,
 };
-use sc_db::tracks::{Tracks, tracks_of};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
+use craft_db::tracks::{Tracks, tracks_of};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
+use craft_format::IO0002;
+use craft_kernel::{Ctx, try_map};
 use sc_drc::Tech;
-use sc_format::IO0002;
 use sc_grid::codes::NOT_A_ROUTING_LAYER;
 use sc_grid::layers::{fixed_wiring, routing_layers};
-use sc_kernel::{Ctx, try_map};
 use sc_route::RoutePinAccessKnobs;
 use sc_route::access::{
     AccessCell, AccessInput, AccessInst, AccessLayer, AccessOptions, AccessPin, AccessResult,
@@ -38,7 +38,7 @@ use crate::place::maps::die;
 /// The rows per task when reading the instance and pin tables.
 const INST_GRAIN: u32 = 1 << 14;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add_knobs(RoutePinAccessKnobs::defs());
     reg.add(Box::new(RoutePinAccessCmd));
 }
@@ -124,7 +124,7 @@ fn index(l: LayerId) -> Option<u16> {
     u16::try_from(l.index()).ok()
 }
 
-fn pieces(shapes: &[sc_db::library::Shape]) -> Vec<Piece> {
+fn pieces(shapes: &[craft_db::library::Shape]) -> Vec<Piece> {
     shapes
         .iter()
         .filter_map(|s| {
@@ -144,7 +144,7 @@ fn access_pins(m: &Master) -> Vec<AccessPin> {
     for (i, p) in m.pins.iter().enumerate() {
         let signal = !matches!(p.use_, PinUse::Power | PinUse::Ground);
         let count = p.must_join_ports.len();
-        let pin = |shapes: &[sc_db::library::Shape], index: usize| AccessPin {
+        let pin = |shapes: &[craft_db::library::Shape], index: usize| AccessPin {
             name: p.name.clone(),
             signal,
             via_only: signal && p.via_in_pin_only,
@@ -190,7 +190,7 @@ fn generated(rule: &ViaRule, (choice, suffix): (usize, &str)) -> Option<AccessVi
         return None;
     };
     let (enc_bottom, enc_top) = enclosure_choices(bottom.enclosure?, top.enclosure?)[choice];
-    let grown = |l: &sc_db::library::ViaRuleLayer, e: Point| {
+    let grown = |l: &craft_db::library::ViaRuleLayer, e: Point| {
         Some(Piece {
             layer: index(l.layer)?,
             rect: Rect {
@@ -375,7 +375,7 @@ pub(crate) fn build(
         if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
             continue;
         }
-        let id = sc_core::id::IoPinId::new(r);
+        let id = craft_core::id::IoPinId::new(r);
         let Some(layer) = io.layer_of(id).and_then(index) else {
             continue;
         };
@@ -419,7 +419,7 @@ pub(crate) fn build(
         insts.push(AccessInst {
             cell,
             at: shape.lo,
-            orient: sc_core::geom::Orient::N,
+            orient: craft_core::geom::Orient::N,
             in_row: false,
         });
         inst_of.push(None);

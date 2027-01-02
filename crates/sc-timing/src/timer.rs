@@ -14,10 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::IoDir;
-use sc_db::{DesignPlacement, Epoch, LibSet, PlacementView, Snapshot};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::IoDir;
+use craft_db::{DesignPlacement, Epoch, LibSet, PlacementView, Snapshot};
+use craft_kernel::Job;
 
 use crate::checks::flop::{CheckEnv, has_capture_clock};
 use crate::checks::latch::{
@@ -103,7 +103,7 @@ pub(crate) enum ClockTimesState {
 pub struct Timer {
     pub(crate) src: Box<dyn TimingSource>,
     /// The scenarios, in declaration order.
-    pub(crate) scenarios: Vec<sc_db::ScenarioDef>,
+    pub(crate) scenarios: Vec<craft_db::ScenarioDef>,
     /// The state of each scenario, scenario 0 at index 0 (`scenario`).
     pub(crate) sv: Vec<ScenarioState>,
     /// The scenario the code of one scenario works on: an index into `sv`, set by
@@ -215,7 +215,7 @@ pub struct Timer {
     /// The RC corner of the corner the timer times: the stored parasitics it reads.
     pub(crate) rc_corner: String,
     /// The stored parasitics of that RC corner in the snapshot the timer is of.
-    pub(crate) stored: Option<std::sync::Arc<sc_db::Parasitics>>,
+    pub(crate) stored: Option<std::sync::Arc<craft_db::Parasitics>>,
     /// The database (`Db::id`) and the epoch the state is of.
     pub(crate) bound: Option<(u64, Epoch)>,
     /// The estimator (`Estimator::id`) and its version the wire models are of; `None` before
@@ -239,7 +239,7 @@ pub struct Timer {
     /// The numbers of entries left out, for a pin and for a clock, as the notes say.
     pub(crate) annot_gone: (usize, usize),
     /// The table the annotations were resolved from (`incr::annot_sync::table_arc`).
-    pub(crate) annot_table: Option<std::sync::Arc<dyn sc_db::Extension>>,
+    pub(crate) annot_table: Option<std::sync::Arc<dyn craft_db::Extension>>,
     /// The notes of `build_notes` that the resolution made: the resolution's own, those of the
     /// trace of the clock network and the through-clock-pin notes ([`resolution_notes`]).
     pub(crate) notes_res: Range<usize>,
@@ -284,13 +284,13 @@ pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
 /// The estimated masters (abstract cell views) the design instantiates, with the number of
 /// instances of each, sorted by name.
 #[must_use]
-pub fn estimated_instances(d: &sc_db::Design, libs: &LibSet) -> Vec<(String, usize)> {
+pub fn estimated_instances(d: &craft_db::Design, libs: &LibSet) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) {
             continue;
         }
-        if let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) {
+        if let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i) {
             let m = libs.master(c);
             if m.estimated {
                 match out.iter_mut().find(|e| e.0 == m.name) {
@@ -305,7 +305,7 @@ pub fn estimated_instances(d: &sc_db::Design, libs: &LibSet) -> Vec<(String, usi
 }
 
 /// `TIM0707` when the design has instances of estimated masters.
-fn estimated_note(d: &sc_db::Design, libs: &LibSet) -> Option<Diagnostic> {
+fn estimated_note(d: &craft_db::Design, libs: &LibSet) -> Option<Diagnostic> {
     let est = estimated_instances(d, libs);
     let count: usize = est.iter().map(|e| e.1).sum();
     (count > 0).then(|| {
@@ -376,7 +376,7 @@ pub(crate) struct Wires<'a> {
     pub(crate) placement: &'a dyn PlacementView,
     pub(crate) para: &'a mut Estimator,
     /// The design, for the stored parasitics; `None` for a source that is not a database.
-    pub(crate) design: Option<&'a sc_db::Design>,
+    pub(crate) design: Option<&'a craft_db::Design>,
 }
 
 /// The configuration a timer was made with. Every rebuild (a sync that builds again, a
@@ -433,14 +433,18 @@ impl SharedPack {
 
 /// Whether every library cell of `d` has a place at `placement` (and there is one): the
 /// placed design that `timing.wire = auto` times with wires.
-fn all_placed(d: &sc_db::Design, placement: &dyn PlacementView) -> bool {
+fn all_placed(d: &craft_db::Design, placement: &dyn PlacementView) -> bool {
     let mut any = false;
     for i in 0..d.insts.len() {
-        if !*d.insts.alive.get(i) || !matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+        if !*d.insts.alive.get(i)
+            || !matches!(*d.insts.master.get(i), craft_db::MasterRef::LibCell(_))
         {
             continue;
         }
-        if placement.inst_place(sc_core::id::InstId::new(i)).is_none() {
+        if placement
+            .inst_place(craft_core::id::InstId::new(i))
+            .is_none()
+        {
             return false;
         }
         any = true;
@@ -451,7 +455,7 @@ fn all_placed(d: &sc_db::Design, placement: &dyn PlacementView) -> bool {
 /// `TIM0411` when `placement` is of another generation of the design than `d`.
 pub(crate) fn same_generation(
     placement: &dyn PlacementView,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
 ) -> Result<(), Diagnostic> {
     if placement.generation() == d.generation {
         return Ok(());
@@ -848,7 +852,7 @@ impl Timer {
         placement: &dyn PlacementView,
         para: &mut Estimator,
         libs: &LibSet,
-        cons: &sc_db::constraints::Constraints,
+        cons: &craft_db::constraints::Constraints,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
         buffered: Option<&Buffered>,
@@ -890,7 +894,7 @@ impl Timer {
         src: Box<dyn TimingSource>,
         wires: Wires<'_>,
         libs: &LibSet,
-        cons: &sc_db::constraints::Constraints,
+        cons: &craft_db::constraints::Constraints,
         views: &Views,
         cfg: &Config,
         job: &Job,
@@ -1052,7 +1056,7 @@ impl Timer {
         // are in ascending order of ID, so each vertex finds its record by bisection: no table
         // of the pins is made.
         let nv = graph.vertices();
-        let info: Vec<VInfo> = sc_kernel::map_range(nv, |v| {
+        let info: Vec<VInfo> = craft_kernel::map_range(nv, |v| {
             let src_pin = graph.vertex_src[v];
             let Ok(i) = input.pins.binary_search_by_key(&src_pin.0, |p| p.id.0) else {
                 // A spare slot.
@@ -1069,11 +1073,11 @@ impl Timer {
                 pin: rec.lib_pin.unwrap_or(0),
             }
         });
-        let kinds: Vec<PinKind> = sc_kernel::map_range(nv, |v| info[v].kind);
+        let kinds: Vec<PinKind> = craft_kernel::map_range(nv, |v| info[v].kind);
         // A cell that a corner of a scenario lacks cannot be timed there.
         for &c in used.iter().filter(|&&c| c != 0) {
             let corner = &views.corners[c];
-            let lacking = sc_kernel::compact(nv, |v| {
+            let lacking = craft_kernel::compact(nv, |v| {
                 info[v].cell.is_some_and(|id| {
                     corner
                         .map
@@ -1083,7 +1087,7 @@ impl Timer {
             });
             if let Some(&v) = lacking.first() {
                 let pin = src.names().pin(graph.vertex_src[v as usize]);
-                let inst = sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i);
+                let inst = craft_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i);
                 let cell = info[v as usize]
                     .cell
                     .map_or_else(String::new, |id| libs.master(id).name.clone());
@@ -1166,7 +1170,7 @@ impl Timer {
         let (mut clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);
         if cd
             .iter()
-            .any(|d| d.severity() == sc_api::diag::Severity::Error)
+            .any(|d| d.severity() == craft_api::diag::Severity::Error)
         {
             return Err(first_error(&cd));
         }
@@ -1181,7 +1185,7 @@ impl Timer {
         let (rel, rn) = Relations::build(&res);
         if rn
             .iter()
-            .any(|d| d.severity() == sc_api::diag::Severity::Error)
+            .any(|d| d.severity() == craft_api::diag::Severity::Error)
         {
             return Err(first_error(&rn));
         }
@@ -1224,17 +1228,17 @@ impl Timer {
         let nn = graph.nets.driver.len();
         // A source may give a pin as the driver of two nets: the last net holds it, whatever
         // the order of the writes (the minimum of the mirrored net numbers).
-        let last_net = sc_kernel::min_into(nv, NONE, nn, |n| {
+        let last_net = craft_kernel::min_into(nv, NONE, nn, |n| {
             let d = graph.nets.driver[n];
             (d != NONE).then(|| (d, (NONE - 1).saturating_sub(u32::try_from(n).unwrap_or(0))))
         });
-        let drives = sc_kernel::map_range(nv, |v| match last_net[v] {
+        let drives = craft_kernel::map_range(nv, |v| match last_net[v] {
             NONE => NONE,
             m => NONE - 1 - m,
         });
         // Per net in parallel; the sums inside a net run in sink order.
         let mut loads: Vec<NetLoad> =
-            sc_kernel::map_range(nn, |n| net_load(&graph, &lib, &res, &info, n));
+            craft_kernel::map_range(nn, |n| net_load(&graph, &lib, &res, &info, n));
         add_seed_loads(&mut loads, &bseeds);
 
         // The I/O delays of each port.
@@ -1250,7 +1254,7 @@ impl Timer {
         let listed =
             |eps: &[u32]| -> Vec<String> { listed_endpoints(src.names(), &graph, &endpoints, eps) };
         let tied_eps =
-            sc_kernel::compact(endpoints.len(), |i| tied[endpoints[i].vertex.0 as usize]);
+            craft_kernel::compact(endpoints.len(), |i| tied[endpoints[i].vertex.0 as usize]);
         if !tied_eps.is_empty() {
             diags.push(Diagnostic::new(
                 TIED_ONLY,
@@ -1269,7 +1273,7 @@ impl Timer {
             .as_netlist()
             .map(|nl| crate::incr::dirty::PortIndex::new(nl.design()))
             .unwrap_or_default();
-        let loose = sc_kernel::compact(endpoints.len(), |i| {
+        let loose = craft_kernel::compact(endpoints.len(), |i| {
             !constrained[i] && !tied[endpoints[i].vertex.0 as usize]
         });
         let notes_loose = diags.len();
@@ -1282,7 +1286,7 @@ impl Timer {
 
         let latches = latches(&graph, &endpoints);
         let n_latches = latches.len();
-        let ep_of = sc_kernel::scatter(nv, NONE, endpoints.len(), |i| {
+        let ep_of = craft_kernel::scatter(nv, NONE, endpoints.len(), |i| {
             Some((endpoints[i].vertex.0, u32::try_from(i).unwrap_or(NONE)))
         });
         let latch_ix = crate::incr::latch_fast::index(endpoints.len(), &latches);
@@ -1322,7 +1326,7 @@ impl Timer {
         } = wires;
         // The stored parasitics of the RC corner of the corner the timer times.
         let rc_corner = views.corners[corner0].rc.clone();
-        let stored: Option<std::sync::Arc<sc_db::Parasitics>> = design.and_then(|d| {
+        let stored: Option<std::sync::Arc<craft_db::Parasitics>> = design.and_then(|d| {
             d.parasitics
                 .iter()
                 .find(|p| p.rc_corner == rc_corner)
@@ -1526,7 +1530,8 @@ impl Timer {
             let loads_k = if std::sync::Arc::ptr_eq(&lib_k, &lib) {
                 sv[0].loads.clone()
             } else {
-                let mut l = sc_kernel::map_range(nn, |n| net_load(&graph, &lib_k, &res, &info, n));
+                let mut l =
+                    craft_kernel::map_range(nn, |n| net_load(&graph, &lib_k, &res, &info, n));
                 add_seed_loads(&mut l, &bseeds);
                 l
             };
@@ -2104,7 +2109,7 @@ impl Timer {
         // With a buffered-net model no hold is timed: one warning with the count, in place of
         // the hold side of the loop below, which would name every endpoint.
         if self.buffered.is_some() {
-            let held = sc_kernel::compact(self.endpoints.len(), |i| {
+            let held = craft_kernel::compact(self.endpoints.len(), |i| {
                 timed(i) && crate::checks::flop::has_hold_check(&hold_env, &self.endpoints[i])
             });
             if !held.is_empty() {
@@ -2197,7 +2202,7 @@ impl Timer {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
                     format!(
                         "`{}`",
-                        sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
+                        craft_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
                     )
                 })
                 .collect();
@@ -2224,7 +2229,7 @@ impl Timer {
                     let pin = names.pin(self.graph.vertex_src[l.d.0 as usize]);
                     format!(
                         "`{}`",
-                        sc_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
+                        craft_core::hier_name::split_pin(&pin).map_or(pin.as_str(), |(i, _)| i)
                     )
                 })
                 .collect();
@@ -2438,7 +2443,7 @@ impl Timer {
     /// ([`PackedLib::tree_unit_ff`] of the first scenario); the unit of the cell itself in
     /// another mode, which has no tree.
     #[must_use]
-    pub fn tree_unit_ff(&self, id: sc_core::id::LibCellId) -> f64 {
+    pub fn tree_unit_ff(&self, id: craft_core::id::LibCellId) -> f64 {
         self.sv[0].lib.tree_unit_ff(id)
     }
 
@@ -2449,7 +2454,7 @@ impl Timer {
     /// `TIM0308` when the library set has no buffer.
     pub fn tree_regime(
         &self,
-        libs: &sc_db::LibSet,
+        libs: &craft_db::LibSet,
         target: f64,
     ) -> Result<crate::delay::gain::TreeRegime, Diagnostic> {
         crate::delay::gain::TreeRegime::new(libs, &self.sv[0].lib, target)
@@ -2472,9 +2477,9 @@ impl Timer {
     /// in command order (a later `false` unmarks). Every design net of a marked flat net is
     /// marked. Empty for a source that is not the netlist.
     #[must_use]
-    pub fn dont_touch(&self) -> sc_db::dont_touch::DontTouch {
+    pub fn dont_touch(&self) -> craft_db::dont_touch::DontTouch {
         use crate::cons::Touch;
-        let mut out = sc_db::dont_touch::DontTouch::none();
+        let mut out = craft_db::dont_touch::DontTouch::none();
         let Some(nl) = self.src.as_netlist() else {
             return out;
         };
@@ -2492,7 +2497,7 @@ impl Timer {
                 }
                 Touch::Net(n) => {
                     for &d in nl.members_of(n) {
-                        out.set_net(sc_core::id::NetId::new(d), rec.value);
+                        out.set_net(craft_core::id::NetId::new(d), rec.value);
                     }
                 }
             }
@@ -2613,7 +2618,7 @@ impl Timer {
     /// map. `None` when the source is not the netlist source
     /// or the pin is not a vertex of the graph.
     #[must_use]
-    pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {
+    pub fn pin_vertex(&self, pin: craft_core::id::PinId) -> Option<VertexId> {
         let nl = self.src.as_netlist()?;
         let p = pin.raw();
         if p >= nl.pin_base() {
@@ -2664,7 +2669,7 @@ impl Timer {
     pub fn route_networks(
         &self,
         placement: &dyn PlacementView,
-    ) -> Result<Vec<(u32, Arc<sc_db::RcNet>)>, Diagnostic> {
+    ) -> Result<Vec<(u32, Arc<craft_db::RcNet>)>, Diagnostic> {
         let Some(ctx) = &self.wire_ctx else {
             return Ok(Vec::new());
         };
@@ -2699,7 +2704,7 @@ impl Timer {
     /// flat netlist, for a timer on the netlist of the database; `None` for another source, a
     /// dead net or a net outside the hierarchy below the top.
     #[must_use]
-    pub fn graph_net(&self, net: sc_core::id::NetId) -> Option<u32> {
+    pub fn graph_net(&self, net: craft_core::id::NetId) -> Option<u32> {
         self.src.as_netlist()?.flat_net_of(net)
     }
 
@@ -2738,7 +2743,7 @@ impl Timer {
         &self,
         v: VertexId,
         placement: &dyn PlacementView,
-    ) -> Option<sc_core::geom::Point> {
+    ) -> Option<craft_core::geom::Point> {
         self.src
             .location(self.graph.vertex_src[v.0 as usize], &Placed::of(placement))
     }
@@ -3054,7 +3059,7 @@ pub(crate) fn endpoints_of(
     };
     // The endpoint vertices in vertex order, found in parallel, then each record made in
     // parallel.
-    let verts = sc_kernel::compact(info.len(), |v| {
+    let verts = craft_kernel::compact(info.len(), |v| {
         let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
         if clk.is_member(vid) || !graph.is_live(vid.0) {
             return false;
@@ -3067,7 +3072,7 @@ pub(crate) fn endpoints_of(
                     .iter()
                     .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_))))
     });
-    sc_kernel::map_range(verts.len(), |i| {
+    craft_kernel::map_range(verts.len(), |i| {
         let v = verts[i] as usize;
         let vid = VertexId(verts[i]);
         let check: Vec<ArcId> = graph
@@ -3113,7 +3118,7 @@ pub(crate) fn constrained_of(
     endpoints: &[Endpoint],
     tied: &[bool],
 ) -> Vec<bool> {
-    sc_kernel::map_range(endpoints.len(), |i| {
+    craft_kernel::map_range(endpoints.len(), |i| {
         constrained_at(
             graph,
             clk,
@@ -3323,7 +3328,7 @@ fn buffered_note(
 ) -> Diagnostic {
     let nets = bufnets.nets();
     if nets.is_empty() {
-        let offered = sc_kernel::compact(graph.nets.driver.len(), |n| {
+        let offered = craft_kernel::compact(graph.nets.driver.len(), |n| {
             crate::prop::wire::offered(graph, clk, u32::try_from(n).unwrap_or(u32::MAX))
         })
         .len();
@@ -3336,7 +3341,7 @@ fn buffered_note(
     }
     let mut largest = nets.clone();
     // In parallel: the selected nets grow with the design.
-    sc_kernel::sort_by_key(&mut largest, |&n| {
+    craft_kernel::sort_by_key(&mut largest, |&n| {
         (std::cmp::Reverse(graph.nets.sinks.row(n as usize).len()), n)
     });
     largest.truncate(LISTED);
@@ -3378,7 +3383,7 @@ fn checks_not_done(
     graph: &Graph,
     names: &dyn crate::source::Names,
 ) -> Vec<Diagnostic> {
-    use sc_db::library::ArcKind as K;
+    use craft_db::library::ArcKind as K;
     let kinds: [(&str, &[K]); 2] = [
         (
             "non-sequential setup or hold",
@@ -3389,7 +3394,7 @@ fn checks_not_done(
     let mut out = Vec::new();
     for (what, ks) in kinds {
         // The pins in vertex order, found in parallel; only the listed ones get a name.
-        let found = sc_kernel::compact(info.len(), |v| {
+        let found = craft_kernel::compact(info.len(), |v| {
             let i = &info[v];
             i.cell.is_some_and(|c| {
                 lib.arcs_of(c)
@@ -3420,9 +3425,12 @@ fn checks_not_done(
 /// The error of a failed resolution: the first error, with every diagnostic of the resolution
 /// (the case analysis and the rest, in the order of the constraints) kept as its related
 /// diagnostics. A caller that reports all of them uses [`problems`].
-fn problems_error(cons: &sc_db::constraints::Constraints, mut ds: Vec<Diagnostic>) -> Diagnostic {
+fn problems_error(
+    cons: &craft_db::constraints::Constraints,
+    mut ds: Vec<Diagnostic>,
+) -> Diagnostic {
     let rank = |d: &Diagnostic| match d.locations.first() {
-        Some(sc_api::diag::Location::Span { file, start, .. }) => (
+        Some(craft_api::diag::Location::Span { file, start, .. }) => (
             cons.files
                 .iter()
                 .position(|f| f == file)
@@ -3455,7 +3463,7 @@ pub fn problems(mut error: Diagnostic) -> (Vec<Diagnostic>, Diagnostic) {
 
 fn first_error(ds: &[Diagnostic]) -> Diagnostic {
     ds.iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
         .or_else(|| ds.first())
         .cloned()
         .unwrap_or_else(|| invariant("constraint resolution failed without a diagnostic"))
@@ -3503,7 +3511,7 @@ pub(crate) fn vertex_by_name(
     let names = src.names();
     if src.as_netlist().is_some() {
         let objects = src.objects();
-        let pattern = sc_text::glob::Pattern::parse(&crate::cons::escape(name));
+        let pattern = craft_text::glob::Pattern::parse(&crate::cons::escape(name));
         let mut best: Option<u32> = None;
         for k in [QueryKind::Pin, QueryKind::Port] {
             let mut budget = u64::MAX;

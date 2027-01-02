@@ -22,7 +22,7 @@ pub mod path;
 pub mod view;
 pub mod wire;
 
-use sc_craft_adapter::docking::Panel;
+use craft_ui_adapter::docking::Panel;
 
 pub use wire::{
     Answer, Ask, Check, CheckSummary, Histogram, PathFilter, PathFull, PathRow, Reply, SlackRange,

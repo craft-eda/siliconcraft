@@ -1,13 +1,13 @@
 //! The equivalence run of the slang worker: slang's own AST JSON of a recorded request bundle.
 //!
-//! The worker is the one the synthesis frontend runs, started through `sc_worker::run` on the
+//! The worker is the one the synthesis frontend runs, started through `craft_worker::run` on the
 //! exact bytes of the `bundle.json` of the checked frontend run, so both read the design with
-//! the same settings. The `sc-equiv` crates receive only the JSON bytes and the hash of the
+//! the same settings. The `fc-equiv` crates receive only the JSON bytes and the hash of the
 //! bundle; they never read our exchange.
 
-use sc_api::diag::Diagnostic;
-use sc_frontend::slang::ast_json;
-use sc_worker::WorkerEnv;
+use craft_api::diag::Diagnostic;
+use craft_frontend::slang::ast_json;
+use craft_worker::WorkerEnv;
 
 /// The AST JSON of one bundle and the hash of the bundle that produced it.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +31,7 @@ pub fn bundle_hash(bundle: &[u8]) -> String {
 ///
 /// # Errors
 ///
-/// The diagnostic of the runner or of a failed worker, as [`sc_frontend::slang::ast_json`].
+/// The diagnostic of the runner or of a failed worker, as [`craft_frontend::slang::ast_json`].
 pub fn run(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
     let done = ast_json(env, bundle)?;
     Ok(SlangAst {
@@ -48,8 +48,8 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use sc_kernel::Job;
-    use sc_worker::{Limits, Workers};
+    use craft_kernel::Job;
+    use craft_worker::{Limits, Workers};
 
     /// A worker that copies `bundle.json` to the file named by `--ast-json`, so a test sees the
     /// bytes the worker got. It checks the arguments the runner passes. The worker runs with a

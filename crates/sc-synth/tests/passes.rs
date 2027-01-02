@@ -10,11 +10,11 @@
 //! The runner
 //!
 //! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
-//!    runner of `sc-pass` with its self-check);
+//!    runner of `craft-pass` with its self-check);
 //! 2. checks the printed result against the `CHECK` lines, or, with `EXPECT-DIAG:`, the code of
 //!    the failure;
 //! 3. checks the function of the result against the input: the reference evaluator
-//!    (`sc_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
+//!    (`craft_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
 //!    up to 20 free bits and a SAT proof on the lowered circuits above; for `lower`, the
 //!    simulation of the Bit IR on every input pattern (at most 20 input bits) against the
 //!    evaluator on the care bits, paired by port name (a module with state, an instance or a
@@ -233,7 +233,8 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
         .filter_map(|w| w.strip_prefix("block="))
     {
         let mut t = text.db_mut().begin();
-        sc_db::set_block(&mut t, name).map_err(|e| failure(&sc_api::diag::Diagnostic::from(e)))?;
+        craft_db::set_block(&mut t, name)
+            .map_err(|e| failure(&craft_api::diag::Diagnostic::from(e)))?;
         let _ = t.commit("block");
     }
     run_netlist(text.db_mut(), pipeline, mutation).map_err(|d| failure(&d))?;

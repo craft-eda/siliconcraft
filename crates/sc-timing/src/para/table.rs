@@ -17,10 +17,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::NetId;
-use sc_db::RcNet;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::NetId;
+use craft_db::RcNet;
 use sc_grid::rates::RateField;
 
 use crate::wire::NetPin;

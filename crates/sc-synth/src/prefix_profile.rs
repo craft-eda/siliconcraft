@@ -41,7 +41,7 @@
 use crate::matchlib::MatchLib;
 use crate::prefix::{AdderArch, PrefixGraph};
 use crate::prefix_enum::{Found, Levels, Options, enumerate};
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 
 /// The delays of the gates of an adder, in one unit (fs for a library, gate units for
 /// [`GateDelays::units`]).

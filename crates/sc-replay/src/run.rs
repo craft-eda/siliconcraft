@@ -3,13 +3,13 @@
 //!
 //! # Evaluation
 //!
-//! The trace is sampled at the rising edge of the clock ([`sc_wave::Wave::sample`]): the sample of
+//! The trace is sampled at the rising edge of the clock ([`craft_wave::Wave::sample`]): the sample of
 //! a cycle holds the value each bit had just before the edge, the value a flop captures, so for
 //! a port it is the value the logic settled to in that cycle and for a flop output it is the
 //! state that held in that cycle. Cycles then do not depend on each other: a net holds `64 x W`
 //! cycles in `W` words, the graph is evaluated once per block of cycles with zero delay, level by
-//! level, in parallel by cost (`sc_sim`), and the toggles and the time at 1 of every net are
-//! counted with the last cycle of the block before as the carry (`sc_sim::Counts`). A toggle is a
+//! level, in parallel by cost (`craft_sim`), and the toggles and the time at 1 of every net are
+//! counted with the last cycle of the block before as the carry (`craft_sim::Counts`). A toggle is a
 //! change of the value of a net from one cycle to the next; the first cycle is none. There is no
 //! glitch: a net that changes twice inside a cycle (a hazard) counts none, as a net that settles
 //! to the same value counts none. A sample at X, Z or with no value takes the value of the cycle
@@ -23,8 +23,8 @@
 //! counts of the cells (the statuses of the parts, and per counted instance its variables and
 //! counters, known from the library and the instances), per trace bit under the scope
 //! [`BIT_BYTES`] (names and keys), per sampled bit `21 + 32 x W` (the sampler's state and its two
-//! planes, `sc_wave::sample`), the budget `G` of the sampler's groups (the unpacked chains of the
-//! runs of an FST section it holds, `sc_wave::SampleOptions::group_bytes`), and per thread the
+//! planes, `craft_wave::sample`), the budget `G` of the sampler's groups (the unpacked chains of the
+//! runs of an FST section it holds, `craft_wave::SampleOptions::group_bytes`), and per thread the
 //! scratch of a task of the counts (`8 x W` bytes per operation of the largest program, and a
 //! zero row). The replay gives `G` to the sampler, so the bound and the sampler use the same
 //! number. `G` starts at the sampler's default, `threads x` [`GROUP_BYTES`], and `W` at
@@ -40,11 +40,11 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::for_chunks_mut;
-use sc_sim::{Counts, Values};
-use sc_wave::sample::GROUP_BYTES;
-use sc_wave::{Edge, SampleOptions, SampleReport, Wave};
+use craft_api::diag::Diagnostic;
+use craft_kernel::for_chunks_mut;
+use craft_sim::{Counts, Values};
+use craft_wave::sample::GROUP_BYTES;
+use craft_wave::{Edge, SampleOptions, SampleReport, Wave};
 
 use crate::codes::{
     RPL0006, RPL0007, RPL0008, RPL0009, RPL0010, RPL0012, RPL0013, RPL0017, RPL0018, RPL0019,
@@ -63,12 +63,12 @@ pub const DEFAULT_WORDS: usize = 16;
 /// The memory of a replay, in bytes, above which `W` is lowered (`memory_mb` of the command).
 pub const DEFAULT_MEMORY: usize = 1 << 30;
 
-/// The state of the sampler per sampled bit, in bytes, and per word of a block (`sc_wave::sample`).
+/// The state of the sampler per sampled bit, in bytes, and per word of a block (`craft_wave::sample`).
 const SAMPLER_BIT_BYTES: u64 = 21;
 const SAMPLER_WORD_BYTES: u64 = 32;
 
 /// The smallest budget of the sampler's groups, in bytes: the budget of one thread of the
-/// sampler (`sc_wave::sample::GROUP_BYTES`).
+/// sampler (`craft_wave::sample::GROUP_BYTES`).
 pub const MIN_GROUP_BYTES: u64 = GROUP_BYTES as u64;
 
 /// The rows of the inputs one task copies.
@@ -516,7 +516,7 @@ impl Run<'_> {
         self.first_cycle = None;
     }
 
-    fn block(&mut self, b: &sc_wave::SampleBlock) {
+    fn block(&mut self, b: &craft_wave::SampleBlock) {
         if self.first_cycle != Some(b.first_cycle) {
             self.flush();
             self.first_cycle = Some(b.first_cycle);
@@ -611,9 +611,9 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
     } else {
         format!(
             "{}.",
-            sc_core::hier_name::respell(
-                sc_core::hier_name::Form::Flat,
-                sc_core::hier_name::Form::Sdc('.'),
+            craft_core::hier_name::respell(
+                craft_core::hier_name::Form::Flat,
+                craft_core::hier_name::Form::Sdc('.'),
                 p.scope,
             )
         )
@@ -635,7 +635,7 @@ pub fn replay(nl: &Netlist<'_>, wave: &Wave, p: &Params<'_>) -> Result<Replay, D
         })?;
     let trace = read_trace(wave, p.scope)?;
     let nets = nl.nets.len() as u64;
-    let threads = sc_kernel::threads() as u64;
+    let threads = craft_kernel::threads() as u64;
     let limit = p.memory as u64;
     // Refuse early what cannot fit even if every net were a node and W were 1.
     let sizing = Sizing {

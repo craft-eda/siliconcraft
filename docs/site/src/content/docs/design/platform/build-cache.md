@@ -96,15 +96,15 @@ Measured on 2026-12-24. Inputs: `main` at `b6bd08d6e` with this dev shell and `l
 | --- | --- | --- | --- | --- | --- | --- |
 | Fresh, empty mbx store | 600 | 7987 | 4 | - | - | - |
 | Fresh | 257 | 3445 | 7 | 556 | 10053 | 56 |
-| First edit of `sc-db` | 250 | 3121 | 7 | 320 | 4019 | 81 |
-| Second and third edit of `sc-db` | 42, 24 | 90, 56 | 14, 8 | 48, 39 | 94, 67 | 34, 31 |
+| First edit of `craft-db` | 250 | 3121 | 7 | 320 | 4019 | 81 |
+| Second and third edit of `craft-db` | 42, 24 | 90, 56 | 14, 8 | 48, 39 | 94, 67 | 34, 31 |
 | First edit of `sc-timing` | 97 | 678 | 7 | 207 | 1054 | 42 |
 | Second and third edit of `sc-timing` | 21, 20 | 31, 33 | 126, 11 | 40, 30 | 144, 39 | 32, 30 |
 
 - In a fresh worktree mbx needs at most half of the CPU time of sccache. In later edits the two are close: the CPU times differ little and the load was higher in most sccache runs.
 - The target folder held 24 GB with mbx and 49 GB with sccache after these steps.
 - With the default ThinLTO of the profile (`main` at `586ea3b51`, same host): a fresh worktree took 1066 and 1186 s with sccache and 498 s with mbx; later edits took 38 to 104 s with sccache and 306 to 455 s with mbx, which is why the profile and the cache change together.
-- The cost of `lto = "off"`: the tests of `sc-db`, `sc-timing`, `sc-synth` and `sc-route` (5147, all pass with both profiles) use 12 % more CPU time (4689 s against 4171 s, mean of two runs each).
+- The cost of `lto = "off"`: the tests of `craft-db`, `sc-timing`, `sc-synth` and `sc-route` (5147, all pass with both profiles) use 12 % more CPU time (4689 s against 4171 s, mean of two runs each).
 
 ## What would change it
 

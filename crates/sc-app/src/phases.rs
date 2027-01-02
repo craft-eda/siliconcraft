@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde::Serialize;
 use tracing::span::Attributes;
 use tracing_subscriber::Layer;
@@ -617,7 +617,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
             }
         }
         names.reverse();
-        let path = sc_core::hier_name::join(names.iter().map(String::as_str));
+        let path = craft_core::hier_name::join(names.iter().map(String::as_str));
         let mut st = self.rec.lock();
         let step = step.unwrap_or_else(|| st.step.clone());
         let i = st.slot(step, path);

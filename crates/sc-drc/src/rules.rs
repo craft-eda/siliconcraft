@@ -34,10 +34,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Rect};
-use sc_core::mask::Mask;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Rect};
+use craft_core::mask::Mask;
+use craft_db::library::{
     AdjacentCuts, AreaRule, CornerKind, CornerSpacing, CutClass, CutClassRef, CutEnclosure,
     CutEnclosureKind, CutSameKind, CutSpacing, CutSpacingTable, Direction, EnclosureSide,
     EolEnclosure, EolKeepOut, EolLength, KeepOutLineEnd, KeepOutMask, Layer, LayerKind, LayerRules,
@@ -497,7 +497,7 @@ impl Tech {
     /// The rules of a library set for what gives its wires no mask, such as pin access and the antenna repair
     /// ([`Tech::ignoring_masks`]).
     #[must_use]
-    pub fn for_router(libs: &sc_db::LibSet) -> (Tech, Vec<Diagnostic>) {
+    pub fn for_router(libs: &craft_db::LibSet) -> (Tech, Vec<Diagnostic>) {
         Self::of_libs(libs, &|_| false)
     }
 
@@ -505,7 +505,7 @@ impl Tech {
     /// ([`Tech::reading_masks`]).
     #[must_use]
     pub fn for_masked_router(
-        libs: &sc_db::LibSet,
+        libs: &craft_db::LibSet,
         read: &dyn Fn(usize) -> bool,
     ) -> (Tech, Vec<Diagnostic>) {
         Self::of_libs(libs, read)
@@ -513,11 +513,11 @@ impl Tech {
 
     /// The rules of a library set for a check of the finished layout, with the masks of its shapes ([`Tech::new`]).
     #[must_use]
-    pub fn for_checker(libs: &sc_db::LibSet) -> (Tech, Vec<Diagnostic>) {
+    pub fn for_checker(libs: &craft_db::LibSet) -> (Tech, Vec<Diagnostic>) {
         Self::of_libs(libs, &|_| true)
     }
 
-    fn of_libs(libs: &sc_db::LibSet, read: &dyn Fn(usize) -> bool) -> (Tech, Vec<Diagnostic>) {
+    fn of_libs(libs: &craft_db::LibSet, read: &dyn Fn(usize) -> bool) -> (Tech, Vec<Diagnostic>) {
         let (mut tech, notes) = Self::compile(
             libs.layers(),
             libs.layer_rules(),
@@ -531,9 +531,9 @@ impl Tech {
 
     /// Marks the layers of `libs` on which a wire against the direction has another default width:
     /// a wire of the width of the layer is too narrow there.
-    fn wrong_way_widths(&mut self, libs: &sc_db::LibSet) {
+    fn wrong_way_widths(&mut self, libs: &craft_db::LibSet) {
         for (i, l) in (0..).zip(&mut self.layers) {
-            let id = sc_core::id::LayerId::new(i);
+            let id = craft_core::id::LayerId::new(i);
             l.wrong_direction_rules |=
                 l.kind == LayerKind::Routing && libs.wire_width(id, !l.horizontal) != l.width;
         }
@@ -1002,7 +1002,7 @@ impl Tech {
                 }
             }
             for m in &r.min_step {
-                let steps = matches!(m.kind, None | Some(sc_db::library::MinStepKind::Step));
+                let steps = matches!(m.kind, None | Some(craft_db::library::MinStepKind::Step));
                 if steps && m.length_sum.is_none() && routing {
                     t.min_step.push(MinStep {
                         length: m.length,

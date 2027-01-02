@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use sc_core::id::{NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, Extension, ROOT_SCOPE};
+use craft_core::id::{NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, Extension, ROOT_SCOPE};
 
 use crate::def::load::tests::{body, db_with_libs, opts, parse};
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};

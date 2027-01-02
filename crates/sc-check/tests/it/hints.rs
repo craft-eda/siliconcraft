@@ -8,13 +8,13 @@
     reason = "tests unwrap, and a, b, x, y name the circuits"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
 use sc_check::{
     CheckOpts, CheckReport, Hint, HintCounts, OutStatus, Pairs, Patterns, check_comb,
     check_comb_hinted, comb_cut, id_key, pair, simulate,
 };
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 
 fn or(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Lit {
     ir.and(m, a.not(), b.not(), None).unwrap().not()

@@ -1,6 +1,6 @@
 //! The drift guard of fused sums: the same sum, written once as a small expression tree, is
 //! built as Word IR and lowered by synthesis (`sc-synth` `csa_merge.rs` and `lower/macc.rs`) and built as a gold
-//! model and planned by the fused blaster (`sc-equiv-model` `blast/fuse.rs`). Both sides must
+//! model and planned by the fused blaster (`craft-model` `blast/fuse.rs`). Both sides must
 //! find the same trees: the same number of them, each with the same width and the same
 //! addends in the same order (sign, shift, kind). Synthesis and sign-off are trusted
 //! separately, and sign-off proves equivalence on whatever structure the gold has, so a rule
@@ -15,12 +15,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_db::{Addend, Db, Ext, LibSet, LoadedLib};
-use sc_equiv::model::blast::fuse::{TermKind, TermShape, TreeShape, shapes};
-use sc_equiv::model::ir::{Bits4, Module, Node, Op, Sig, SigId};
+use craft_db::{Addend, Db, Ext, LibSet, LoadedLib};
+use craft_word::{Bits, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
+use fc_equiv::model::blast::fuse::{TermKind, TermShape, TreeShape, shapes};
+use fc_equiv::model::ir::{Bits4, Module, Node, Op, Sig, SigId};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
-use sc_word::{Bits, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
 
 /// A sum, as both sides read it.
 #[derive(Clone, Debug)]
@@ -73,7 +73,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -102,7 +102,7 @@ fn match_lib() -> &'static MatchLib {
 
 // ---- the synthesis side -----------------------------------------------------------------------
 
-fn value(ir: &WordIr, op: sc_word::OpId) -> ValueId {
+fn value(ir: &WordIr, op: craft_word::OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 

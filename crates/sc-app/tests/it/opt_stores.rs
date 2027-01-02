@@ -7,8 +7,8 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::event::Metric;
-use sc_api::knob::KnobValue;
+use craft_api::event::Metric;
+use craft_api::knob::KnobValue;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, DFF, INV, setup_with};
@@ -99,7 +99,7 @@ struct Run {
 /// `threads` threads, with the case analysis when `case`.
 fn run(dir: &Path, case: bool, per_round: bool, threads: usize) -> Run {
     let (reg, mut c) = setup_with(dir, &design(), 1000, &sdc(case));
-    let set = |c: &mut sc_kernel::Ctx, k: &str, v: KnobValue| {
+    let set = |c: &mut craft_kernel::Ctx, k: &str, v: KnobValue| {
         c.env.knobs.insert(k.to_owned(), v);
     };
     set(
@@ -107,7 +107,7 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize) -> Run {
         "run.threads",
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    let out = sc_kernel::run_at(threads, || {
+    let out = craft_kernel::run_at(threads, || {
         if per_round {
             sc_cmd_timing::run_timer_per_round(&mut c.cx())
                 .map(|o| serde_json::to_value(o).unwrap())
@@ -132,9 +132,9 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize) -> Run {
     .unwrap();
     let ck = dir.join("c.sckpt");
     let _ = std::fs::remove_file(&ck);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     Run {
         out,
         diags,

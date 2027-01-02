@@ -12,23 +12,23 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.9"
-sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
-sc-db = { path = "../crates/sc-db", features = ["testing"] }
-sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
+craft-bit = { path = "../crates/craft-bit", features = ["testing"] }
+craft-db = { path = "../crates/craft-db", features = ["testing"] }
+craft-alloc-probe = { path = "../crates/craft-alloc-probe" }
 sc-def = { path = "../crates/sc-def", features = ["testing"] }
-sc-lef = { path = "../crates/sc-lef", features = ["testing"] }
+craft-lef = { path = "../crates/craft-lef", features = ["testing"] }
 sc-sdc = { path = "../crates/sc-sdc", features = ["testing"] }
 sc-bookshelf = { path = "../crates/sc-bookshelf", features = ["testing"] }
-sc-verilog = { path = "../crates/sc-verilog", features = ["testing"] }
-sc-liberty = { path = "../crates/sc-liberty", features = ["testing"] }
+craft-verilog = { path = "../crates/craft-verilog", features = ["testing"] }
+craft-liberty = { path = "../crates/craft-liberty", features = ["testing"] }
 sc-libbuild = { path = "../crates/sc-libbuild", features = ["testing"] }
-sc-frontend = { path = "../crates/sc-frontend", features = ["testing"] }
-sc-word = { path = "../crates/sc-word", features = ["testing"] }
+craft-frontend = { path = "../crates/craft-frontend", features = ["testing"] }
+craft-word = { path = "../crates/craft-word", features = ["testing"] }
 sc-spef = { path = "../crates/sc-spef" }
 sc-saif = { path = "../crates/sc-saif" }
-sc-wave = { path = "../crates/sc-wave" }
-sc-rcmodel = { path = "../crates/sc-rcmodel" }
-sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
+craft-wave = { path = "../crates/craft-wave" }
+craft-rcmodel = { path = "../crates/craft-rcmodel" }
+craft-rcx-rules = { path = "../crates/craft-rcx-rules" }
 sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 
 [[bin]]

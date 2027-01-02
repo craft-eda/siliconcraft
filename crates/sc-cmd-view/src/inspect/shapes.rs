@@ -1,6 +1,6 @@
 //! The wires and vias of one net as rectangles, as the tiles draw them.
 
-use sc_db::Design;
+use craft_db::Design;
 use sc_tiles::Kind as TileKind;
 
 use super::{Error, Limits, NetIndex, invalid, net_live, not_found};

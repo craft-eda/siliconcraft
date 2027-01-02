@@ -14,18 +14,18 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Point;
-use sc_core::id::NetId;
-use sc_core::id::{LayerId, PinId};
-use sc_db::library::model::LayerKind;
-use sc_db::{Design, RcNet, RcNode, Snapshot};
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::NetId;
+use craft_core::id::{LayerId, PinId};
+use craft_db::library::model::LayerKind;
+use craft_db::{Design, RcNet, RcNode, Snapshot};
+use craft_kernel::Env;
+use craft_kernel::Job;
 use sc_grid::layers::RoutingLayer;
 use sc_grid::rates::{LayerOcc, LayerRate, LengthLaw, RateField};
 use sc_grid::tiles::TileGrid;
-use sc_kernel::Env;
-use sc_kernel::Job;
 use sc_route::groute::{
     GROUTE, GViaRow, GWire, Groute, GrouteCapacity, GrouteGrid, GrouteLayer, NetRoute,
 };
@@ -129,7 +129,7 @@ impl Inputs {
 
 /// The sum of the resistances of the cut layers of `range`.
 fn cut_sum<'a>(
-    range: impl Iterator<Item = &'a sc_db::library::model::Layer>,
+    range: impl Iterator<Item = &'a craft_db::library::model::Layer>,
 ) -> Result<f64, TableError> {
     range
         .filter(|l| l.kind == LayerKind::Cut)
@@ -151,7 +151,7 @@ fn cut_sum<'a>(
 /// `APP1484` for a layer with no metal number or no geometry in the tables, `APP1485` for a
 /// layer with no resistance per um, `APP1486` for a cut layer of a stack with no resistance.
 fn layer_rates(
-    lib_layers: &[sc_db::library::model::Layer],
+    lib_layers: &[craft_db::library::model::Layer],
     positions: &[usize],
     metal_of_layer: &[Option<u8>],
     expect: &Rates,
@@ -407,7 +407,7 @@ struct Core {
 }
 
 /// The layers of the route of `inp` without their part of the capacitance of a via (`TIM0462`).
-fn via_notes(inp: &Inputs, layers: &[sc_db::library::model::Layer]) -> Vec<Diagnostic> {
+fn via_notes(inp: &Inputs, layers: &[craft_db::library::model::Layer]) -> Vec<Diagnostic> {
     let metals: Vec<usize> = inp.layers.iter().map(|l| l.metal).collect();
     let lacks = inp.expect.lacks_via_cap(&metals);
     let names: Vec<&str> = layers
@@ -547,7 +547,7 @@ pub fn table_with_source(
 /// The point of `area` nearest to `p`: a pin outside the die (a cell pin of a global placement
 /// that is not legal yet, a cell that overlaps the edge) is taken at the edge for the pattern
 /// routes and the sums over them. `route.global` after legalisation never meets one.
-fn hold_inside(p: Point, area: sc_core::geom::Rect) -> Point {
+fn hold_inside(p: Point, area: craft_core::geom::Rect) -> Point {
     Point {
         x: p.x.clamp(area.lo.x, area.hi.x),
         y: p.y.clamp(area.lo.y, area.hi.y),
@@ -560,7 +560,7 @@ fn pin_cells_match(
     stored: &[(u16, u16)],
     pins: &[PinAt],
     rg: &RouteGrid,
-    area: sc_core::geom::Rect,
+    area: craft_core::geom::Rect,
 ) -> bool {
     let mut now: Vec<(u16, u16)> = pins
         .iter()
@@ -584,7 +584,7 @@ fn pin_cells_match(
 /// that of the view.
 struct HeldInside<'a> {
     inner: sc_place::rudy::ModelView<'a>,
-    area: sc_core::geom::Rect,
+    area: craft_core::geom::Rect,
 }
 
 impl sc_grid::congestion::PlacedView for HeldInside<'_> {
@@ -608,7 +608,7 @@ impl sc_grid::congestion::PlacedView for HeldInside<'_> {
 
     fn instance_places(
         &self,
-        out: &mut Vec<(sc_core::id::InstId, Point, sc_core::geom::Orient)>,
+        out: &mut Vec<(craft_core::id::InstId, Point, craft_core::geom::Orient)>,
     ) -> bool {
         self.inner.instance_places(out)
     }
@@ -632,7 +632,7 @@ fn routed_router(
     job: &Job,
 ) -> Result<(PatternEstimator, Vec<RoutingLayer>), TableError> {
     let mut env = env_of(inputs, job);
-    let text = |d: sc_api::diag::Diagnostic| d.message;
+    let text = |d: craft_api::diag::Diagnostic| d.message;
     let scope =
         scope_of(&env, inputs.tile_um(), &inputs.min_layer, &inputs.max_layer).map_err(text)?;
     let full = (
@@ -828,7 +828,7 @@ pub struct AppTables {
 
 /// The table of one epoch and one choice of clock nets.
 struct Made {
-    epoch: sc_core::id::Epoch,
+    epoch: craft_core::id::Epoch,
     clock: bool,
     table: Arc<TableWire>,
 }
@@ -838,7 +838,7 @@ impl AppTables {
     ///
     /// # Errors
     /// The diagnostic of a `route.estimate.*` value that is not valid.
-    pub fn new(values: &sc_api::knob::KnobValues) -> Result<Self, Diagnostic> {
+    pub fn new(values: &craft_api::knob::KnobValues) -> Result<Self, Diagnostic> {
         Ok(AppTables {
             est: sc_route::RouteEstimateKnobs::from_values(values)?,
             made: std::sync::Mutex::default(),
@@ -876,10 +876,10 @@ impl AppTables {
         job: &Job,
     ) -> Result<Arc<TableWire>, TableError> {
         let libs = snap.design.libs.as_deref();
-        let data = match libs.and_then(sc_db::LibSet::rc_model) {
+        let data = match libs.and_then(craft_db::LibSet::rc_model) {
             Some(rc) => WireData::Model(rc),
             None => libs
-                .and_then(sc_db::LibSet::rcx_rules)
+                .and_then(craft_db::LibSet::rcx_rules)
                 .map(WireData::Tables)
                 .ok_or_else(|| {
                     TableError::coded(
@@ -938,8 +938,8 @@ impl sc_timing::TableSource for AppTables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_db::library::model::Layer;
-    use sc_rcx_rules::{Expect, MetalGeom, Rules};
+    use craft_db::library::model::Layer;
+    use craft_rcx_rules::{Expect, MetalGeom, Rules};
 
     fn layer(name: &str, kind: LayerKind, r: Option<f64>, via: Option<f64>) -> Layer {
         Layer {
@@ -966,7 +966,7 @@ mod tests {
     }
 
     fn expect() -> Rates {
-        let rules = Rules::from_tables(2, false, sc_rcx_rules::SectionCounts::default(), vec![]);
+        let rules = Rules::from_tables(2, false, craft_rcx_rules::SectionCounts::default(), vec![]);
         let g = |horizontal| MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,
@@ -1012,7 +1012,7 @@ mod tests {
 
     #[test]
     fn a_pin_outside_the_die_is_held_at_its_edge() {
-        let area = sc_core::geom::Rect {
+        let area = craft_core::geom::Rect {
             lo: Point { x: 0, y: 0 },
             hi: Point { x: 100, y: 50 },
         };

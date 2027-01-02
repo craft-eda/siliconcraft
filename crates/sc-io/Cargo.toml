@@ -11,16 +11,16 @@ workspace = true
 
 [dependencies]
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-bookshelf = { path = "../sc-bookshelf" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
 sc-def = { path = "../sc-def" }
-sc-format = { path = "../sc-format" }
+craft-format = { path = "../craft-format" }
 sc-gds = { path = "../sc-gds" }
 sc-sdc = { path = "../sc-sdc" }
-sc-text = { path = "../sc-text" }
-sc-verilog = { path = "../sc-verilog" }
+craft-text = { path = "../craft-text" }
+craft-verilog = { path = "../craft-verilog" }
 # Gzip-compressed inputs (`gzip.rs`).
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 serde_json = { workspace = true }
@@ -29,7 +29,7 @@ rayon = "1.12.0"
 
 [dev-dependencies]
 proptest = "1.12.0"
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 tempfile = "3.27.0"
 
 [[test]]

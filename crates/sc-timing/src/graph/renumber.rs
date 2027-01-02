@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_db::Csr;
+use craft_db::Csr;
 
 use super::build::spare_slots;
 use super::{Graph, NO_PIN, NONE, Rows};

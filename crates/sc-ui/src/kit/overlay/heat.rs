@@ -303,7 +303,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::kit::install(
             &ctx,
-            sc_craft_adapter::theme::tokens(sc_craft_adapter::theme::Brightness::Dark),
+            craft_ui_adapter::theme::tokens(craft_ui_adapter::theme::Brightness::Dark),
         );
         let style = crate::view_style::overlay_tokens(true);
         let back = Color32::from_rgb(13, 18, 24);

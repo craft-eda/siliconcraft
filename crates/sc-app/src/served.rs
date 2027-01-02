@@ -9,10 +9,10 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValues;
-use sc_cmd_base::served::{BuildError, ServedModel};
-use sc_db::Snapshot;
-use sc_kernel::Job;
+use craft_api::knob::KnobValues;
+use craft_cmd_base::served::{BuildError, ServedModel};
+use craft_db::Snapshot;
+use craft_kernel::Job;
 
 use crate::route::ScopeParam;
 

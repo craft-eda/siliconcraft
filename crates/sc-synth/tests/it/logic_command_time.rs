@@ -42,11 +42,12 @@ use std::time::Instant;
 #[path = "../shared/case_checks.rs"]
 pub(crate) mod case_checks;
 
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_db::Db;
-use sc_kernel::Env;
-use sc_logic::recipe::command_in;
-use sc_logic::{BitNet, KernelPar, Storage};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_db::Db;
+use craft_kernel::Env;
+use craft_logic::dar::Dc2Params;
+use craft_logic::recipe::command_in;
+use craft_logic::{BitNet, KernelPar, Storage};
 use sc_synth::{BitSubject, ScriptCommand, run_script, run_script_serial};
 
 fn status_kb(field: &str) -> u64 {
@@ -143,7 +144,7 @@ fn env(check: bool) -> Env {
     }
     env.knobs.insert(
         "run.self_check".into(),
-        sc_api::knob::KnobValue::Bool(check),
+        craft_api::knob::KnobValue::Bool(check),
     );
     env
 }
@@ -178,7 +179,7 @@ fn logic_command_peak() {
         reset_peak();
         let start_kb = status_kb("VmRSS");
         let (t0, c0) = (Instant::now(), cpu_s());
-        let rep_out = sc_kernel::run_at(threads, || {
+        let rep_out = craft_kernel::run_at(threads, || {
             let f = sc_synth::StepFaults::default();
             if env_n("SC_CMD_SERIAL", 0) == 1 {
                 run_script_serial(&mut env, &mut s, &[cmd], f).unwrap()
@@ -218,7 +219,7 @@ fn logic_command_parts() {
     let module_kb = status_kb("VmRSS").saturating_sub(rss_before);
     let design_kb = status_kb("VmRSS");
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         // the copy that the runner keeps for the undo: columns shared until written
         let saved = ir.clone();
         let base = status_kb("VmRSS");
@@ -277,39 +278,39 @@ fn running_threads() -> usize {
 
 /// The gates (AND and XOR rows) and the depth of the largest module.
 fn gates_levels(ir: &mut BitIr) -> (usize, u32, String) {
-    use sc_logic::Network;
+    use craft_logic::Network;
     let mut best = (0usize, 0u32, String::new());
     for m in ir.modules() {
         let name = ir.module_name(m).to_owned();
         let (net, _) = BitNet::open_scratch_with(
             &mut *ir,
             m,
-            &sc_bit::flat::Serial,
-            sc_logic::Faults::default(),
+            &craft_bit::flat::Serial,
+            craft_logic::Faults::default(),
         )
         .unwrap();
         let gates = (1..net.num_ids())
             .filter(|&n| net.gate_of(n).is_some())
             .count();
         if gates >= best.0 {
-            best = (gates, sc_logic::depth(&net), name);
+            best = (gates, craft_logic::depth(&net), name);
         }
     }
     best
 }
 
 /// One round of `g` on `t` with waves of `wave` roots.
-fn go<'a, G: sc_pass::rewrite::Generator<sc_synth::rewrite::BitTarget<'a>>>(
+fn go<'a, G: craft_pass::rewrite::Generator<sc_synth::rewrite::BitTarget<'a>>>(
     t: &mut sc_synth::rewrite::BitTarget<'a>,
     g: &G,
     wave: usize,
-) -> sc_pass::rewrite::RoundOut<u32> {
-    sc_pass::rewrite::run_round(
+) -> craft_pass::rewrite::RoundOut<u32> {
+    craft_pass::rewrite::run_round(
         t,
         g,
-        &sc_api::live::Live::none(),
+        &craft_api::live::Live::none(),
         None,
-        &sc_pass::rewrite::RoundCfg { claim_wave: wave },
+        &craft_pass::rewrite::RoundCfg { claim_wave: wave },
     )
     .unwrap()
 }
@@ -349,7 +350,7 @@ fn logic_host_measure() {
         let f = sc_synth::StepFaults {
             ..sc_synth::StepFaults::default()
         };
-        let rep = sc_kernel::run_at(t, || {
+        let rep = craft_kernel::run_at(t, || {
             if serial {
                 run_script_serial(&mut env, &mut s, &[cmd], f).unwrap()
             } else {
@@ -370,18 +371,18 @@ fn logic_host_measure() {
         let (mut net, _) = BitNet::open_scratch_with(
             &mut ir,
             m,
-            &sc_bit::flat::Serial,
-            sc_logic::Faults::default(),
+            &craft_bit::flat::Serial,
+            craft_logic::Faults::default(),
         )
         .unwrap();
-        let st = sc_logic::rwr::rewrite_in(&mut net, sc_logic::rwr::RewriteParams::default());
+        let st = craft_logic::rwr::rewrite_in(&mut net, craft_logic::rwr::RewriteParams::default());
         eprintln!("SERIALSTATS {st:?}");
         return;
     }
     if mode == "wave" {
         // `refactor` (`SC_CMD=refactor`, `refactor_z`) on the host with waves of `SC_WAVE` roots:
         // the gates and levels after, to separate the cost of the order of a wave
-        use sc_logic::AigOps as _;
+        use craft_logic::AigOps as _;
         let wave = env_n("SC_WAVE", 256);
         let mut ir = parsed.ir.clone();
         let (g0, d0, name) = gates_levels(&mut ir);
@@ -390,7 +391,7 @@ fn logic_host_measure() {
             .into_iter()
             .find(|&m| ir.module_name(m) == name)
             .unwrap();
-        let o = sc_kernel::run_at(threads, || {
+        let o = craft_kernel::run_at(threads, || {
             let mut t = sc_synth::rewrite::BitTarget::open(
                 &mut ir,
                 m,
@@ -398,18 +399,19 @@ fn logic_host_measure() {
                 &[],
             )
             .unwrap();
-            sc_logic::Edit::cleanup(t.net_mut());
+            craft_logic::Edit::cleanup(t.net_mut());
             t.net_mut().start_reverse_levels();
             let mut t = t.without_cuts();
             let o = if cmd == ScriptCommand::Resub {
-                let g = sc_synth::rewrite::ResubGen::new(sc_logic::resub::ResubParams::new(6, 2))
-                    .unwrap();
+                let g =
+                    sc_synth::rewrite::ResubGen::new(craft_logic::resub::ResubParams::new(6, 2))
+                        .unwrap();
                 go(&mut t, &g, wave)
             } else {
                 let params = if cmd == ScriptCommand::RefactorZ {
-                    sc_logic::refactor::RefactorParams::zeros()
+                    craft_logic::refactor::RefactorParams::zeros()
                 } else {
-                    sc_logic::refactor::RefactorParams::default()
+                    craft_logic::refactor::RefactorParams::default()
                 };
                 let g = sc_synth::rewrite::RefactorGen::new(params).unwrap();
                 go(&mut t, &g, wave)
@@ -441,7 +443,7 @@ fn logic_host_measure() {
         let mut first = None;
         for t in [1, 8, 16] {
             let (ir, rep) = run(parsed.ir.clone(), false, t);
-            let printed = sc_bit::text::print(&ir, &design);
+            let printed = craft_bit::text::print(&ir, &design);
             eprintln!(
                 "IDENT threads={t} bytes={} spliced={} conflicts={}",
                 printed.len(),
@@ -523,7 +525,7 @@ fn logic_sweep_peak() {
     let path = std::env::var("SC_SWEEP_IN").expect("SC_SWEEP_IN");
     let mode = std::env::var("SC_SWEEP_MODE").unwrap_or_else(|_| "par".to_owned());
     let threads = env_n("SC_CMD_THREADS", 1);
-    let mut fp = sc_logic::FraigParams::default();
+    let mut fp = craft_logic::FraigParams::default();
     if let Some(c) = std::env::var("SC_SWEEP_CONFLICTS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -533,7 +535,7 @@ fn logic_sweep_peak() {
     let text = std::fs::read_to_string(path).unwrap();
     let mut db = Db::new();
     let mut txn = db.begin();
-    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    let mut ir = craft_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
     drop(txn);
     let m = ir.modules()[0];
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
@@ -583,15 +585,15 @@ fn logic_sweep_peak() {
             }
             hist
         });
-        let line = sc_kernel::run_at(threads, || {
-            let job = sc_kernel::Job::default();
+        let line = craft_kernel::run_at(threads, || {
+            let job = craft_kernel::Job::default();
             if mode == "serial" {
-                let st = sc_logic::fraig_in(&mut net, &fp, &job).unwrap();
+                let st = craft_logic::fraig_in(&mut net, &fp, &job).unwrap();
                 format!("{st:?}")
             } else {
-                let mut p = sc_logic::ParParams {
+                let mut p = craft_logic::ParParams {
                     fraig: fp,
-                    ..sc_logic::ParParams::default()
+                    ..craft_logic::ParParams::default()
                 };
                 if let Some(c) = std::env::var("SC_SWEEP_SHARD")
                     .ok()
@@ -599,7 +601,7 @@ fn logic_sweep_peak() {
                 {
                     p.shard_cost = c;
                 }
-                let st = sc_logic::par_fraig_in(&mut net, &p, &job).unwrap();
+                let st = craft_logic::par_fraig_in(&mut net, &p, &job).unwrap();
                 format!("{st:?}")
             }
         })
@@ -639,16 +641,16 @@ fn logic_dc2_units() {
     let text = std::fs::read_to_string(path).unwrap();
     let mut db = Db::new();
     let mut txn = db.begin();
-    let mut ir = sc_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
+    let mut ir = craft_bit::text::parse(&text, "in.sb", &mut txn).unwrap();
     drop(txn);
     let m = ir.modules()[0];
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let (mut net, _) = BitNet::open(&mut ir, m, &KernelPar).unwrap();
     let before = net.num_ands();
-    let depth0 = sc_logic::depth(&net);
+    let depth0 = craft_logic::depth(&net);
     // the largest unit alone, serial: the serial share of the pass
     let big_t = Instant::now();
-    let big_ands = sc_logic::dc2_units::run_largest_unit(&net, sc_logic::dar::Dc2Params::default())
+    let big_ands = craft_logic::dc2_units::run_largest_unit(&net, Dc2Params::default())
         .unwrap()
         .ands
         .len();
@@ -697,15 +699,15 @@ fn logic_dc2_units() {
             }
             hist
         });
-        let line = sc_kernel::run_at(threads, || {
-            let job = sc_kernel::Job::default();
+        let line = craft_kernel::run_at(threads, || {
+            let job = craft_kernel::Job::default();
             if mode == "serial" {
-                sc_logic::dar::dc2_in(&mut net, sc_logic::dar::Dc2Params::default());
+                craft_logic::dar::dc2_in(&mut net, craft_logic::dar::Dc2Params::default());
                 String::new()
             } else {
-                let st = sc_logic::dc2_units::par_dc2_in(
+                let st = craft_logic::dc2_units::par_dc2_in(
                     &mut net,
-                    sc_logic::dar::Dc2Params::default(),
+                    craft_logic::dar::Dc2Params::default(),
                     &job,
                 )
                 .unwrap();
@@ -722,7 +724,7 @@ fn logic_dc2_units() {
     eprintln!(
         "DC2 mode={mode} threads={threads} gates {before} -> {} levels {depth0} -> {} wall {wall:.2}s cpu {cpu:.2}s efficiency {:.2} one_thread_share {:.2} peak_above_start_mb {} load {}",
         net.num_ands(),
-        sc_logic::depth(&net),
+        craft_logic::depth(&net),
         cpu / (wall * threads as f64),
         f64::from(hist[1]) / f64::from(active.max(1)),
         status_kb("VmHWM").saturating_sub(rss0) / 1024,
@@ -760,7 +762,7 @@ fn logic_dc2_check() {
     };
     let mut e = env(true);
     let t0 = Instant::now();
-    let rep = sc_kernel::run_at(threads, || {
+    let rep = craft_kernel::run_at(threads, || {
         run_script(
             &mut e,
             &mut s,
@@ -808,7 +810,7 @@ fn logic_dc2_check() {
 #[test]
 #[ignore = "a measurement"]
 fn logic_scan_times() {
-    use sc_logic::{AigOps, AigPackage, Edit};
+    use craft_logic::{AigOps, AigPackage, Edit};
     let path = std::env::var("SC_CMD_BIT").expect("SC_CMD_BIT");
     let text = std::fs::read_to_string(path).unwrap();
     let parsed = sc_synth::host::BitText::read(&text, "bit").unwrap();
@@ -835,12 +837,12 @@ fn logic_scan_times() {
         for _ in 0..reps {
             let mut copy = ir.clone();
             copy.unshare();
-            sc_kernel::run_at(t, || {
+            craft_kernel::run_at(t, || {
                 let (mut net, _) = BitNet::open_scratch_with(
                     &mut copy,
                     m,
-                    &sc_bit::flat::Serial,
-                    sc_logic::Faults::default(),
+                    &craft_bit::flat::Serial,
+                    craft_logic::Faults::default(),
                 )
                 .unwrap();
                 let mut time = |k: usize, f: &mut dyn FnMut(&mut BitNet<&mut BitIr>)| {

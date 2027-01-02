@@ -17,17 +17,17 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
-use sc_db::library::ArcKind;
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::determinism_check;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_db::library::ArcKind;
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_kernel::determinism_check;
+use craft_word::{
+    Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr, verify,
+};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
 use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
-use sc_word::{
-    Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr, verify,
-};
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -41,7 +41,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -164,7 +164,7 @@ fn lowered(ir: &WordIr) -> Lowered {
     let report = verify(ir, &table, &VerifyOptions::structural(1000));
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
     let l = lower(ir, sky130(), match_lib(), &every_control()).unwrap_or_else(|d| panic!("{d:#?}"));
-    let report = sc_bit::verify(&l.bit, &table);
+    let report = craft_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let found = self_check(ir, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
@@ -324,7 +324,7 @@ fn reg(
     value(ir, op)
 }
 
-fn dff_info(bit: &BitIr, q: Lit) -> sc_bit::SeqInfo {
+fn dff_info(bit: &BitIr, q: Lit) -> craft_bit::SeqInfo {
     bit.seq_info(bit.seq_of(q.node()).unwrap())
 }
 
@@ -429,7 +429,7 @@ fn library_cell_instance_is_fixed_cell() {
     let cells = l.bit.cells_of(tb);
     assert_eq!(cells.len(), 1);
     let c = cells[0];
-    assert_eq!(l.bit.cell_kind(c), sc_bit::CellKind::Fixed);
+    assert_eq!(l.bit.cell_kind(c), craft_bit::CellKind::Fixed);
     assert_eq!(l.bit.cell_libcell(c), libs.cell(DLCLKP).unwrap());
     assert_eq!(l.bit.str(l.bit.cell_name(c)), "icg");
     // The pins are the indexes in the master, whatever the order of the ports.
@@ -535,7 +535,7 @@ fn cell_loop(cell: &str, input: &str, clock: Option<&str>, output: &str) -> BitI
 }
 
 /// The one BIT0103 of a loop check, with its message naming a node of the loop.
-fn assert_loop_reported(r: &sc_bit::Report, nodes: &[sc_bit::NodeId]) {
+fn assert_loop_reported(r: &craft_bit::Report, nodes: &[craft_bit::NodeId]) {
     let got: Vec<(&str, &str)> = r
         .diags
         .iter()
@@ -561,7 +561,7 @@ fn cell_loop_in(
     input: &str,
     clock: Option<&str>,
     output: &str,
-) -> (BitIr, Vec<sc_bit::NodeId>) {
+) -> (BitIr, Vec<craft_bit::NodeId>) {
     let id = libs.cell(cell).unwrap();
     let master = libs.master(id);
     let pin =
@@ -588,7 +588,7 @@ fn cell_loop_in(
 #[test]
 fn a_fixed_cell_reads_the_inputs_of_its_combinational_arcs_with_the_library() {
     let regions = DpRegionTable::default();
-    let codes = |r: &sc_bit::Report| {
+    let codes = |r: &craft_bit::Report| {
         r.diags
             .iter()
             .map(|d| d.code().as_str().to_owned())
@@ -597,12 +597,12 @@ fn a_fixed_cell_reads_the_inputs_of_its_combinational_arcs_with_the_library() {
     // A flop as a fixed cell: `D` goes to the storage and `CLK` to `Q` is a clocked arc, so its
     // output reads no input. Without the library every input counts.
     let flop = cell_loop("sky130_fd_sc_hd__dfxtp_1", "D", Some("CLK"), "Q");
-    assert_eq!(codes(&sc_bit::verify(&flop, &regions)), ["BIT0103"]);
-    assert!(sc_bit::verify_with(&flop, &regions, Some(sky130())).is_ok());
+    assert_eq!(codes(&craft_bit::verify(&flop, &regions)), ["BIT0103"]);
+    assert!(craft_bit::verify_with(&flop, &regions, Some(sky130())).is_ok());
     // A buffer: `A` to `X` is a combinational arc, so the loop stays.
     let buf = cell_loop("sky130_fd_sc_hd__buf_1", "A", None, "X");
     assert_eq!(
-        codes(&sc_bit::verify_with(&buf, &regions, Some(sky130()))),
+        codes(&craft_bit::verify_with(&buf, &regions, Some(sky130()))),
         ["BIT0103"]
     );
 }
@@ -637,7 +637,7 @@ fn a_loop_through_a_fixed_cell_with_a_function_is_a_loop_without_arcs() {
     // The function of `X` reads `A`: the loop is real whatever the arcs say.
     let libs = libs_without_arcs_of("sky130_fd_sc_hd__buf_1");
     let (buf, nodes) = cell_loop_in(&libs, "sky130_fd_sc_hd__buf_1", "A", None, "X");
-    assert_loop_reported(&sc_bit::verify_with(&buf, &regions, Some(&libs)), &nodes);
+    assert_loop_reported(&craft_bit::verify_with(&buf, &regions, Some(&libs)), &nodes);
 }
 
 #[test]
@@ -652,7 +652,10 @@ fn a_latch_output_reads_its_data_and_enable_through_the_state_without_arcs() {
     assert_eq!(m.arcs.len(), 0);
     for (input, other) in [("D", "GATE"), ("GATE", "D")] {
         let (latch, nodes) = cell_loop_in(&libs, cell, input, Some(other), "Q");
-        assert_loop_reported(&sc_bit::verify_with(&latch, &regions, Some(&libs)), &nodes);
+        assert_loop_reported(
+            &craft_bit::verify_with(&latch, &regions, Some(&libs)),
+            &nodes,
+        );
     }
 }
 
@@ -664,18 +667,18 @@ fn an_asynchronous_reset_reaches_the_output_of_a_flop() {
     let cell = "sky130_fd_sc_hd__dfrtp_1";
     let (to_reset, nodes) = cell_loop_in(sky130(), cell, "RESET_B", Some("CLK"), "Q");
     assert_loop_reported(
-        &sc_bit::verify_with(&to_reset, &regions, Some(sky130())),
+        &craft_bit::verify_with(&to_reset, &regions, Some(sky130())),
         &nodes,
     );
     // Without arcs too: the clear function of the cell names the pin.
     let libs = libs_without_arcs_of_any(cell);
     let (to_reset, nodes) = cell_loop_in(&libs, cell, "RESET_B", Some("CLK"), "Q");
     assert_loop_reported(
-        &sc_bit::verify_with(&to_reset, &regions, Some(&libs)),
+        &craft_bit::verify_with(&to_reset, &regions, Some(&libs)),
         &nodes,
     );
     let (to_d, _) = cell_loop_in(sky130(), cell, "D", Some("CLK"), "Q");
-    assert!(sc_bit::verify_with(&to_d, &regions, Some(sky130())).is_ok());
+    assert!(craft_bit::verify_with(&to_d, &regions, Some(sky130())).is_ok());
 }
 
 #[test]
@@ -694,7 +697,10 @@ fn a_combinational_arc_from_a_storage_input_is_a_loop() {
             .any(|a| a.kind == ArcKind::Combinational && a.from == pin("D") && a.to == pin("Q"))
     );
     let (latch, nodes) = cell_loop_in(libs, cell, "D", Some("GATE"), "Q");
-    assert_loop_reported(&sc_bit::verify_with(&latch, &regions, Some(libs)), &nodes);
+    assert_loop_reported(
+        &craft_bit::verify_with(&latch, &regions, Some(libs)),
+        &nodes,
+    );
 }
 
 #[test]
@@ -1664,10 +1670,10 @@ fn without_a_gate_cell_gating_keeps_the_library_carriers() {
 )]
 mod arrival {
     use super::*;
-    use sc_bit::name_key;
+    use craft_bit::name_key;
+    use craft_kernel::Job;
+    use craft_sat::{BatSolver, Budget};
     use sc_check::{CheckOpts, check_comb, pair};
-    use sc_kernel::Job;
-    use sc_sat::{BatSolver, Budget};
     use std::collections::{BTreeMap, BinaryHeap};
 
     /// The arrival of a literal in AIG levels: an AND is one level, an XOR two (three ANDs).

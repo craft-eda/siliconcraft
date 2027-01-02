@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A self-check found an output that differs.
 pub const CHK0001: Code = Code::error("CHK0001");

@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 //! The explicit die and core of `init` and its pad instances.
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::MasterClass;
-use sc_db::{Db, MasterRef, PlaceStatus};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::library::MasterClass;
+use craft_db::{Db, MasterRef, PlaceStatus};
 
 use super::tests::{code, design, design_with, master, p, params, plan, unit};
 use super::{InitParams, IoPins};
@@ -275,7 +275,7 @@ fn with_pads(placed: &[Option<(Point, PlaceStatus)>]) -> Db {
     for (i, at) in placed.iter().enumerate() {
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("pad{i}"),
                 top,
                 MasterRef::LibCell(pad),
@@ -346,7 +346,7 @@ fn a_placed_pad_over_the_core_is_flp0076() {
 fn pad_turned(at: Point, orient: Orient) -> Db {
     let mut db = with_pads(&[None]);
     let mut t = db.begin();
-    let pad = sc_core::id::InstId::new(
+    let pad = craft_core::id::InstId::new(
         (0..t.design().insts.len())
             .find(|&i| t.design().inst_name(i) == "pad0")
             .unwrap(),

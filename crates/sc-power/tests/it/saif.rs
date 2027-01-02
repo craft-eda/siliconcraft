@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use sc_core::id::InstId;
+use craft_core::id::InstId;
 use sc_power::annotation::{DesignNets, fingerprint};
 
 use crate::common;
@@ -33,7 +33,7 @@ fn chain(n: usize) -> String {
     v
 }
 
-fn fp(d: &sc_db::Design) -> String {
+fn fp(d: &craft_db::Design) -> String {
     fingerprint(d, &DesignNets::of(d).unwrap())
 }
 
@@ -42,8 +42,8 @@ fn fp(d: &sc_db::Design) -> String {
 #[test]
 fn a_compaction_does_not_change_the_fingerprint() {
     let text = chain(1500);
-    let (netlist, _) = sc_verilog::read::read(text.as_bytes(), "t.v").unwrap();
-    let mut db = sc_db::Db::new();
+    let (netlist, _) = craft_verilog::read::read(text.as_bytes(), "t.v").unwrap();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
@@ -64,8 +64,8 @@ fn a_compaction_does_not_change_the_fingerprint() {
     );
     assert_eq!(fp(&after), before);
     // The same at any thread count.
-    let one = sc_kernel::run_at(1, || fp(&after)).unwrap();
-    let eight = sc_kernel::run_at(8, || fp(&after)).unwrap();
+    let one = craft_kernel::run_at(1, || fp(&after)).unwrap();
+    let eight = craft_kernel::run_at(8, || fp(&after)).unwrap();
     assert_eq!(one, eight);
     assert_eq!(one, before);
 }

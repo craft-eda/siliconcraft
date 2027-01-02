@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::path::TNS_SCALE;
 use sc_timing::path::{Check, PathClass, PathGroup};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{KNOBS, scenario_of, timer};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(SummaryCmd));
 }
 
@@ -431,7 +431,7 @@ timing.summary -label summary
         .with_diagnostics(&["TIM0404", "APP1425", "APP1471", "TIM0832", "DB0225"])
         .with_plain_strings(&["scenario"])
         .with_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

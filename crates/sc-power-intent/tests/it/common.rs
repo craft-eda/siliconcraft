@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     DelayKind, Footprint, Library, Master, MasterClass, MasterLowPower, MasterPin, PgType,
     PinAntenna, PinDirection, PinSupply, PinThresholds, PinUse, RelatedPins, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
 
 fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
     MasterPin {
@@ -36,7 +36,7 @@ fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
         pad: None,
         antenna: PinAntenna::default(),
         internal: Vec::new(),
-        pulse: sc_db::library::PinPulse::default(),
+        pulse: craft_db::library::PinPulse::default(),
         supply: supply.map(|t| PinSupply {
             pg_type: t,
             voltage_name: None,
@@ -50,7 +50,7 @@ fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
         }),
         related: RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
+        low_power: craft_db::library::PinLowPower::default(),
     }
 }
 
@@ -79,7 +79,7 @@ fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
         low_power: MasterLowPower::default(),
@@ -126,16 +126,16 @@ pub fn libset() -> LibSet {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
-        route: sc_db::library::RouteRules::default(),
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "pi".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -162,7 +162,7 @@ pub fn libset() -> LibSet {
 pub fn module(t: &mut Txn<'_>, name: &str, ports: &[(&str, PortDir)]) -> ModuleId {
     let m = t.add_module(name);
     for (n, dir) in ports {
-        let net = t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, n, m).unwrap();
         let p = t.add_port(m, n, None, *dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
@@ -174,7 +174,7 @@ pub fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
     (0..d.nets.len())
         .map(NetId::new)
         .find(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == m && d.net_name(n) == name)
-        .unwrap_or_else(|| t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap())
+        .unwrap_or_else(|| t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap())
 }
 
 /// A library cell instance with pins `(pin, net name)` of module `m`.
@@ -187,7 +187,7 @@ pub fn cell(
 ) -> InstId {
     let c = t.design().libs.as_deref().unwrap().cell(cellname).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(c))
         .unwrap();
     for (p, n) in pins {
         let nid = net(t, m, n);
@@ -208,7 +208,7 @@ pub fn sub(
     pins: &[(&str, &str)],
 ) -> InstId {
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::Module(of))
+        .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::Module(of))
         .unwrap();
     for (p, n) in pins {
         let nid = net(t, m, n);

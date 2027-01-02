@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::{StreamLog, build, opts, registry, registry_with};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::{Diagnostic, Location};
-use sc_api::event::StepStatus;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::{Diagnostic, Location};
+use craft_api::event::StepStatus;
+use craft_kernel::Ctx;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, execute};
@@ -24,7 +25,6 @@ use sc_app::script::{
 };
 use sc_app::session::CancelHandle;
 use sc_app::stream::StreamListener;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -161,7 +161,7 @@ fn lock_steps(run: &Path) -> serde_json::Value {
     v["steps"].clone()
 }
 
-fn x_of(db: &sc_db::Db) -> Vec<i32> {
+fn x_of(db: &craft_db::Db) -> Vec<i32> {
     let d = db.snapshot().design;
     (0..d.insts.len()).map(|i| *d.insts.x.get(i)).collect()
 }
@@ -743,7 +743,7 @@ fn knobs_sourcing_and_flow_options() {
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("far.test"), "far").unwrap();
     let mut inv = invocation(dir.path(), Some(dir.path().join("r")));
-    inv.opts.set = vec![("run.seed".to_owned(), sc_api::knob::KnobValue::Int(7))];
+    inv.opts.set = vec![("run.seed".to_owned(), craft_api::knob::KnobValue::Int(7))];
     inv.libraries = vec![lib.clone()];
     let r = execute_script(
         registry(),
@@ -994,14 +994,14 @@ fn a_caught_and_raised_error_is_recorded_once() {
 struct Refuse;
 
 impl sc_app::sink::Sink for Refuse {
-    fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+    fn events(&mut self, e: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
         if e.iter().any(|x| x.step == "w") {
-            return Err(Diagnostic::new(sc_format::IO0002, "the disk is full"));
+            return Err(Diagnostic::new(craft_format::IO0002, "the disk is full"));
         }
         Ok(())
     }
 
-    fn metrics(&mut self, _: &[sc_api::event::Metric]) -> Result<(), Diagnostic> {
+    fn metrics(&mut self, _: &[craft_api::event::Metric]) -> Result<(), Diagnostic> {
         Ok(())
     }
 

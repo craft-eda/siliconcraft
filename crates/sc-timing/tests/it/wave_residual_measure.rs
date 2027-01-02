@@ -17,8 +17,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sc_core::id::LibCellId;
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::Rf;
 use sc_timing::delay::PackedLib;
@@ -35,7 +35,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn lib() -> PackedLib {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

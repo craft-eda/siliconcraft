@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A step times one scenario of a design that has more (the prefix is the one of the command
 /// crates, which raise it through `ctx::note_first_scenario`).
@@ -2500,9 +2500,9 @@ mod tests {
             assert!(!c.summary.is_empty(), "{name}");
             let last = c.explanation.rsplit(". ").next().unwrap_or_default();
             let sev = match c.severity() {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             assert_eq!(last, format!("Severity: {sev}."), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");

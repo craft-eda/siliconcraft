@@ -17,14 +17,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, Metric};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, Metric};
+use craft_cmd_base::BuildId;
+use craft_db::{RouteKind, ViaRef};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
-use sc_db::{RouteKind, ViaRef};
 
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<MemorySink>>);
@@ -55,7 +55,12 @@ pub(crate) fn run(text: &str) -> Session {
 fn run_with(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -64,7 +69,7 @@ fn run_with(text: &str) -> (Session, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -88,7 +93,7 @@ pub(crate) fn kit_data(sky130: bool) -> toml::Value {
 }
 
 fn sky130_lib(out: &Path) -> serde_json::Value {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -104,7 +109,7 @@ fn sky130_lib(out: &Path) -> serde_json::Value {
 }
 
 fn asap7_lib(out: &Path) -> serde_json::Value {
-    let a = sc_testdata::asap7();
+    let a = craft_testdata::asap7();
     serde_json::json!({
         "liberty": a.join("asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib"),
         "tech_lef": a.join("asap7_tech_1x_201209.lef"),
@@ -212,7 +217,7 @@ fn pin_sizes(s: &Session) -> BTreeMap<(String, i32, i32), usize> {
         let at = *t.at.get(i);
         let shape = *t.shape.get(i);
         let layer = t
-            .layer_of(sc_core::id::IoPinId::new(i))
+            .layer_of(craft_core::id::IoPinId::new(i))
             .map(|l| libs.layers()[l.index()].name.clone())
             .unwrap();
         let along_x = at.y == die.lo.y || at.y == die.hi.y;
@@ -292,8 +297,8 @@ fn grid_steps(sky130: bool) -> String {
 
 /// The count of each via definition and of the special segments on each layer.
 fn grid_counts(s: &Session) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
-    use sc_core::id::{SegId, ViaId};
-    use sc_core::names::NameLookup;
+    use craft_core::id::{SegId, ViaId};
+    use craft_core::names::NameLookup;
     let snap = s.db().snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();

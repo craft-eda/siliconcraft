@@ -6,7 +6,7 @@
 //! Legacy `create_pst`, `add_pst_state` and `describe_state_transition` are rewritten into
 //! these records by the reader (Annex D).
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use crate::expr::Expr;
 use crate::model::Ref;

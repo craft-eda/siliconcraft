@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use sc_db::library::{DriverWaves, Library, Master, Table};
-use sc_db::{LibSet, LoadedLib};
+use craft_db::library::{DriverWaves, Library, Master, Table};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{Built, FitKnobs, LibInputs, SourceFile, build_multi};
 use sc_timing::delay::PackedLib;
 
@@ -43,7 +43,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 
 /// The RVT kit of one flavour (`nldm` or `ccs`) built as the corpus does.
 pub(super) fn kit(flavour: &str, dir: &std::path::Path) -> (Built, f64) {
-    let base = sc_testdata::asap7();
+    let base = craft_testdata::asap7();
     let libs: Vec<SourceFile> = GROUPS
         .iter()
         .map(|(g, d)| file(&dir.join(format!("asap7sc7p5t_{g}_RVT_TT_{flavour}_{d}.lib"))))
@@ -206,11 +206,11 @@ fn packed(lib: &Library) -> (usize, usize, f64, Vec<String>) {
 #[test]
 #[ignore = "measurement: needs SC_ASAP7 and SC_ASAP7_CCS and takes minutes"]
 fn ccs_measure_asap7_rvt() {
-    let Some(ccs_dir) = sc_testdata::asap7_ccs() else {
+    let Some(ccs_dir) = craft_testdata::asap7_ccs() else {
         eprintln!("skipped: SC_ASAP7_CCS is not set");
         return;
     };
-    let nldm_dir = sc_testdata::asap7();
+    let nldm_dir = craft_testdata::asap7();
     // Two builds of each kit, alternating, for the build time.
     let mut times = [Vec::new(), Vec::new()];
     let mut last = None;

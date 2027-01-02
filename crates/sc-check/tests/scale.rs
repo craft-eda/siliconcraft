@@ -9,11 +9,11 @@
     reason = "a test panics on failure; a, b, x, y name the circuits"
 )]
 
-use sc_alloc_probe::Counting;
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_alloc_probe::Counting;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
 use sc_check::{CheckOpts, MEMBER_TRIES, check_comb, comb_cut, id_key, pair};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 
 #[global_allocator]
 static ALLOC: Counting = Counting::new();

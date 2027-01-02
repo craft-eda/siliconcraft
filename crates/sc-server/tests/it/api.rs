@@ -959,7 +959,7 @@ fn the_index_answers_what_the_scan_answered() {
     let pins = u64::from(d.pins.len());
     // Ports: the index lists the I/O pins the scan lists, and gives the same point.
     for port in 0..d.ports.len() {
-        let id = sc_core::id::PortId::new(port);
+        let id = craft_core::id::PortId::new(port);
         let scan: Vec<u32> = d.io_pins_of(id).into_iter().map(|p| p.raw()).collect();
         assert_eq!(index.io_pins_of(port), scan.as_slice(), "port {port}");
         assert_eq!(
@@ -1023,7 +1023,7 @@ fn the_index_answers_what_the_scan_answered() {
                 // The sub-module's own instance has no library master; it has no pins either.
                 continue;
             };
-            let own = d.pins_of(sc_core::id::InstId::new(inst));
+            let own = d.pins_of(craft_core::id::InstId::new(inst));
             assert_eq!(got.items.len(), own.len());
             for (conn, pin) in got.items.iter().zip(&own) {
                 let Some(net) = *d.pins.net.get(pin.raw()) else {
@@ -1049,12 +1049,12 @@ fn the_index_answers_what_the_scan_answered() {
                 for e in &all {
                     let (at, row) = if e.kind == inspect::Kind::Port {
                         (
-                            d.port_point(sc_core::id::PortId::new(e.id)).ok(),
+                            d.port_point(craft_core::id::PortId::new(e.id)).ok(),
                             pins + u64::from(e.id),
                         )
                     } else {
                         (
-                            d.pin_point(sc_core::id::PinId::new(e.id)).ok(),
+                            d.pin_point(craft_core::id::PinId::new(e.id)).ok(),
                             u64::from(e.id),
                         )
                     };

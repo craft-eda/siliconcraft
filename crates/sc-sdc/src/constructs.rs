@@ -14,7 +14,7 @@
 //! of a command that is skipped or refused carry the class and note of the command.
 
 use crate::coverage::Construct;
-use sc_api::construct_table;
+use craft_api::construct_table;
 
 /// The commands the reader turns into a constraint, one per `Cmd` variant of the model
 /// (`set_input_delay` and `set_output_delay` share one).

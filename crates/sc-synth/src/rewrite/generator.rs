@@ -8,10 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId};
-use sc_db::library::PinDirection;
-use sc_db::{Design, MasterRef};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId};
+use craft_db::library::PinDirection;
+use craft_db::{Design, MasterRef};
 
 use crate::codes::{SYN0401, SYN0405, SYN0407};
 use crate::map::decompose::{Decompose, Decomposed, decompose, worst_slack};

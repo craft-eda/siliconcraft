@@ -10,10 +10,10 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_api::progress::{Kind, StopClass, check_row, place_global_iter};
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_api::progress::{Kind, StopClass, check_row, place_global_iter};
+use craft_kernel::Ctx;
 use sc_app::stream::{StreamEvent, StreamListener};
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::common::StreamLog;
@@ -90,11 +90,11 @@ fn run_global(
     reg: &sc_app::Registry,
     c: &mut Ctx,
     listeners: Vec<Arc<dyn StreamListener>>,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     sc_app::trace::ensure_subscriber();
     let layer = sc_app::stream::RunLayer::register(sc_app::stream::next_run_id(), listeners);
     let m = reg.command("place.global").unwrap().meta();
-    c.env.live = sc_api::live::Live::for_step(
+    c.env.live = craft_api::live::Live::for_step(
         layer.id(),
         "g".to_owned(),
         "place.global",
@@ -131,7 +131,7 @@ fn global_rows_match_their_kind_and_limit_is_set() {
     assert!(k.fields[pen].sci && !k.fields[step].final_table);
     assert_eq!(k.cadence.every, 100);
     assert_eq!(k.target.map(|t| t.0), Some("overflow"));
-    assert_eq!(k.detail, sc_api::progress::Detail::None);
+    assert_eq!(k.detail, craft_api::progress::Detail::None);
 
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = design(dir.path());
@@ -231,7 +231,7 @@ fn a_run_at_its_target_before_the_first_step_has_the_start_row_and_the_stop() {
 
 /// Cancels the job at the row of iteration `at`.
 struct CancelAt {
-    job: sc_kernel::Job,
+    job: craft_kernel::Job,
     at: u32,
 }
 
@@ -382,7 +382,7 @@ fn a_trial_placement_inside_another_step_sends_no_row_and_no_stop() {
         vec![Arc::clone(&log) as Arc<dyn StreamListener>],
     );
     let m = reg.command("place.trial").unwrap().meta();
-    c.env.live = sc_api::live::Live::for_step(
+    c.env.live = craft_api::live::Live::for_step(
         layer.id(),
         "t".to_owned(),
         "place.trial",

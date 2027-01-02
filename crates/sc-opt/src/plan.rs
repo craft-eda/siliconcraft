@@ -1,8 +1,8 @@
 //! Plain data for an edit: what to add and what to move. The builders of C2 fill it; `apply`
 //! reads it; `verify` never does.
 
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 
 /// A net of a plan: one that exists, or the `k`th new net of the plan (a dense local index into
 /// [`BufferPlan::nets`]).

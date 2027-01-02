@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::TileGrid;
 use crate::capacity::{CapacityMap, RATIO_ONE, TRACK_FRAC_BITS};
 use crate::congestion::PlacedView;
-use sc_api::diag::Diagnostic;
-use sc_core::id::PinId;
-use sc_kernel::{for_chunks_mut, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::id::PinId;
+use craft_kernel::{for_chunks_mut, try_map};
 
 /// The nets per task of the pass over the nets. A data partition, not derived from the thread count.
 const NET_GRAIN: usize = 1024;
@@ -194,7 +194,7 @@ pub fn congestion(cap: &CapacityMap, u: &LocalUse, rudy_weight: f64) -> Vec<f64>
     let (hl, vl) = (lowest(true), lowest(false));
     let free = cap.lengths();
     let mut out = vec![0.0_f64; u.pins.len()];
-    for_chunks_mut(&mut out, sc_kernel::GRAIN, |start, chunk| {
+    for_chunks_mut(&mut out, craft_kernel::GRAIN, |start, chunk| {
         for (k, v) in chunk.iter_mut().enumerate() {
             let t = start + k;
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -237,7 +237,7 @@ pub fn reserve_capacity(cap: &mut CapacityMap, u: &LocalUse, r: &Reserve) {
     assert_eq!(r.layers.len(), cap.layers().len(), "one flag per layer");
     let cong = congestion(cap, u, r.rudy_weight);
     let mut ratios = vec![0_u32; cong.len()];
-    for_chunks_mut(&mut ratios, sc_kernel::GRAIN, |start, chunk| {
+    for_chunks_mut(&mut ratios, craft_kernel::GRAIN, |start, chunk| {
         for (k, v) in chunk.iter_mut().enumerate() {
             *v = r.ratio(cong[start + k]);
         }

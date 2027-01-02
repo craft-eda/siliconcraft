@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 
+use craft_aiger::Aig;
+use craft_api::coverage::Support;
 use proptest::prelude::*;
-use sc_aiger::Aig;
-use sc_api::coverage::Support;
 
 use crate::codes::{
     BLF0001, BLF0002, BLF0003, BLF0004, BLF0005, BLF0006, BLF0007, BLF0008, BLF0009, BLF0011,
@@ -15,7 +15,7 @@ fn model(text: &str) -> Model {
     read(text.as_bytes(), "t.blif").expect("reads").0.model
 }
 
-fn fail(text: &str) -> sc_api::diag::Diagnostic {
+fn fail(text: &str) -> craft_api::diag::Diagnostic {
     let ds = read(text.as_bytes(), "t.blif").expect_err("must fail");
     assert_eq!(ds.len(), 1);
     ds.into_iter().next().unwrap()
@@ -212,7 +212,7 @@ fn malformed_lines_have_their_own_codes_and_spans() {
     assert_eq!(*d.code(), BLF0015);
     // The span is the byte range of the line.
     let d = fail(".names a y\n1 1\n0 0\n");
-    let sc_api::diag::Location::Span { start, end, .. } = d.locations[0].clone() else {
+    let craft_api::diag::Location::Span { start, end, .. } = d.locations[0].clone() else {
         panic!("no span");
     };
     assert_eq!((start, end), (15, 18));

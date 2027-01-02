@@ -2,8 +2,8 @@
 //! through the timer, on the hand library of `timer_tests`: the registers a clock reaches come
 //! from the clock network, which is traced before the queries are resolved.
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_db::PortDir;
+use craft_api::diag::{Diagnostic, Location};
+use craft_db::PortDir;
 
 use crate::codes::{CLOCK_FILTER_DEFINES, QUERY_EMPTY};
 use crate::timer::Timer;
@@ -14,7 +14,7 @@ use crate::types::VertexId;
 /// latch that opens at the rising edge), `u_b` (a rising edge flop behind an inverter, so a
 /// falling edge of the clock), `u_h` (behind a clock gate, which is no register), the divider
 /// `u_d`, and `u_g`, clocked by the output of the divider.
-fn regs() -> sc_db::Snapshot {
+fn regs() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -187,7 +187,7 @@ fn an_unknown_clock_is_tim0201() {
         panic!("no span: {:?}", d.locations);
     };
     assert_eq!(
-        &text[sc_api::diag::text_index(start)..sc_api::diag::text_index(end)],
+        &text[craft_api::diag::text_index(start)..craft_api::diag::text_index(end)],
         "[all_registers -rise_clock nope]"
     );
 }

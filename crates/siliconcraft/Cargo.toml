@@ -18,9 +18,9 @@ path = "src/main.rs"
 
 [features]
 default = ["tui"]
-# The features of `sc-cli`, handed on: see its manifest for what each one builds.
-tui = ["sc-cli/tui"]
-highlight = ["sc-cli/highlight"]
+# The features of `craft-cli`, handed on: see its manifest for what each one builds.
+tui = ["craft-cli/tui"]
+highlight = ["craft-cli/highlight"]
 # Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
 tracy = ["dep:sc-app", "sc-app/tracy"]
 # Tracy memory profile of every allocation. Costly: use it with a viewer attached.
@@ -29,9 +29,9 @@ tracy-alloc = ["tracy"]
 [dependencies]
 mimalloc = { workspace = true }
 sc-app = { path = "../sc-app", optional = true }
-sc-cli = { path = "../sc-cli", default-features = false }
-sc-cmd-base = { path = "../sc-cmd-base" }
-sc-worker = { path = "../sc-worker" }
+craft-cli = { path = "../craft-cli", default-features = false }
+craft-cmd-base = { path = "../craft-cmd-base" }
+craft-worker = { path = "../craft-worker" }
 
 [dev-dependencies]
 sc-server = { path = "../sc-server", features = ["testing"] }

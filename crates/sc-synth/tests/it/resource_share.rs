@@ -11,14 +11,14 @@
     reason = "tests; a, b, c, d are operands, s, t, u selects, w a width"
 )]
 
-use sc_api::knob::Knobs as _;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, Job};
-use sc_pass::run_pass;
+use craft_api::knob::Knobs as _;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, Job};
+use craft_pass::run_pass;
+use craft_word::{OpKind, OpSpec, Pred, ValueId, WordIr};
 use sc_synth::{
     ExclusiveCounts, ResourceShare, ShareOpts, WordRefinement, WordSubject, resource_share,
 };
-use sc_word::{OpKind, OpSpec, Pred, ValueId, WordIr};
 
 use crate::common::word_oracle::{B, exhaustive, proved_equal, value, verified};
 
@@ -987,13 +987,13 @@ fn many_modules() -> WordIr {
 #[test]
 fn the_result_is_the_same_at_any_thread_count() {
     let ir = many_modules();
-    let one = sc_kernel::run_at(1, || run(&ir)).unwrap();
+    let one = craft_kernel::run_at(1, || run(&ir)).unwrap();
     assert!(one.1.shared > 0);
     for threads in [8, 16] {
-        let n = sc_kernel::run_at(threads, || run(&ir)).unwrap();
+        let n = craft_kernel::run_at(threads, || run(&ir)).unwrap();
         assert_eq!(n.1, one.1, "{threads} threads");
         assert!(
-            sc_word::text::structurally_equal(&n.0, &one.0),
+            craft_word::text::structurally_equal(&n.0, &one.0),
             "{threads} threads"
         );
     }
@@ -1005,7 +1005,7 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     let mut env = Env::default();
     for d in sc_synth::dev_knob_defs()
         .into_iter()
-        .chain(sc_sat::SatKnobs::defs())
+        .chain(craft_sat::SatKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
     }
@@ -1024,7 +1024,7 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
 /// The AND and XOR nodes of the lowered module.
 fn lowered_size(ir: &WordIr) -> usize {
     use crate::common::fixture::{libs, match_lib};
-    use sc_bit::NodeKind;
+    use craft_bit::NodeKind;
     let l = sc_synth::lower(ir, libs(), match_lib(), &sc_synth::LowerOpts::default()).unwrap();
     l.bit
         .modules()

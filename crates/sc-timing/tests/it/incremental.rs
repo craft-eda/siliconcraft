@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::common;
 
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, IoPinId, LibCellId, NetId, PinId};
+use craft_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::{Job, run_at};
 use proptest::prelude::*;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, IoPinId, LibCellId, NetId, PinId};
-use sc_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::{Job, run_at};
 use sc_timing::{El, PathFilter, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 const SC: Scenario = Scenario(0);
@@ -166,7 +166,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     t.set_top(Some(top)).unwrap();
     let mut rng = Rng(seed);
     let mut io = Vec::new();
-    let port = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir, net: NetId, at: Point| {
+    let port = |t: &mut craft_db::Txn<'_>, name: &str, dir: PortDir, net: NetId, at: Point| {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
         let pin = t.add_io_pin(p).unwrap();
@@ -180,7 +180,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             .unwrap();
         pin
     };
-    let clk_net = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).unwrap();
+    let clk_net = t.add_net(craft_db::ROOT_SCOPE, "n_clk", top).unwrap();
     io.push(port(
         &mut t,
         "clk",
@@ -189,7 +189,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         Point { x: 0, y: 0 },
     ));
     let lclk_net = if latches {
-        let n = t.add_net(sc_db::ROOT_SCOPE, "n_lclk", top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "n_lclk", top).unwrap();
         io.push(port(
             &mut t,
             "lclk",
@@ -202,7 +202,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         clk_net
     };
     let gclk_net = if clocks {
-        let n = t.add_net(sc_db::ROOT_SCOPE, "n_gclk", top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "n_gclk", top).unwrap();
         io.push(port(
             &mut t,
             "gclk",
@@ -221,14 +221,14 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         for i in 0..3 {
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("cb{i}"),
                     top,
                     MasterRef::LibCell(gate_ids[1]),
                 )
                 .unwrap();
             let n = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("n_cb{i}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("n_cb{i}"), top)
                 .unwrap();
             for (p, net) in [("A", prev), ("X", n)] {
                 let pin = t.add_pin(inst, p).unwrap();
@@ -247,11 +247,11 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     if clocks {
         // A tie cell whose constant outputs the gates may read.
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(tie))
+            .add_inst(craft_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(tie))
             .unwrap();
         for p in ["HI", "LO"] {
             let n = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("n_{p}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("n_{p}"), top)
                 .unwrap();
             let pin = t.add_pin(inst, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
@@ -263,9 +263,9 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     // A divider flop whose output is the generated clock `rdiv`; gates may read it as data.
     let rdiv_net = if clocks {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "div", top, MasterRef::LibCell(flop))
+            .add_inst(craft_db::ROOT_SCOPE, "div", top, MasterRef::LibCell(flop))
             .unwrap();
-        let n = t.add_net(sc_db::ROOT_SCOPE, "n_rdiv", top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "n_rdiv", top).unwrap();
         for (p, net) in [("CLK", clk_net), ("D", nets[0]), ("Q", n)] {
             let pin = t.add_pin(inst, p).unwrap();
             t.connect(pin, Some(net)).unwrap();
@@ -279,7 +279,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     };
     for i in 0..INPUTS {
         let n = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("n_in{i}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("n_in{i}"), top)
             .unwrap();
         let y = i32::try_from(i).unwrap() * (SIDE / 200);
         io.push(port(
@@ -301,7 +301,9 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         nets.drain(..2);
     }
     for i in 0..cells {
-        let out = t.add_net(sc_db::ROOT_SCOPE, &format!("n{i}"), top).unwrap();
+        let out = t
+            .add_net(craft_db::ROOT_SCOPE, &format!("n{i}"), top)
+            .unwrap();
         let at = Point {
             x: i32::try_from(rng.below(2_000_000)).unwrap(),
             y: i32::try_from(rng.below(2_000_000)).unwrap(),
@@ -309,7 +311,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         let inst = if latches && extra != Extra::Mixed && i % 10 == 4 {
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("l{i}"),
                     top,
                     MasterRef::LibCell(latch),
@@ -324,7 +326,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
         } else if i % 10 == 9 {
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("f{i}"),
                     top,
                     MasterRef::LibCell(flop),
@@ -350,7 +352,7 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
             let k = rng.below(GATES.len());
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("g{i}"),
                     top,
                     MasterRef::LibCell(gate_ids[k]),
@@ -1216,7 +1218,7 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).unwrap();
+    let clk = t.add_net(craft_db::ROOT_SCOPE, "n_clk", top).unwrap();
     let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(p, Some(clk)).unwrap();
     let mut bufs = Vec::new();
@@ -1224,7 +1226,7 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
         let nets: Vec<_> = ["i", "a", "b", "o"]
             .iter()
             .map(|x| {
-                t.add_net(sc_db::ROOT_SCOPE, &format!("{x}{i}"), top)
+                t.add_net(craft_db::ROOT_SCOPE, &format!("{x}{i}"), top)
                     .unwrap()
             })
             .collect();
@@ -1238,7 +1240,7 @@ fn copies(n: usize) -> (Db, Vec<InstId>) {
             ("f", dff, vec![("CLK", clk), ("D", nets[2]), ("Q", nets[3])]),
         ] {
             let inst = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("{name}_{i}"), top, master)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("{name}_{i}"), top, master)
                 .unwrap();
             for (pin, net) in pins {
                 let pin = t.add_pin(inst, pin).unwrap();
@@ -1414,7 +1416,7 @@ fn compaction_forces_rebuild() {
     let mut x = d.db.begin();
     let top = x.design().top.unwrap();
     let dead = x
-        .add_inst(sc_db::ROOT_SCOPE, "dead", top, MasterRef::LibCell(inv))
+        .add_inst(craft_db::ROOT_SCOPE, "dead", top, MasterRef::LibCell(inv))
         .unwrap();
     x.delete_inst(dead).unwrap();
     let _ = x.commit("dead");
@@ -1493,17 +1495,18 @@ fn resume_equals_continuous() {
         res.sync_db(&r.db, &Job::new(None)).unwrap();
     }
     let ck = dir.path().join("ck");
-    sc_db::checkpoint::write(
+    craft_db::checkpoint::write(
         &r.db,
-        sc_db::checkpoint::CheckpointHash::root(b"resume"),
+        craft_db::checkpoint::CheckpointHash::root(b"resume"),
         "t",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &ck,
     )
     .unwrap();
     let scratch = dir.path().join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
-    let (db2, _) = sc_db::checkpoint::read(&ck, &scratch, &sc_db::SectionRegistry::core()).unwrap();
+    let (db2, _) =
+        craft_db::checkpoint::read(&ck, &scratch, &craft_db::SectionRegistry::core()).unwrap();
     r.db = db2;
     // Another database: the first sync builds again, the later ones are incremental.
     let before = res.incr_stats().rebuilds;
@@ -1928,7 +1931,7 @@ impl sc_timing::TimingSource for Moved {
         &self,
         lib: &sc_timing::delay::PackedLib,
         job: &Job,
-    ) -> Result<sc_timing::source::GraphInput, sc_api::diag::Diagnostic> {
+    ) -> Result<sc_timing::source::GraphInput, craft_api::diag::Diagnostic> {
         self.inner.input(lib, job)
     }
 
@@ -1960,7 +1963,7 @@ fn locations_changed_equals_a_fresh_timer() {
     let d = design(2_000, 21, libs());
     let snap = d.db.snapshot();
     let libs = snap.design.libs.clone().unwrap();
-    let placed = sc_db::DesignPlacement::new(&snap);
+    let placed = craft_db::DesignPlacement::new(&snap);
     let mut para = sc_timing::Estimator::new();
     let at: Arc<Mutex<BTreeMap<u32, Point>>> = Arc::default();
     let make = |at: &Arc<Mutex<BTreeMap<u32, Point>>>, para: &mut sc_timing::Estimator| {
@@ -2039,15 +2042,15 @@ enum Topology {
 
 /// Inserts the buffer `name` in front of `p` in the open transaction `t`. False when `p` is
 /// on no net.
-fn insert_in(t: &mut sc_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<InstId> {
+fn insert_in(t: &mut craft_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<InstId> {
     let n = (*t.design().pins.net.get(p.raw()))?;
     let top = t.design().top.unwrap();
     let buf = libs().cell("sky130_fd_sc_hd__buf_1").unwrap();
     let inst = t
-        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
+        .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
         .unwrap();
     let out = t
-        .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("n_{name}"), top)
         .unwrap();
     let pa = t.add_pin(inst, "A").unwrap();
     t.connect(pa, Some(n)).unwrap();
@@ -2064,7 +2067,7 @@ fn insert_in(t: &mut sc_db::Txn<'_>, name: &str, p: PinId, at: u64) -> Option<In
 
 /// Removes buffer `inst` in the open transaction `t`, and its output net, as the recovery of
 /// `opt.repair_design` does.
-fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
+fn remove_in(t: &mut craft_db::Txn<'_>, inst: InstId) {
     let design = t.design().clone();
     let pins = design.pins_of(inst);
     let (pa, px) = (pins[0], pins[1]);
@@ -2767,9 +2770,12 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
         x: i32::try_from(rng.below(200_000)).unwrap(),
         y: i32::try_from(rng.below(200_000)).unwrap(),
     };
-    let top_nets = |t: &mut sc_db::Txn<'_>| -> Vec<NetId> {
+    let top_nets = |t: &mut craft_db::Txn<'_>| -> Vec<NetId> {
         (0..INS + CHILDREN * 2 + TOP_GATES)
-            .map(|i| t.add_net(sc_db::ROOT_SCOPE, &format!("t{i}"), top).unwrap())
+            .map(|i| {
+                t.add_net(craft_db::ROOT_SCOPE, &format!("t{i}"), top)
+                    .unwrap()
+            })
             .collect()
     };
     let mut tn = if child_first {
@@ -2781,9 +2787,9 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     let mut subs = Vec::new();
     for k in 0..CHILDREN {
         let m = t.add_module(&format!("sub{k}"));
-        let port_net = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir| {
+        let port_net = |t: &mut craft_db::Txn<'_>, name: &str, dir: PortDir| {
             let n = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("{name}_n"), m)
+                .add_net(craft_db::ROOT_SCOPE, &format!("{name}_n"), m)
                 .unwrap();
             let p = t.add_port(m, name, None, dir).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -2795,10 +2801,12 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
             .collect();
         if case {
             let i = t
-                .add_inst(sc_db::ROOT_SCOPE, "t0", m, MasterRef::LibCell(tie))
+                .add_inst(craft_db::ROOT_SCOPE, "t0", m, MasterRef::LibCell(tie))
                 .unwrap();
             for p in ["HI", "LO"] {
-                let n = t.add_net(sc_db::ROOT_SCOPE, &format!("{p}_n"), m).unwrap();
+                let n = t
+                    .add_net(craft_db::ROOT_SCOPE, &format!("{p}_n"), m)
+                    .unwrap();
                 let pin = t.add_pin(i, p).unwrap();
                 t.connect(pin, Some(n)).unwrap();
                 pool.push(n);
@@ -2807,11 +2815,13 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
                 .unwrap();
         }
         for g in 0..CHILD_GATES {
-            let out = t.add_net(sc_db::ROOT_SCOPE, &format!("n{g}"), m).unwrap();
+            let out = t
+                .add_net(craft_db::ROOT_SCOPE, &format!("n{g}"), m)
+                .unwrap();
             if rng.below(6) == 0 {
                 let i = t
                     .add_inst(
-                        sc_db::ROOT_SCOPE,
+                        craft_db::ROOT_SCOPE,
                         &format!("f{g}"),
                         m,
                         MasterRef::LibCell(flop),
@@ -2828,7 +2838,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
                 let c = rng.below(GATES.len());
                 let i = t
                     .add_inst(
-                        sc_db::ROOT_SCOPE,
+                        craft_db::ROOT_SCOPE,
                         &format!("g{g}"),
                         m,
                         MasterRef::LibCell(gate_ids[c]),
@@ -2859,7 +2869,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     }
     // The top: ports, the children, then the gates.
     let mut io_at = 0;
-    let mut io_port = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir, n: NetId| {
+    let mut io_port = |t: &mut craft_db::Txn<'_>, name: &str, dir: PortDir, n: NetId| {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let pin = t.add_io_pin(p).unwrap();
@@ -2878,14 +2888,14 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
         )
         .unwrap();
     };
-    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk_n", top).unwrap();
+    let clk = t.add_net(craft_db::ROOT_SCOPE, "clk_n", top).unwrap();
     io_port(&mut t, "clk", PortDir::Input, clk);
     for (i, &n) in tn.iter().take(INS).enumerate() {
         io_port(&mut t, &format!("in{i}"), PortDir::Input, n);
     }
     let mut pool: Vec<NetId> = tn[..INS].to_vec();
     if case {
-        let n = t.add_net(sc_db::ROOT_SCOPE, "mode_n", top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "mode_n", top).unwrap();
         io_port(&mut t, "mode", PortDir::Input, n);
         pool.push(n);
     }
@@ -2893,7 +2903,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     for (k, &m) in subs.iter().enumerate() {
         let u = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{k}"),
                 top,
                 MasterRef::Module(m),
@@ -2916,7 +2926,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
         let c = rng.below(GATES.len());
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("h{g}"),
                 top,
                 MasterRef::LibCell(gate_ids[c]),
@@ -2935,13 +2945,13 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
     }
     if case {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, "hc", top, MasterRef::LibCell(and2))
+            .add_inst(craft_db::ROOT_SCOPE, "hc", top, MasterRef::LibCell(and2))
             .unwrap();
         for p in ["A", "B"] {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(pool[rng.below(pool.len())])).unwrap();
         }
-        let n = t.add_net(sc_db::ROOT_SCOPE, "hc_n", top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "hc_n", top).unwrap();
         let pin = t.add_pin(i, "X").unwrap();
         t.connect(pin, Some(n)).unwrap();
         t.place(i, at(&mut rng), Orient::N, PlaceStatus::Placed)
@@ -2964,7 +2974,7 @@ fn hier_design(seed: u64, child_first: bool, case: bool) -> Db {
 
 /// The sink pins of the design that a buffer may move, with their module: the data inputs of
 /// gates and flops and the data inputs of module instances, on a net.
-fn hier_sinks(db: &Db) -> Vec<(sc_core::id::ModuleId, PinId)> {
+fn hier_sinks(db: &Db) -> Vec<(craft_core::id::ModuleId, PinId)> {
     let snap = db.snapshot();
     let d = &snap.design;
     let mut out = Vec::new();
@@ -2981,7 +2991,7 @@ fn hier_sinks(db: &Db) -> Vec<(sc_core::id::ModuleId, PinId)> {
                 let m = d.libs.as_ref().unwrap().master(c);
                 *name != *"CLK"
                     && m.pins.iter().any(|mp| {
-                        mp.name == *name && mp.direction == sc_db::library::PinDirection::Input
+                        mp.name == *name && mp.direction == craft_db::library::PinDirection::Input
                     })
             }
         };
@@ -3042,14 +3052,14 @@ fn hier_edit(
             let mut x = db.begin();
             let b = x
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("hb{added}"),
                     m,
                     MasterRef::LibCell(buf),
                 )
                 .unwrap();
             let out = x
-                .add_net(sc_db::ROOT_SCOPE, &format!("hb{added}_x"), m)
+                .add_net(craft_db::ROOT_SCOPE, &format!("hb{added}_x"), m)
                 .unwrap();
             let a = x.add_pin(b, "A").unwrap();
             x.connect(a, Some(n)).unwrap();
@@ -3128,7 +3138,7 @@ fn hier_edit(
                 .collect();
             let p = sinks[rng.below(sinks.len())];
             let ins: Vec<NetId> = (0..d.ports.len())
-                .map(sc_core::id::PortId::new)
+                .map(craft_core::id::PortId::new)
                 .filter(|&q| {
                     *d.ports.module.get(q.raw()) == top
                         && db.name(*d.ports.name.get(q.raw())).starts_with("in")
@@ -3357,8 +3367,8 @@ fn full_arrivals(t: &mut Timer, n: u32) -> Vec<u64> {
 /// The timer of the repair steps, kept by the analysis manager across the end of a step.
 mod timing {
     use super::*;
-    use sc_db::DesignPlacement;
-    use sc_kernel::{Analyses, Env};
+    use craft_db::DesignPlacement;
+    use craft_kernel::{Analyses, Env};
     use sc_timing::drc::LimitMargin;
     use sc_timing::{Rules, Timing, TimingKey};
 
@@ -3712,14 +3722,15 @@ mod timing {
 /// The extraction tables on two layers of a grid that holds every cell of the test designs.
 fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
     use sc_grid::rates::{LayerOcc, LayerRate, RateField};
-    const RULES: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
-    let (rules, _) = sc_rcx_rules::read(RULES, "rcx_patterns.rules").unwrap();
-    let g = |w, p, h| sc_rcx_rules::MetalGeom {
+    const RULES: &[u8] =
+        include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
+    let (rules, _) = craft_rcx_rules::read(RULES, "rcx_patterns.rules").unwrap();
+    let g = |w, p, h| craft_rcx_rules::MetalGeom {
         width_um: w,
         pitch_um: p,
         horizontal: h,
     };
-    let e = sc_rcx_rules::Expect::new(
+    let e = craft_rcx_rules::Expect::new(
         &rules,
         &[
             g(0.17, 0.46, false),
@@ -3762,11 +3773,11 @@ fn table_field() -> std::sync::Arc<sc_grid::rates::RateField> {
 /// The network of pins in a chain, in the order given: a node at each pin, a resistor of 0.002
 /// kOhm per um and 0.01 kOhm between neighbours, a capacitance of 0.1 fF per um and 0.05 fF on
 /// each node.
-fn chain_net(items: &[(Option<sc_core::id::PinId>, Point)]) -> sc_db::RcNet {
-    let mut rc = sc_db::RcNet::default();
+fn chain_net(items: &[(Option<craft_core::id::PinId>, Point)]) -> craft_db::RcNet {
+    let mut rc = craft_db::RcNet::default();
     let mut last: Option<Point> = None;
     for (i, &(pin, at)) in items.iter().enumerate() {
-        rc.nodes.push(sc_db::RcNode {
+        rc.nodes.push(craft_db::RcNode {
             pin,
             at,
             layer: None,
@@ -3792,23 +3803,23 @@ struct ChainSource;
 impl sc_timing::para::RouteSource for ChainSource {
     fn network(
         &self,
-        _net: Option<sc_core::id::NetId>,
+        _net: Option<craft_core::id::NetId>,
         pins: &[sc_timing::wire::NetPin],
-    ) -> Option<std::sync::Arc<sc_db::RcNet>> {
+    ) -> Option<std::sync::Arc<craft_db::RcNet>> {
         let mut order: Vec<usize> = (1..pins.len()).collect();
         order.sort_by_key(|&i| (pins[i].at.map(|p| (p.x, p.y)), pins[i].id));
         order.insert(0, 0);
         let mut items = Vec::new();
         for i in order {
             let p = &pins[i];
-            items.push(((!p.port).then(|| sc_core::id::PinId::new(p.id)), p.at?));
+            items.push(((!p.port).then(|| craft_core::id::PinId::new(p.id)), p.at?));
         }
         Some(std::sync::Arc::new(chain_net(&items)))
     }
 }
 
 /// The networks of the nets of `d` whose pins are all cell pins, as a table holds them.
-fn stored_chain_nets(d: &Design) -> Vec<Option<std::sync::Arc<sc_db::RcNet>>> {
+fn stored_chain_nets(d: &Design) -> Vec<Option<std::sync::Arc<craft_db::RcNet>>> {
     let snap = d.db.snapshot();
     let des = &snap.design;
     let rows = des.net_pins();
@@ -3839,7 +3850,7 @@ fn table_timer(
     table: &std::sync::Arc<sc_timing::para::TableWire>,
 ) -> (Timer, sc_timing::Estimator) {
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let mut p = sc_timing::Estimator::new();
     p.set_table(Some(std::sync::Arc::clone(table)));
     let (mut t, _) =
@@ -3861,7 +3872,7 @@ fn with_a_table_the_incremental_update_equals_a_fresh_timer() {
     for (i, &e) in list.iter().enumerate() {
         apply(&mut d, e);
         let snap = d.db.snapshot();
-        let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(d.db.id(), &snap);
         t.sync(&d.db, &at, &mut p, &Job::new(None)).unwrap();
         t.check_patched(&snap, &at, &p, &Job::new(None)).unwrap();
         if i % 5 == 4 || i + 1 == list.len() {
@@ -3882,7 +3893,7 @@ fn a_timer_with_a_table_gives_the_same_values_at_one_and_eight_threads() {
     let table = chain_table();
     let k = knobs("correlate");
     let run = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || {
+        craft_kernel::pool::run_at(threads, || {
             let d = design(200, 3, libs());
             let (mut t, _) = table_timer(&d.db, &k, &table);
             everything(&mut t).0
@@ -3921,7 +3932,7 @@ fn a_table_with_stored_networks_equals_a_fresh_build_after_edits() {
     for (i, &e) in list.iter().enumerate() {
         apply(&mut d, e);
         let snap = d.db.snapshot();
-        let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(d.db.id(), &snap);
         t.sync(&d.db, &at, &mut p, &Job::new(None)).unwrap();
         t.check_patched(&snap, &at, &p, &Job::new(None)).unwrap();
         if i % 5 == 4 || i + 1 == list.len() {
@@ -3941,7 +3952,7 @@ fn a_table_with_stored_networks_equals_a_fresh_build_after_edits() {
 fn a_table_with_stored_networks_gives_the_same_values_at_one_and_eight_threads() {
     let k = knobs("correlate");
     let run = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || {
+        craft_kernel::pool::run_at(threads, || {
             let d = design(200, 4, libs());
             let table = std::sync::Arc::new(
                 sc_timing::para::TableWire::new(table_field(), [0, 1], true, stored_chain_nets(&d))
@@ -3962,14 +3973,14 @@ fn commit_buffer(d: &mut Design, pin: PinId, cell: LibCellId, at: Point, n: usiz
     let top = x.design().top.unwrap();
     let buf = x
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("tb{n}"),
             top,
             MasterRef::LibCell(cell),
         )
         .unwrap();
     let out = x
-        .add_net(sc_db::ROOT_SCOPE, &format!("tn{n}"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("tn{n}"), top)
         .unwrap();
     let pa = x.add_pin(buf, "A").unwrap();
     x.connect(pa, Some(net)).unwrap();
@@ -3979,8 +3990,8 @@ fn commit_buffer(d: &mut Design, pin: PinId, cell: LibCellId, at: Point, n: usiz
     x.place(
         buf,
         at,
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("buffer");
@@ -4018,7 +4029,7 @@ fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
             sinks: vec![pin],
             at,
         };
-        let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        let place = craft_db::DesignPlacement::of(d.db.id(), &snap);
         let before = setups(&mut t);
         let before = named(&t, &before);
         let Ok(delta) = t.evaluate(&mv, SC, u32::MAX, &place, &mut p, &Job::new(None)) else {
@@ -4031,7 +4042,7 @@ fn a_buffer_trial_equals_its_commit_with_a_table_that_has_a_source() {
             .collect();
         commit_buffer(&mut d, pin, buf, at, n);
         let snap = d.db.snapshot();
-        let place = sc_db::DesignPlacement::of(d.db.id(), &snap);
+        let place = craft_db::DesignPlacement::of(d.db.id(), &snap);
         t.sync(&d.db, &place, &mut p, &Job::new(None)).unwrap();
         t.update(&Job::new(None)).unwrap();
         let after = setups(&mut t);
@@ -4065,10 +4076,10 @@ struct FixedSource {
 impl sc_timing::TableSource for FixedSource {
     fn table(
         &self,
-        _: &sc_db::Snapshot,
+        _: &craft_db::Snapshot,
         _: &TimingKnobs,
         _: &Job,
-    ) -> Result<std::sync::Arc<sc_timing::para::TableWire>, sc_api::diag::Diagnostic> {
+    ) -> Result<std::sync::Arc<sc_timing::para::TableWire>, craft_api::diag::Diagnostic> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(std::sync::Arc::clone(&self.table))
@@ -4122,7 +4133,7 @@ fn timing_wire_table_without_a_source_is_an_error() {
     let table = chain_table();
     let mut p = sc_timing::Estimator::new();
     p.set_table(Some(table));
-    let at = sc_db::DesignPlacement::of(d.db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(d.db.id(), &snap);
     Timer::from_db(
         &d.db,
         &at,

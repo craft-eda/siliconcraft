@@ -8,12 +8,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
-use sc_cmd_base::BuildId;
 
 fn build() -> BuildId {
     BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
@@ -27,14 +27,14 @@ fn opts() -> RunOptions {
         hermetic: false,
         python: false,
         build: build(),
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     }
 }
 
 /// Reads the tiny Bookshelf design, places it globally, legalises and checks it.
 fn flow(sclib: &Path) -> String {
     let f = |ext: &str| {
-        sc_testdata::bookshelf_tiny()
+        craft_testdata::bookshelf_tiny()
             .join(format!("tiny.{ext}"))
             .display()
             .to_string()

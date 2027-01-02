@@ -10,7 +10,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use sc_api::diag::{Diagnostic, Severity};
+use craft_api::diag::{Diagnostic, Severity};
 
 use super::parallel::{self, NetPart, PartEnd};
 use super::{Met, Reader, Tok};

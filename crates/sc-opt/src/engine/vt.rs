@@ -20,9 +20,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{LayerKind, Master, PinDirection, PinUse, Repeater};
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{LayerKind, Master, PinDirection, PinUse, Repeater};
 
 /// The Vt class of each library cell and the number of classes among the buffers.
 #[derive(Clone, Debug, Default)]

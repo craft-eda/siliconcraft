@@ -1,5 +1,5 @@
-use sc_core::geom::{Orient, Point, sideways};
-use sc_db::{Design, MasterRef, PlaceStatus};
+use craft_core::geom::{Orient, Point, sideways};
+use craft_db::{Design, MasterRef, PlaceStatus};
 
 use super::{Error, Kind, Limits, instance_live, module_live, net_live, not_found, text, text_of};
 
@@ -145,7 +145,7 @@ pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Pr
                 rect: None,
                 fields: vec![(
                     "top",
-                    (d.top.map(sc_core::id::ModuleId::raw) == Some(id)).to_string(),
+                    (d.top.map(craft_core::id::ModuleId::raw) == Some(id)).to_string(),
                 )],
             })
         }

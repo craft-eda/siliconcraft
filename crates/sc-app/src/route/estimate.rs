@@ -3,18 +3,18 @@
 
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_format::IO0002;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_format::IO0002;
+use craft_kernel::{Ctx, Env, try_map};
 use sc_grid::CongestionAnalysis;
 use sc_grid::SourceFactory as _;
 use sc_grid::capacity::{CapacityMap, Demand, TRACK_FRAC_BITS, overflow_stats};
 use sc_grid::congestion::CongestionEstimator as _;
 use sc_grid::layers::RoutingLayer;
 use sc_grid::resource::ResourceModel;
-use sc_kernel::{Ctx, Env, try_map};
 use sc_place::rudy::ModelView;
 use sc_place::{ModelSource, SharedView};
 use sc_place::{PlaceModel, hpwl};
@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::place::maps::{PeakTile, TopOut, top_metrics, top_out};
 use crate::place::wire_ratio::{Capacities, ratio, show};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RouteEstimateCmd));
 }
 
@@ -217,7 +217,7 @@ const NETS_PER_TASK: usize = 1024;
 fn nets_text(
     router: &sc_route::PatternRouter,
     model: &PlaceModel,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     names: &[String],
     (dbu, side): (u32, i64),
 ) -> Result<String, Diagnostic> {
@@ -240,7 +240,7 @@ fn nets_text(
                 continue;
             }
             router.net_lengths(net, &mut l, &mut work);
-            let id = sc_core::id::NetId::new(u32::try_from(net).unwrap_or(u32::MAX));
+            let id = craft_core::id::NetId::new(u32::try_from(net).unwrap_or(u32::MAX));
             let _ = write!(t, "{}", d.net_name(id));
             if let Some(b) = d.nets.bit_of(id) {
                 let _ = write!(t, "[{b}]");
@@ -321,7 +321,7 @@ route.estimate -tile_um 6.9 -min_layer met1 -max_layer met5 -label estimate
         // The estimate is a value of the analysis store: built on this snapshot (its update is
         // inside the phase of the provider) and read here. A value the store serves again
         // emits the notes of its build again, so the output does not depend on reuse.
-        let mut an = sc_kernel::take(&mut ctx.env);
+        let mut an = craft_kernel::take(&mut ctx.env);
         let r = an
             .get::<EstimateAnalysis>(&ctx.db, &mut ctx.env, scope, knobs)
             .and_then(|a| {
@@ -338,7 +338,7 @@ route.estimate -tile_um 6.9 -min_layer met1 -max_layer met5 -label estimate
                 };
                 summarize(ctx, "route.estimate", &parts, &snap.design, &p)
             });
-        sc_kernel::put_back(&mut ctx.env, an, r)
+        craft_kernel::put_back(&mut ctx.env, an, r)
     }
 }
 
@@ -407,7 +407,7 @@ pub(crate) use sc_grid::usable::Capacity;
 /// The errors of the die, the grid, the layers and the capacity, and the reserve.
 pub(crate) fn usable_capacity(
     env: &mut Env,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     model: &PlaceModel,
     spec: (f64, &str, &str),
     pin_note: bool,
@@ -434,7 +434,7 @@ pub(crate) fn model_view(model: &PlaceModel) -> ModelView<'_> {
 /// layers and the pins.
 pub(super) fn prepare(
     env: &mut Env,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     scope: &PatternScope,
     full: (RouteGlobalKnobs, RouteMazeKnobs),
 ) -> Result<Prepared, Diagnostic> {
@@ -481,7 +481,7 @@ pub(super) fn summarize(
     ctx: &mut Ctx,
     prefix: &str,
     prep: &Parts<'_>,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     p: &RouteEstimateParams,
 ) -> Result<RouteEstimated, Diagnostic> {
     let (router, model, layers, dbu) = (prep.est.router(), prep.model, prep.layers, prep.dbu);

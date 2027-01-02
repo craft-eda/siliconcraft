@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, LibCellId};
-use sc_db::library::{
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, LibCellId};
+use craft_db::library::{
     DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, PinDirection,
     PinThresholds, PinUse, SeqKind, Sequential, Symmetry,
 };
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -30,13 +30,13 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         thresholds: PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -71,10 +71,10 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -89,14 +89,14 @@ fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
         ],
     );
     // The combinational arc of a buffer (positive) or an inverter (negative), as a library has.
-    m.arcs.push(sc_db::library::TimingArc {
+    m.arcs.push(craft_db::library::TimingArc {
         from: 0,
         to: 1,
-        kind: sc_db::library::ArcKind::Combinational,
+        kind: craft_db::library::ArcKind::Combinational,
         sense: if bits & 0b11 == 0b10 {
-            sc_db::library::Sense::Positive
+            craft_db::library::Sense::Positive
         } else {
-            sc_db::library::Sense::Negative
+            craft_db::library::Sense::Negative
         },
         when: None,
         tables: Arc::default(),
@@ -198,16 +198,16 @@ pub fn libset() -> LibSet {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
-        route: sc_db::library::RouteRules::default(),
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "opt".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,

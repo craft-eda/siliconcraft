@@ -24,10 +24,10 @@
 //! its resolution, or at three rounds in a row that make the skew grow; the best round is
 //! kept. What is left is reported in [`TuneOut`]. The result is the same at any thread count.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
@@ -36,7 +36,7 @@ use crate::geom::Trr;
 use crate::level::{PadAim, pad_chain, plan_pad, stage_reach};
 use crate::merge::Side;
 use crate::model::{BuildLimits, DelayModel, Drive, pick_cell};
-use sc_core::geom::manhattan;
+use craft_core::geom::manhattan;
 
 /// The skew in ps that the leveling of a build keeps: no point is padded by less. The builders
 /// plan the gate inputs of the tree above from the latest of the trees below, and a latest that
@@ -433,7 +433,7 @@ pub fn tune_to(
         }
         let nodes = &b.nodes;
         let bb = &*b;
-        let plans = sc_kernel::try_map(&todo, |_, &(i, d)| {
+        let plans = craft_kernel::try_map(&todo, |_, &(i, d)| {
             // The buffer a gate drives alone takes its delay from its stem on the gate's net.
             if let Some((g, s)) = gated
                 && g == i
@@ -584,7 +584,7 @@ fn resolutions(
     gate_root: Option<usize>,
     pitch: i64,
 ) -> Vec<f64> {
-    sc_kernel::map_range(b.nodes.len(), |i| {
+    craft_kernel::map_range(b.nodes.len(), |i| {
         if i == 0 || slack[i].is_nan() || slack[i] <= 0.0 || !is_point(b, sinks, i) {
             return f64::INFINITY;
         }
@@ -798,7 +798,7 @@ fn stem_plan(
 
 /// Where the stem of point `i` points: the first node above it at another place; `None` when
 /// every node above is at its place (no wire to take the stem from).
-fn toward_of(nodes: &[BuiltNode], i: usize) -> Option<sc_core::geom::Point> {
+fn toward_of(nodes: &[BuiltNode], i: usize) -> Option<craft_core::geom::Point> {
     let at = nodes[i].at;
     let mut p = nodes[i].parent;
     while p != NONE {
@@ -812,8 +812,8 @@ fn toward_of(nodes: &[BuiltNode], i: usize) -> Option<sc_core::geom::Point> {
 
 /// The point `reach` to the right of `at`: where a stem points when every node above is at
 /// the same place and the stage above is a buffer's.
-fn beyond(at: sc_core::geom::Point, reach: i64) -> sc_core::geom::Point {
-    sc_core::geom::Point {
+fn beyond(at: craft_core::geom::Point, reach: i64) -> craft_core::geom::Point {
+    craft_core::geom::Point {
         x: at
             .x
             .saturating_add(i32::try_from(reach).unwrap_or(i32::MAX)),

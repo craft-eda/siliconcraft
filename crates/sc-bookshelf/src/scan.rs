@@ -4,10 +4,10 @@
 //! the end of the line. `:` is its own token. Each line end is a token, so readers can tell
 //! the lines apart.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::BKS0001;
-use sc_format::Span;
+use craft_format::Span;
 
 /// The kind of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

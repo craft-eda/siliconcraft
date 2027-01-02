@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, NetId};
-use sc_db::{Db, MasterRef, PlacementOverlay, PlacementView};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, NetId};
+use craft_db::{Db, MasterRef, PlacementOverlay, PlacementView};
+use craft_kernel::Job;
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;
@@ -30,12 +30,12 @@ fn design() -> (Db, [InstId; 3], [NetId; 2]) {
     let i: Vec<InstId> = ["a", "b", "c"]
         .iter()
         .map(|n| {
-            t.add_inst(sc_db::ROOT_SCOPE, n, top, MasterRef::Module(leaf))
+            t.add_inst(craft_db::ROOT_SCOPE, n, top, MasterRef::Module(leaf))
                 .unwrap()
         })
         .collect();
-    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+    let n0 = t.add_net(craft_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
     for (inst, pin, net) in [
         (i[0], "y", n0),
         (i[1], "a", n0),
@@ -149,7 +149,7 @@ fn a_database_change_marks_its_nets() {
     // A move of an instance whose footprint the database cannot bound marks every net.
     let v = e.version();
     let mut t = db.begin();
-    t.place(i[0], pt(1, 1), Orient::N, sc_db::PlaceStatus::Placed)
+    t.place(i[0], pt(1, 1), Orient::N, craft_db::PlaceStatus::Placed)
         .unwrap();
     let _ = t.commit("move");
     e.sync(&db, &o, &job).unwrap();
@@ -273,12 +273,12 @@ fn the_fingerprint_ignores_the_name_and_sees_every_input() {
 fn scratch_masters_swap_and_restore() {
     let (_, i, _) = design();
     let mut e = Estimator::new();
-    let m = MasterRef::Module(sc_core::id::ModuleId::new(0));
+    let m = MasterRef::Module(craft_core::id::ModuleId::new(0));
     assert_eq!(e.swap_master(i[0], Some(m)), None);
     let o = overlay(1);
     assert_eq!(
         e.placed(&o)
-            .master(i[0], MasterRef::Module(sc_core::id::ModuleId::new(1))),
+            .master(i[0], MasterRef::Module(craft_core::id::ModuleId::new(1))),
         m
     );
     assert_eq!(e.swap_master(i[0], None), Some(m));
@@ -295,14 +295,14 @@ fn a_committed_placement_of_an_older_snapshot_is_refused() {
     t.connect(c_a, None).unwrap();
     let _ = t.commit("disconnect");
     let mut e = Estimator::new();
-    let stale = sc_db::DesignPlacement::of(db.id(), &old);
+    let stale = craft_db::DesignPlacement::of(db.id(), &old);
     let err = e.sync(&db, &stale, &Job::new(None)).unwrap_err();
     assert_eq!(err.code().as_str(), "TIM0001", "{}", err.message);
     assert!(err.message.contains("is of epoch"), "{}", err.message);
     let snap = db.snapshot();
     e.sync(
         &db,
-        &sc_db::DesignPlacement::of(db.id(), &snap),
+        &craft_db::DesignPlacement::of(db.id(), &snap),
         &Job::new(None),
     )
     .unwrap();
@@ -502,15 +502,15 @@ fn the_strip_bound_takes_the_larger_unit_rc() {
 
 /// A stored network of three nodes in a line, for the net of `spec`: the driver (pin 0), a node
 /// inside the wire and the sink (pin 1). 0.1 kOhm and 0.2 kOhm, 1, 2 and 3 fF to ground.
-fn line_rc() -> sc_db::RcNet {
-    use sc_core::id::PinId;
-    use sc_db::RcNode;
+fn line_rc() -> craft_db::RcNet {
+    use craft_core::id::PinId;
+    use craft_db::RcNode;
     let node = |pin: Option<u32>, x: i32| RcNode {
         pin: pin.map(PinId::new),
         at: pt(x, 0),
         layer: None,
     };
-    sc_db::RcNet {
+    craft_db::RcNet {
         nodes: vec![node(Some(0), 0), node(None, 50_000), node(Some(1), 100_000)],
         res: vec![(0, 1, 0.1), (1, 2, 0.2)],
         gnd: vec![1.0, 2.0, 3.0],
@@ -518,7 +518,7 @@ fn line_rc() -> sc_db::RcNet {
     }
 }
 
-fn with_rc(rc: sc_db::RcNet) -> NetSpec {
+fn with_rc(rc: craft_db::RcNet) -> NetSpec {
     NetSpec {
         stored: Some(Arc::new(rc)),
         ..spec([(0, 0), (100_000, 0)], 4.0)
@@ -660,8 +660,8 @@ fn no_parasitics_equals_main() {
 /// has none, and a place with two nodes without a pin (two layers) does not say which is the port.
 #[test]
 fn a_port_is_found_by_its_location_and_nothing_else_is() {
-    use sc_core::id::LayerId;
-    let port_net = |rc: sc_db::RcNet, port: bool| {
+    use craft_core::id::LayerId;
+    let port_net = |rc: craft_db::RcNet, port: bool| {
         let mut s = with_rc(rc);
         s.pins[1].port = port;
         s
@@ -689,7 +689,7 @@ fn a_port_is_found_by_its_location_and_nothing_else_is() {
     // Two nodes without a pin at its place, on different layers.
     let mut two = at;
     two.nodes[2].layer = Some(LayerId::new(1));
-    two.nodes.push(sc_db::RcNode {
+    two.nodes.push(craft_db::RcNode {
         pin: None,
         at: pt(100_000, 0),
         layer: Some(LayerId::new(2)),

@@ -3,18 +3,18 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Point, Rect};
-use sc_db::BlockageKind;
+use craft_core::geom::{Point, Rect};
+use craft_db::BlockageKind;
 use serde_json::{Value, json};
 
 use crate::floorplan_tracks::{def_text, read};
 use crate::timing_driven::{run, standard};
 
-fn blockage(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn blockage(ctx: &mut craft_kernel::Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "floorplan.blockage", ctx, p)
 }
 
-fn placement_blockages(ctx: &sc_kernel::Ctx) -> Vec<Rect> {
+fn placement_blockages(ctx: &craft_kernel::Ctx) -> Vec<Rect> {
     let snap = ctx.db.snapshot();
     let b = &snap.design.blockages;
     (0..b.len())
@@ -30,7 +30,7 @@ fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     }
 }
 
-fn code_and_message(e: &sc_api::diag::Diagnostic) -> (String, String) {
+fn code_and_message(e: &craft_api::diag::Diagnostic) -> (String, String) {
     (e.code().as_str().to_string(), e.message.clone())
 }
 

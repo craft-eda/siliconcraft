@@ -13,21 +13,21 @@
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width"
 )]
 
-use sc_bit::name_key;
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, Job};
-use sc_pass::run_pass;
-use sc_sat::{BatSolver, Budget};
-use sc_synth::{Gvn, LowerOpts, NumberingCounts, WordRefinement, WordSubject, gvn, lower};
-use sc_word::{
+use craft_bit::name_key;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, Job};
+use craft_pass::run_pass;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr, number_module, refines,
 };
+use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
+use sc_synth::{Gvn, LowerOpts, NumberingCounts, WordRefinement, WordSubject, gvn, lower};
 
 use crate::common::fixture::{libs, match_lib};
 
-fn regions() -> sc_db::DpRegionTable {
-    let mut db = sc_db::Db::new();
+fn regions() -> craft_db::DpRegionTable {
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.add_dp_region("r0");
     let _ = t.commit("regions");
@@ -1089,12 +1089,12 @@ fn many_modules() -> WordIr {
 #[test]
 fn the_result_is_the_same_at_any_thread_count() {
     let ir = many_modules();
-    let one = sc_kernel::run_at(1, || run(&ir)).unwrap();
+    let one = craft_kernel::run_at(1, || run(&ir)).unwrap();
     for threads in [8, 16] {
-        let n = sc_kernel::run_at(threads, || run(&ir)).unwrap();
+        let n = craft_kernel::run_at(threads, || run(&ir)).unwrap();
         assert_eq!(n.1, one.1, "{threads} threads");
         assert!(
-            sc_word::text::structurally_equal(&n.0, &one.0),
+            craft_word::text::structurally_equal(&n.0, &one.0),
             "{threads} threads"
         );
     }
@@ -1120,5 +1120,5 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     assert!(pass.counts.merged > 0);
     let (direct, counts) = run(&ir);
     assert_eq!(pass.counts, counts);
-    assert!(sc_word::text::structurally_equal(&s.ir, &direct));
+    assert!(craft_word::text::structurally_equal(&s.ir, &direct));
 }

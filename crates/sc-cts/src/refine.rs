@@ -56,7 +56,7 @@
 //!   the program without buffers on the same net. Slew limits of the stages are those of
 //!   `sc-buffer` \[@tellez97\].
 //!
-//! The nets of a level are decided in parallel (`sc_kernel::try_map` in node order); the moves
+//! The nets of a level are decided in parallel (`craft_kernel::try_map` in node order); the moves
 //! come out in node order, so the result is the same at any thread count. The serial part is
 //! carrying a level's prediction down, one pass over the nodes per level. The work of a net is
 //! its children times the cells (sizing) or the candidate points (relocation) times the stages
@@ -68,11 +68,11 @@
     reason = "ties of predicted latencies break by index on exact equality"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::LibCellId;
 use sc_buffer::vg::{Extra, Node as VgNode, Shape, Source, Vg};
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, SinkWire, Src, StageModel, StageSink, Term};
-use sc_core::geom::{Orient, Point};
-use sc_core::id::LibCellId;
 use sc_steiner::Lut;
 
 use crate::codes::INTERNAL;
@@ -1148,7 +1148,7 @@ pub fn pass(cx: &Cx<'_>, p: Pass) -> Result<(Vec<Set>, Meas), Diagnostic> {
             base_slew: &cx.meas.slew,
             slew_k: &slew_k,
         };
-        let res = sc_kernel::try_map(&here, |_, &d| nc.net(d, p))?;
+        let res = craft_kernel::try_map(&here, |_, &d| nc.net(d, p))?;
         // The moves of this level, and their prediction carried down to the levels below.
         let mut add = vec![[0.0; 2]; tree.nodes.len()];
         let mut any = false;
@@ -1235,7 +1235,7 @@ pub fn model_times(
         levels[tree.depth[d as usize] as usize].push(d);
     }
     for here in levels {
-        let stages = sc_kernel::try_map(&here, |_, &d| {
+        let stages = craft_kernel::try_map(&here, |_, &d| {
             cx.stage(d, None, &|_| None, t.slew[d as usize])
         })?;
         for (&d, st) in here.iter().zip(stages) {
@@ -1297,7 +1297,7 @@ pub fn split(cx: &Cx<'_>, s: &SplitCx<'_>) -> Result<Vec<Split>, Diagnostic> {
         .filter(|&k| cx.cells[k].usable)
         .filter_map(|k| u16::try_from(k).ok())
         .collect();
-    let out = sc_kernel::try_map(&nets, |_, &d| {
+    let out = craft_kernel::try_map(&nets, |_, &d| {
         split_net(cx, &sub, d, &knobs, s.lut, &bufs, &idx)
     })?;
     Ok(out.into_iter().flatten().collect())

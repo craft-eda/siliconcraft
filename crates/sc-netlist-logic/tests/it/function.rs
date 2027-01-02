@@ -3,10 +3,10 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_db::library::{Aig, FnVar, Function};
-use sc_kernel::Job;
+use craft_db::library::{Aig, FnVar, Function};
+use craft_kernel::Job;
+use craft_sat::{BadNode, BatSolver, Budget, Circuit, Lit, SatResult, SatSolver, Wide};
 use sc_netlist_logic::function::{FnCut, function};
-use sc_sat::{BadNode, BatSolver, Budget, Circuit, Lit, SatResult, SatSolver, Wide};
 
 fn sat(c: &mut Circuit, assume: &[Lit]) -> bool {
     match c

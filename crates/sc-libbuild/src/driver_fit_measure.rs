@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use sc_db::library::{Library, Table, WaveAbsent};
+use craft_db::library::{Library, Table, WaveAbsent};
 
 use crate::ccs::Edge;
 use crate::{Built, FitKnobs, LibInputs, SourceFile};
@@ -153,11 +153,11 @@ fn size(name: &str, b: &Built) {
             (t.rise_wave, t.fall_wave) = (None, None);
         }
     }
-    let meta = sc_db::library::format::Meta {
+    let meta = craft_db::library::format::Meta {
         tool_version: "test".into(),
         input_paths: vec![],
     };
-    let without = sc_db::library::format::encode(&l, [0; 32], &meta)
+    let without = craft_db::library::format::encode(&l, [0; 32], &meta)
         .unwrap()
         .len();
     eprintln!(
@@ -179,7 +179,7 @@ fn file(p: &Path) -> SourceFile {
 #[ignore = "measurement on the kits; prints"]
 fn fit_on_the_kits() {
     // ASAP7 RVT TT, the NLDM-only files as published.
-    let a = sc_testdata::asap7();
+    let a = craft_testdata::asap7();
     let groups = [
         "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
         "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
@@ -197,7 +197,7 @@ fn fit_on_the_kits() {
     stats("asap7 rvt nldm", &b.library);
     size("asap7 rvt nldm", &b);
     // sky130 hd.
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

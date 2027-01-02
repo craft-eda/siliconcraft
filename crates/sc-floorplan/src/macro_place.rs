@@ -15,11 +15,11 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, place_rect};
-use sc_core::id::InstId;
-use sc_db::library::{MasterClass, Symmetry};
-use sc_db::{MasterRef, PlaceStatus, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, place_rect};
+use craft_core::id::InstId;
+use craft_db::library::{MasterClass, Symmetry};
+use craft_db::{MasterRef, PlaceStatus, Snapshot};
 
 use crate::codes;
 
@@ -78,7 +78,7 @@ pub fn allowed_orients(s: Symmetry) -> Vec<Orient> {
     let mut k = 0;
     while k < set.len() {
         for &g in &gens {
-            let c = sc_core::geom::compose(set[k], g);
+            let c = craft_core::geom::compose(set[k], g);
             if !set.contains(&c) {
                 set.push(c);
             }

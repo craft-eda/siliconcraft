@@ -28,11 +28,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, Snapshot};
-use sc_kernel::{Env, Job, Refresh};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{Epoch, InstId, ModuleId, NetId};
+use craft_db::{Db, Design, DesignPlacement, MasterRef, PlacementView, Snapshot};
+use craft_kernel::{Env, Job, Refresh};
 
 use crate::boundary::Seeding;
 use crate::drc::{DrcNets, DrcReport, LimitMargin};
@@ -78,7 +78,7 @@ where
     for &sc in scs {
         let guard = timer.timing_ready(sc)?;
         let tr = guard.ready();
-        let part = sc_kernel::map_range(n, |k| read(&tr, k));
+        let part = craft_kernel::map_range(n, |k| read(&tr, k));
         for (o, x) in out.iter_mut().zip(part) {
             if !x.is_nan() && (o.is_nan() || x < *o) {
                 *o = x;
@@ -154,8 +154,8 @@ impl Tables {
         }
         let mut net_ports = Vec::new();
         for p in 0..d.ports.len() {
-            if d.ports.is_alive(sc_core::id::PortId::new(p))
-                && let Some(n) = d.ports.net_of(sc_core::id::PortId::new(p))
+            if d.ports.is_alive(craft_core::id::PortId::new(p))
+                && let Some(n) = d.ports.net_of(craft_core::id::PortId::new(p))
             {
                 net_ports.push((n.raw(), p));
             }
@@ -174,7 +174,7 @@ impl Tables {
     ///
     /// Work: the changed instances and nets and the length of their old rows; the port rows are
     /// made again only for the nets a port was connected, taken off or deleted on.
-    fn patch(&mut self, new: &Design, dirty: &sc_db::Dirty) -> bool {
+    fn patch(&mut self, new: &Design, dirty: &craft_db::Dirty) -> bool {
         if dirty.netlist || dirty.library {
             return false;
         }
@@ -236,7 +236,7 @@ impl Tables {
                 self.net_ports
                     .get(n.raw())
                     .filter(|&p| {
-                        let id = sc_core::id::PortId::new(p);
+                        let id = craft_core::id::PortId::new(p);
                         p < new.ports.len()
                             && new.ports.is_alive(id)
                             && new.ports.net_of(id) == Some(n)
@@ -430,7 +430,7 @@ impl TimingKey {
             wk: WireKnobs::from_values(&env.knobs)?,
             bound: 0,
             per_call: false,
-            self_check: sc_kernel::self_check_requested(&env.knobs)?,
+            self_check: craft_kernel::self_check_requested(&env.knobs)?,
             unit: None,
         })
     }
@@ -544,9 +544,9 @@ impl std::fmt::Debug for Timing {
     }
 }
 
-impl sc_kernel::Rollback for Timing {}
+impl craft_kernel::Rollback for Timing {}
 
-impl sc_kernel::Analysis for Timing {
+impl craft_kernel::Analysis for Timing {
     const NAME: &'static str = "timing";
     const CROSSES_STEPS: bool = true;
     type Scope = ();
@@ -711,7 +711,7 @@ impl Timing {
     /// a job of its own (`Timer::forward_ready`, `Timer::bring_partial`) passes this.
     #[must_use]
     pub fn meter(job: &Job) -> Job {
-        job.meter(<Timing as sc_kernel::Analysis>::NAME)
+        job.meter(<Timing as craft_kernel::Analysis>::NAME)
     }
 
     /// The placed view at the latest snapshot of `db` and the positions of `at` (the trial
@@ -953,7 +953,7 @@ impl GainView {
         let patched_from = self.epoch;
         self.timer.sync(
             db,
-            &sc_db::DesignPlacement::of(db.id(), &snap),
+            &craft_db::DesignPlacement::of(db.id(), &snap),
             &mut crate::Estimator::new(),
             job,
         )?;
@@ -992,14 +992,14 @@ impl GainView {
 
     /// The cells and nets the constraints mark `set_dont_touch`.
     #[must_use]
-    pub fn dont_touch(&self) -> sc_db::dont_touch::DontTouch {
+    pub fn dont_touch(&self) -> craft_db::dont_touch::DontTouch {
         self.timer.dont_touch()
     }
 
     /// The gain unit of the tree regime of a net that `cell` drives: the timer's own, the one
     /// source of the regime for the recovery of the step.
     #[must_use]
-    pub fn tree_unit_ff(&self, cell: sc_core::id::LibCellId) -> f64 {
+    pub fn tree_unit_ff(&self, cell: craft_core::id::LibCellId) -> f64 {
         self.timer.tree_unit_ff(cell)
     }
 

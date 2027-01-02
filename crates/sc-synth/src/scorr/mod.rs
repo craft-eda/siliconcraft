@@ -61,10 +61,10 @@ mod sim;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_kernel::{Env, Job, try_map, try_map_costed};
 use sc_check::CheckOpts;
-use sc_kernel::{Env, Job, try_map, try_map_costed};
 
 use self::base::{GoldBase, Status, Want};
 use self::induct::{Rel, Verified};
@@ -72,9 +72,9 @@ use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120, SYN1121};
 use crate::dce::BitSubject;
 use crate::seq_model::model::Model;
 use crate::stored::{RelationKind, RelationRow};
-use sc_api::fact::Fact;
-use sc_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};
-use sc_sim::mix;
+use craft_api::fact::Fact;
+use craft_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};
+use craft_sim::mix;
 
 /// A proved relation of one register, by node ID.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -174,7 +174,7 @@ fn gold_base(
     (ir, m, model): (&BitIr, BModuleId, &Model),
     rel: &[Rel],
     frozen: &[bool],
-    budget: sc_sat::Budget,
+    budget: craft_sat::Budget,
     job: &Job,
 ) -> Result<(Vec<u32>, Vec<u32>), Diagnostic> {
     let module = ir.module_name(m);
@@ -237,7 +237,7 @@ fn base_stage(
     (gold, flat): (&GoldBase, bool),
     (ir, m, model): (&BitIr, BModuleId, &Model),
     (splitter, verified, total): (&mut refine::Splitter, &mut Vec<Rel>, &mut induct::Outcome),
-    budget: sc_sat::Budget,
+    budget: craft_sat::Budget,
     job: &Job,
 ) -> Result<(), Diagnostic> {
     let nr = model.regs.len();
@@ -307,7 +307,7 @@ fn prove_classes(
     model: &Model,
     rel: &[Rel],
     splitter: &mut refine::Splitter,
-    (budget, one_by_one): (sc_sat::Budget, bool),
+    (budget, one_by_one): (craft_sat::Budget, bool),
     job: &Job,
 ) -> Result<(Vec<Rel>, induct::Outcome), Diagnostic> {
     // The pass never escalates: what it keeps is what the plain budget decides.
@@ -363,7 +363,7 @@ fn rel_after_guard(
     model: &Model,
     mut rel: Vec<Rel>,
     verified: &[Rel],
-    budget: sc_sat::Budget,
+    budget: craft_sat::Budget,
     job: &Job,
 ) -> Result<Vec<Rel>, Diagnostic> {
     for (r, v) in rel.iter_mut().zip(verified) {
@@ -850,7 +850,7 @@ fn unread_regs(ir: &BitIr, mods: &[BModuleId]) -> BTreeSet<NodeId> {
     ir.unread_nodes()
         .map(|v| {
             v.into_iter()
-                .filter(|&n| ir.node_kind(n) == sc_bit::NodeKind::Dff)
+                .filter(|&n| ir.node_kind(n) == craft_bit::NodeKind::Dff)
                 .collect()
         })
         .unwrap_or_default()
@@ -997,7 +997,7 @@ impl SeqRefinement {
 
     /// The same check with another conflict budget for the proofs it asks again.
     #[must_use]
-    pub fn with_budget(mut self, budget: sc_sat::Budget) -> SeqRefinement {
+    pub fn with_budget(mut self, budget: craft_sat::Budget) -> SeqRefinement {
         self.opts.budget = budget;
         self
     }

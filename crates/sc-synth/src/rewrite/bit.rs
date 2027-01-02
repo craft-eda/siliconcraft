@@ -1,7 +1,7 @@
-//! The Bit IR as a target of the generic rewrite driver (`sc_pass::rewrite`).
+//! The Bit IR as a target of the generic rewrite driver (`craft_pass::rewrite`).
 //!
 //! [`BitTarget`] rewrites one module of a [`BitIr`] on the stored body: it opens one session
-//! ([`sc_logic::BitNet`], the stored rows with the reader lists and the table of the gates) and
+//! ([`craft_logic::BitNet`], the stored rows with the reader lists and the table of the gates) and
 //! every edit goes through the body's own `replace` in the serial apply step, so there is no
 //! second edit path and no round-end sweep. Within a wave the edits apply in the order the
 //! driver resolves the claims: gain descending, then site. The cascade of `replace` redirects
@@ -12,11 +12,11 @@
 //! touched rows ([`BitIr::verify_rows`]).
 //!
 //! A site is an AND gate (its local id in the session; an XOR row is a leaf of the cuts, as in
-//! every port over [`sc_logic::Storage`]) and a window is the root with its cuts. The window
+//! every port over [`craft_logic::Storage`]) and a window is the root with its cuts. The window
 //! holds no MFFC: a graph frees the MFFC above its cut (the walk stops at the leaves, as in
 //! `Rwr_NodeRewrite`), so its size is the cut's; only a root that is constant over a cut has the
 //! whole MFFC found, by [`BitFold`], because the literal frees all of it. The cuts of a root are
-//! `sc_logic::cut::CutStore` cuts (mockturtle order) of a sparse store, made from the session as
+//! `craft_logic::cut::CutStore` cuts (mockturtle order) of a sparse store, made from the session as
 //! it is when the wave is prepared: the nodes `depth` levels below the root are inputs, a fanin
 //! of another region tag is a leaf (`Network::cut_tag`), so no cut crosses the boundary of an
 //! arithmetic region, and the store holds the sets of the window only.
@@ -25,7 +25,7 @@
 //! of the window ([`BitGraph`]). A generator decides in
 //! `Generator::rewrite`, which runs in parallel over the shared target and never writes it: it
 //! prices new gates with [`price_graph`] (a per-call [`MffcScratch`] sized by the cone, and
-//! `sc_logic::dec::count_new`). Gates are built only at the splice, by `sc_logic::dec::build`.
+//! `craft_logic::dec::count_new`). Gates are built only at the splice, by `craft_logic::dec::build`.
 //!
 //! The layout is `Claims` and nothing else. The read set of a window is the leaves of its cut or
 //! graph; the write set is the root with its MFFC (bounded by the leaves for a graph). The target splices in place, so the claims are those of a wave and a site that loses
@@ -50,32 +50,32 @@
 //! prove. [`fold_constants`] checks every module against `kept` before it opens the first, so a
 //! refusal writes nothing.
 //!
-//! Serial: the open of the session (parallel inside, see `sc_bit::BitBody`), claim resolution,
+//! Serial: the open of the session (parallel inside, see `craft_bit::BitBody`), claim resolution,
 //! the splices (inherently ordered: each edit changes what the next one reads), the loop check
 //! of `finish` (bounded by the levels of the session) and the write-back (parallel inside).
 //! The splice is edit-sized: the gates of one graph and one `replace`. Parallel: the cuts, MFFCs
-//! and the decision of every window (`sc_kernel::try_map`). Memory: the session (per node of the
-//! module, see `sc_bit::BitBody`), plus, for the windows of one wave, the sparse cut sets, the
+//! and the decision of every window (`craft_kernel::try_map`). Memory: the session (per node of the
+//! module, see `craft_bit::BitBody`), plus, for the windows of one wave, the sparse cut sets, the
 //! replacements and one scratch of the width of its cone for each thread at work (at most
 //! threads times the largest cone, plus one wave of windows); nothing is sized by the design.
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Committed, NodeId};
-use sc_kernel::try_map;
-use sc_logic::cut::{Cut, CutOrder, CutParams, CutStore};
-use sc_logic::dec;
-use sc_logic::factor::DecGraph;
-use sc_logic::refactor;
-use sc_logic::resub;
-use sc_logic::rwr::{Candidate, CutBank};
-use sc_logic::window::{MffcScratch, mffc_cone};
-use sc_logic::{
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Committed, NodeId};
+use craft_kernel::try_map;
+use craft_logic::cut::{Cut, CutOrder, CutParams, CutStore};
+use craft_logic::dec;
+use craft_logic::factor::DecGraph;
+use craft_logic::refactor;
+use craft_logic::resub;
+use craft_logic::rwr::{Candidate, CutBank};
+use craft_logic::window::{MffcScratch, mffc_cone};
+use craft_logic::{
     AigOps, BitNet, Edit, Fanouts, KernelPar, LocalLit, Network, OpenReport, Reader, Storage,
 };
-use sc_pass::rewrite::{
+use craft_pass::rewrite::{
     Edits, Fail, Footprint, Gain, Generator, Layout, Priority, RoundCfg, Seeding, Step, Target,
     drive, run_round,
 };
@@ -136,7 +136,7 @@ pub enum BitRepl {
     /// A decomposition graph over `leaves` (and its complement), which takes the place of the
     /// root.
     Graph(BitGraph),
-    /// The subgraph of the library of `rewrite` that `sc_logic::rwr::evaluate_in` chose, over the
+    /// The subgraph of the library of `rewrite` that `craft_logic::rwr::evaluate_in` chose, over the
     /// leaves of its cut, with the root and its MFFC above the leaves as the generator read them.
     Rwr {
         /// The decision of the port.
@@ -144,7 +144,7 @@ pub enum BitRepl {
         /// The root and its MFFC above the leaves, ascending, as the decision priced it.
         writes: Vec<u32>,
     },
-    /// The graph that `sc_logic::refactor::evaluate` chose, over the leaves of the reconvergence
+    /// The graph that `craft_logic::refactor::evaluate` chose, over the leaves of the reconvergence
     /// driven cut of the root.
     Refactor {
         /// The decision of the port.
@@ -155,7 +155,7 @@ pub enum BitRepl {
         /// The root and its MFFC above the leaves (the whole MFFC for a constant), ascending.
         writes: Vec<u32>,
     },
-    /// The graph that `sc_logic::resub::evaluate` chose, over the divisors of its window: the
+    /// The graph that `craft_logic::resub::evaluate` chose, over the divisors of its window: the
     /// leaves of the reconvergence driven cut, the cone above it and the nodes outside the cone
     /// whose fanins are divisors already.
     Resub {
@@ -360,13 +360,13 @@ pub struct BitFaults {
 impl BitFaults {
     /// The faults of the cut bank.
     #[must_use]
-    pub fn bank(self) -> sc_logic::cut_bank::BankFaults {
-        sc_logic::cut_bank::BankFaults {
+    pub fn bank(self) -> craft_logic::cut_bank::BankFaults {
+        craft_logic::cut_bank::BankFaults {
             keep_gone: self.bank_keeps_gone,
             free_made_sites: self.bank_frees_made_sites,
             never_free: false,
             keep_stale: self.bank_keeps_stale,
-            ..sc_logic::cut_bank::BankFaults::default()
+            ..craft_logic::cut_bank::BankFaults::default()
         }
     }
 }

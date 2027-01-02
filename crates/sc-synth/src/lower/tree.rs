@@ -19,10 +19,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_db::{Addend, Ext, Role};
-use sc_word::{OpId, ValueId};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_db::{Addend, Ext, Role};
+use craft_word::{OpId, ValueId};
 
 use super::arith::SumBuilt;
 use super::casts::CastFault;

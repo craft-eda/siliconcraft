@@ -320,8 +320,8 @@ fn the_graphs_are_the_same_at_one_and_eight_threads() {
             f.graphs.iter().map(|g| g.combs.clone()).collect::<Vec<_>>()
         )
     };
-    let one = sc_kernel::run_at(1, run).unwrap_or_else(|d| panic!("{}", d.message));
-    let eight = sc_kernel::run_at(8, run).unwrap_or_else(|d| panic!("{}", d.message));
+    let one = craft_kernel::run_at(1, run).unwrap_or_else(|d| panic!("{}", d.message));
+    let eight = craft_kernel::run_at(8, run).unwrap_or_else(|d| panic!("{}", d.message));
     assert_eq!(one, eight);
     assert_eq!(one, run());
 }

@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use craft_db::Snapshot;
 use rayon::ThreadPool;
-use sc_db::Snapshot;
 use sc_tiles::{Meta, Survey, TileBlobs, TileId};
 use tokio::sync::oneshot;
 
@@ -273,7 +273,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let snapshot = Arc::new(crate::testing::wired_db(dir.path()).snapshot());
         let survey = Survey::of(&snapshot.design, b"t", &sc_tiles::BuildOptions::default());
-        let pool = sc_kernel::pool::pool(1).unwrap();
+        let pool = craft_kernel::pool::pool(1).unwrap();
         let tiles = OnDemand::new(snapshot, survey, pool, limits, None);
         assert!(tiles.meta().world.zmax >= 2, "{:?}", tiles.meta().world);
         (dir, Arc::new(tiles))

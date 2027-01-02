@@ -25,11 +25,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Bits, OpId, OpKind, OpSpec, Stage, UndefRecord, UndefValue, ValueId, WModuleId, WordIr,
     check_stage,
 };

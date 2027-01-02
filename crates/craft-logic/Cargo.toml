@@ -1,0 +1,40 @@
+[package]
+name = "craft-logic"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Counts the transforms of the NPN search (`npn::work::steps`), for tests of the crates above.
+count-steps = []
+# The test reference: the `IncAig` network, `from_aig`, the parity harness and the helpers that run a
+# command list on it or in a Bit IR session (`parity::via_session`). Off in the product build.
+testing = []
+
+[dependencies]
+craft-aiger = { path = "../craft-aiger" }
+craft-bit = { path = "../craft-bit" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-kernel = { path = "../craft-kernel" }
+sc-lit = { path = "../sc-lit" }
+craft-sat = { path = "../craft-sat" }
+craft-sim = { path = "../craft-sim" }
+
+[dev-dependencies]
+craft-logic = { path = ".", features = ["testing"] }
+craft-bit = { path = "../craft-bit", features = ["testing"] }
+craft-db = { path = "../craft-db" }
+fc-cert = { path = "../fc-cert" }
+datatest-stable = "0.3.3"
+
+# Own process: `datatest-stable` makes one test of each case file under `tests/data/<pass>/`,
+# named by its path, which needs a harness of its own. Page "Writing pass tests".
+[[test]]
+name = "passes"
+path = "tests/passes.rs"
+harness = false

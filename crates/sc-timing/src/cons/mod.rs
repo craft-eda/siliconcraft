@@ -1,7 +1,7 @@
 //! Resolution of the stored constraints: clocks, I/O delays, loads, drives, latencies and
 //! uncertainties, against the names of a timing source and the vertices of its graph.
 //!
-//! The constraint model (`sc_db::constraints`) keeps commands in file order with unresolved
+//! The constraint model (`craft_db::constraints`) keeps commands in file order with unresolved
 //! queries. [`resolve`] walks them in that order, so a clock must be defined before a command
 //! that names it. All values come out in ps and fF.
 //!
@@ -17,11 +17,11 @@
 //! network it traces the clocks and walks the commands again. See the design page
 //! `constraint-resolution`.
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::live::Live;
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::constraints::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::live::Live;
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::constraints::{
     Cmd, Constraint, Constraints, EarlyLate, IoDir, MinMax, ObjSpec, PathClass, RiseFall,
     SenseKind, SetupHold,
 };
@@ -110,7 +110,7 @@ pub struct GenSpec {
     /// (`Rf` index): the source latency of the master is that of this edge. Set with the edges.
     pub master_edge: [Rf; 2],
     /// Where the command is, for the diagnostics of the clock network pass.
-    pub at: sc_api::diag::Location,
+    pub at: craft_api::diag::Location,
 }
 
 /// A clock of the constraints.
@@ -381,7 +381,7 @@ pub(crate) struct Cx<'a> {
     /// is the design in a design-rule command.
     design: Option<String>,
     /// The rows of the flow that declare objects missing: the path-aware pattern and the reason.
-    known: Vec<(sc_text::glob::Pattern, String)>,
+    known: Vec<(craft_text::glob::Pattern, String)>,
     /// An unresolved object of the current query or spec matched a row of the flow.
     declared: bool,
     /// The patterns of the current query or spec whose every match was a kept hierarchy pin
@@ -586,9 +586,10 @@ fn make_cx<'a>(
             .cmds
             .iter()
             .filter_map(|k| match &k.cmd {
-                Cmd::KnownMissing { pattern, reason } => {
-                    Some((sc_text::glob::Pattern::parse_path(pattern), reason.clone()))
-                }
+                Cmd::KnownMissing { pattern, reason } => Some((
+                    craft_text::glob::Pattern::parse_path(pattern),
+                    reason.clone(),
+                )),
                 _ => None,
             })
             .collect(),
@@ -851,7 +852,7 @@ compared_tables!(
 pub const PORT_TABLES: [&str; 4] = ["io_delays", "port_slew", "port_drive", "out_load"];
 
 impl Cx<'_> {
-    fn loc_of(&self, k: &Constraint) -> sc_api::diag::Location {
+    fn loc_of(&self, k: &Constraint) -> craft_api::diag::Location {
         units::span(self.cons, k.file, k.at)
     }
 
@@ -1794,8 +1795,8 @@ impl Cx<'_> {
         r: &mut Resolved,
         value: f64,
         sh: SetupHold,
-        from: Option<&sc_db::constraints::ClockSel>,
-        to: Option<&sc_db::constraints::ClockSel>,
+        from: Option<&craft_db::constraints::ClockSel>,
+        to: Option<&craft_db::constraints::ClockSel>,
         objects: &[ObjSpec],
     ) {
         let Some(ps) = self.ps(value, k.file, k.at) else {

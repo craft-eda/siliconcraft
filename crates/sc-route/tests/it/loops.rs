@@ -7,7 +7,7 @@
     reason = "small numbers in test code"
 )]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_route::detailed::{
     DetailedInput, DetailedResult, RoutedNet, RoutedVia, RoutedWire, Terminal, independent_cycles,
     without_loops,
@@ -403,7 +403,7 @@ impl Rng {
 /// The parts of `r` that the wire ends, the via origins and the pins join: wires join their two
 /// ends, a via joins its two layers (`m1` and `m2` for the via 0, `m2` and `m3` for the via 1),
 /// and a pin on a wire joins it. The parts are the keys of a union of (layer, x, y).
-fn parts(r: &RoutedNet, pins: &[Terminal]) -> (sc_core::dsu::Dsu, Vec<usize>, Vec<usize>) {
+fn parts(r: &RoutedNet, pins: &[Terminal]) -> (craft_core::dsu::Dsu, Vec<usize>, Vec<usize>) {
     use std::collections::BTreeMap;
     let mut id: BTreeMap<(u8, i32, i32), usize> = BTreeMap::new();
     let mut key = |l: u8, x: i32, y: i32| {
@@ -438,7 +438,7 @@ fn parts(r: &RoutedNet, pins: &[Terminal]) -> (sc_core::dsu::Dsu, Vec<usize>, Ve
             }
         }
     }
-    let mut uf = sc_core::dsu::Dsu::new(id.len());
+    let mut uf = craft_core::dsu::Dsu::new(id.len());
     for (a, b) in edges {
         uf.union(a as u32, b as u32);
     }

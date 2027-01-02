@@ -1,9 +1,9 @@
 //! The Elmore slew model of a wire and the buffer load limit that follows from the slew limit
 //! (`Resizer::computeSlewShapeFactor`, `findBufferLoadLimitImpliedByDriverSlew`).
 
+use craft_db::LibSet;
+use craft_db::library::Thresholds;
 use sc_buffer::BufferCell;
-use sc_db::LibSet;
-use sc_db::library::Thresholds;
 use sc_timing::stage::StageCalc;
 
 use super::buftree::MARGIN_PCT;
@@ -36,7 +36,7 @@ pub(super) fn margined(x: f64, pct: f64) -> f64 {
 
 /// The Elmore delay of a wire of resistance `r_w` and capacitance `c_w` into a load `cap`, in
 /// the unit of the product (kOhm times fF is ps) \[@elmore48\]: `r_w (c_w / 2 + cap)`. This is a
-/// lumped closed-form model of one wire segment, not the tree Elmore of `sc_core::rc::elmore`:
+/// lumped closed-form model of one wire segment, not the tree Elmore of `craft_core::rc::elmore`:
 /// the repair works on one segment at a time and has no RC tree to sweep.
 pub(super) fn wire_rc(r_w: f64, c_w: f64, cap: f64) -> f64 {
     r_w * (c_w / 2.0 + cap)

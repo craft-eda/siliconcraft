@@ -4,7 +4,7 @@
 //! [`GlobalKnobs`] and [`MlgKnobs`], which the engine reads and checks. [`DpKnobs`]
 //! declares the third and checks its ranges, and [`PlaceTimingKnobs`] declares the fourth.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::{
     BAD_DENSITY_KNOB, BAD_DP_KNOB, BAD_MIXED_KNOB, BAD_ROUTABILITY_KNOB, BAD_SOLVER_KNOB,
@@ -324,7 +324,7 @@ impl GlobalKnobs {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The knobs of global placement, as the registry declares them.
     /// [`PlaceGlobalKnobs::global_knobs`] converts them to [`GlobalKnobs`], whose fields name
     /// the sources of the defaults.
@@ -576,7 +576,7 @@ impl RoutabilityKnobs {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The knobs of routability-driven placement, as the registry declares them.
     /// [`PlaceRoutabilityKnobs::routability_knobs`] converts them to [`RoutabilityKnobs`],
     /// whose fields name the sources of the defaults.
@@ -730,7 +730,7 @@ impl MlgKnobs {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The knobs of macro legalisation, as the registry declares them.
     /// [`PlaceMlgKnobs::mlg_knobs`] converts them to [`MlgKnobs`], whose fields name the
     /// sources of the defaults.
@@ -770,7 +770,7 @@ impl PlaceMlgKnobs {
 /// The most cells `place.dp.ism_size` allows: the assignment matrix has its square entries.
 pub const ISM_SIZE_MAX: i64 = 1024;
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `place.detailed` (namespace `place.dp`). The paper (Pan, Viswanathan, Chu,
     /// ICCAD 2005) prints the window size of local re-ordering and no other default: it
     /// repeats the passes "until no significant improvement" (Fig. 1, p. 2). The other
@@ -831,7 +831,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `place.legalize` (namespace `place.lg`).
     pub struct LgKnobs in "place.lg" {
         /// Whether `place.legalize` with `scope = all` gives each cell the weight `1 + c` of
@@ -890,7 +890,7 @@ impl DpKnobs {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of timing-driven net weights (namespace `place.timing`). The schedule and the
     /// decay come from DREAMPlace 4.0; whether the weights are on is ours.
     pub struct PlaceTimingKnobs in "place.timing" {
@@ -957,7 +957,7 @@ impl PlaceTimingKnobs {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobValues, Knobs};
+    use craft_api::knob::{KnobValues, Knobs};
 
     use super::*;
 
@@ -991,14 +991,14 @@ mod tests {
             .into_iter()
             .find(|d| d.name == "place.timing.start_iter")
             .unwrap();
-        let e = d.check(&sc_api::knob::KnobValue::Int(0)).unwrap_err();
+        let e = d.check(&craft_api::knob::KnobValue::Int(0)).unwrap_err();
         assert_eq!(e.code().as_str(), "API0004");
         assert!(
             e.message.contains("`place.timing.start_iter` expects"),
             "{}",
             e.message
         );
-        assert!(d.check(&sc_api::knob::KnobValue::Int(1)).is_ok());
+        assert!(d.check(&craft_api::knob::KnobValue::Int(1)).is_ok());
     }
 
     #[test]

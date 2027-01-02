@@ -6,7 +6,7 @@ import ContractFlow from "../../../../components/ContractFlow.tsx";
 
 ## Decision
 
-Each command declares the design facts it requires, provides and invalidates. The facts come from a fixed vocabulary in `sc-api` (`Fact`). The registry rejects contradictory contracts: a command that provides and invalidates the same fact, a query that provides or invalidates a fact, or a fact listed twice (`APP0013` to `APP0015`).
+Each command declares the design facts it requires, provides and invalidates. The facts come from a fixed vocabulary in `craft-api` (`Fact`). The registry rejects contradictory contracts: a command that provides and invalidates the same fact, a query that provides or invalidates a fact, or a fact listed twice (`APP0013` to `APP0015`).
 
 `prepare` derives the facts from the root of the flow and rejects a flow whose facts do not line up, before any step runs:
 
@@ -43,4 +43,4 @@ Commands still check their own preconditions at run time. The contracts find mis
 
 - A fact needs a scope (per corner, per region, per block).
 - Facts should be derived by checking the design instead of declared.
-- Commands need facts outside the vocabulary of `sc-api`.
+- Commands need facts outside the vocabulary of `craft-api`.

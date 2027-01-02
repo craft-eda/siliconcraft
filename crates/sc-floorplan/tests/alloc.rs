@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a test panics on failure")]
 
-use sc_alloc_probe::Counting;
+use craft_alloc_probe::Counting;
 use sc_floorplan::pdn::data::{PdnData, Supply, SupplyUse};
 use sc_floorplan::pdn::glob;
 

@@ -493,7 +493,7 @@ impl Kit {
         }
         let file = self.unit_liberty()?;
         let bytes = std::fs::read(&file).with_context(|| file.display().to_string())?;
-        let (l, _) = sc_liberty::read(&bytes, &file.display().to_string())
+        let (l, _) = craft_liberty::read(&bytes, &file.display().to_string())
             .map_err(|d| anyhow::anyhow!("{}: {d:?}", file.display()))?;
         let time = l
             .time_unit
@@ -552,7 +552,7 @@ fn time_unit_ns(unit: &str) -> Result<f64> {
 }
 
 /// The `capacitive_load_unit` of a Liberty library in pF.
-fn cap_unit_pf(l: &sc_liberty::Library) -> Result<f64> {
+fn cap_unit_pf(l: &craft_liberty::Library) -> Result<f64> {
     let unit = l
         .capacitive_load_unit
         .as_ref()
@@ -1625,7 +1625,7 @@ fn prepare_library(root: &Path, kit: Kit, sc: &Path, text: &str, name: &str) -> 
     let liberty = hd.join(&lib.liberty);
     let d = data(text, kit)?;
     let bytes = std::fs::read(&liberty).with_context(|| liberty.display().to_string())?;
-    let (parsed, _) = sc_liberty::read(&bytes, &liberty.display().to_string())
+    let (parsed, _) = craft_liberty::read(&bytes, &liberty.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {d:?}", liberty.display()))?;
     let cap_pf = cap_unit_pf(&parsed).with_context(|| liberty.display().to_string())?;
     Ok(KitFiles {
@@ -1734,7 +1734,7 @@ fn check_named_cells(
     let mut cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for l in libertys {
         let bytes = std::fs::read(l).with_context(|| l.display().to_string())?;
-        let (parsed, _) = sc_liberty::read(&bytes, &l.display().to_string())
+        let (parsed, _) = craft_liberty::read(&bytes, &l.display().to_string())
             .map_err(|d| anyhow::anyhow!("{}: {d:?}", l.display()))?;
         for c in parsed.cells {
             cells.insert(c.name, c.pins.into_iter().map(|p| p.name).collect());
@@ -1770,7 +1770,7 @@ fn check_named_cells(
 /// the kit (`kit_cap_pf` pF). The unit of the file is read from its `capacitive_load_unit`.
 fn reference(
     liberty: &Path,
-    l: &sc_liberty::Library,
+    l: &craft_liberty::Library,
     lib: &crate::pulp::kit_table::Library,
     kit_cap_pf: f64,
 ) -> Result<Reference> {
@@ -2002,14 +2002,14 @@ mod tests {
             let files = prepare(&root, kit, &sc).unwrap();
             for path in &files.sclibs {
                 let bytes = std::fs::read(path).unwrap();
-                let (lib, _, _) = sc_db::library::decode(&bytes).unwrap();
+                let (lib, _, _) = craft_db::library::decode(&bytes).unwrap();
                 let rules = lib
                     .rcx_rules()
                     .unwrap_or_else(|| panic!("{}: no tables", kit.id()));
                 let routing = lib
                     .layers
                     .iter()
-                    .filter(|l| l.kind == sc_db::library::LayerKind::Routing)
+                    .filter(|l| l.kind == craft_db::library::LayerKind::Routing)
                     .count();
                 eprintln!(
                     "{}: {} metals, {} routing layers, {} tables",
@@ -2614,9 +2614,9 @@ mod tests {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let cfg: Config = toml::from_str(&text).unwrap();
         let lib = &cfg.library["sky130_hd"];
-        let file = sc_testdata::sky130_hd().join(&lib.liberty);
+        let file = craft_testdata::sky130_hd().join(&lib.liberty);
         let bytes = std::fs::read(&file).unwrap();
-        let (parsed, _) = sc_liberty::read(&bytes, "sky130").unwrap();
+        let (parsed, _) = craft_liberty::read(&bytes, "sky130").unwrap();
         let r = reference(&file, &parsed, lib, Kit::SKY130.cap_unit_pf().unwrap()).unwrap();
         assert_eq!(r.driving_cell, "sky130_fd_sc_hd__inv_1");
         assert_eq!(r.driving_pin, "Y");

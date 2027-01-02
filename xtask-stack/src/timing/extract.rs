@@ -215,12 +215,12 @@ pub fn max_elmore(net: &Net, pin_cap: &BTreeMap<String, f64>) -> Option<f64> {
             c[new] = cap[old];
         }
     }
-    let (_, delay) = sc_core::rc::elmore(&tree.parent, &tree.r, &c);
+    let (_, delay) = craft_core::rc::elmore(&tree.parent, &tree.r, &c);
     at.iter().map(|&s| delay[s]).reduce(f64::max)
 }
 
 /// The resistors of a net read as a tree from node 0, the driver, breadth first: a parent has a
-/// lower index than its children, the form [`sc_core::rc::elmore`] takes.
+/// lower index than its children, the form [`craft_core::rc::elmore`] takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rooted {
     /// The parent of each node of the tree; the root's is itself.

@@ -16,12 +16,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::{Env, Job};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BitIr, Lit, SeqInfo, SetReset};
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_kernel::{Env, Job};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
     ControlCounts, ControlFault, DontUse, FfExtract, Known, LowerOpts, Lowered, MatchLib,
@@ -32,7 +32,7 @@ use sc_synth::{
 use crate::common;
 
 use common::fixture::libs_with_a_sync_reset_flop;
-use sc_word::{
+use craft_word::{
     Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, VerifyOptions, WModuleId, WordIr, verify,
 };
 
@@ -46,7 +46,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -119,7 +119,7 @@ fn icmp_eq(ir: &mut WordIr, m: WModuleId, a: ValueId, b: ValueId) -> ValueId {
         .add_op(
             m,
             OpSpec::Icmp {
-                pred: sc_word::Pred::Eq,
+                pred: craft_word::Pred::Eq,
                 a,
                 b,
             },
@@ -236,7 +236,7 @@ fn take_on(ir: &WordIr, lib: &MatchLib) -> (WordIr, ControlCounts, Lowered) {
         .collect();
     assert!(errs.is_empty(), "{errs:#?}");
     let mut l = lower(&out, sky130(), lib, &LowerOpts::default()).unwrap();
-    assert_eq!(sc_bit::verify(&l.bit, &table).diags, []);
+    assert_eq!(craft_bit::verify(&l.bit, &table).diags, []);
     let found = self_check(&out, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
     l.bit = crate::legalize_dff::legalized(std::mem::take(&mut l.bit), sc_synth::carriers(lib));
@@ -582,7 +582,11 @@ impl Pass<WordSubject> for Wrong {
         })
     }
 
-    fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), sc_api::diag::Diagnostic> {
+    fn run(
+        &mut self,
+        s: &mut WordSubject,
+        _env: &mut Env,
+    ) -> Result<(), craft_api::diag::Diagnostic> {
         let (mut out, _) = ff_extract(&s.ir)?;
         let m = out.modules()[0];
         let reg = out
@@ -786,7 +790,7 @@ fn the_residual_select_of_a_split_with_entries_left_stays_a_proved_decode() {
     let d = out.value_op(shape(&out, q).d);
     assert_eq!(out.op_kind(d), OpKind::OnehotMux);
     let sel = out.op_args(d)[0];
-    let decode = sc_word::select_decode_under(&out, sel, &[]);
+    let decode = craft_word::select_decode_under(&out, sel, &[]);
     assert!(decode.exclusive && decode.total, "{decode:?}");
 }
 
@@ -1041,9 +1045,9 @@ fn a_reset_under_the_enable_to_a_value_builds_no_and() {
     // The reset value is not a constant, so the reset goes into the data under the enable and
     // `r & e` is not built.
     let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i2\n  %2 = input \"e\" : i1\n  %3 = input \"r\" : i1\n  %4 = input \"v\" : i2\n  %5 = reg \"q[1:0]\" %0, %1 en %2 rst sync_en %3, %4 : i2\n  output \"q\" %5\n}\n";
-    let mut sink = sc_word::text::Detached::default();
-    let (ir, _) =
-        sc_word::text::parse_with(text, "t.word", &mut sink).unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut sink = craft_word::text::Detached::default();
+    let (ir, _) = craft_word::text::parse_with(text, "t.word", &mut sink)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
     let mut l = lower(&ir, sky130(), reset_lib(), &LowerOpts::default()).unwrap();
     assert_eq!(self_check(&ir, &l, 8, 7).unwrap(), []);
     l.bit =
@@ -1067,7 +1071,7 @@ fn a_reset_under_the_enable_to_a_value_builds_no_and() {
         .bit
         .nodes_of(m)
         .into_iter()
-        .filter(|n| l.bit.node_kind(*n) == sc_bit::NodeKind::And)
+        .filter(|n| l.bit.node_kind(*n) == craft_bit::NodeKind::And)
         .filter(|n| {
             let mut f = l.bit.fanins(*n);
             f.sort();
@@ -1079,7 +1083,7 @@ fn a_reset_under_the_enable_to_a_value_builds_no_and() {
     assert_eq!((q.en, q.sync_ctrl), (Some(ins[0]), None));
 }
 
-fn flop_of(l: &Lowered, m: sc_bit::BModuleId) -> SeqInfo {
+fn flop_of(l: &Lowered, m: craft_bit::BModuleId) -> SeqInfo {
     let n = l
         .bit
         .nodes_of(m)
@@ -1919,7 +1923,7 @@ fn row_registers(rows: u32, style: Style, arm: impl Fn(u32) -> u32) -> RowMem {
 }
 
 fn reg_name(ir: &WordIr, o: OpId) -> String {
-    ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).to_owned()
+    ir.str(craft_word::StrId::new(ir.op_attr(o)[1])).to_owned()
 }
 
 /// The registers of module `m`: (name, enable), by name.
@@ -2227,7 +2231,7 @@ fn random_nested_holds_keep_the_next_state_at_any_thread_count() {
         assert_eq!(exact_holds(&ir, &out).unwrap(), 0, "seed {seed}");
         nested += c.nested_holds;
         let run = |threads: usize| {
-            sc_kernel::pool(threads).unwrap().install(|| {
+            craft_kernel::pool(threads).unwrap().install(|| {
                 let t = take_controls_with(&ir, ProofBudget::DEFAULT, &Job::default()).unwrap();
                 (ops_text(&t.ir), t.counts)
             })

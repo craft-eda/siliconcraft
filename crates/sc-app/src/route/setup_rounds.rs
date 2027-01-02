@@ -7,11 +7,11 @@
 //! saved state exists besides the current one. The eco and the mark are the ones of the antenna
 //! repair (`antenna_rounds.rs`).
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_drc::Scope;
-use sc_kernel::Ctx;
 use sc_route::codes::{SETUP_ROUND_BACK, SETUP_ROUNDS, SETUP_ROUNDS_PARAM};
 use sc_timing::{El, Scenario};
 use schemars::JsonSchema;
@@ -21,7 +21,7 @@ use super::antenna_rounds::{is_eco_refusal, route_eco_step, totals};
 use super::check::{Masks, check_design};
 use super::extract::{ExtractCmd, ExtractParams};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RepairSetupCmd));
 }
 
@@ -479,8 +479,8 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 route.detailed -label detailed
-route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
-route.repair_setup -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -max_rounds 3 -label setup
+route.extract -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+route.repair_setup -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -max_rounds 3 -label setup
 ",
         )]})
         .with_see_also(&["optimize", "route.eco", "route.extract", "route.repair_antennas"])
@@ -703,7 +703,7 @@ mod tests {
     }
 
     fn run(s: &mut Script, max_rounds: u32) -> RepairSetupOut {
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         repair_setup_with(&mut ctx, &params(max_rounds), s).unwrap()
     }
 
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn a_bad_parameter_is_refused_with_its_code() {
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let mut s = script(vec![]);
         {
             let p = RepairSetupParams {

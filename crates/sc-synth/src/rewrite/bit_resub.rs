@@ -1,8 +1,8 @@
 //! `resub` of ABC on the whole stored body, through the rewrite driver.
 //!
 //! [`ResubGen`] is the generator of [`BitTarget`] that calls the read-only decision of the port,
-//! [`sc_logic::resub::evaluate`], the same function the serial loop of the port
-//! ([`sc_logic::resub::resub_in`]) calls for each root. There is no second copy of the cut, the
+//! [`craft_logic::resub::evaluate`], the same function the serial loop of the port
+//! ([`craft_logic::resub::resub_in`]) calls for each root. There is no second copy of the cut, the
 //! divisors, the simulation, the tries or the level rule: `resub` here only chooses the node a
 //! decision is asked for, in which wave, and what is applied. The host is the one of `rewrite`
 //! and `refactor`: the same wave, claims, retries, revalidation at the splice and levels; only
@@ -12,7 +12,7 @@
 //! **View.** The window of a root is the one `Abc_NtkResubstitute` makes (`abcResub.c`,
 //! `berkeley-abc/abc`; the cut manager is `Abc_NtkManCutStart(nCutMax, 100000, 100000, 100000)`,
 //! so no fanout stops the cut): the reconvergence-driven cut of at most `K` leaves
-//! ([`sc_logic::cut::reconv_cut`], `Abc_NodeFindCut`) and its cone, the MFFC above the cut
+//! ([`craft_logic::cut::reconv_cut`], `Abc_NodeFindCut`) and its cone, the MFFC above the cut
 //! (`Abc_NodeMffcLabel`), and the divisors of `Abc_ManResubCollectDivs`: the leaves, the cone
 //! outside the MFFC, and then the fanouts of the divisors that are not outputs, whose level is at
 //! most the required level of the root, whose two fanins are divisors already and neither of
@@ -45,7 +45,7 @@
 //! descending and then root id, a decision that meets an earlier edit of its wave is made again
 //! in a later wave, and a decision the splice refuses is dropped.
 //!
-//! **Cost.** Parallel: the decisions (`sc_kernel::try_map`). Serial: the seeds (one scan of the
+//! **Cost.** Parallel: the decisions (`craft_kernel::try_map`). Serial: the seeds (one scan of the
 //! ids), the claims and the splices, each edit-sized. Memory: the session and, per thread at
 //! work, one scratch of MFFC labels and divisor marks (sparse maps sized by the window it works
 //! on, never by the body), the simulation words of one decision (at most 150 divisors times
@@ -54,10 +54,10 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_logic::resub::{self, ResubParams};
-use sc_logic::window::{MffcScratch, mffc_cone};
-use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
+use craft_api::diag::Diagnostic;
+use craft_logic::resub::{self, ResubParams};
+use craft_logic::window::{MffcScratch, mffc_cone};
+use craft_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
 
 use super::bit::{BitRepl, BitTarget, BitWindow};
 
@@ -86,7 +86,7 @@ impl ResubGen {
     ///
     /// # Errors
     /// `-K` outside 4 to 16 or `-N` above 3.
-    pub fn new(params: ResubParams) -> Result<ResubGen, sc_logic::net::NetError> {
+    pub fn new(params: ResubParams) -> Result<ResubGen, craft_logic::net::NetError> {
         Ok(ResubGen {
             params: params.completed()?,
             completion_order: false,

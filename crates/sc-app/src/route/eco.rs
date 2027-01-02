@@ -8,16 +8,16 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Point;
-use sc_core::id::NetId;
-use sc_db::{Design, LibSet, RouteKind, SegForm, ViaRef};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::NetId;
+use craft_db::{Design, LibSet, RouteKind, SegForm, ViaRef};
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_drc::{Class, Scope, Store};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
 use sc_route::RouteDetailedKnobs;
 use sc_route::antenna::HeldHops;
 use sc_route::codes::REPAIR_STOP;
@@ -36,7 +36,7 @@ use super::detailed::{
     stall_note, stall_of, stop_of,
 };
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RouteEcoCmd));
 }
 
@@ -208,7 +208,7 @@ fn metal_of(
             .as_ref()
             .and_then(|n| input.vias.iter().position(|v| &v.name == n));
         match found {
-            Some(v) if *d.vias.orient.get(r) == sc_core::geom::Orient::N => {
+            Some(v) if *d.vias.orient.get(r) == craft_core::geom::Orient::N => {
                 out.vias.push(RoutedVia {
                     via: u32::try_from(v).unwrap_or(u32::MAX),
                     at,
@@ -619,7 +619,7 @@ fn metals_of(
 fn detailed_options(
     knobs: &RouteDetailedKnobs,
     effort: sc_route::detailed::Effort,
-    values: &sc_api::knob::KnobValues,
+    values: &craft_api::knob::KnobValues,
 ) -> DetailedOptions {
     let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
     DetailedOptions {
@@ -762,7 +762,7 @@ fn remask(
         return 0;
     }
     let differs =
-        |want: sc_core::mask::Mask, has: sc_core::mask::Mask| want.is_some() && want != has;
+        |want: craft_core::mask::Mask, has: craft_core::mask::Mask| want.is_some() && want != has;
     let lib_of = |layer: usize| u16::try_from(layer).unwrap_or(u16::MAX);
     let via_name = |r: u32| match *d.vias.via.get(r) {
         ViaRef::Lib(i) => d
@@ -816,7 +816,7 @@ fn remask(
 
 /// The metrics of the step; `changed` is the number of nets found changed.
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &RouteEcoOut, changed: u64) {
+fn record_metrics(ev: &mut craft_api::event::EventBuf, out: &RouteEcoOut, changed: u64) {
     for (n, v) in [
         ("route.eco.nets", out.nets),
         ("route.eco.changed_nets", changed),
@@ -949,7 +949,7 @@ fn finish_rows(
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::{held_of, held_violated, hops_left};
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Violation};
     use sc_route::antenna::HeldHops;
     use sc_route::antenna::NewWire;

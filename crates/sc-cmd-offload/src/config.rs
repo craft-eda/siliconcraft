@@ -1,12 +1,14 @@
 //! Reading the host configuration and the engine manifests (TOML) into the types of
-//! `sc_worker::offload::config`.
+//! `craft_worker::offload::config`.
 
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
-use sc_worker::codes;
-use sc_worker::offload::config::{CONFIG_ENV, ConfigFile, Engine, Host, HostConfig, config_path};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use craft_worker::codes;
+use craft_worker::offload::config::{
+    CONFIG_ENV, ConfigFile, Engine, Host, HostConfig, config_path,
+};
 
 /// The largest configuration or manifest file that is read, in bytes.
 const FILE_CAP: u64 = 1024 * 1024;
@@ -20,7 +22,7 @@ pub struct Loaded {
     pub path: PathBuf,
 }
 
-fn read_capped(path: &Path, code: &sc_api::diag::Code) -> Result<String, Diagnostic> {
+fn read_capped(path: &Path, code: &craft_api::diag::Code) -> Result<String, Diagnostic> {
     let err = |e: String| Diagnostic::new(code.clone(), format!("{}: {e}", path.display()));
     let len = std::fs::metadata(path)
         .map_err(|e| err(e.to_string()))?
@@ -32,7 +34,7 @@ fn read_capped(path: &Path, code: &sc_api::diag::Code) -> Result<String, Diagnos
 }
 
 /// Reads and checks the host configuration: the file `given`, else the file of
-/// `sc_worker::offload::config_path`.
+/// `craft_worker::offload::config_path`.
 ///
 /// # Errors
 ///

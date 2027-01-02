@@ -8,12 +8,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_db::library::{
     ClassSub, InputLevels, Master, MasterClass, MasterIo, OutputLevels, PinPad, PinUse,
 };
-use sc_liberty::{Cell, Library};
-use sc_text::num::Num;
+use craft_liberty::{Cell, Library};
+use craft_text::num::Num;
 
 use crate::codes::{
     LB0090, LB0091, LB0092, LB0093, LB0094, LB0095, LB0096, LB0097, LB0098, LB0099, LB0101, LB0102,
@@ -147,7 +147,7 @@ fn join<T: PartialEq>(
     new: T,
     what: &str,
     show: impl Fn(&T) -> String,
-    at: sc_api::diag::Location,
+    at: craft_api::diag::Location,
     ctx: &mut Ctx,
 ) {
     match into.iter().find(|x| name_of(x) == name_of(&new)) {
@@ -231,7 +231,7 @@ fn lef_class(m: &Master) -> String {
 }
 
 /// The pins and `pg_pin`s of a cell with `is_pad`: name and span.
-fn pad_pin_names(cell: &Cell) -> impl Iterator<Item = (&str, sc_format::Span)> {
+fn pad_pin_names(cell: &Cell) -> impl Iterator<Item = (&str, craft_format::Span)> {
     cell.pins
         .iter()
         .filter(|p| p.is_pad)
@@ -651,7 +651,7 @@ pub(crate) fn apply(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Diagnostic, Severity};
+    use craft_api::diag::{Diagnostic, Severity};
 
     use super::*;
     use crate::physical;
@@ -675,7 +675,7 @@ mod tests {
 
     fn run(header: &str, cell: &str, class: &str, pins: &str) -> (Vec<Master>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{cell}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut masters = masters_of(&lef_macro(class, pins));
         let mut ctx = Ctx::new();
         let _ = apply(&[("t.lib", &lib)], &mut masters, &mut ctx);
@@ -1015,7 +1015,7 @@ mod tests {
             let src = format!(
                 "library (t) {{\nvoltage_unit : \"1V\"; voltage_map (vdd, 1);\n{cell}\n}}\n"
             );
-            sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0
+            craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0
         };
         let a = file(
             "cell (a) { pad_cell : true; pg_pin (vdd) { voltage_name : vdd; pg_type : primary_power; } pin (pad) { direction : inout; is_pad : true; } }",

@@ -1,6 +1,6 @@
 //! Power switches (6.22, 6.35) and power models (6.3, 6.9, 6.11, 6.28, 6.30).
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use super::supply::Ref;
 use crate::expr::Expr;

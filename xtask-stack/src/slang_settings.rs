@@ -372,7 +372,7 @@ mod tests {
     fn slang_settings_page_has_every_worker_option() {
         let request = read("workers/slang/src/request.cpp");
         let main = read("workers/slang/src/main.cpp");
-        let bundle_rs = read("crates/sc-slang/src/bundle.rs");
+        let bundle_rs = read("crates/craft-slang/src/bundle.rs");
         let emit = read("workers/slang/src/emit.cpp");
         let page = page();
 
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn slang_settings_rows_fail_when_stale_or_missing() {
         let request = read("workers/slang/src/request.cpp");
-        let bundle_rs = read("crates/sc-slang/src/bundle.rs");
+        let bundle_rs = read("crates/craft-slang/src/bundle.rs");
         let page = page();
         assert_eq!(check_rows(&request, &bundle_rs, &page), Ok(()));
         // A row for a limit the worker no longer reads.
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn bundle_carries_every_fixed_setting() {
         let request = read("workers/slang/src/request.cpp");
-        let bundle_rs = read("crates/sc-slang/src/bundle.rs");
+        let bundle_rs = read("crates/craft-slang/src/bundle.rs");
         let page = page();
         // Every field of `SlangSettings` is read by the worker and has a row on the page.
         let settings = bundle_rs

@@ -2,11 +2,11 @@
 //! of the command were last checked on, for a timer outside the tool.
 //!
 //! The overlay lives beside a hierarchical design and the DEF writer takes a flat one, so the file
-//! is made in a fork of the database ([`sc_db::Db::fork`]), never in the database of the command
+//! is made in a fork of the database ([`craft_db::Db::fork`]), never in the database of the command
 //! (a transaction there, even a dropped one, would leave its names and IDs in the checkpoint): in
 //! one transaction of the fork the overlay's die, rows and I/O pins are added, every live cell
 //! gets its trial place (status `PLACED`), the keep markers are cleared so that every module
-//! instance is expanded, and `sc_db::flatten` makes the flat design, which carries the place of
+//! instance is expanded, and `craft_db::flatten` makes the flat design, which carries the place of
 //! each cell to its flat cell named `path/local`. The existing writer
 //! (`sc_cmd_io::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
 //! fork is dropped. Positions are those of the trial: the rounded output of the global placement
@@ -20,8 +20,8 @@
 //! flatten adds to the fork (the other columns are shared copy-on-write), and the DEF text.
 
 use crate::codes::TRIAL_DEF_PLACED;
-use sc_api::diag::Diagnostic;
-use sc_db::{Design, PlaceStatus};
+use craft_api::diag::Diagnostic;
+use craft_db::{Design, PlaceStatus};
 
 /// The first part of a floorplan or placement that `design` already has, or `None`. The trial
 /// placement file holds the trial floorplan and placement only (`OPT0037`).

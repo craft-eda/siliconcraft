@@ -19,58 +19,58 @@ nix = { version = "0.31.3", default-features = false, features = ["process", "re
 parquet = { version = "60.0.0", default-features = false }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
-sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
-sc-api = { path = "../crates/sc-api" }
-sc-bit = { path = "../crates/sc-bit" }
+craft-alloc-probe = { path = "../crates/craft-alloc-probe" }
+craft-api = { path = "../crates/craft-api" }
+craft-bit = { path = "../crates/craft-bit" }
 sc-blif = { path = "../crates/sc-blif" }
 sc-buffer = { path = "../crates/sc-buffer" }
 sc-check = { path = "../crates/sc-check" }
 sc-app = { path = "../crates/sc-app" }
-sc-cmd-base = { path = "../crates/sc-cmd-base" }
+craft-cmd-base = { path = "../crates/craft-cmd-base" }
 sc-size = { path = "../crates/sc-size" }
-sc-aiger = { path = "../crates/sc-aiger" }
-sc-cli = { path = "../crates/sc-cli" }
+craft-aiger = { path = "../crates/craft-aiger" }
+craft-cli = { path = "../crates/craft-cli" }
 sc-cmd-timing = { path = "../crates/sc-cmd-timing" }
 sc-cmd-view = { path = "../crates/sc-cmd-view" }
-sc-core = { path = "../crates/sc-core" }
-sc-db = { path = "../crates/sc-db" }
+craft-core = { path = "../crates/craft-core" }
+craft-db = { path = "../crates/craft-db" }
 sc-def = { path = "../crates/sc-def" }
 sc-drc = { path = "../crates/sc-drc" }
 sc-ctree = { path = "../crates/sc-ctree" }
 sc-extract = { path = "../crates/sc-extract" }
-sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
-sc-frontend = { path = "../crates/sc-frontend" }
+fc-rtl = { path = "../crates/fc-rtl" }
+craft-frontend = { path = "../crates/craft-frontend" }
 sc-grid = { path = "../crates/sc-grid" }
-sc-format = { path = "../crates/sc-format" }
+craft-format = { path = "../crates/craft-format" }
 sc-bookshelf = { path = "../crates/sc-bookshelf" }
 sc-bundle = { path = "../crates/sc-bundle" }
 sc-routefmt = { path = "../crates/sc-routefmt" }
 sc-gds = { path = "../crates/sc-gds" }
 sc-io = { path = "../crates/sc-io" }
-sc-lef = { path = "../crates/sc-lef" }
-sc-verilog = { path = "../crates/sc-verilog" }
-sc-liberty = { path = "../crates/sc-liberty" }
-sc-testdata = { path = "../crates/sc-testdata" }
-sc-text = { path = "../crates/sc-text" }
-sc-kernel = { path = "../crates/sc-kernel" }
-sc-logic = { path = "../crates/sc-logic" }
+craft-lef = { path = "../crates/craft-lef" }
+craft-verilog = { path = "../crates/craft-verilog" }
+craft-liberty = { path = "../crates/craft-liberty" }
+craft-testdata = { path = "../crates/craft-testdata" }
+craft-text = { path = "../crates/craft-text" }
+craft-kernel = { path = "../crates/craft-kernel" }
+craft-logic = { path = "../crates/craft-logic" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
-sc-rckit = { path = "../crates/sc-rckit" }
-sc-rcx-rules = { path = "../crates/sc-rcx-rules" }
+craft-rckit = { path = "../crates/craft-rckit" }
+craft-rcx-rules = { path = "../crates/craft-rcx-rules" }
 sc-route = { path = "../crates/sc-route" }
 sc-saif = { path = "../crates/sc-saif" }
 sc-sdc = { path = "../crates/sc-sdc" }
 sc-upf = { path = "../crates/sc-upf" }
-sc-sat = { path = "../crates/sc-sat" }
+craft-sat = { path = "../crates/craft-sat" }
 sc-spef = { path = "../crates/sc-spef" }
 sc-steiner = { path = "../crates/sc-steiner" }
 sc-synth = { path = "../crates/sc-synth" }
-sc-tcl = { path = "../crates/sc-tcl" }
-sc-wave = { path = "../crates/sc-wave" }
+craft-tcl = { path = "../crates/craft-tcl" }
+craft-wave = { path = "../crates/craft-wave" }
 sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 sc-timing = { path = "../crates/sc-timing" }
-sc-word = { path = "../crates/sc-word", features = ["testing"] }
-sc-worker = { path = "../crates/sc-worker" }
+craft-word = { path = "../crates/craft-word", features = ["testing"] }
+craft-worker = { path = "../crates/craft-worker" }
 schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
@@ -88,4 +88,4 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 
 [dev-dependencies]
 sc-io = { path = "../crates/sc-io" }
-sc-logic = { path = "../crates/sc-logic", features = ["testing"] }
+craft-logic = { path = "../crates/craft-logic", features = ["testing"] }

@@ -44,7 +44,7 @@ The traces and the stop point of the work limit do not depend on the host; only 
 
 ## Trace format
 
-A trace holds the value of every latch before step 0 and the inputs of each step. With several clocks the clock edges of a step are inputs too, and the levels of the ports with both edges are latches. `equiv/cex/b<i>.clocks` lists the edges of each step in words. A latch with a reset value carries that value; a free latch carries its value from the model. The trace is written in the AIGER witness format by `sc_equiv_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`.
+A trace holds the value of every latch before step 0 and the inputs of each step. With several clocks the clock edges of a step are inputs too, and the levels of the ports with both edges are latches. `equiv/cex/b<i>.clocks` lists the edges of each step in words. A latch with a reset value carries that value; a free latch carries its value from the model. The trace is written in the AIGER witness format by `craft_model_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`.
 
 ## Confirmation and output
 

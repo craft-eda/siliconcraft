@@ -2,10 +2,10 @@
 
 use std::cmp::{Ordering, Reverse};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, PortId};
 use sc_buffer::{BufferCell, StageDetail, StageEst, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, PortId};
 
 use super::stage::{CellData, Class, Env, Limits, NetRef, Next, Stage};
 

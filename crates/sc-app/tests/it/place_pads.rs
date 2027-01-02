@@ -8,9 +8,9 @@
 
 use std::path::Path;
 
-use sc_core::geom::Orient;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_core::geom::Orient;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, standard};
@@ -129,7 +129,7 @@ END LIBRARY
 ";
 
 fn sclib(reg: &sc_app::Registry, dir: &Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -261,7 +261,7 @@ fn place(
     ctx: &mut Ctx,
     reg: &sc_app::Registry,
     p: Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     run(reg, "floorplan.place_pads", ctx, p)
 }
 
@@ -343,8 +343,8 @@ fn packed_group_and_supply_chain_after_a_pad() {
     let d = &snap.design;
     let i = find(&ctx, "vdd0");
     assert_eq!(
-        d.pins_of(sc_core::id::InstId::new(i)),
-        Vec::<sc_core::id::PinId>::new()
+        d.pins_of(craft_core::id::InstId::new(i)),
+        Vec::<craft_core::id::PinId>::new()
     );
 }
 
@@ -770,7 +770,7 @@ fn a_stored_rule_whose_port_is_gone() {
             .unwrap()
     };
     let mut t = ctx.db.begin();
-    t.delete_port(sc_core::id::PortId::new(port)).unwrap();
+    t.delete_port(craft_core::id::PortId::new(port)).unwrap();
     let _ = t.commit("drop c");
     fails(
         &mut ctx,
@@ -835,7 +835,7 @@ fn a_net_with_two_ports_or_two_pads_is_ambiguous() {
         let d = &snap.design;
         let top = d.top.unwrap();
         let port = |n: &str| {
-            sc_core::id::PortId::new(
+            craft_core::id::PortId::new(
                 d.module_ports(top)
                     .into_iter()
                     .find(|&p| d.port_names(p).0 == n)
@@ -843,7 +843,7 @@ fn a_net_with_two_ports_or_two_pads_is_ambiguous() {
             )
         };
         let net = d.ports.net_of(port("c")).unwrap();
-        let pb = sc_core::id::InstId::new(find(&ctx, "pb"));
+        let pb = craft_core::id::InstId::new(find(&ctx, "pb"));
         (port("y"), net, d.pins_of(pb)[0])
     };
     // `y` joins the net of `c`: the pad pc has two ports.
@@ -913,10 +913,10 @@ fn place_pins_leaves_pad_ports_alone() {
             .unwrap()
     };
     let mut t = ctx.db.begin();
-    let pin = t.add_io_pin(sc_core::id::PortId::new(port)).unwrap();
+    let pin = t.add_io_pin(craft_core::id::PortId::new(port)).unwrap();
     t.place_io_pin(
         pin,
-        sc_core::geom::Point { x: 1000, y: 0 },
+        craft_core::geom::Point { x: 1000, y: 0 },
         Orient::N,
         PlaceStatus::Placed,
     )
@@ -992,9 +992,9 @@ endmodule
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     // The pads need only the die (the netlist has no cell with an area for `floorplan.init`).
     let mut t = ctx.db.begin();
-    t.set_die(Some(sc_core::geom::Rect {
-        lo: sc_core::geom::Point { x: 0, y: 0 },
-        hi: sc_core::geom::Point {
+    t.set_die(Some(craft_core::geom::Rect {
+        lo: craft_core::geom::Point { x: 0, y: 0 },
+        hi: craft_core::geom::Point {
             x: 3_000_000,
             y: 3_000_000,
         },
@@ -1334,8 +1334,8 @@ fn cell_of(ctx: &Ctx, name: &str) -> String {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     match *d.insts.master.get(i) {
-        sc_db::MasterRef::LibCell(c) => d.libs.as_ref().unwrap().master(c).name.clone(),
-        sc_db::MasterRef::Module(_) => String::new(),
+        craft_db::MasterRef::LibCell(c) => d.libs.as_ref().unwrap().master(c).name.clone(),
+        craft_db::MasterRef::Module(_) => String::new(),
     }
 }
 
@@ -1408,10 +1408,10 @@ after = "vdd0"
             .unwrap();
         let mut t = ctx.db.begin();
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "vdd0",
             top,
-            sc_db::MasterRef::LibCell(cell),
+            craft_db::MasterRef::LibCell(cell),
         )
         .unwrap();
         let _ = t.commit("a user instance");
@@ -1441,8 +1441,8 @@ fn place_pins_needs_no_bond_side() {
     let mut t = ctx.db.begin();
     for (k, i) in pads.iter().enumerate() {
         t.place(
-            sc_core::id::InstId::new(*i),
-            sc_core::geom::Point {
+            craft_core::id::InstId::new(*i),
+            craft_core::geom::Point {
                 x: 10_000 * i32::try_from(k).unwrap(),
                 y: 0,
             },
@@ -1541,14 +1541,14 @@ fn a_user_instance_with_a_made_name_is_not_ours() {
                     .unwrap(),
             )
         };
-        let old = sc_core::id::InstId::new(find(&ctx, "vdd0"));
+        let old = craft_core::id::InstId::new(find(&ctx, "vdd0"));
         let mut t = ctx.db.begin();
         t.delete_inst(old).unwrap();
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "vdd0",
             top,
-            sc_db::MasterRef::LibCell(cell),
+            craft_db::MasterRef::LibCell(cell),
         )
         .unwrap();
         let _ = t.commit("a user instance");

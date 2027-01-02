@@ -2,22 +2,22 @@
 //!
 //! The command is a query. It prints the frozen Word IR, runs the pinned slang worker in its
 //! `--ast-json` mode on the request bundle of the RTL, and hands both to
-//! `sc_equiv::run::run_frontend`. It changes nothing in the design and succeeds only for the
+//! `fc_equiv::run::run_frontend`. It changes nothing in the design and succeeds only for the
 //! status `equivalent`.
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_equiv::run::{BlackBoxEntry, FrontendJob, claim_run_dir, run_frontend_observed};
-use sc_equiv::runner::Runner;
-use sc_equiv::verdict::RunStatus;
-use sc_frontend::codes::NO_TOP;
-use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
-use sc_kernel::Ctx;
-use sc_word::{WORD_GOLDEN, WordIr};
-use sc_worker::WorkerEnv;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_frontend::codes::NO_TOP;
+use craft_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
+use craft_kernel::Ctx;
+use craft_word::{WORD_GOLDEN, WordIr};
+use craft_worker::WorkerEnv;
+use fc_equiv::run::{BlackBoxEntry, FrontendJob, claim_run_dir, run_frontend_observed};
+use fc_equiv::runner::Runner;
+use fc_equiv::verdict::RunStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +26,10 @@ use super::meter::JobMeter;
 use super::runner::ProcessRunner;
 use super::slang::{SlangAst, run as run_slang};
 use crate::codes::{EQUIV_FILE, EQUIV_NO_BUNDLE, EQUIV_NO_GOLDEN};
+use craft_kernel::fail;
 use sc_cmd_synth::elaborate::BlackBoxParam;
-use sc_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(FrontendCmd));
 }
 
@@ -115,7 +115,7 @@ equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
             "black_boxes[].cell",
         ])
         .with_phases(&["read"])
-        .with_optional_phases(sc_equiv::run::OPTIONAL_PHASES)
+        .with_optional_phases(fc_equiv::run::OPTIONAL_PHASES)
         .with_summary(&["equiv.frontend.outputs", "equiv.frontend.proved"])
         .with_facts(&[Fact::Rtl], &[], &[])
     }
@@ -190,7 +190,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
             "the design holds no record of the request that made the frozen Word IR: run `elaborate` again",
         ));
     };
-    let text = sc_word::text::print(golden, design);
+    let text = craft_word::text::print(golden, design);
     let bundle = record.bytes();
     let (clock, clock_notes) = run_clocks(&set, &snap.design)?;
     let out = Path::new(&p.out_dir);
@@ -274,11 +274,11 @@ fn check(
 pub(super) mod tests {
     use std::sync::Arc;
 
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     #[cfg(debug_assertions)]
-    use sc_api::live::Live;
-    use sc_db::Db;
-    use sc_equiv::testing::FakeRunner;
+    use craft_api::live::Live;
+    use craft_db::Db;
+    use fc_equiv::testing::FakeRunner;
 
     use super::super::knobs::all_defs;
     use super::*;
@@ -314,7 +314,7 @@ pub(super) mod tests {
         fn ast(&self, _: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
             *self.seen.borrow_mut() = bundle.to_vec();
             let p = Path::new(crate::manifest_dir())
-                .join(format!("../sc-equiv-rtl/tests/ast/{}.json", self.ast));
+                .join(format!("../fc-rtl/tests/ast/{}.json", self.ast));
             Ok(SlangAst {
                 json: std::fs::read(p).unwrap(),
                 bundle_hash: super::super::slang::bundle_hash(bundle),
@@ -339,7 +339,7 @@ pub(super) mod tests {
         );
         let mut t = c.db.begin();
         if let Some(text) = golden {
-            let (ir, _) = sc_word::text::parse(text, "golden.wir", &mut t).unwrap();
+            let (ir, _) = craft_word::text::parse(text, "golden.wir", &mut t).unwrap();
             t.set_extension(Arc::new(ir.golden())).unwrap();
         }
         if let Some(b) = record {

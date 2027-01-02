@@ -3,10 +3,10 @@
 //! A host (`sc-app`) supplies a [`MarkerSource`] backed by the DRC check model when registering
 //! `sc-cmd-view`.
 
-use sc_api::diag::Diagnostic;
-use sc_cmd_base::codes::INSPECT_INVALID;
-use sc_db::Design;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_cmd_base::codes::INSPECT_INVALID;
+use craft_db::Design;
+use craft_kernel::Ctx;
 
 use super::Built;
 

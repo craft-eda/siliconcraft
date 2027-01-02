@@ -57,12 +57,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Anchor, Bits, Leaf, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Stage, Ty, ValueId,
     ValueRank, WModuleId, WordIr, array_element_name, check_stage,
 };
@@ -716,7 +716,7 @@ impl Planner<'_> {
             let (n, w) = shape(self.ir, q);
             let name = self
                 .ir
-                .str(sc_word::StrId::new(self.ir.op_attr(op)[1]))
+                .str(craft_word::StrId::new(self.ir.op_attr(op)[1]))
                 .to_owned();
             let mut names = Vec::with_capacity(n as usize);
             for k in 0..n {
@@ -1151,7 +1151,7 @@ pub struct RegEvidence {
 
 /// Where the ops and values of a module went in `reorder_module`, which returns it (the rule of
 /// the new ids exists there only). The ids in the evidence of the pass are the ids after the call.
-pub use sc_word::order::ReorderMap as Remap;
+pub use craft_word::order::ReorderMap as Remap;
 
 /// What the pass hands to its check.
 #[derive(Clone, Debug, Default)]
@@ -1185,7 +1185,7 @@ impl Sroa {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<Sroa, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<Sroa, Diagnostic> {
         Ok(Sroa::with(SroaCfg {
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
@@ -1199,7 +1199,10 @@ impl Sroa {
         "Split each register of array type into one register per element",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check", "sat"])
     .with_codes(&[
         "SYN1701", "SYN1702", "SYN1703", "SYN1705", "SYN1710", "SYN1711", "SYN1712", "SYN1713",
@@ -1214,7 +1217,7 @@ impl Sroa {
         "specs",
         "pieces",
     ])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["!array"])
     .with_check(CheckKind::Output {
         by: OutputBy::Prove {

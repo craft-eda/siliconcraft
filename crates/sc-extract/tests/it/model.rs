@@ -5,14 +5,14 @@
 
 use std::sync::Mutex;
 
-use sc_core::geom::{Orient, Rect};
-use sc_core::id::{LayerId, NetId};
-use sc_db::{PlaceStatus, Seg};
+use craft_core::geom::{Orient, Rect};
+use craft_core::id::{LayerId, NetId};
+use craft_db::{PlaceStatus, Seg};
+use craft_kernel::{Job, determinism_check};
 use sc_extract::{
     Around, Extraction, LayerCap, Line, Neighbour, NoAnswer, Past, Scratch, Tip, ViaCut, WireCap,
     WireEnd, WireModel, extract_model,
 };
-use sc_kernel::{Job, determinism_check};
 
 use crate::common::*;
 
@@ -338,7 +338,7 @@ fn left_is_the_side_of_the_lower_coordinate_in_both_directions() {
     let mut w = World::new();
     let [a, low, high, v, west, east] =
         w.route(["a", "low", "high", "v", "west", "east"], |t, n| {
-            let h = |t: &mut sc_db::Txn<'_>, net, y| {
+            let h = |t: &mut craft_db::Txn<'_>, net, y| {
                 t.add_seg(wire(net, M1, pt(0, y), pt(10_000, y), 140))
                     .unwrap();
             };
@@ -346,7 +346,7 @@ fn left_is_the_side_of_the_lower_coordinate_in_both_directions() {
             h(t, n[0], 0);
             h(t, n[1], -340);
             h(t, n[2], 540);
-            let v = |t: &mut sc_db::Txn<'_>, net, x| {
+            let v = |t: &mut craft_db::Txn<'_>, net, x| {
                 t.add_seg(wire(net, M2, pt(x, 50_000), pt(x, 60_000), 140))
                     .unwrap();
             };
@@ -780,7 +780,7 @@ fn wires_of_the_same_net_have_no_coupling() {
 fn masks_are_part_of_the_question() {
     use std::num::NonZeroU8;
     let mut w = World::new();
-    let masked = |mut s: sc_db::Seg, m| {
+    let masked = |mut s: craft_db::Seg, m| {
         s.mask = NonZeroU8::new(m);
         s
     };
@@ -838,7 +838,7 @@ fn a_supply_wire_is_a_neighbour_with_its_net() {
         t.add_seg(wire(a, M1, pt(70, 0), pt(1_130, 0), 140))
             .unwrap();
         let mut s = wire(vdd, M1, pt(-5_000, -540), pt(5_000, -540), 540);
-        s.kind = sc_db::RouteKind::Special;
+        s.kind = craft_db::RouteKind::Special;
         t.add_seg(s).unwrap();
     });
     let e = go(&w, &Closed::default());
@@ -1065,12 +1065,12 @@ fn the_cuts_of_a_via_are_parallel() {
     w.route(["a"], |t, [a]| {
         t.add_seg(wire(a, M1, pt(0, 0), pt(1_000, 0), 140)).unwrap();
         let cut = |x| {
-            let r = sc_core::geom::Rect::new(pt(x, -100), pt(x + 100, 100));
-            sc_db::library::Shape::unmasked(V1, r)
+            let r = craft_core::geom::Rect::new(pt(x, -100), pt(x + 100, 100));
+            craft_db::library::Shape::unmasked(V1, r)
         };
         let pad = |layer, half: i32| {
-            let r = sc_core::geom::Rect::new(pt(-half, -half), pt(half, half));
-            sc_db::library::Shape::unmasked(layer, r)
+            let r = craft_core::geom::Rect::new(pt(-half, -half), pt(half, half));
+            craft_db::library::Shape::unmasked(layer, r)
         };
         let def = t
             .add_via_def(
@@ -1083,7 +1083,7 @@ fn the_cuts_of_a_via_are_parallel() {
             )
             .unwrap();
         let mut v = via_at(a, pt(1_000, 0));
-        v.via = sc_db::ViaRef::Design(def);
+        v.via = craft_db::ViaRef::Design(def);
         t.add_via(v).unwrap();
     });
     let e = go(&w, &Closed::default());
@@ -1115,7 +1115,7 @@ fn coupled_networks_have_the_same_capacitors_on_both_sides() {
     assert_eq!(there, back);
     assert!(ra.couple.iter().all(|c| c.1 == b) && rb.couple.iter().all(|c| c.1 == a));
     // `a` has 2.07 um before its node at 2 um and 8.07 um after it, `b` one piece.
-    let at = |rc: &sc_db::RcNet, x, y| u32::try_from(node_at(rc, M1, pt(x, y))).unwrap();
+    let at = |rc: &craft_db::RcNet, x, y| u32::try_from(node_at(rc, M1, pt(x, y))).unwrap();
     let per_um = pair.ff / 10.14;
     let (a0, a1, a2) = (at(ra, 0, 0), at(ra, 2_000, 0), at(ra, 10_000, 0));
     let (b0, b2) = (at(rb, 0, -340), at(rb, 10_000, -340));
@@ -1240,10 +1240,10 @@ fn another_database_unit_gives_the_same_values() {
 type Half = (i32, i32);
 
 /// A via at `at` with a pad on m1 and one on m2, none for a size of 0.
-fn padded(t: &mut sc_db::Txn<'_>, net: NetId, at: sc_core::geom::Point, m1: Half, m2: Half) {
+fn padded(t: &mut craft_db::Txn<'_>, net: NetId, at: craft_core::geom::Point, m1: Half, m2: Half) {
     let shape = |layer, (x, y): Half| {
-        let r = sc_core::geom::Rect::new(pt(-x, -y), pt(x, y));
-        sc_db::library::Shape::unmasked(layer, r)
+        let r = craft_core::geom::Rect::new(pt(-x, -y), pt(x, y));
+        craft_db::library::Shape::unmasked(layer, r)
     };
     let shapes = [(M1, m1), (M2, m2)]
         .into_iter()
@@ -1254,7 +1254,7 @@ fn padded(t: &mut sc_db::Txn<'_>, net: NetId, at: sc_core::geom::Point, m1: Half
     let name = format!("v{}_{}", at.x, at.y);
     let def = t.add_via_def(&name, M1, V1, M2, shapes, None).unwrap();
     let mut v = via_at(net, at);
-    v.via = sc_db::ViaRef::Design(def);
+    v.via = craft_db::ViaRef::Design(def);
     t.add_via(v).unwrap();
 }
 
@@ -1441,12 +1441,12 @@ fn a_pad_has_the_mask_of_its_wire_or_its_via() {
                 s.mask = NonZeroU8::new(m);
                 t.add_seg(s).unwrap();
             }
-            let r = sc_core::geom::Rect::new(pt(-100, -70), pt(100, 70));
-            let shapes = vec![sc_db::library::Shape::unmasked(M1, r)];
+            let r = craft_core::geom::Rect::new(pt(-100, -70), pt(100, 70));
+            let shapes = vec![craft_db::library::Shape::unmasked(M1, r)];
             let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
             let mut v = via_at(b, pt(1_200, 340));
-            v.via = sc_db::ViaRef::Design(def);
-            v.mask = sc_core::mask::ViaMask::from_bits(mask).unwrap();
+            v.via = craft_db::ViaRef::Design(def);
+            v.mask = craft_core::mask::ViaMask::from_bits(mask).unwrap();
             t.add_via(v).unwrap();
         });
         let m = Closed::default();
@@ -1690,7 +1690,7 @@ fn a_pad_drawn_as_a_patch_has_the_end_of_its_wire() {
         t.add_seg(wire(a, M1, pt(0, 0), pt(2_000, 0), 140)).unwrap();
         t.add_seg(wire(a, M1, pt(0, -340), pt(0, 0), 140)).unwrap();
         t.add_seg(Seg {
-            form: sc_db::SegForm::Rect,
+            form: craft_db::SegForm::Rect,
             ..wire(a, M1, pt(-145, -455), pt(145, -225), 0)
         })
         .unwrap();
@@ -1712,7 +1712,9 @@ fn the_shape_of_an_io_pin_is_metal_of_its_net() {
         // Beside the pin only.
         t.add_seg(wire(b, M1, pt(2_270, -340), pt(2_530, -340), 140))
             .unwrap();
-        let port = t.add_port(top, "p", None, sc_db::PortDir::Output).unwrap();
+        let port = t
+            .add_port(top, "p", None, craft_db::PortDir::Output)
+            .unwrap();
         t.connect_port(port, Some(a)).unwrap();
         let io = t.add_io_pin(port).unwrap();
         // 0.53 um of it are past the end of the wire.
@@ -1968,7 +1970,7 @@ fn metal_that_is_too_close_leaves_no_wire_without_an_answer() {
             .unwrap();
     });
     let names = ["m1", "m2", "m3"];
-    let (m, _) = sc_extract::FileModel::new(sc_rckit::testing::corner(&names), &names).unwrap();
+    let (m, _) = sc_extract::FileModel::new(craft_rckit::testing::corner(&names), &names).unwrap();
     let e = extract_model(
         &w.db.snapshot(),
         &sc_extract::ModelOf::new(&m, 25.0),
@@ -1982,7 +1984,7 @@ fn metal_that_is_too_close_leaves_no_wire_without_an_answer() {
     let c = e.coverage[0];
     // The two parts past the ends of `b`.
     close(c.no_cap_um, 0.0);
-    close(c.least_gap_um, 2.0 * sc_rckit::testing::END_REACH);
+    close(c.least_gap_um, 2.0 * craft_rckit::testing::END_REACH);
 }
 
 /// Breaks when what goes to metal of the net itself stays in the net, or when it goes to others.

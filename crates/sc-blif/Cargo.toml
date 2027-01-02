@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-aiger = { path = "../sc-aiger" }
-sc-api = { path = "../sc-api" }
+craft-aiger = { path = "../craft-aiger" }
+craft-api = { path = "../craft-api" }
 
 [dev-dependencies]
 proptest = "1.12.0"

@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Snapshot;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::Snapshot;
+use craft_kernel::Job;
 
 use crate::knobs::TimingKnobs;
 use crate::para::TableWire;

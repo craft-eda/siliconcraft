@@ -8,11 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId, PortId, RegionId};
-use sc_core::names::NameLookup;
-use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId, PortId, RegionId};
+use craft_core::names::NameLookup;
+use craft_db::{
+    BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
+};
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
@@ -281,7 +283,7 @@ impl Pos {
 
 /// Escapes a name. A name that has a character other than a printable ASCII character, or
 /// `;`, cannot be written. `/` is never escaped: a database name with `/` is a hierarchy path
-/// (design page "Names and buses"; the flat separator is defined by `sc_core::hier_name`). A
+/// (design page "Names and buses"; the flat separator is defined by `craft_core::hier_name`). A
 /// word that is a keyword at the position gets a backslash.
 fn escape(name: &str, what: &str, pos: Pos) -> R<String> {
     if name.is_empty() || name.chars().any(|c| !c.is_ascii_graphic() || c == ';') {
@@ -322,7 +324,7 @@ pub fn net_name(d: &Design, n: NetId) -> Result<String, Diagnostic> {
 /// an escaped `\[n\]` names a scalar with brackets, which the master does not have.
 fn master_pin(name: &str) -> R<String> {
     // The index stays as written (`a[01]` stays padded), so the suffix is copied, not rebuilt.
-    if let Some((base, bit)) = sc_core::names::split_padded_bus_bit(name, ('[', ']'))
+    if let Some((base, bit)) = craft_core::names::split_padded_bus_bit(name, ('[', ']'))
         && bit >= 0
     {
         let base_text = escape(base, "pin", Pos::Plain)?;
@@ -335,7 +337,7 @@ fn master_pin(name: &str) -> R<String> {
 fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
     let s = escape(name, what, pos)?;
     Ok(match bit {
-        Some(b) => sc_core::names::bus_bit_name(&s, b),
+        Some(b) => craft_core::names::bus_bit_name(&s, b),
         None => s,
     })
 }
@@ -1140,7 +1142,7 @@ impl Writer<'_> {
         let t = &self.d.blockages;
         let mut out = Vec::new();
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-            let id = sc_core::id::BlockageId::new(i);
+            let id = craft_core::id::BlockageId::new(i);
             let kind = *t.kind.get(i);
             let density = *t.max_density.get(i);
             let layer = t.layer_of(id);
@@ -1276,15 +1278,15 @@ impl Writer<'_> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use craft_core::id::{InstId, IoPinId, NetId, PortId};
+    use craft_db::{BusKind, Db, PlaceStatus, RegionKind};
     use proptest::prelude::*;
-    use sc_core::id::{InstId, IoPinId, NetId, PortId};
-    use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
     use crate::codes::{DEF0107, DEF0146, DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
     use crate::def::load::LoadOptions;
     use crate::def::model::{DefScanChain, ScanItem};
-    use sc_api::diag::Severity;
+    use craft_api::diag::Severity;
     use sc_def::codes::{DEF0008, DEF0013};
 
     fn pt(x: i32, y: i32) -> Point {
@@ -1705,7 +1707,7 @@ END SCANCHAINS
             .map(|i| {
                 let n = d.net_name(i).into_owned();
                 match d.nets.bit_of(NetId::new(i)) {
-                    Some(b) => sc_core::names::bus_bit_name(&n, b),
+                    Some(b) => craft_core::names::bus_bit_name(&n, b),
                     None => n,
                 }
             })
@@ -1749,21 +1751,21 @@ END SCANCHAINS
             "PIN",
             "p%c",
         ] {
-            txn.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+            txn.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
         }
         // A component named like the keyword of a connection.
         let buf = txn.design().libs.as_ref().unwrap().cell("BUF").unwrap();
         let inst = txn
-            .add_inst(sc_db::ROOT_SCOPE, "PIN", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "PIN", top, MasterRef::LibCell(buf))
             .unwrap();
-        let net = txn.add_net(sc_db::ROOT_SCOPE, "on_pin", top).unwrap();
+        let net = txn.add_net(craft_db::ROOT_SCOPE, "on_pin", top).unwrap();
         let a = txn.add_pin(inst, "A").unwrap();
         txn.add_pin(inst, "Y").unwrap();
         txn.connect(a, Some(net)).unwrap();
         let g = txn.add_group("gp", None).unwrap();
         txn.set_inst_group(inst, Some(g)).unwrap();
         let star = txn
-            .add_inst(sc_db::ROOT_SCOPE, "s%r", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "s%r", top, MasterRef::LibCell(buf))
             .unwrap();
         txn.add_pin(star, "A").unwrap();
         txn.add_pin(star, "Y").unwrap();
@@ -1852,7 +1854,7 @@ END SCANCHAINS
                     .map(|io| {
                         let r = io.raw();
                         (
-                            d.io_pins.layer_of(io).map(sc_core::id::LayerId::raw),
+                            d.io_pins.layer_of(io).map(craft_core::id::LayerId::raw),
                             *d.io_pins.shape.get(r),
                             *d.io_pins.at.get(r),
                             *d.io_pins.orient.get(r),
@@ -1965,7 +1967,7 @@ END SCANCHAINS
         let mut db = build(RICH);
         let top = design(&db).top.unwrap();
         let mut txn = db.begin();
-        txn.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(top))
+        txn.add_inst(craft_db::ROOT_SCOPE, "h", top, MasterRef::Module(top))
             .unwrap();
         let _ = txn.commit("h");
         assert_eq!(error(&db, Version::V5_8).code(), DEF0201);
@@ -2133,7 +2135,7 @@ END SCANCHAINS
         assert_eq!(note_codes(&db, Version::V5_8), [""; 0]);
         // A deleted row is no row.
         let mut txn = db.begin();
-        txn.delete_row(sc_core::id::RowId::new(0)).unwrap();
+        txn.delete_row(craft_core::id::RowId::new(0)).unwrap();
         let _ = txn.commit("no row");
         assert_eq!(note_codes(&db, Version::V5_8), ["DEF0225"]);
     }
@@ -2163,7 +2165,7 @@ END SCANCHAINS
         let db = build(RICH);
         assert_eq!(error(&db, Version::V5_7).code(), DEF0204);
         let top = design(&db).top.unwrap();
-        let edit = |f: &dyn Fn(&mut sc_db::Txn<'_>)| {
+        let edit = |f: &dyn Fn(&mut craft_db::Txn<'_>)| {
             let mut db = build(RICH);
             let mut txn = db.begin();
             f(&mut txn);
@@ -2183,7 +2185,7 @@ END SCANCHAINS
         // Names that cannot be written.
         for bad in ["a b", "a;b", "a\tb", "caf\u{e9}", ""] {
             let d = edit(&|t| {
-                t.add_net(sc_db::ROOT_SCOPE, bad, top).unwrap();
+                t.add_net(craft_db::ROOT_SCOPE, bad, top).unwrap();
             });
             assert_eq!(code(&d, Version::V5_8), DEF0203, "{bad:?}");
         }
@@ -2219,7 +2221,7 @@ END SCANCHAINS
         // A wire narrower than its layer has no DEF 5.8 form.
         let d = edit(&|t| {
             let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
-            t.add_seg(sc_db::Seg::wire(
+            t.add_seg(craft_db::Seg::wire(
                 NetId::new(0),
                 m1,
                 Point { x: 0, y: 0 },
@@ -2260,7 +2262,7 @@ END SCANCHAINS
         // Two components of one name.
         let d = edit(&|t| {
             let cell = t.design().libs.as_ref().unwrap().cell("BUF").unwrap();
-            t.add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::LibCell(cell))
+            t.add_inst(craft_db::ROOT_SCOPE, "u1", top, MasterRef::LibCell(cell))
                 .unwrap();
         });
         assert_eq!(code(&d, Version::V5_8), DEF0208);
@@ -2315,14 +2317,14 @@ END SCANCHAINS
 
     #[test]
     fn route_rows_follow_the_file() {
-        use sc_db::{RouteKind, RouteShape, RouteStatus, SegForm, ViaRef};
+        use craft_db::{RouteKind, RouteShape, RouteStatus, SegForm, ViaRef};
         let db = build(&rich_for(Version::V5_8));
         let d = design(&db);
         let n5 = net_named(&db, "n5");
         let n1 = net_named(&db, "n1");
         // Net n1 comes before n5, so its rows come first, in file order.
         let rows: Vec<_> = (0..d.segs.len())
-            .map(|i| d.segs.row(sc_core::id::SegId::new(i)))
+            .map(|i| d.segs.row(craft_core::id::SegId::new(i)))
             .collect();
         assert_eq!(rows[0].net, n1);
         assert_eq!(
@@ -2350,7 +2352,7 @@ END SCANCHAINS
         assert_eq!(special[2].shape, RouteShape::FollowPin);
         assert_eq!(special[2].status, RouteStatus::Fixed);
         let vias: Vec<_> = (0..d.vias.len())
-            .map(|i| d.vias.row(sc_core::id::ViaId::new(i)))
+            .map(|i| d.vias.row(craft_core::id::ViaId::new(i)))
             .collect();
         assert_eq!(vias[0].net, n1);
         assert_eq!(vias[0].via, ViaRef::Lib(0));
@@ -2376,7 +2378,7 @@ END SCANCHAINS
         assert_eq!(shape_masks, [None, Some(2), None]);
         let arr: Vec<_> = vias
             .iter()
-            .filter(|v| v.via == ViaRef::Design(sc_core::id::ViaDefId::new(0)))
+            .filter(|v| v.via == ViaRef::Design(craft_core::id::ViaDefId::new(0)))
             .map(|v| v.at)
             .collect();
         assert_eq!(
@@ -2459,7 +2461,7 @@ END SCANCHAINS
         let mut t = db.begin();
         let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
         let n = NetId::new(0);
-        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 5), 140))
+        t.add_seg(craft_db::Seg::wire(n, m1, pt(5, 5), pt(5, 5), 140))
             .unwrap();
         let _ = t.commit("zero");
         let e = error(&db, Version::V6_0);
@@ -2474,9 +2476,9 @@ END SCANCHAINS
         let mut t = db.begin();
         let [bottom, cut, top] =
             ["M1", "V12", "M2"].map(|x| t.design().libs.as_ref().unwrap().layer(x).unwrap());
-        let square = sc_core::geom::Rect::new(pt(-5, -5), pt(5, 5));
+        let square = craft_core::geom::Rect::new(pt(-5, -5), pt(5, 5));
         let rects = [bottom, cut, top]
-            .map(|x| sc_db::library::Shape::unmasked(x, square))
+            .map(|x| craft_db::library::Shape::unmasked(x, square))
             .to_vec();
         t.add_via_def("VIA12", bottom, cut, top, rects, None)
             .unwrap();
@@ -2488,7 +2490,7 @@ END SCANCHAINS
         let mut db = build(RICH);
         let mut t = db.begin();
         let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
-        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 9), 140))
+        t.add_seg(craft_db::Seg::wire(n, m1, pt(5, 5), pt(5, 9), 140))
             .unwrap();
         let _ = t.commit("seg");
         let mut d = design(&db);

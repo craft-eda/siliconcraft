@@ -4,8 +4,8 @@
 //! is `MAC0009` and changes nothing.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::Orient;
-use sc_db::PlaceStatus;
+use craft_core::geom::Orient;
+use craft_db::PlaceStatus;
 use serde_json::json;
 
 use crate::place_macros::{ctx_with_knobs, floorplanned, macros_of, place, under_two_labels};
@@ -33,7 +33,7 @@ fn re2map_places_macros_legally_in_the_corners_at_any_thread_count() {
     for threads in [1, 8, 16] {
         let mut ctx = ctx_with_knobs();
         ctx.db = base.db.fork();
-        let out = sc_kernel::run_at(threads, || place(&reg, &mut ctx, params.clone()))
+        let out = craft_kernel::run_at(threads, || place(&reg, &mut ctx, params.clone()))
             .unwrap()
             .unwrap();
         assert_eq!(out["placed"], json!(12), "{out}");

@@ -6,10 +6,11 @@
 //! area recovery `sc_opt::recover::RecoverArea` of the phase `recovery`); this file is the
 //! order and the report.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
+use craft_pass::{NoCheck, run_pass};
 use sc_opt::RepairDesign;
 use sc_opt::buffering::rebuffer::RebufferOut;
 use sc_opt::buffering::{
@@ -24,14 +25,13 @@ use sc_opt::recover::{RecoverArea, RecoverOut};
 use sc_opt::recover_buffers::{RecoverBuffers, RecoverBuffersOut};
 use sc_opt::restructure::{RestructureOut, RestructureTiming};
 use sc_opt::size::{SizeBand, SizeOut, SizeSetup};
-use sc_pass::{NoCheck, run_pass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::timing_repair::{RepairTimingOut, RepairTimingParams};
 use sc_opt::buffering::undo_commits;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(OptimizeCmd));
 }
 
@@ -724,7 +724,7 @@ impl Command<Ctx> for OptimizeCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, p: OptimizeParams) -> Result<OptimizeOut, Diagnostic> {
-        use sc_api::knob::Knobs as _;
+        use craft_api::knob::Knobs as _;
         // The note of the scenario comes before any other read of the command, once. Every
         // preset has a phase that needs the timer.
         if p.phases.as_deref().is_none_or(raises_scenario_note) {
@@ -758,20 +758,20 @@ impl Command<Ctx> for OptimizeCmd {
 /// Whether the phase `setup` runs the setup sizing after its search: the stage `placed` with
 /// `opt.sizing.enabled`.
 fn sizes(ctx: &Ctx, stage: Stage) -> Result<bool, Diagnostic> {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     Ok(stage.before_tree() && sc_opt::OptSizingKnobs::from_values(&ctx.env.knobs)?.enabled)
 }
 
 /// Whether the band sizing runs before each setup search of the command: the stage `placed`
 /// with `opt.sizing.band`.
 fn sizes_band(ctx: &Ctx, stage: Stage) -> Result<bool, Diagnostic> {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     Ok(stage.before_tree() && sc_opt::OptSizingKnobs::from_values(&ctx.env.knobs)?.band)
 }
 
 /// Whether the command runs the joint sizing: the stage `placed` with `opt.sizing.joint`.
 fn sizes_joint(ctx: &Ctx, stage: Stage) -> Result<bool, Diagnostic> {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     Ok(stage.before_tree() && sc_opt::OptSizingKnobs::from_values(&ctx.env.knobs)?.joint)
 }
 
@@ -847,9 +847,9 @@ fn joint_round(
 ) -> Result<(), Diagnostic> {
     let _p = ctx.env.live.phase("joint");
     let mut again = crate::timing_repair::SearchAgain::default();
-    let mut an = sc_kernel::take(&mut ctx.env);
+    let mut an = craft_kernel::take(&mut ctx.env);
     let mark = an.mark(&mut ctx.db, &mut []);
-    sc_kernel::put_back(&mut ctx.env, an, Ok(()))?;
+    craft_kernel::put_back(&mut ctx.env, an, Ok(()))?;
     let mut pass = SizeJoint::placing(sp.legalize_changed);
     let env = &mut ctx.env;
     sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
@@ -872,14 +872,14 @@ fn joint_round(
             o.band_after_joint = None;
         }
     }
-    let mut an = sc_kernel::take(&mut ctx.env);
+    let mut an = craft_kernel::take(&mut ctx.env);
     let r = if keep {
         an.release(&mut ctx.db, mark, &mut [])
     } else {
         pass.out.taken_back = true;
         an.back_to(&mut ctx.db, mark, &mut []).map(|_| ())
     };
-    sc_kernel::put_back(&mut ctx.env, an, r)?;
+    craft_kernel::put_back(&mut ctx.env, an, r)?;
     o.joint_sizing = Some(pass.out);
     Ok(())
 }
@@ -943,7 +943,7 @@ impl PhaseOut {
 /// `recover_area`. The buffers go first: the area recovery then sizes the cells that drive
 /// more.
 fn recovery_phase(ctx: &mut Ctx, r: Resolved, o: &mut PhaseOut) -> Result<(), Diagnostic> {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     let _p = ctx.env.live.phase("recovery");
     if sc_opt::OptRecoveryKnobs::from_values(&ctx.env.knobs)?.buffers {
         let mut pass = RecoverBuffers::default();

@@ -21,16 +21,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::hier_name::{Form, HierPath, SEP};
-use sc_core::id::ModuleId;
-use sc_core::names::NameLookup;
-use sc_db::Design;
-use sc_db::constraints::{
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name::{Form, HierPath, SEP};
+use craft_core::id::ModuleId;
+use craft_core::names::NameLookup;
+use craft_db::Design;
+use craft_db::constraints::{
     ClockSel, Cmd, Constraint, EarlyLate, GroupKind, LoadKind, MinMax, ObjSpec, PathSpec, Query,
     QueryKind, RiseFall, SrcSpan, Unit,
 };
-use sc_text::glob::Pattern;
+use craft_text::glob::Pattern;
 
 use super::{Boundary, PortTimes};
 use crate::codes::{
@@ -44,7 +44,7 @@ use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, VertexId};
 
 /// The constraints of a block: one file of one mode, to give to
-/// `sc_db::BlockCopy::new_with_constraints`.
+/// `craft_db::BlockCopy::new_with_constraints`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockConstraints {
     /// The name of the file.
@@ -180,11 +180,11 @@ pub fn block_constraints_within(
     cmds.extend(drc_limits(res, &spec));
     let cells = nl.block_cells(&name);
     cmds.extend(exceptions(res, (&cut, &cells), &name, &spec)?);
-    let mode = sc_db::scenarios::timed_constraints(design)
+    let mode = craft_db::scenarios::timed_constraints(design)
         .file_modes
         .first()
         .cloned()
-        .unwrap_or_else(|| sc_db::constraints::DEFAULT_MODE.to_owned());
+        .unwrap_or_else(|| craft_db::constraints::DEFAULT_MODE.to_owned());
     Ok(BlockConstraints {
         free_constants,
         file: format!("block_{name}.sdc"),
@@ -806,7 +806,7 @@ fn names_inside(
         insts: pins.iter().map(|p| p.inst.as_str()).collect(),
         pins: pins.iter().map(|p| p.full.as_str()).collect(),
     };
-    let timed = sc_db::scenarios::timed_constraints(design);
+    let timed = craft_db::scenarios::timed_constraints(design);
     let mut steps = scan_steps;
     let mut seen: BTreeMap<String, Option<bool>> = BTreeMap::new();
     for c in &timed.cmds {

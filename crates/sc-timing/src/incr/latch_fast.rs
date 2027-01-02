@@ -35,8 +35,8 @@
 //! seeds (in parallel, in latch order) and the frontier the forward pass computes; no work in
 //! the number of latches or vertices of the design.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 
 use crate::checks::latch::{Latch, Seed, Seeds, initial, monotone, same_seed, seeds};
 use crate::graph::NONE;
@@ -178,7 +178,7 @@ impl Timer {
     /// The departures of the candidates `cands` from the values now, in parallel.
     fn candidate_departures(&self, cands: &[usize]) -> Vec<Departures> {
         let st = &self.sv[self.cur];
-        sc_kernel::map_range(cands.len(), |k| {
+        craft_kernel::map_range(cands.len(), |k| {
             let l = &self.latches[cands[k]];
             let one = std::slice::from_ref(l);
             let ce = self.check_env_of(&st.tags, &st.vals);

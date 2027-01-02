@@ -5,8 +5,8 @@
 //! so the record could name the wrong thing. The guard passes when the design has no record, or
 //! when the record has one power domain and names nothing below the top-level ports.
 
-use sc_api::diag::Diagnostic;
-use sc_core::hier_name::HierPath;
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name::HierPath;
 use sc_upf::Intent;
 use sc_upf::intent::AttrTarget;
 use sc_upf::model::ElementList;
@@ -23,7 +23,7 @@ use crate::record::PowerIntent;
 /// # Errors
 /// `PWI0014` naming the command and the power domains of the record; for a record with one
 /// domain, also the first name below the top-level ports.
-pub fn guard(design: &sc_db::Design, command: &str) -> Result<(), Diagnostic> {
+pub fn guard(design: &craft_db::Design, command: &str) -> Result<(), Diagnostic> {
     let Some(rec) = PowerIntent::of(design) else {
         return Ok(());
     };

@@ -3,8 +3,8 @@
 //! this file by path).
 #![allow(dead_code, unreachable_pub, reason = "each binary uses part of it")]
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::Constraint;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::Constraint;
 use sc_synth::codes::SYN1509;
 
 /// The commands of the constraints text `text` of the file `name`.

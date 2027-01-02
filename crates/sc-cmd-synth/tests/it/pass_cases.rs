@@ -26,10 +26,10 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use craft_pass::PassMeta;
+use craft_word::{FactRule, NarrowRule};
 use sc_cmd_synth::PIPELINES;
-use sc_pass::PassMeta;
 use sc_synth::host::{BIT_PASSES, Mutation, NETLIST_PASSES, TECHMAP_PASSES, WORD_PASSES};
-use sc_word::{FactRule, NarrowRule};
 
 /// One gap of the current tree. Each is a failure of the check that is known and not yet fixed.
 /// The order of the variants is the order of [`GAPS`].
@@ -366,7 +366,7 @@ const FAULT_ENUMS: &[FaultEnum] = &[
     },
     FaultEnum {
         name: "NumberFault",
-        file: "crates/sc-word/src/numbering.rs",
+        file: "crates/craft-word/src/numbering.rs",
         group: "gvn",
         prefix: "",
         pass: "gvn",
@@ -478,7 +478,7 @@ const FAULT_ENUMS: &[FaultEnum] = &[
     },
     FaultEnum {
         name: "FoldMutation",
-        file: "crates/sc-word/src/fold/compare.rs",
+        file: "crates/craft-word/src/fold/compare.rs",
         group: "fold",
         prefix: "",
         pass: "canonicalize",
@@ -508,7 +508,7 @@ const NOT_HOOKS: &[&str] = &[
 ];
 
 /// The crates whose source is read for fault enums.
-const PASS_CRATES: &[&str] = &["sc-synth", "sc-word", "sc-opt", "sc-cmd-synth"];
+const PASS_CRATES: &[&str] = &["sc-synth", "craft-word", "sc-opt", "sc-cmd-synth"];
 
 /// A fault hook of a pass.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -851,7 +851,7 @@ fn every_registered_pass_has_cases_and_every_fault_hook_is_named() {
 #[test]
 fn the_registered_passes_are_in_the_table_of_pass_names() {
     for p in registered() {
-        assert!(sc_pass::names::is_pass_name(&p), "`{p}` is no pass name");
+        assert!(craft_pass::names::is_pass_name(&p), "`{p}` is no pass name");
     }
 }
 
@@ -872,7 +872,7 @@ fn every_row_of_the_table_of_fault_enums_reads_its_file_and_gives_a_hook() {
             row.file
         );
         assert!(
-            sc_pass::names::is_pass_name(row.pass),
+            craft_pass::names::is_pass_name(row.pass),
             "`{}` names `{}`, which is no pass",
             row.name,
             row.pass

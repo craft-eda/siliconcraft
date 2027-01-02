@@ -19,14 +19,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_core::id::{InstId, ModuleId, NameId, PinId, ScopeId};
-use sc_core::names::NameLookup;
-use sc_db::{Absorbed, CommitCx, HIER, HierRecord};
+use craft_core::id::{InstId, ModuleId, NameId, PinId, ScopeId};
+use craft_core::names::NameLookup;
+use craft_db::{Absorbed, CommitCx, HIER, HierRecord};
 
 use crate::record::{Chain, ChainCell, GONE, ScanEnd, ScanRecord};
 
 pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
-    let Some(after_h) = sc_db::hierarchy::scoped(cx.after) else {
+    let Some(after_h) = craft_db::hierarchy::scoped(cx.after) else {
         return Absorbed::Keep;
     };
     if cx
@@ -43,22 +43,22 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
     // by the path of that occurrence in the design before the flatten: a module that two
     // instances share has no one scope for its cells, so its cells are left (a chain cell
     // would have to be two cells).
-    let tops = sc_db::TopScopes::of(after);
+    let tops = craft_db::TopScopes::of(after);
     let by_path = tops.by_path();
     let mut scopes: HashMap<ModuleId, ScopeId> = HashMap::new();
     {
-        let h = sc_db::occurrence::DesignHier::new(before);
-        let counts = sc_db::occurrence::occurrence_counts(&h);
-        let occ = sc_db::occurrence::occurrences_once(&h);
+        let h = craft_db::occurrence::DesignHier::new(before);
+        let counts = craft_db::occurrence::occurrence_counts(&h);
+        let occ = craft_db::occurrence::occurrences_once(&h);
         for (o, &m) in (0_u32..).zip(occ.modules()) {
-            if occ.parents()[o as usize] == sc_db::occurrence::NO_PARENT
+            if occ.parents()[o as usize] == craft_db::occurrence::NO_PARENT
                 || counts.get(&m).copied() != Some(1)
             {
                 continue;
             }
-            let joined = occ.joined(o, &sc_core::hier_name::SEP.to_string());
+            let joined = occ.joined(o, &craft_core::hier_name::SEP.to_string());
             let path = joined
-                .strip_suffix(sc_core::hier_name::SEP)
+                .strip_suffix(craft_core::hier_name::SEP)
                 .unwrap_or(&joined);
             if let Some(&scope) = by_path.get(path) {
                 scopes.insert(m, scope);
@@ -86,8 +86,8 @@ pub(crate) fn absorb(rec: &ScanRecord, cx: &CommitCx<'_>) -> Absorbed {
             scope
         } else {
             let inside = before.scopes.path_of(inner).map_or("", |p| before.name(p));
-            let above = sc_db::hierarchy::scope_path(after, scope.raw()).unwrap_or("");
-            let path = sc_core::hier_name::object(above, inside);
+            let above = craft_db::hierarchy::scope_path(after, scope.raw()).unwrap_or("");
+            let path = craft_core::hier_name::object(above, inside);
             match by_path.get(path.as_str()) {
                 Some(&t) => t,
                 None => continue,

@@ -1,5 +1,5 @@
 //! Every user of the pin role names the same driver on a net with a bidirectional pad pin
-//! (#2007): the database rule `sc_db::PinRole`, the timer source, the synthesis refinement and the
+//! (#2007): the database rule `craft_db::PinRole`, the timer source, the synthesis refinement and the
 //! hierarchy index of `sc-opt`. The checks of `sc-dft` (`tests/it/rules.rs`), `sc-synth` and `sc-power` have cases
 //! of their own in their crates.
 #![allow(clippy::unwrap_used, reason = "test helpers")]
@@ -7,16 +7,16 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{LibCellId, NetId, PinId};
-use sc_db::library::{
+use craft_core::id::{LibCellId, NetId, PinId};
+use craft_db::library::{
     DelayKind, Footprint, Library, Master, MasterClass, MasterPin, PinDirection, PinUse, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PinRole, PortDir, ROOT_SCOPE, pin_role};
-use sc_kernel::Env;
-use sc_kernel::Job;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PinRole, PortDir, ROOT_SCOPE, pin_role};
+use craft_kernel::Env;
+use craft_kernel::Job;
+use craft_pass::Check;
 use sc_netlist_logic::model::{Drv, Model};
 use sc_opt::Hier;
-use sc_pass::Check;
 use sc_synth::{NetlistRefinement, NetlistSubject};
 use sc_timing::TimingSource;
 use sc_timing::delay::PackedLib;
@@ -38,16 +38,16 @@ pub(crate) fn pin(name: &str, dir: PinDirection) -> MasterPin {
         fanout_load: None,
         function: None,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
     Master {
         name: name.into(),
         class: MasterClass::Core,
-        size: sc_core::geom::Point { x: 1, y: 1 },
+        size: craft_core::geom::Point { x: 1, y: 1 },
         site: None,
         symmetry: Symmetry::default(),
         area_um2: Some(1.0),
@@ -72,12 +72,12 @@ pub(crate) fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
         seq: None,
         arcs: Vec::new(),
         family: None,
-        footprint: sc_core::id::FootprintId::new(0),
+        footprint: craft_core::id::FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
         fixed_mask: false,
         mask_shift: Vec::new(),
     }
@@ -99,15 +99,15 @@ pub(crate) fn lib_set(mut masters: Vec<Master>) -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
-        route: sc_db::library::RouteRules::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -122,7 +122,7 @@ pub(crate) fn lib_set(mut masters: Vec<Master>) -> LibSet {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
+        extra: craft_db::library::LibraryExtra::default(),
     };
     LibSet::from_libraries(
         "tt",
@@ -162,7 +162,7 @@ fn build_named(net_names: [&str; 2]) -> Fx {
     let mut y = None;
     for (k, name) in net_names.into_iter().enumerate() {
         let n = t.add_net(ROOT_SCOPE, name, top).unwrap();
-        let add = |t: &mut sc_db::Txn<'_>, inst: &str, cell: &str, p: &str| {
+        let add = |t: &mut craft_db::Txn<'_>, inst: &str, cell: &str, p: &str| {
             let c = t.design().libs.as_deref().unwrap().cell(cell).unwrap();
             let u = t
                 .add_inst(ROOT_SCOPE, inst, top, MasterRef::LibCell(c))
@@ -212,7 +212,7 @@ fn every_user_names_the_same_driver_on_a_net_with_a_pad_pin() {
     let fx = build();
     let snap = fx.db.snapshot();
     let d = &snap.design;
-    let dirs = sc_db::port_dirs(d);
+    let dirs = craft_db::port_dirs(d);
     let all = d.net_pins();
     for (net, name, want_pin, want_name) in [
         (fx.with_driver, "n0", fx.y, "drv0/Y"),
@@ -221,13 +221,13 @@ fn every_user_names_the_same_driver_on_a_net_with_a_pad_pin() {
         // The database rule.
         let pins = all.row(net.index());
         let libs = Some(&fx.libs);
-        let strong = sc_db::has_driver(d, libs, &dirs, pins, &[]);
+        let strong = craft_db::has_driver(d, libs, &dirs, pins, &[]);
         let got: Vec<PinId> = pins
             .iter()
             .copied()
             .filter(|&p| pin_role(d, libs, &dirs, p).drives(strong))
             .collect();
-        assert_eq!(got, vec![want_pin], "sc-db on {name}");
+        assert_eq!(got, vec![want_pin], "craft-db on {name}");
         // The timer.
         assert_eq!(
             timer_driver(&fx.db, &fx.libs, name).as_deref(),

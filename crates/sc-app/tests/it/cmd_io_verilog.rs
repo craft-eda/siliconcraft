@@ -1,19 +1,19 @@
 //! The commands of `sc_cmd_io::verilog`, through the registry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::command::CommandKind;
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::command::CommandKind;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::{RunOptions, prepare};
-use sc_cmd_base::BuildId;
 
 fn build() -> BuildId {
     BuildId::from_parts("0.0.0", None, false)
@@ -43,13 +43,13 @@ fn run(
 /// Writes the test netlist into `dir` and returns its path.
 fn netlist_path(dir: &std::path::Path) -> String {
     let path = dir.join("sky130_small.v");
-    std::fs::write(&path, sc_testdata::SKY130_SMALL_V).unwrap();
+    std::fs::write(&path, craft_testdata::SKY130_SMALL_V).unwrap();
     path.display().to_string()
 }
 
 /// A session with the sky130 library built and loaded.
 fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -126,7 +126,7 @@ fn read_verilog_without_library_fails_contract() {
         hermetic: false,
         python: false,
         build: build(),
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let e = prepare(&reg, &flow, &opts).err().unwrap();
     assert_eq!(e.code().as_str(), "APP0701");

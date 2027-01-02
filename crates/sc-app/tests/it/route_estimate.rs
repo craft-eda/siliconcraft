@@ -3,12 +3,12 @@
 
 #![allow(clippy::unwrap_used, clippy::float_cmp, reason = "test code")]
 
-use sc_api::knob::{KnobValue, Knobs as _};
+use craft_api::knob::{KnobValue, Knobs as _};
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
+fn placed(dir: &std::path::Path) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs() {
@@ -35,7 +35,7 @@ fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
     ctx
 }
 
-fn estimate(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn estimate(ctx: &mut craft_kernel::Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "route.estimate", ctx, p)
 }
 
@@ -159,7 +159,7 @@ fn the_estimate_does_not_depend_on_the_thread_count() {
         let p = json!({"tile_um": 1.0, "min_layer": "met1", "max_layer": "met5",
                        "map_out": map.display().to_string(),
                        "nets_out": nets.display().to_string()});
-        let out = sc_kernel::run_at(threads, || estimate(&mut ctx, p.clone())).unwrap();
+        let out = craft_kernel::run_at(threads, || estimate(&mut ctx, p.clone())).unwrap();
         texts.push((
             out.unwrap(),
             std::fs::read_to_string(&map).unwrap(),
@@ -518,7 +518,7 @@ fn the_estimate_is_a_value_of_the_analysis_store() {
     let mut ctx = placed(dir.path());
     let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
     let first = estimate(&mut ctx, p.clone()).unwrap();
-    let stats = |ctx: &sc_kernel::Ctx| {
+    let stats = |ctx: &craft_kernel::Ctx| {
         ctx.env
             .analyses
             .stats()
@@ -554,10 +554,10 @@ enum Edit {
     SpecialWiring,
 }
 
-fn edit(ctx: &mut sc_kernel::Ctx, what: Edit) {
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::{InstId, LayerId, NetId};
-    use sc_db::{PlaceStatus, RouteKind, Seg};
+fn edit(ctx: &mut craft_kernel::Ctx, what: Edit) {
+    use craft_core::geom::{Orient, Point};
+    use craft_core::id::{InstId, LayerId, NetId};
+    use craft_db::{PlaceStatus, RouteKind, Seg};
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let die = d.die.unwrap();
@@ -605,7 +605,7 @@ fn edit(ctx: &mut sc_kernel::Ctx, what: Edit) {
 fn estimated_after(what: Edit, reserve: bool, stay: bool) -> (Value, Value, u64) {
     let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
     let dir = tempfile::tempdir().unwrap();
-    let setup = |ctx: &mut sc_kernel::Ctx| {
+    let setup = |ctx: &mut craft_kernel::Ctx| {
         if reserve {
             let k = &mut ctx.env.knobs;
             k.insert("route.estimate.reserve_max".into(), KnobValue::Float(0.9));
@@ -670,7 +670,7 @@ fn the_notes_of_a_served_value_are_the_notes_of_a_build() {
     let dir = tempfile::tempdir().unwrap();
     let p = json!({"tile_um": 2.0, "min_layer": "met1", "max_layer": "met3"});
     let mut ctx = placed(dir.path());
-    let notes = |ctx: &mut sc_kernel::Ctx| {
+    let notes = |ctx: &mut craft_kernel::Ctx| {
         let (d, _) = ctx.env.events.take_sorted();
         d.into_iter()
             .map(|x| (x.2.code().as_str().to_owned(), x.2.message))

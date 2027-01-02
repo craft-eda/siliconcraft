@@ -7,11 +7,11 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
-use sc_api::knob::KnobValue;
-use sc_core::names::NameLookup as _;
-use sc_db::view::{ViewOpts, view};
-use sc_kernel::{Ctx, run_at};
-use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
+use craft_api::knob::KnobValue;
+use craft_core::names::NameLookup as _;
+use craft_db::view::{ViewOpts, view};
+use craft_kernel::{Ctx, run_at};
+use craft_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
 
 use super::synth_blocks::{call, ctx_of, input, nary, read_sdc, registry, steps};
@@ -280,7 +280,7 @@ fn a_logical_topology_with_blocks_is_refused_with_the_hint() {
 /// count.
 #[test]
 fn the_reread_seeds_count_the_load_of_the_top_once() {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     use sc_timing::{Scenario, Seeding, Timer, TimingKnobs, WireKnobs};
 
     let reg = registry();
@@ -313,7 +313,7 @@ fn the_reread_seeds_count_the_load_of_the_top_once() {
         .iter()
         .map(|&m| {
             let k = sc_timing::block_rule_constraints(&cut, &snap.design, m, &at_pins).unwrap();
-            sc_db::block::BlockCopy::new_with_constraints(&c.db, m, &k.file, &k.mode, k.cmds)
+            craft_db::block::BlockCopy::new_with_constraints(&c.db, m, &k.file, &k.mode, k.cmds)
                 .unwrap()
         })
         .collect();

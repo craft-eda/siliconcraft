@@ -1,6 +1,6 @@
 //! Bad input: a diagnostic with a code, a line and a detail, and no panic.
 
-use sc_api::diag::Severity;
+use craft_api::diag::Severity;
 use sc_saif::{MAX_ERRORS, MAX_EXPR_DEPTH, MAX_INSTANCE_DEPTH, read};
 
 use crate::{backward, codes, errs, first_error, library, ok, rtl};
@@ -554,7 +554,8 @@ fn a_close_where_a_toggle_attribute_is_needed_is_at_the_close() {
                 .contains("found `)`, expected a toggle attribute")
         );
         let want = text.find(at).unwrap() + 1;
-        let Some(sc_api::diag::Location::Span { start, end, .. }) = d[0].locations.first() else {
+        let Some(craft_api::diag::Location::Span { start, end, .. }) = d[0].locations.first()
+        else {
             panic!("no span: {:?}", d[0])
         };
         assert_eq!((*start as usize, *end as usize), (want, want + 1), "{body}");

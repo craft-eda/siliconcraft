@@ -5,7 +5,7 @@
 //! falling one, the plain cap when the library gives no edge cap; the fallback is applied when
 //! the library is packed). Wire capacitance is added by the wire model, never here.
 
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 
 use super::packed::PackedLib;
 use crate::types::Rf;

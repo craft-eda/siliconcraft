@@ -1,12 +1,12 @@
 //! `place.rudy`: the RUDY wire-demand map of the committed placement and its density summary.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::MasterRef;
-use sc_db::library::model::MasterClass;
-use sc_format::IO0002;
-use sc_kernel::{Ctx, try_map};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::MasterRef;
+use craft_db::library::model::MasterClass;
+use craft_format::IO0002;
+use craft_kernel::{Ctx, try_map};
 use sc_place::rudy::{DEMAND_FRAC_BITS, RudyMap, demand_stats, rudy, tile_counts};
 use sc_place::{ObjSrc, PlaceModel};
 use std::fmt::Write as _;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::maps::{PeakTile, TopOut, die, die_grid, top_metrics, top_out};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlaceRudyCmd));
 }
 
@@ -38,7 +38,7 @@ pub struct PlaceRudyParams {
 const ROWS_PER_TASK: usize = 64;
 
 /// The objects that count no area: the filler cells (class `CORE SPACER`).
-fn fillers(model: &PlaceModel, d: &sc_db::Design) -> Vec<bool> {
+fn fillers(model: &PlaceModel, d: &craft_db::Design) -> Vec<bool> {
     (0..model.objs.len())
         .map(|i| {
             let ObjSrc::Inst(id) = model.objs.src[i] else {
@@ -185,17 +185,17 @@ place.rudy -tile_um 10.0 -label rudy
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::CommandKind;
-    use sc_api::diag::Diagnostic;
-    use sc_api::fact::Fact;
-    use sc_api::knob::Knobs;
-    use sc_db::Db;
-    use sc_kernel::Ctx;
+    use craft_api::command::CommandKind;
+    use craft_api::diag::Diagnostic;
+    use craft_api::fact::Fact;
+    use craft_api::knob::Knobs;
+    use craft_db::Db;
+    use craft_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use serde_json::{Value, json};
 
     use crate::Registry;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -216,7 +216,7 @@ mod tests {
             ctx.env.knobs.insert(d.name, d.default);
         }
         let f = |ext: &str| {
-            sc_testdata::bookshelf_tiny()
+            craft_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()

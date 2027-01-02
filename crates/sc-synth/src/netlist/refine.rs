@@ -2,7 +2,7 @@
 //!
 //! A load is an instance pin that its master does not drive (a pin of a cell that is not an
 //! output, a pin of a module instance that is not an output port), a bidirectional pin that
-//! the pick of `sc_db::pick_driver` did not take as the driver, and an output port of a module. Loads pair by name: module, instance and pin (or port), and the bit. Each load reads
+//! the pick of `craft_db::pick_driver` did not take as the driver, and an output port of a module. Loads pair by name: module, instance and pin (or port), and the bit. Each load reads
 //! its net, and a net is read as
 //!
 //! - a constant, when the net is marked constant or its one driver is a tie cell output
@@ -30,17 +30,17 @@
 //! per load, per side. The drivers are listed beside the loads, one row for each driving pin or
 //! port, and checked for equal keys too.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{ModuleId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
-use sc_kernel::{Env, try_map};
-use sc_pass::{Check, Mismatch};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{ModuleId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Csr, Design, LibSet, MasterRef, PortDir};
+use craft_kernel::{Env, try_map};
+use craft_pass::{Check, Mismatch};
 
 use super::NetlistSubject;
 use super::roles::constant_output;
 use crate::codes::SYN1606;
-use sc_db::{PinRole, PortDirs, Terminal, has_driver, pick_driver, pin_role, port_dirs};
+use craft_db::{PinRole, PortDirs, Terminal, has_driver, pick_driver, pin_role, port_dirs};
 
 const _: () = assert!(std::mem::size_of::<Load>() <= 64);
 
@@ -185,7 +185,11 @@ fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
 }
 
 /// The name of the master of the instance `inst`.
-fn master_name<'a>(d: &'a Design, libs: Option<&'a LibSet>, inst: sc_core::id::InstId) -> &'a str {
+fn master_name<'a>(
+    d: &'a Design,
+    libs: Option<&'a LibSet>,
+    inst: craft_core::id::InstId,
+) -> &'a str {
     match *d.insts.master.get(inst.raw()) {
         MasterRef::LibCell(c) => libs.map_or("", |l| l.master(c).name.as_str()),
         MasterRef::Module(m) => module_name(d, m),
@@ -328,7 +332,7 @@ fn first_duplicate(sorted: &[Load]) -> Option<usize> {
 }
 
 fn mix(mut x: u64) -> u64 {
-    sc_core::rng::step(&mut x)
+    craft_core::rng::step(&mut x)
 }
 
 /// The word `w` of the patterns of a value.

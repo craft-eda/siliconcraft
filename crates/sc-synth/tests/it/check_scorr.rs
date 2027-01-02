@@ -7,20 +7,20 @@
     reason = "tests; literals read best as a, b, r"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_db::{Db, DpRegionTable};
-use sc_kernel::Job;
-use sc_pass::run_pass;
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_db::{Db, DpRegionTable};
+use craft_kernel::Job;
+use craft_pass::run_pass;
 use sc_synth::map::units::UNIT_COST;
 use std::sync::Arc;
 
+use craft_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
 use sc_synth::{
     BitRefinement, BitSubject, Checked, Dce, GoldBase, HoldInputs, LowerOpts, MapOpts,
     RelationKind, RelationRow, Scorr, SeqRelations, check_golden_hooked, lower, map_design,
     propagate_port_constants,
 };
-use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WordIr};
 
 use crate::check::opts;
 use crate::common::fixture::{libs, match_lib, new_db};
@@ -125,7 +125,7 @@ fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, Seq
         tops: vec![],
         kept: vec![],
     };
-    let mut env = sc_kernel::Env::default();
+    let mut env = craft_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
@@ -521,8 +521,8 @@ fn dependent_ir(merged: bool) -> WordIr {
                     clk,
                     d,
                     en: None,
-                    reset: Some(sc_word::Reset {
-                        kind: sc_word::ResetKind::Async,
+                    reset: Some(craft_word::Reset {
+                        kind: craft_word::ResetKind::Async,
                         signal: rst,
                         value: zero,
                     }),
@@ -797,8 +797,8 @@ fn parity_ir(kept: usize, reset: bool) -> WordIr {
         value(&ir, op)
     };
     let reg = |ir: &mut WordIr, name: &str, d| {
-        let reset = reset.then_some(sc_word::Reset {
-            kind: sc_word::ResetKind::Async,
+        let reset = reset.then_some(craft_word::Reset {
+            kind: craft_word::ResetKind::Async,
             signal: rst,
             value: zero,
         });

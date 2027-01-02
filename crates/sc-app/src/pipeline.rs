@@ -1,16 +1,16 @@
 //! The `pipeline` key of a flow step: the check of its text against the registry, its canonical
 //! form, the plan a command runs and the checks that need the knob values of the step.
 //!
-//! The text is read by `sc_pass::Pipeline`. This module knows the passes of the commands
+//! The text is read by `craft_pass::Pipeline`. This module knows the passes of the commands
 //! (`passes.rs`), so it can say whether a pass exists, whether the command of the step runs it
 //! and whether each option fits its knob. A step without the key runs the default pipeline of
 //! its command and is hashed as before.
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::fact::FrameFacts;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::pipeline::{PassPlan, PipelinePlan};
-use sc_pass::{Derived, IrKind, Item, PassMeta, Pipeline, Units, walk};
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::fact::FrameFacts;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_api::pipeline::{PassPlan, PipelinePlan};
+use craft_pass::{Derived, IrKind, Item, PassMeta, Pipeline, Units, walk};
 
 use crate::codes;
 use crate::passes::pipelines;
@@ -81,7 +81,7 @@ pub(crate) fn default_text(command: &str, params: &serde_json::Value) -> Option<
         .filter(|(m, _)| !left_out_by_default(command, m.name, params))
         .collect();
     let spec = |p: &PassMeta, options: &[(String, KnobValue)]| {
-        Item::Pass(sc_pass::PassSpec {
+        Item::Pass(craft_pass::PassSpec {
             name: p.name.to_owned(),
             options: options.to_vec(),
             column: 0,
@@ -101,7 +101,7 @@ pub(crate) fn default_text(command: &str, params: &serde_json::Value) -> Option<
             anchor,
             items,
             next: segments
-                .map(|(anchor, items)| sc_pass::Segment {
+                .map(|(anchor, items)| craft_pass::Segment {
                     anchor,
                     items,
                     column: 0,
@@ -273,7 +273,7 @@ pub(crate) fn check(
     };
     if let Some(meta) = reg
         .command(command)
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
         && let Some(d) = checked.fact_order(step, &meta.prologue, &meta.epilogue)
     {
         return Err(d);
@@ -547,7 +547,10 @@ impl Checked {
 
 /// The plan of passes `metas` with the options written on each entry, by position: entry `i`
 /// carries the options of `specs[i]` as knobs (the pass option table), sorted by knob name.
-pub(crate) fn plan_of(metas: &[&'static PassMeta], specs: &[&sc_pass::PassSpec]) -> PipelinePlan {
+pub(crate) fn plan_of(
+    metas: &[&'static PassMeta],
+    specs: &[&craft_pass::PassSpec],
+) -> PipelinePlan {
     let mut passes = Vec::new();
     for (m, p) in metas.iter().zip(specs) {
         let options = m.knob_options(p.options.iter().map(|(n, v)| (n.as_str(), v.clone())));

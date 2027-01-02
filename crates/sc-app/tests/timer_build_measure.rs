@@ -47,10 +47,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_db::checkpoint::Reader;
-use sc_kernel::{Ctx, Job, run_at};
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_db::checkpoint::Reader;
+use craft_kernel::{Ctx, Job, run_at};
 use sc_timing::skew::{ClockNetworkTimer, SinkLatency};
 use sc_timing::{Buffered, Timer, TimingKnobs, WireKnobs};
 
@@ -129,8 +129,9 @@ struct Sample {
 
 /// The knobs of the environment and the model they ask for.
 fn knobs_of_env(db: Db) -> (Db, TimingKnobs, WireKnobs, Option<Buffered>) {
-    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
-        .unwrap();
+    let reg =
+        sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false))
+            .unwrap();
     let mut c = Ctx::new(db);
     for k in reg.knobs() {
         c.env.knobs.insert(k.name.clone(), k.default.clone());

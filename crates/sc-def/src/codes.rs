@@ -1,6 +1,6 @@
 //! Diagnostic codes of the DEF reader (`DEF0001` to `DEF0019`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// DEF syntax error, including an unclosed string and a missing `;` or `END`.
 pub const DEF0001: Code = Code::error("DEF0001");

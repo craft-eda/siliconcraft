@@ -1,8 +1,8 @@
 //! The stored form: checkpoint round trip, crafted bytes, compaction.
 
-use sc_api::fact::FactSet;
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Extension, SectionRegistry};
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Extension, SectionRegistry};
 use sc_dft::{RuleOpts, SCAN, ScanEnd, ScanRecord, TestConstants, check};
 
 use crate::common::{World, three};
@@ -13,7 +13,7 @@ fn registry() -> SectionRegistry {
     r
 }
 
-fn record_of(db: &sc_db::Db) -> ScanRecord {
+fn record_of(db: &craft_db::Db) -> ScanRecord {
     ScanRecord::of(&db.snapshot().design).unwrap().clone()
 }
 
@@ -26,16 +26,19 @@ fn the_record_survives_a_checkpoint_round_trip() {
     let mut w = World::new();
     three(&mut w);
     let mut rec = record_of(&w.db);
-    rec.inserted = vec![sc_core::id::InstId::new(1), sc_core::id::InstId::new(2)];
+    rec.inserted = vec![
+        craft_core::id::InstId::new(1),
+        craft_core::id::InstId::new(2),
+    ];
     rec.chains[0].scan_out = ScanEnd::SharedPort {
         port: w.port("d"),
-        mux: Some(sc_core::id::InstId::new(2)),
+        mux: Some(craft_core::id::InstId::new(2)),
     };
     rec.chains[0].cells[1].inverted = true;
     rec.chains[0].cells[2].fixed = true;
     // A design without a library: the record names rows by ID and the checkpoint does not
     // look at them.
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_extension(std::sync::Arc::new(rec.clone())).unwrap();
     let _ = t.commit("x");
@@ -126,7 +129,10 @@ fn crafted_records_are_rejected_with_a_reason() {
     let back = ScanRecord::from_bytes(&bytes(&rec)).unwrap();
     assert!(back.ports.gated);
     let mut rec = record_of(&w.db);
-    rec.inserted = vec![sc_core::id::InstId::new(5), sc_core::id::InstId::new(3)];
+    rec.inserted = vec![
+        craft_core::id::InstId::new(5),
+        craft_core::id::InstId::new(3),
+    ];
     let e = ScanRecord::from_bytes(&bytes(&rec)).unwrap_err();
     assert_eq!(e, "the inserted instances are not sorted without repeats");
 }

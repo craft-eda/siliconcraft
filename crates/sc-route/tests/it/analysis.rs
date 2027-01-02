@@ -4,18 +4,18 @@
 
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId};
-use sc_db::Db;
-use sc_db::journal::Dirty;
-use sc_db::tables::{MasterRef, PlaceStatus};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId};
+use craft_db::Db;
+use craft_db::journal::Dirty;
+use craft_db::tables::{MasterRef, PlaceStatus};
+use craft_kernel::{Analyses, Analysis, Env, Job, Rollback};
 use sc_grid::ResourceModel;
 use sc_grid::congestion::{DirtySet, PlacedView};
 use sc_grid::rudy::RudyEstimator;
 use sc_grid::{Change, CongestionAnalysis, Host, Hosting, PlacementSource, change_of};
-use sc_kernel::{Analyses, Analysis, Env, Job, Rollback};
 use sc_route::PatternEstimator;
 use sc_route::grid::RouteGrid;
 
@@ -112,7 +112,7 @@ impl Host for MovingHost {
     type Scope = &'static str;
     type Extra = ();
     const NAME: &'static str = "test_moving";
-    fn rebuild_on(d: &sc_db::journal::Dirty) -> bool {
+    fn rebuild_on(d: &craft_db::journal::Dirty) -> bool {
         !d.moved.is_empty()
     }
     fn open(
@@ -163,7 +163,7 @@ fn case(n: usize) -> (Db, Vec<InstId>, Src) {
     let insts: Vec<InstId> = (0..n)
         .map(|k| {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{k}"),
                 top,
                 MasterRef::Module(leaf),
@@ -254,7 +254,7 @@ fn an_added_net_or_an_unknown_net_means_every_net_and_a_new_floorplan_a_rebuild(
     let start = db.snapshot().epoch;
     let mut t = db.begin();
     let top = t.add_module("other");
-    let _ = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let _ = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     let _ = t.commit("net");
     let d = db.changes_since(start).unwrap();
     assert_eq!(change_of(&d, &db, &src), Change::All);

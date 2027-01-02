@@ -9,9 +9,9 @@
     reason = "test code; corners a and b"
 )]
 
-use sc_core::geom::Orient;
-use sc_db::{MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_core::geom::Orient;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{generated, new_ctx, run, standard};
@@ -19,7 +19,7 @@ use crate::timing_driven::{generated, new_ctx, run, standard};
 /// A library of sky130 hd and two blocks of 40 by 54.4 um with an input pin `A`: `tblock`
 /// (`SYMMETRY X Y R90`) and `tblockx` (`SYMMETRY X`).
 fn sclib_with_blocks(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -122,7 +122,7 @@ fn corner_um(core: [i32; 4], dx: f64, dy: f64) -> [f64; 2] {
     [up(core[0]) + dx, up(core[1]) + dy]
 }
 
-fn code_and_message(e: &sc_api::diag::Diagnostic) -> (&str, &str) {
+fn code_and_message(e: &craft_api::diag::Diagnostic) -> (&str, &str) {
     (e.code().as_str(), e.message.as_str())
 }
 
@@ -267,7 +267,7 @@ fn refused(
     reg: &sc_app::Registry,
     dir: &std::path::Path,
     params: &Value,
-) -> sc_api::diag::Diagnostic {
+) -> craft_api::diag::Diagnostic {
     let (mut ctx, _) = floorplanned(reg, dir);
     let epoch = ctx.db.snapshot().epoch;
     let e = run(reg, "floorplan.place_macro", &mut ctx, params.clone()).unwrap_err();

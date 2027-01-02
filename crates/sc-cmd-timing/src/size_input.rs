@@ -17,12 +17,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::hier_name::split_pin;
+use craft_core::id::LibCellId;
+use craft_db::{DesignPlacement, PlacementView};
 use sc_buffer::Sizes;
-use sc_core::hier_name::split_pin;
-use sc_core::id::LibCellId;
-use sc_db::{DesignPlacement, PlacementView};
 use sc_size::network::{Cell, NONE, Net, Network, Pin, Source, Timing, Wire};
 use sc_size::{Group, Member};
 use sc_synth::DontUse;
@@ -78,7 +78,7 @@ pub struct SizeInput {
 }
 
 struct Groups<'a> {
-    libs: &'a sc_db::LibSet,
+    libs: &'a craft_db::LibSet,
     sizes: Sizes,
     by_key: BTreeMap<Vec<u32>, Option<u32>>,
     built: Vec<Group>,

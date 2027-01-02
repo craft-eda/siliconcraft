@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
+use craft_db::LibSet;
 use sc_buffer::Sizes;
-use sc_db::LibSet;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::engine::vt::VtMap;
 use sc_opt::recover::family_members;

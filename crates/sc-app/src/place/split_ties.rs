@@ -19,16 +19,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::dont_touch::DontTouch;
-use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::{Ctx, try_map};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::dont_touch::DontTouch;
+use craft_db::library::PinDirection;
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::{Ctx, try_map};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +43,7 @@ const BLOCK: u32 = 1 << 16;
 /// The prefix of the names of the new cells and nets.
 const PREFIX: &str = "tie_split_";
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(SplitTiesCmd));
 }
 
@@ -170,7 +170,7 @@ fn pins_of_nets(d: &Design, nets: &[u32]) -> Result<BTreeMap<u32, Vec<PinId>>, D
 fn used_names(d: &Design) -> Result<BTreeSet<(u32, String)>, Diagnostic> {
     let scan = |len: u32,
                 alive: &(dyn Fn(u32) -> bool + Sync),
-                row: &(dyn Fn(u32) -> (u32, sc_core::id::NameId) + Sync)|
+                row: &(dyn Fn(u32) -> (u32, craft_core::id::NameId) + Sync)|
      -> Result<Vec<(u32, String)>, Diagnostic> {
         let blocks: Vec<u32> = (0..len.div_ceil(BLOCK)).collect();
         let parts = try_map(&blocks, |_, &b| {
@@ -181,7 +181,7 @@ fn used_names(d: &Design) -> Result<BTreeSet<(u32, String)>, Diagnostic> {
                 .filter_map(|i| {
                     let (m, n) = row(i);
                     let text = d.name(n);
-                    sc_core::hier_name::split_leaf(text)
+                    craft_core::hier_name::split_leaf(text)
                         .1
                         .starts_with(PREFIX)
                         .then(|| (m, text.to_owned()))
@@ -463,11 +463,11 @@ fn retire(
 /// Adds the cells of `plan` to the transaction `t`. Returns the placed new cells and the count
 /// of all new cells.
 fn apply(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     d: &Design,
     libs: &LibSet,
     plan: &Plan,
-) -> Result<(BTreeSet<InstId>, u64), sc_db::DbError> {
+) -> Result<(BTreeSet<InstId>, u64), craft_db::DbError> {
     let used = used_names(d).unwrap_or_default();
     let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
     let mut made: BTreeSet<InstId> = BTreeSet::new();
@@ -475,12 +475,12 @@ fn apply(
     for tie in &plan.ties {
         // In a flat design with a record the cell and its net sit in the common parent scope of
         // its sinks (a port is at the top). A tie with no sink stays in the top scope.
-        let scope = sc_db::common_scope(
+        let scope = craft_db::common_scope(
             d,
             tie.sinks
                 .iter()
                 .map(|p| *d.insts.scope.get(d.pins.inst.get(p.raw()).raw()))
-                .chain(tie.ports.iter().map(|_| sc_core::id::ScopeId::ROOT)),
+                .chain(tie.ports.iter().map(|_| craft_core::id::ScopeId::ROOT)),
         );
         let above = d.scopes.path_of(scope).map_or("", |p| d.name(p));
         let k = counters.entry(tie.module.raw()).or_insert(0);
@@ -489,7 +489,7 @@ fn apply(
             let net_name = format!("{name}_net");
             *k += 1;
             let m = tie.module.raw();
-            let flat = |n: &str| sc_core::hier_name::object(above, n);
+            let flat = |n: &str| craft_core::hier_name::object(above, n);
             if !used.contains(&(m, flat(&name))) && !used.contains(&(m, flat(&net_name))) {
                 break (name, net_name);
             }

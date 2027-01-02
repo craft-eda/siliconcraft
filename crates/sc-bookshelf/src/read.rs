@@ -4,7 +4,7 @@
 //! are reported and the read goes on with the next line, up to 100 errors. Counts such as
 //! `NumNodes` are only compared with what the file lists; they never size an allocation.
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 
 use crate::codes::{BKS0001, BKS0002, BKS0003, BKS0004, BKS0005, BKS0006, BKS0007, BKS0118};
 use crate::constructs;
@@ -12,9 +12,9 @@ use crate::model::{
     Aux, Bookshelf, BsOrient, FileKind, Fixed, Net, NetPin, Node, NodeKind, PinDir, Place, SclRow,
 };
 use crate::scan::{Kind, Scanner, Tok};
-use sc_format::coverage::{Tally, lookup};
-use sc_format::{ReadResult, Span, Spanned, check_len};
-use sc_text::num;
+use craft_format::coverage::{Tally, lookup};
+use craft_format::{ReadResult, Span, Spanned, check_len};
+use craft_text::num;
 
 /// The most errors a reader collects before it stops.
 const MAX_ERRORS: usize = 100;
@@ -934,11 +934,11 @@ pub fn read(files: Files<'_>) -> ReadResult<Bookshelf> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::Severity;
+    use craft_api::diag::Severity;
 
     use super::*;
     use crate::codes::{BKS0004, BKS0006};
-    use sc_format::span::assert_location_in_bounds;
+    use craft_format::span::assert_location_in_bounds;
 
     const NODES: &str = "UCLA nodes 1.0\n# Created by a test\n\nNumNodes : 4\nNumTerminals : 2\n\
         \ta0\t12\t16\n\ta1\t8\t16\n\tp0\t1\t1\tterminal\n\tp1\t2\t2\tterminal\n";
@@ -954,7 +954,7 @@ mod tests {
         CoreRow Horizontal\n  Coordinate    :   16\n  Height        :   16\n  Sitewidth     :    1\n\
         \x20 Sitespacing   :    1\n  SubrowOrigin  :    0\tNumSites  :  100\nEnd\n";
 
-    fn codes(d: &[sc_api::diag::Diagnostic]) -> Vec<&str> {
+    fn codes(d: &[craft_api::diag::Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code().as_str()).collect()
     }
 
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(codes(&diags), ["BKS0002"]);
         assert_eq!(
             diags[0].locations,
-            vec![sc_format::Span { start: 28, end: 36 }.loc("a.aux")]
+            vec![craft_format::Span { start: 28, end: 36 }.loc("a.aux")]
         );
     }
 
@@ -1275,7 +1275,7 @@ mod tests {
         assert!(row.note.contains("BKS0004"), "{}", row.note);
         let (_, d) = read_nodes(b"UCLA nodes 1.0\na 1 1 weird\n", "a.nodes").unwrap();
         assert_eq!(codes(&d), ["BKS0004"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Warning);
     }
 
     #[test]
@@ -1345,7 +1345,7 @@ mod tests {
         let diags = read_nodes(src.as_bytes(), "a.nodes").unwrap_err();
         assert_eq!(
             diags[0].locations,
-            vec![sc_format::Span { start: 17, end: 18 }.loc("a.nodes")]
+            vec![craft_format::Span { start: 17, end: 18 }.loc("a.nodes")]
         );
     }
 
@@ -1374,7 +1374,7 @@ mod tests {
 
     #[test]
     fn seeds_cover_supported_constructs() {
-        use sc_format::coverage::Support;
+        use craft_format::coverage::Support;
         for c in constructs::CONSTRUCTS
             .iter()
             .filter(|c| c.support == Support::Supported)

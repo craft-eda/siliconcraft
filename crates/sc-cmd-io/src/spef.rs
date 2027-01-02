@@ -18,16 +18,16 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_core::names::bus_bit_readings;
-use sc_db::library::model::PinDirection;
-use sc_db::{Design, MasterRef, PortDir, RcNet, RcNode};
-use sc_format::IO0002;
-use sc_kernel::{Ctx, try_map_costed};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_core::names::bus_bit_readings;
+use craft_db::library::model::PinDirection;
+use craft_db::{Design, MasterRef, PortDir, RcNet, RcNode};
+use craft_format::IO0002;
+use craft_kernel::{Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefNet, SpefNode, SpefPartner};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,9 +36,9 @@ use crate::codes::{
     SPEF_COUPLING_FOLDED, SPEF_KEPT, SPEF_NET_OTHER_READING, SPEF_NET_REFUSED, SPEF_NET_TWICE,
     SPEF_NET_UNKNOWN, SPEF_NODE_UNKNOWN, SPEF_VALUE,
 };
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadSpefCmd));
 }
 
@@ -139,7 +139,7 @@ struct Names<'a> {
 
 impl<'a> Names<'a> {
     fn new(d: &'a Design, bus: Option<(char, char)>) -> Self {
-        let in_top = |m: sc_core::id::ModuleId| d.top.is_none_or(|t| t == m);
+        let in_top = |m: craft_core::id::ModuleId| d.top.is_none_or(|t| t == m);
         let mut nets = HashMap::new();
         for i in 0..d.nets.len() {
             let id = NetId::new(i);
@@ -398,7 +398,7 @@ fn network(
         couple: Vec::new(),
     };
     // The rules of the database, so that the store never refuses the list for one net.
-    sc_db::parasitics::check_net(d, net, &rc)
+    craft_db::parasitics::check_net(d, net, &rc)
         .map_err(|rule| Left::Refused(format!("net `{}`: {rule}", s.name)))?;
     Ok((rc, folded))
 }
@@ -451,7 +451,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
 io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
 route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 route.detailed -label detailed
-route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+route.extract -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
 io.write_spef -path out/help/extracted.spef -label spef
 io.read_spef -file out/help/extracted.spef -label read
 ",
@@ -498,7 +498,7 @@ io.read_spef -file out/help/extracted.spef -label read
                         }
                         None => Err(Left::Unknown(s.bit.map_or_else(
                             || s.name.clone(),
-                            |b| sc_core::names::bus_bit_name(&s.name, b),
+                            |b| craft_core::names::bus_bit_name(&s.name, b),
                         ))),
                     };
                     (s.name, made)
@@ -518,7 +518,7 @@ io.read_spef -file out/help/extracted.spef -label read
             Some(c) => c,
             None => d.corners.first().map(|c| c.rc.clone()).ok_or_else(|| {
                 Diagnostic::new(
-                    sc_kernel::codes::NO_RC_CORNER,
+                    craft_kernel::codes::NO_RC_CORNER,
                     "the design has no corner, so no RC corner to store the networks for",
                 )
             })?,
@@ -903,7 +903,7 @@ fn spef_net(
 /// scratch file.
 enum SpefInput {
     File(std::fs::File),
-    Gzip(sc_mmap::Mapped),
+    Gzip(craft_mmap::Mapped),
 }
 
 impl SpefInput {
@@ -944,7 +944,7 @@ fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<SpefInput, D
     let file = std::fs::File::open(path).map_err(cannot_read)?;
     let scratch = scratch.map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
     let mut damaged = None;
-    let text = sc_mmap::Mapped::written(&scratch, |w| {
+    let text = craft_mmap::Mapped::written(&scratch, |w| {
         sc_io::gzip::stream(file, w).map_err(|e| match e {
             sc_io::gzip::StreamError::Io(e) => e,
             sc_io::gzip::StreamError::Damaged(e) => {

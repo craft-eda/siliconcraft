@@ -1,4 +1,4 @@
-use sc_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
+use craft_rcx_rules::{Context, Row, Rules, SectionCounts, Table};
 
 use crate::common::*;
 
@@ -144,7 +144,7 @@ fn the_extension_of_a_crossing_wire_reaches_the_row_of_the_lower_edge_only() {
         // extension.
         t.add_seg(wire(c, M1, pt(0, 101_000), pt(10_000, 101_000), 140))
             .unwrap();
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(b, M2, pt(4_000, 101_040), pt(4_000, 103_000), 140)
@@ -175,7 +175,7 @@ fn a_crossing_wire_paints_whole_pixels_including_its_end_pixel() {
     // m2 wire ends at y = 0.9 um, short of the wire, but in the row of its lower edge
     // (0.84 to 0.98 um), so it counts. Another ends at y = 0.8 um, in the row before: not.
     let [a, b, _, _] = w.route(["a", "b", "c", "d"], |t, [a, b, c, d]| {
-        let no_ext = |net, x, y0, y1| sc_db::Seg {
+        let no_ext = |net, x, y0, y1| craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(net, M2, pt(x, y0), pt(x, y1), 140)
@@ -218,8 +218,8 @@ fn only_wires_across_count_as_metal_above_and_below_but_every_supply_shape_does(
         // extensions.
         t.add_seg(wire(s, M1, pt(0, 100_000), pt(10_000, 100_000), 140))
             .unwrap();
-        t.add_seg(sc_db::Seg {
-            kind: sc_db::RouteKind::Special,
+        t.add_seg(craft_db::Seg {
+            kind: craft_db::RouteKind::Special,
             ..wire(g, M3, pt(0, 100_000), pt(10_000, 100_000), 140)
         })
         .unwrap();
@@ -247,12 +247,12 @@ fn only_wires_across_count_as_metal_above_and_below_but_every_supply_shape_does(
     );
 }
 
-fn terms_of(w: &World, rules: &Rules, net: sc_core::id::NetId) -> sc_extract::Terms {
+fn terms_of(w: &World, rules: &Rules, net: craft_core::id::NetId) -> sc_extract::Terms {
     let (_, terms) = sc_extract::extract_terms(
         &w.db.snapshot(),
         rules,
         &metal_of,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     terms.iter().find(|(n, _)| *n == net).unwrap().1
@@ -265,7 +265,7 @@ fn terms_split_the_capacitance_by_table_group_and_column() {
     // Paths without extensions: 10 um of m1 with a neighbour 0.34 um away on one side, and an
     // m2 wire across it at x = 4 um.
     let [a, _, _] = w.route(["a", "b", "c"], |t, [a, b, c]| {
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(a, M1, pt(0, 0), pt(10_000, 0), 140)
@@ -304,12 +304,12 @@ fn terms_split_the_capacitance_by_table_group_and_column() {
 
 /// A path of `net` on `layer` from `a` to `b` without extensions.
 fn bare(
-    net: sc_core::id::NetId,
-    layer: sc_core::id::LayerId,
-    a: sc_core::geom::Point,
-    b: sc_core::geom::Point,
-) -> sc_db::Seg {
-    sc_db::Seg {
+    net: craft_core::id::NetId,
+    layer: craft_core::id::LayerId,
+    a: craft_core::geom::Point,
+    b: craft_core::geom::Point,
+) -> craft_db::Seg {
+    craft_db::Seg {
         ext_a: Some(0),
         ext_b: Some(0),
         ..wire(net, layer, a, b, 140)
@@ -333,13 +333,13 @@ fn track(k: i32) -> i32 {
 
 /// A wire of special wiring (the supply grid) without extensions.
 fn supply(
-    net: sc_core::id::NetId,
-    layer: sc_core::id::LayerId,
-    a: sc_core::geom::Point,
-    b: sc_core::geom::Point,
-) -> sc_db::Seg {
-    sc_db::Seg {
-        kind: sc_db::RouteKind::Special,
+    net: craft_core::id::NetId,
+    layer: craft_core::id::LayerId,
+    a: craft_core::geom::Point,
+    b: craft_core::geom::Point,
+) -> craft_db::Seg {
+    craft_db::Seg {
+        kind: craft_db::RouteKind::Special,
         ..bare(net, layer, a, b)
     }
 }
@@ -644,8 +644,8 @@ fn a_supply_wire_below_is_the_source_of_its_pair_with_its_width_and_context() {
     // its context.
     let [a, _, _] = w.route(["a", "g", "c"], |t, [a, g, c]| {
         t.add_seg(bare(a, M1, pt(0, 800), pt(10_000, 800))).unwrap();
-        t.add_seg(sc_db::Seg {
-            kind: sc_db::RouteKind::Special,
+        t.add_seg(craft_db::Seg {
+            kind: craft_db::RouteKind::Special,
             ..wire(g, M1, pt(0, 0), pt(10_000, 0), 480)
         })
         .unwrap();
@@ -682,7 +682,7 @@ fn a_wide_wire_is_measured_from_the_track_of_its_upper_edge() {
     // track 7 is 4 away and not seen. The m3 wire at track 7 gets the diagonal once, at the gap
     // from the upper edge of the wire, 0.88 um.
     let [_, b] = w.route(["a", "b"], |t, [a, b]| {
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(a, M1, pt(0, 1_190), pt(5_000, 1_190), 480)
@@ -718,7 +718,7 @@ fn a_wide_target_is_in_its_lowest_track_only() {
     // at offset 0, walked first, and take them. In the reversed pass (counted from track 2) the
     // supply wire is at offset 0 in both counts and the signal wire gets nothing.
     let [_, s] = w.route(["a", "s"], |t, [a, s]| {
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(a, M1, pt(0, 850), pt(5_000, 850), 480)
@@ -728,8 +728,8 @@ fn a_wide_target_is_in_its_lowest_track_only() {
             .unwrap();
     });
     let _ = w.route(["g"], |t, [g]| {
-        t.add_seg(sc_db::Seg {
-            kind: sc_db::RouteKind::Special,
+        t.add_seg(craft_db::Seg {
+            kind: craft_db::RouteKind::Special,
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(g, M3, pt(0, 850), pt(5_000, 850), 300)
@@ -751,7 +751,7 @@ fn a_wide_target_is_in_its_lowest_track_only() {
 
 /// The terms of the net `a` of a world with a wire pair of one net, with the rows of the
 /// fixture rules looked up by `row(ctx, spacing)` for a wire of 0.14 um on metal 1.
-fn same_net_rows(rules: &Rules) -> impl Fn(Context, f64) -> sc_rcx_rules::Row + '_ {
+fn same_net_rows(rules: &Rules) -> impl Fn(Context, f64) -> craft_rcx_rules::Row + '_ {
     let far = far_um(rules);
     move |ctx, d| {
         let d = if d < 0.0 { far } else { d };
@@ -873,7 +873,7 @@ fn wires_in_many_strips_of_tracks_and_across_a_strip_boundary_are_all_measured()
     // track of each of five strips (tracks 128, 192, ...): its lower edge is on the line between
     // two strips, which the queries of both strips find.
     let [_, b] = w.route(["a", "b"], |t, [a, b]| {
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(
@@ -930,9 +930,9 @@ fn a_wire_between_full_tracks_has_the_capacitance_of_the_expected_rate_at_full_f
     });
     let rules = rules();
     let out = run(&w, &rules, &metal_of);
-    let expect = sc_rcx_rules::Expect::new(
+    let expect = craft_rcx_rules::Expect::new(
         &rules,
-        &[sc_rcx_rules::MetalGeom {
+        &[craft_rcx_rules::MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,
             horizontal: true,

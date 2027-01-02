@@ -1,9 +1,9 @@
 //! Resolve: the columns of the new floorplan part, `BLK0041` to `BLK0052` and the notes and
 //! warnings `BLK0063` to `BLK0072`, over the design of `fixture.rs`.
 
+use craft_core::geom::Orient;
 use sc_blocks::Resolved;
 use sc_bundle::{Block, BlockKind, Floorplan, Routing};
-use sc_core::geom::Orient;
 
 use crate::fixture::{
     AB, Design, design, design_full, design_with, diags, has, lacks, nodes, resolve,
@@ -684,7 +684,7 @@ fn the_result_does_not_depend_on_the_thread_count() {
     assert_eq!(col(&one, |c| &c.block), col(&four, |c| &c.block));
     assert_eq!(one.pin_fix, four.pin_fix);
     assert_eq!(one.utilisation, four.utilisation);
-    let msgs = |ds: &[sc_api::diag::Diagnostic]| {
+    let msgs = |ds: &[craft_api::diag::Diagnostic]| {
         ds.iter()
             .map(|x| format!("{} {}", x.code().as_str(), x.message))
             .collect::<Vec<_>>()

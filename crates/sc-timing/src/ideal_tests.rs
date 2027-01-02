@@ -1,8 +1,8 @@
 //! Tests of `set_ideal_network` through the timer, on the hand library of `timer_tests`: a reset
 //! through a buffer tree and an AND to the reset pins of registers.
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::PortDir;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::PortDir;
 
 use crate::codes::{IDEAL_NET_NO_DRIVER, IDEAL_NET_PROPAGATE, IDEAL_STOPS};
 use crate::timer::Timer;
@@ -13,7 +13,7 @@ use crate::types::El;
 /// reset pin of the register `u_f1` and the data pin of the register `u_f2`, whose output goes
 /// through the inverter `u_i4` to `dout`. `u_a2` takes a data input `din` and `n_r2`: a gate
 /// with a timed input, so it is not in the network.
-fn reset_tree() -> sc_db::Snapshot {
+fn reset_tree() -> craft_db::Snapshot {
     design(
         &[
             ("u_i1", "INV", &[("A", "n_rst"), ("Y", "n_r1")]),

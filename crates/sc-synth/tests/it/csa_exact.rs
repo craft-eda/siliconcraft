@@ -9,8 +9,8 @@
     reason = "test code: the shapes are valid and name their operands a, b, c, k, n"
 )]
 
+use craft_word::{OpKind, ValueId, WordIr};
 use sc_synth::{CsaCfg, CsaFault, csa_merge};
-use sc_word::{OpKind, ValueId, WordIr};
 
 use crate::common::word_oracle::{B, exhaustive, proved_equal, try_sampled};
 

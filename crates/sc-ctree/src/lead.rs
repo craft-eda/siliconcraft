@@ -14,9 +14,9 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{NetId, PinId};
-use sc_db::library::PinDirection;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{NetId, PinId};
+use craft_db::library::PinDirection;
 
 use crate::netlist::{View, pin_net};
 use crate::record::Obj;
@@ -120,7 +120,8 @@ impl Leads {
         let mut todo: Vec<u32> = Vec::new();
         let mut steps: Vec<(u32, u32)> = Vec::new();
         while !front.is_empty() {
-            let found = sc_kernel::try_map(&front, |_, &n| Ok(look(v, loads, &self.sources, n)))?;
+            let found =
+                craft_kernel::try_map(&front, |_, &n| Ok(look(v, loads, &self.sources, n)))?;
             let mut ahead = Vec::new();
             for (&n, f) in front.iter().zip(found) {
                 if f.clock_pin {

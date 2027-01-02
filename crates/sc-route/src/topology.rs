@@ -1,8 +1,8 @@
 //! The tree of a net: the [`TopologySource`] trait and its first implementation, the Steiner
 //! trees of `sc-steiner` on the DBU pin points.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 /// Builds the tree of a net from its pins.

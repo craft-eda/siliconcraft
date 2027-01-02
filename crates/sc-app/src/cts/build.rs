@@ -4,17 +4,20 @@
 //!
 //! The edit is a `sc_opt::BufferPlan` per tree applied by `sc_opt::apply` (the buffer edit API
 //! of the optimiser): buffers by function, named and placed in plan order. The trees of one
-//! level (the trees below gates first) are built in parallel with `sc_kernel::try_map` and
+//! level (the trees below gates first) are built in parallel with `craft_kernel::try_map` and
 //! committed in tree order, so the result is the same at any thread count.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, PinId};
-use sc_core::names::NameLookup;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::library::{FnVar, Function, Master, Repeater, SeqKind, Thresholds};
+use craft_db::{Design, LibSet, MasterRef};
+use craft_kernel::{Backend, Ctx};
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role};
 use sc_cts::codes::{
     DONT_USE, GENERATED, KEPT_BUFFERS, KEPT_INVERTERS, LIMITS, NO_AREA, NO_CAP_LIMIT, NO_CELLS,
@@ -22,9 +25,6 @@ use sc_cts::codes::{
     UNKNOWN_CELL,
 };
 use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabled, WireRc};
-use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind, Thresholds};
-use sc_db::{Design, LibSet, MasterRef};
-use sc_kernel::{Backend, Ctx};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 
 /// The cells of `cts.cells` as the library and the timer know them, weakest first.
@@ -66,7 +66,7 @@ impl Setup {
     pub fn first_error(&self) -> Option<&Diagnostic> {
         self.findings
             .iter()
-            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+            .find(|d| d.severity() == craft_api::diag::Severity::Error)
     }
 }
 
@@ -444,7 +444,7 @@ fn cells(
 }
 
 /// The pins of the clock and enable conditions of a register or latch master.
-fn clock_pins(m: &sc_db::library::Master) -> Vec<usize> {
+fn clock_pins(m: &craft_db::library::Master) -> Vec<usize> {
     let Some(seq) = &m.seq else { return Vec::new() };
     if seq.kind == SeqKind::ClockGate {
         return Vec::new();

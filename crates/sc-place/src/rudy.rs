@@ -9,11 +9,11 @@
 //! Memory: the boxes (32 bytes per net, 8 more for the per-net lengths) and two arrays of
 //! 8 bytes per tile at a time, independent of the thread count.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, PinId};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, PinId};
+use craft_kernel::for_chunks_mut;
 use sc_grid::congestion::{PlacedView, Point2};
-use sc_kernel::for_chunks_mut;
 
 use crate::codes::{DEMAND_TOO_LARGE, NOT_UNIFORM, PIN_OUTSIDE_TILES};
 use crate::model::{ObjSrc, PinOrigin, PlaceModel};
@@ -217,7 +217,7 @@ pub fn tile_counts_grained(
     let area: Vec<AtomicU64> = (0..grid.len()).map(|_| AtomicU64::new(0)).collect();
     let pins: Vec<AtomicU32> = (0..grid.len()).map(|_| AtomicU32::new(0)).collect();
     let objs: Vec<usize> = (0..m.objs.len()).step_by(grain).collect();
-    sc_kernel::try_map(&objs, |_, &start| {
+    craft_kernel::try_map(&objs, |_, &start| {
         for i in start..(start + grain).min(m.objs.len()) {
             if skip[i] || !matches!(m.objs.src[i], crate::model::ObjSrc::Inst(_)) {
                 continue;
@@ -231,7 +231,7 @@ pub fn tile_counts_grained(
         Ok(())
     })?;
     let nets: Vec<usize> = (0..m.net_count()).step_by(grain).collect();
-    sc_kernel::try_map(&nets, |_, &start| {
+    craft_kernel::try_map(&nets, |_, &start| {
         for n in start..(start + grain).min(m.net_count()) {
             for p in m.nets.row(n) {
                 let o = p.obj as usize;

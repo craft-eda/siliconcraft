@@ -5,8 +5,8 @@
 //! the golden side would not see it. This check compares each form with the op as the Word IR
 //! defines it, by a route that shares no builder with the form: the op itself (`array_create`
 //! or `array_inject`-free array of the entries, `array_get`; or `shiftx`) in one scratch module,
-//! the spliced form in another, both mapped by `sc_equiv_word::to_model` and mitered by
-//! `sc_equiv_word::model::miter` (the op is the reference, and its free bits, an index past the
+//! the spliced form in another, both mapped by `craft_word_model::to_model` and mitered by
+//! `craft_word_model::model::miter` (the op is the reference, and its free bits, an index past the
 //! end or a start past the operand, are don't-care; the free values of the form are inputs both
 //! sides may choose), and one SAT call for each bit of the op on the one solver that holds its
 //! cone (`solve_groups`, shared with the row check of `sroa`), under `sat.inproc_conflicts`
@@ -25,15 +25,15 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_equiv_word::model::miter::{MiterSpec, build};
-use sc_equiv_word::model::rules::Rules;
-use sc_equiv_word::model::seq::ClockSpec;
-use sc_kernel::{Env, Job, try_map_costed};
-use sc_pass::{Check, Mismatch};
-use sc_sat::{Budget, SatKnobs};
-use sc_word::{Bits, OpKind, OpSpec, Pred, Ty, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, Job, try_map_costed};
+use craft_pass::{Check, Mismatch};
+use craft_sat::{Budget, SatKnobs};
+use craft_word::{Bits, OpKind, OpSpec, Pred, Ty, ValueId, WModuleId, WordIr};
+use craft_word_model::model::miter::{MiterSpec, build};
+use craft_word_model::model::rules::Rules;
+use craft_word_model::model::seq::ClockSpec;
 
 use crate::codes::{SYN1718, SYN1719};
 use crate::expand_array_get::{CheckItem, ExpandEvidence, Spec, Src};
@@ -385,7 +385,7 @@ fn prove_item(it: &CheckItem, budget: Budget, job: &Job) -> Result<bool, Diagnos
     }
     let (spec_ir, form_ir) = (spec_side.ir, form_side.ir);
     let map = |ir: &WordIr, what: &str| {
-        sc_equiv_word::to_model(ir, "t").map_err(|ds| {
+        craft_word_model::to_model(ir, "t").map_err(|ds| {
             Diagnostic::new(
                 SYN1718,
                 format!(

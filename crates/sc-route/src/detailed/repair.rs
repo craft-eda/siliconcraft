@@ -102,15 +102,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::progress::route_detailed_iter;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{EnclosureSide, LayerKind};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::progress::route_detailed_iter;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{EnclosureSide, LayerKind};
 
+use craft_kernel::Job;
 use sc_drc::{Class, Engine, Owner, Rule, Shape, Store, Tech, Violation};
-use sc_kernel::Job;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::counters::{Counters, lap, ns_since};
@@ -1256,7 +1256,7 @@ fn clip_windows(
     let nrows = list
         .first()
         .map_or(1, |f| list.iter().take_while(|c| c.0.0 == f.0.0).count());
-    let made: Vec<Option<RWin>> = sc_kernel::map_range(list.len(), |i| {
+    let made: Vec<Option<RWin>> = craft_kernel::map_range(list.len(), |i| {
         let ((x0, y0), (x1, y1)) = list[i];
         let rect = Rect {
             lo: Point {
@@ -1647,7 +1647,7 @@ impl MarkerIndex {
                 }
             }
         }
-        sc_kernel::sort_by_key(&mut pairs, |p| *p);
+        craft_kernel::sort_by_key(&mut pairs, |p| *p);
         MarkerIndex { cells: pairs }
     }
 
@@ -4388,7 +4388,7 @@ impl Repair<'_> {
         let mut fell_back: Vec<u32> = Vec::new();
         let allowed: u64 = eco.as_ref().map_or(0, |e| e.allowed);
         let open_changed = |store: &[NetGeom], terms: &[Vec<Terminal>]| -> Vec<u32> {
-            sc_kernel::map_range(changed_nets.len(), |i| {
+            craft_kernel::map_range(changed_nets.len(), |i| {
                 let k = changed_nets[i] as usize;
                 let g = &store[k];
                 let mut r = RoutedNet {
@@ -4473,7 +4473,7 @@ impl Repair<'_> {
                 let small = matches!(flow, Flow::Guides | Flow::Stubborn);
                 let markers = MarkerIndex::new(
                     kit,
-                    &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
+                    &craft_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                 );
                 let (mut wins, ids, rows, colours) = match flow {
                     Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
@@ -4618,7 +4618,7 @@ impl Repair<'_> {
                     let viols: Vec<Violation> = cur.list.clone();
                     let markers = MarkerIndex::new(
                         kit,
-                        &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
+                        &craft_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                     );
                     for &w in &mine {
                         let win = &mut wins[w as usize];
@@ -5165,7 +5165,7 @@ impl Repair<'_> {
         if let Err(d) = rows_run {
             // A cancel after the first iteration ended keeps the best state, as the limit of the
             // iterations does; before it there is no state to keep.
-            let cancel = d.code().as_str() == sc_kernel::codes::CANCELLED.as_str();
+            let cancel = d.code().as_str() == craft_kernel::codes::CANCELLED.as_str();
             if !cancel || best.0 == u64::MAX {
                 return Err(d);
             }
@@ -5442,7 +5442,7 @@ impl Violations {
     /// The violations of the lists of `by_tile`.
     fn new(by_tile: &[Vec<Violation>]) -> Violations {
         let mut all: Vec<Violation> = by_tile.iter().flatten().copied().collect();
-        sc_kernel::sort_by_key(&mut all, |x| *x);
+        craft_kernel::sort_by_key(&mut all, |x| *x);
         let mut out = Violations {
             list: Vec::new(),
             held: Vec::new(),
@@ -5469,7 +5469,7 @@ impl Violations {
     ) {
         let mut delta: Vec<(Violation, i64)> = old.map(|v| (*v, -1)).collect();
         delta.extend(new.map(|v| (*v, 1)));
-        sc_kernel::sort_by_key(&mut delta, |d| d.0);
+        craft_kernel::sort_by_key(&mut delta, |d| d.0);
         let cap = self.list.len() + delta.len();
         let (mut list, mut held) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
         let mut at = 0;
@@ -5909,7 +5909,7 @@ mod tests {
     #[test]
     fn wires_over_one_another_count_their_union_once_per_layer() {
         use super::{RoutedWire, union_by_layer};
-        use sc_core::geom::Point;
+        use craft_core::geom::Point;
         let w = |layer, a: (i32, i32), b: (i32, i32)| {
             (
                 RoutedWire {
@@ -5932,7 +5932,7 @@ mod tests {
     }
 
     use super::{Prices, uncovered};
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Tech, Violation};
 
     use super::super::graph::{Kit, LayerInfo, PairVia};
@@ -7491,7 +7491,7 @@ mod tests {
     }
 
     mod edits {
-        use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
+        use craft_db::library::{Direction, Layer, LayerKind, LayerRules};
         use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
 
         use super::{at, rect};
@@ -7532,18 +7532,18 @@ mod tests {
             }
         }
 
-        const WIN: sc_core::geom::Rect = sc_core::geom::Rect {
-            lo: sc_core::geom::Point {
+        const WIN: craft_core::geom::Rect = craft_core::geom::Rect {
+            lo: craft_core::geom::Point {
                 x: -100_000,
                 y: -100_000,
             },
-            hi: sc_core::geom::Point {
+            hi: craft_core::geom::Point {
                 x: 100_000,
                 y: 100_000,
             },
         };
 
-        fn live(e: &Engine, ids: &[u32]) -> Vec<sc_core::geom::Rect> {
+        fn live(e: &Engine, ids: &[u32]) -> Vec<craft_core::geom::Rect> {
             ids.iter().map(|&s| e.shapes[s as usize].rect).collect()
         }
 
@@ -7562,7 +7562,7 @@ mod tests {
 
         #[test]
         fn an_edit_of_a_cut_layer_checks_the_layer_that_reports_its_pairs() {
-            use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+            use craft_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
             let names = ["m1", "v1", "m2", "v2", "m3"];
             let t = tech();
             let layers: Vec<Layer> = (0..5)
@@ -7592,7 +7592,7 @@ mod tests {
                 same: None,
                 same_mask: false,
                 layer: Some(CutTableLayer {
-                    layer: sc_core::id::LayerId::new(1),
+                    layer: craft_core::id::LayerId::new(1),
                     no_stack: false,
                     non_zero_enclosure: false,
                     except_enclosure: None,
@@ -7628,7 +7628,7 @@ mod tests {
 
         #[test]
         fn the_parts_of_an_edit_of_the_metal_check_the_pairs_it_changes() {
-            use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+            use craft_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
             let t = tech();
             let layers: Vec<Layer> = ["m1", "v1", "m2", "v2", "m3"]
                 .iter()
@@ -7652,7 +7652,7 @@ mod tests {
             };
             for (metal, side) in [
                 (4u16, None),
-                (2, Some(sc_db::library::EnclosureSide::Below)),
+                (2, Some(craft_db::library::EnclosureSide::Below)),
             ] {
                 let mut rules = vec![LayerRules::default(); 5];
                 rules[3].cut_spacing_tables.push(CutSpacingTable {
@@ -7660,10 +7660,10 @@ mod tests {
                     same: None,
                     same_mask: false,
                     layer: Some(CutTableLayer {
-                        layer: sc_core::id::LayerId::new(1),
+                        layer: craft_core::id::LayerId::new(1),
                         no_stack: false,
                         non_zero_enclosure: false,
-                        except_enclosure: Some(sc_db::library::CutExceptEnclosure {
+                        except_enclosure: Some(craft_db::library::CutExceptEnclosure {
                             enclosure: 0,
                             side,
                         }),
@@ -7708,16 +7708,16 @@ mod tests {
             // The cut layer has a wider halo than m1: a shape of m1 is checked on the cut layer
             // over the halo of the cut layer.
             let mut rules = vec![LayerRules::default(); 3];
-            rules[0].spacing.push(sc_db::library::Spacing {
+            rules[0].spacing.push(craft_db::library::Spacing {
                 min: 50,
-                rule: sc_db::library::SpacingRule::Plain,
+                rule: craft_db::library::SpacingRule::Plain,
             });
-            rules[1].spacing.push(sc_db::library::Spacing {
+            rules[1].spacing.push(craft_db::library::Spacing {
                 min: 300,
-                rule: sc_db::library::SpacingRule::Cut {
+                rule: craft_db::library::SpacingRule::Cut {
                     center_to_center: false,
                     same_net: false,
-                    kind: sc_db::library::CutSpacing::Plain,
+                    kind: craft_db::library::CutSpacing::Plain,
                 },
             });
             let layers: Vec<Layer> = t
@@ -7784,7 +7784,7 @@ mod tests {
             assert_eq!(sorted(viol), full);
         }
 
-        fn rects_of(e: &Engine) -> Vec<sc_core::geom::Rect> {
+        fn rects_of(e: &Engine) -> Vec<craft_core::geom::Rect> {
             let mut r: Vec<_> = e
                 .shapes
                 .iter()
@@ -7910,7 +7910,7 @@ mod order_tests {
     //! The entries of the queue of a clip and their order.
     use super::super::strategy::RipUp;
     use super::{Entry, batch, empty_order, skip_clean, update_entries};
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
 
     fn e(net: usize, stamp: u32, checking: Option<usize>) -> Entry {
         Entry {
@@ -8067,8 +8067,8 @@ mod queue_tests {
     //! window of two `GCell`s 1200 DBU high, the tracks every 200 from 100.
     use std::sync::Arc;
 
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{Direction, Layer, LayerKind, LayerRules};
     use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
 
     use super::super::graph::{Kit, LayerInfo, LayerUse, PairVia, WindowGraph};
@@ -8123,7 +8123,7 @@ mod queue_tests {
         let mut rules = vec![LayerRules::default(); 3];
         rules[0]
             .min_enclosed_area
-            .push(sc_db::library::MinEnclosedArea {
+            .push(craft_db::library::MinEnclosedArea {
                 area_um2: 0.04,
                 width: None,
             });
@@ -8216,7 +8216,7 @@ mod queue_tests {
 
     thread_local! {
         /// The job the next clip of this thread watches for a cancel.
-        static WATCH: std::cell::RefCell<Option<sc_kernel::Job>> = const { std::cell::RefCell::new(None) };
+        static WATCH: std::cell::RefCell<Option<craft_kernel::Job>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Runs the queue of a clip over `specs` with the fixed shapes `fixed`, counting over `area`.
@@ -8512,12 +8512,12 @@ mod queue_tests {
             l("m2", LayerKind::Routing, Some(Direction::Vertical)),
         ];
         let mut rules = vec![LayerRules::default(); 3];
-        rules[1].spacing.push(sc_db::library::Spacing {
+        rules[1].spacing.push(craft_db::library::Spacing {
             min,
-            rule: sc_db::library::SpacingRule::Cut {
+            rule: craft_db::library::SpacingRule::Cut {
                 center_to_center: false,
                 same_net: false,
-                kind: sc_db::library::CutSpacing::Plain,
+                kind: craft_db::library::CutSpacing::Plain,
             },
         });
         Tech::new(&layers, &rules, 1000, 1).0
@@ -8697,19 +8697,21 @@ mod queue_tests {
             l("m2", LayerKind::Routing, Some(Direction::Vertical)),
         ];
         let mut rules = vec![LayerRules::default(); 3];
-        rules[0].corner_spacing.push(sc_db::library::CornerSpacing {
-            corner: sc_db::library::CornerKind::Convex {
-                same_mask: false,
-                only: None,
-                except_eol: None,
-            },
-            except_same: None,
-            rows: vec![sc_db::library::CornerSpacingRow {
-                width: 0,
-                spacing: 100,
-                spacing2: None,
-            }],
-        });
+        rules[0]
+            .corner_spacing
+            .push(craft_db::library::CornerSpacing {
+                corner: craft_db::library::CornerKind::Convex {
+                    same_mask: false,
+                    only: None,
+                    except_eol: None,
+                },
+                except_same: None,
+                rows: vec![craft_db::library::CornerSpacingRow {
+                    width: 0,
+                    spacing: 100,
+                    spacing2: None,
+                }],
+            });
         Tech::new(&layers, &rules, 1000, 1).0
     }
 
@@ -9865,7 +9867,7 @@ mod queue_tests {
         assert!(free.pops > 0, "the search of the free run takes nodes");
         // The cancel is there when the first search starts: no node is taken, the net keeps its
         // metal and the clip does not go on to the next tries of the row.
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         job.cancel();
         WATCH.with_borrow_mut(|w| *w = Some(job));
         let cut = clip(&[spec], &[block], &row, area);
@@ -10120,11 +10122,11 @@ mod decay_tests {
 mod recheck_tests {
     use std::sync::Arc;
 
-    use sc_api::live::Live;
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+    use craft_api::live::Live;
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+    use craft_kernel::Job;
     use sc_drc::{Class, Owner, Scope, Shape, Store, Tech, Violation};
-    use sc_kernel::Job;
 
     use super::{TileIndex, Violations, recheck};
     use crate::access::Phased;
@@ -10214,7 +10216,7 @@ mod recheck_tests {
     /// A layer with a corner spacing rule of 30 (the rule of the upper layers of a fine
     /// technology: two convex corners that face each other).
     fn corner_tech() -> Arc<Tech> {
-        use sc_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
+        use craft_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
         let layers = [Layer {
             masks: None,
             name: "m1".to_owned(),
@@ -10307,7 +10309,7 @@ mod recheck_tests {
             via_r_kohm: None,
         }];
         let mut rules = vec![LayerRules::default(); 1];
-        rules[0].min_step.push(sc_db::library::MinStep {
+        rules[0].min_step.push(craft_db::library::MinStep {
             length: 60,
             kind: None,
             length_sum: None,
@@ -10364,7 +10366,7 @@ mod recheck_tests {
     /// `EXCEPTNOOPPSIDEMETAL`, lands in the other tile: the exception no longer holds.
     #[test]
     fn metal_that_ends_a_keep_out_exception_is_seen_from_the_other_tile() {
-        use sc_db::library::{EolKeepOut, KeepOutClauses};
+        use craft_db::library::{EolKeepOut, KeepOutClauses};
         let layers = [Layer {
             masks: None,
             name: "m1".to_owned(),
@@ -10437,7 +10439,7 @@ mod recheck_tests {
     /// the violation is 269 from the edit, and the halo of the layer is less.
     #[test]
     fn the_parts_of_an_edit_hold_an_end_of_line_violation_as_far_as_the_reach_of_an_edit() {
-        use sc_db::library::{ParallelEdge, Spacing, SpacingRule};
+        use craft_db::library::{ParallelEdge, Spacing, SpacingRule};
         let layers = [Layer {
             masks: None,
             name: "m1".to_owned(),
@@ -10521,14 +10523,14 @@ mod scope_tests {
 
     use std::sync::Arc;
 
-    use sc_api::live::Live;
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{
+    use craft_api::live::Live;
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{
         CornerKind, CornerSpacing, CornerSpacingRow, Direction, EolKeepOut, EolParallelEdge,
         EolSpacing, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
     };
+    use craft_kernel::Job;
     use sc_drc::{Scope, Shape, Store, Tech, Violation};
-    use sc_kernel::Job;
 
     use super::super::graph::{Kit, LayerInfo, PairVia};
     use super::super::{DetailedInput, DetailedLayer, DetailedNet, RoutedVia, RoutedWire};
@@ -10583,7 +10585,7 @@ mod scope_tests {
         let mut rules = vec![LayerRules::default(); 3];
         for r in [0, 2] {
             // Rules of the polygon: its anchor, not the feature, owns the violation.
-            rules[r].min_step.push(sc_db::library::MinStep {
+            rules[r].min_step.push(craft_db::library::MinStep {
                 length: 60,
                 kind: None,
                 length_sum: None,
@@ -10591,7 +10593,7 @@ mod scope_tests {
             });
             rules[r]
                 .min_enclosed_area
-                .push(sc_db::library::MinEnclosedArea {
+                .push(craft_db::library::MinEnclosedArea {
                     area_um2: 0.05,
                     width: None,
                 });
@@ -10632,7 +10634,7 @@ mod scope_tests {
                 except_within: None,
                 corner_only: false,
                 mask: None,
-                clauses: sc_db::library::KeepOutClauses::default(),
+                clauses: craft_db::library::KeepOutClauses::default(),
             });
             rules[r].corner_spacing.push(CornerSpacing {
                 corner: CornerKind::Convex {

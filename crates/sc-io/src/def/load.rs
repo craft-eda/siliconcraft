@@ -14,12 +14,12 @@ use std::collections::HashMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::hier_name;
-use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
-use sc_db::tracks::{TrackMask, TrackPattern};
-use sc_db::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::hier_name;
+use craft_core::id::{InstId, LayerId, LibCellId, ModuleId, NameId, NetId, PortId, RegionId};
+use craft_db::tracks::{TrackMask, TrackPattern};
+use craft_db::{
     BlockageKind, DbError, Design, LibSet, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir,
     Txn,
 };
@@ -39,10 +39,10 @@ use crate::def::model::{
 use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
 use crate::glob::Pattern;
+use craft_format::Spanned;
 use sc_def::Tracks;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
 use sc_def::{CompName, NetBatch};
-use sc_format::Spanned;
 
 /// The most glob steps the wildcard group members of one file may take in all. A step is one
 /// pass of the matching loop, a backtrack included, and one is a few nanoseconds, so the limit is
@@ -73,7 +73,7 @@ pub struct LoadOptions {
 pub(crate) const SPILL_ROWS: u64 = if cfg!(test) { 4 } else { 1 << 22 };
 
 /// The rows of the large tables of `d`, which [`Txn::spill`] moves.
-pub(crate) fn spilled_rows(d: &sc_db::Design) -> u64 {
+pub(crate) fn spilled_rows(d: &craft_db::Design) -> u64 {
     [
         d.insts.len(),
         d.nets.len(),
@@ -360,7 +360,7 @@ impl<'d> PlanNets<'d> {
         if let Some(i) = self.find_by(h, |i| same_net(d, ids[i], k)) {
             return Ok(i);
         }
-        let id = txn.add_net_bit(sc_db::ROOT_SCOPE, &n.name, n.bit, top)?;
+        let id = txn.add_net_bit(craft_db::ROOT_SCOPE, &n.name, n.bit, top)?;
         self.ids.push(id);
         Ok(self.push(h))
     }
@@ -399,7 +399,7 @@ impl<'d> PlanNets<'d> {
             first.push(j);
             out.push(self.push(h));
         }
-        txn.add_net_bits(sc_db::ROOT_SCOPE, top, &new, &mut self.ids)
+        txn.add_net_bits(craft_db::ROOT_SCOPE, top, &new, &mut self.ids)
             .map_err(|(m, e)| {
                 out.truncate(first[m]);
                 (first[m], e)
@@ -1644,7 +1644,7 @@ impl Loader<'_> {
                 .collect();
             made.clear();
             let refused = txn
-                .add_insts(sc_db::ROOT_SCOPE, top, &adds, &mut made)
+                .add_insts(craft_db::ROOT_SCOPE, top, &adds, &mut made)
                 .err();
             drop(adds);
             for ((c, cb), &inst) in batch.iter().zip(&made) {
@@ -1942,13 +1942,13 @@ impl Loader<'_> {
 pub(in crate::def) mod tests {
     use std::sync::Arc;
 
-    use sc_api::diag::Severity;
-    use sc_core::id::{FootprintId, SiteId};
-    use sc_db::library::{
+    use craft_api::diag::Severity;
+    use craft_core::id::{FootprintId, SiteId};
+    use craft_db::library::{
         DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
         PinDirection, PinUse, Site, SiteClass, Symmetry,
     };
-    use sc_db::{Db, LoadedLib};
+    use craft_db::{Db, LoadedLib};
 
     use std::fmt::Write as _;
 
@@ -1973,16 +1973,16 @@ pub(in crate::def) mod tests {
             fanout_load: None,
             function: None,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes: vec![],
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 
@@ -2013,10 +2013,10 @@ pub(in crate::def) mod tests {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         }
     }
 
@@ -2073,28 +2073,28 @@ pub(in crate::def) mod tests {
             mask_shift: Vec::new(),
             rcx_rules: None,
             rc_model: None,
-            extra: sc_db::library::LibraryExtra::default(),
-            route: sc_db::library::RouteRules {
-                vias: vec![sc_db::library::ViaDef {
+            extra: craft_db::library::LibraryExtra::default(),
+            route: craft_db::library::RouteRules {
+                vias: vec![craft_db::library::ViaDef {
                     name: "VIA12".to_owned(),
                     default: true,
-                    bottom: sc_core::id::LayerId::new(0),
-                    cut: sc_core::id::LayerId::new(2),
-                    top: sc_core::id::LayerId::new(1),
+                    bottom: craft_core::id::LayerId::new(0),
+                    cut: craft_core::id::LayerId::new(2),
+                    top: craft_core::id::LayerId::new(1),
                     shapes: Vec::new(),
                     r_kohm: None,
                     generated: None,
                 }],
-                ..sc_db::library::RouteRules::default()
+                ..craft_db::library::RouteRules::default()
             },
             name: "t".to_owned(),
             dbu_per_micron: 2000,
             manufacturing_grid: 5,
             delay: DelayKind::Unit { delay_ps: 1.0 },
             ref_slew: None,
-            thresholds: sc_db::library::Thresholds::default(),
-            design_rules: sc_db::library::DesignRules::default(),
-            wire_loads: sc_db::library::WireLoads::default(),
+            thresholds: craft_db::library::Thresholds::default(),
+            design_rules: craft_db::library::DesignRules::default(),
+            wire_loads: craft_db::library::WireLoads::default(),
             nom_voltage_v: None,
             operating_conditions: Vec::new(),
             default_operating_conditions: None,
@@ -2274,7 +2274,7 @@ pub(in crate::def) mod tests {
         // netlist changed.
         let ops = &db.history().last().unwrap().ops;
         assert!(
-            matches!(ops.last(), Some(sc_db::Op::Bulk(b)) if b.insts == 2 && b.nets == 3),
+            matches!(ops.last(), Some(craft_db::Op::Bulk(b)) if b.insts == 2 && b.nets == 3),
             "{ops:?}"
         );
         let d = db.snapshot().design;
@@ -2337,7 +2337,7 @@ pub(in crate::def) mod tests {
                 *d.io_pins.at.get(0),
                 *d.io_pins.status.get(0),
                 d.io_pins
-                    .layer_of(sc_core::id::IoPinId::new(0))
+                    .layer_of(craft_core::id::IoPinId::new(0))
                     .map(LayerId::raw)
             ),
             (Point { x: 1000, y: 0 }, PlaceStatus::Placed, Some(1))
@@ -2368,7 +2368,7 @@ pub(in crate::def) mod tests {
                 (
                     d.ports.name.get(d.io_pins.port.get(i).raw()).raw(),
                     d.io_pins
-                        .layer_of(sc_core::id::IoPinId::new(i))
+                        .layer_of(craft_core::id::IoPinId::new(i))
                         .map(LayerId::raw),
                     *d.io_pins.shape.get(i),
                     *d.io_pins.at.get(i),
@@ -2458,7 +2458,7 @@ pub(in crate::def) mod tests {
         assert_eq!(codes(&e), ["DEF0006"]);
         assert!(matches!(
             e[0].locations[0],
-            sc_api::diag::Location::Span { .. }
+            craft_api::diag::Location::Span { .. }
         ));
     }
 
@@ -2636,7 +2636,7 @@ pub(in crate::def) mod tests {
         assert_eq!(*d.regions.kind.get(1), RegionKind::Inclusive);
         assert_eq!(d.region_rects.len(), 3);
         assert_eq!(d.groups.len(), 1);
-        let g = sc_core::id::GroupId::new(0);
+        let g = craft_core::id::GroupId::new(0);
         assert_eq!(d.groups.region_of(g).map(RegionId::raw), Some(0));
         let members: Vec<_> = (0..3).map(|i| d.insts.group_of(InstId::new(i))).collect();
         assert_eq!(members, [Some(g), Some(g), None]);
@@ -2732,7 +2732,7 @@ pub(in crate::def) mod tests {
         assert_eq!(
             d.insts
                 .group_of(InstId::new(0))
-                .map(sc_core::id::GroupId::raw),
+                .map(craft_core::id::GroupId::raw),
             Some(0)
         );
         assert_eq!(d.insts.group_of(InstId::new(1)), None);
@@ -2801,11 +2801,11 @@ pub(in crate::def) mod tests {
         let src = body(rest);
         let e = load_err(&src);
         assert_eq!(codes(&e), ["DEF0005"]);
-        let sc_api::diag::Location::Span { start, end, .. } = &e[0].locations[0] else {
+        let craft_api::diag::Location::Span { start, end, .. } = &e[0].locations[0] else {
             panic!("not a span")
         };
         assert_eq!(
-            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)],
+            &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)],
             "- PLACEMENT RECT ( 0 0 ) ( 2000000000 5 ) ;"
         );
     }
@@ -2860,7 +2860,7 @@ pub(in crate::def) mod tests {
         let (db, _, diags) = load_ok(&body(rest));
         let d = db.snapshot().design;
         assert_eq!(d.nets.len(), 2);
-        assert!((0..2).all(|i| d.nets.constant_of(sc_core::id::NetId::new(i)).is_none()));
+        assert!((0..2).all(|i| d.nets.constant_of(craft_core::id::NetId::new(i)).is_none()));
         let notes: Vec<_> = diags.iter().filter(|x| x.code() == DEF0124).collect();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].payload["count"], 2);
@@ -2967,9 +2967,15 @@ pub(in crate::def) mod tests {
             let _ = txn.commit("def");
             let lead = db.snapshot().design.insts.x.lazy_lead();
             let path = tmp.join(name);
-            let hash = sc_db::checkpoint::CheckpointHash::root(b"t");
-            sc_db::checkpoint::writer::write(&db, hash, "t", sc_api::fact::FactSet::new(), &path)
-                .unwrap();
+            let hash = craft_db::checkpoint::CheckpointHash::root(b"t");
+            craft_db::checkpoint::writer::write(
+                &db,
+                hash,
+                "t",
+                craft_api::fact::FactSet::new(),
+                &path,
+            )
+            .unwrap();
             (lead, std::fs::read(&path).unwrap())
         };
         let (kept, held) = saved(None, None, "a.sckpt");
@@ -3017,7 +3023,7 @@ pub(in crate::def) mod tests {
         let (db, _, diags) = load_ok(&src);
         let n: Vec<_> = diags.iter().filter(|x| x.code() == DEF0132).collect();
         assert_eq!(n.len(), 1, "{diags:#?}");
-        assert_eq!(n[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(n[0].severity(), craft_api::diag::Severity::Note);
         // The component, the pin and the net: three names with the divider.
         assert_eq!(n[0].payload["count"], 3);
         assert!(n[0].message.contains('|') && n[0].message.contains('/'));

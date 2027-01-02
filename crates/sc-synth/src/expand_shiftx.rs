@@ -10,8 +10,8 @@
 //!   `mux(s >= wa, d, cut)` with a free value `d` (`High`, the leaf that `expand_array_get` gives
 //!   the free value of an index past the end) when the start can reach `wa`;
 //! - the tree, when the start has an affine form `c * x + d` over a value `x`
-//!   (`sc_word::affine`) and the tree has fewer two-input selects than the
-//!   shift ([`sc_word::select_form::tree_is_smaller`]): a balanced `mux` tree on the bits of `x`
+//!   (`craft_word::affine`) and the tree has fewer two-input selects than the
+//!   shift ([`craft_word::select_form::tree_is_smaller`]): a balanced `mux` tree on the bits of `x`
 //!   with one leaf for each value of `x`, the bits of `a` at that start.
 //!
 //! The shift is the mechanical form, so its output carries no record. The tree reads `0` where the
@@ -45,16 +45,16 @@
 //! the start through a copy of its own chain of ops over `x` (at most [`MAX_CHAIN`] ops), so a
 //! wrong affine form is a difference too.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::DpRegionId;
-use sc_kernel::Env;
-use sc_pass::rewrite::{RoundCfg, run_round};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::affine::affine;
-use sc_word::select_form::tree_is_smaller;
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::DpRegionId;
+use craft_kernel::Env;
+use craft_pass::rewrite::{RoundCfg, run_round};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::affine::affine;
+use craft_word::select_form::tree_is_smaller;
+use craft_word::{
     Anchor, Bits, Built, Leaf, Node, OpId, OpKind, Pred, Stage, TermBuilder, UndefRecord,
     UndefValue, ValueId, WModuleId, WordIr, check_stage,
 };
@@ -750,7 +750,7 @@ impl ExpandShiftx {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<ExpandShiftx, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<ExpandShiftx, Diagnostic> {
         let own = crate::knobs::ExpandShiftxKnobs::from_values(knobs)?;
         Ok(ExpandShiftx::with(ShiftxCfg {
             tree: own.tree,

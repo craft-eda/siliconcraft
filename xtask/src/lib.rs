@@ -199,8 +199,8 @@ pub enum Command {
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
     /// Measure the rebuild time of a one-line edit in command bodies of `sc-app` and in the
-    /// domain crates `sc-timing`, `sc-db` and `sc-synth`: the build of `siliconcraft` (with the
-    /// `sc-server` and `sc-tcl` tail) and of the test binaries of the crate, median of the runs,
+    /// domain crates `sc-timing`, `craft-db` and `sc-synth`: the build of `siliconcraft` (with the
+    /// `sc-server` and `craft-tcl` tail) and of the test binaries of the crate, median of the runs,
     /// as JSON. Needs a clean tree for the edited files and a target folder of its own.
     BuildTime {
         /// The target folder (default `<workspace>/target/build-time`).

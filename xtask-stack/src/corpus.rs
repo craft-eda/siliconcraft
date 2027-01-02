@@ -22,23 +22,23 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
-use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_api::event::{Event, EventBody};
-use sc_api::knob::KnobValue;
+use craft_api::diag::{Diagnostic, Location, Severity};
+use craft_api::event::{Event, EventBody};
+use craft_api::knob::KnobValue;
+use craft_cmd_base::BuildId;
+use craft_db::Extension as _;
+use craft_db::checkpoint::CHUNK_ROWS;
+use craft_frontend::exchange::MAX_EXCHANGE_BYTES;
+use craft_frontend::exchange::bundle::SlangOptions;
+use craft_frontend::lower::{LowerOptions, MAX_SPLIT_BITS, Peaks, lower};
+use craft_frontend::rtl::{RTL, Rtl};
+use craft_word::{OpKind, VerifyOptions, WORD, WordIr, verify};
+use craft_worker::Workers;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::{RunOptions, prepare};
 use sc_app::session::Session;
 use sc_app::sink::Sink;
-use sc_cmd_base::BuildId;
-use sc_db::Extension as _;
-use sc_db::checkpoint::CHUNK_ROWS;
-use sc_frontend::exchange::MAX_EXCHANGE_BYTES;
-use sc_frontend::exchange::bundle::SlangOptions;
-use sc_frontend::lower::{LowerOptions, MAX_SPLIT_BITS, Peaks, lower};
-use sc_frontend::rtl::{RTL, Rtl};
-use sc_word::{OpKind, VerifyOptions, WORD, WordIr, verify};
-use sc_worker::Workers;
 use serde::Deserialize;
 
 use crate::frontend::Worker;
@@ -376,19 +376,19 @@ impl Sink for Collect {
 /// reader, the IR it builds (the first build is freed before the second) and the two copies
 /// of `structurally_equal`.
 #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
-fn text_round_trip(ir: &WordIr, design: &sc_db::Design) -> Result<(usize, Duration), String> {
+fn text_round_trip(ir: &WordIr, design: &craft_db::Design) -> Result<(usize, Duration), String> {
     let start = Instant::now();
-    let text = sc_word::print(ir, design);
-    if text.len() > sc_word::MAX_TEXT_BYTES {
+    let text = craft_word::print(ir, design);
+    if text.len() > craft_word::MAX_TEXT_BYTES {
         return Err(format!(
             "the text form has {} bytes, more than the {} that the reader takes",
             text.len(),
-            sc_word::MAX_TEXT_BYTES
+            craft_word::MAX_TEXT_BYTES
         ));
     }
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut txn = db.begin();
-    let again = match sc_word::parse(&text, "corpus", &mut txn) {
+    let again = match craft_word::parse(&text, "corpus", &mut txn) {
         Ok((again, _)) => again,
         Err(d) => {
             let first = d.first().map_or_else(String::new, |d| {
@@ -398,10 +398,10 @@ fn text_round_trip(ir: &WordIr, design: &sc_db::Design) -> Result<(usize, Durati
         }
     };
     let _ = txn.commit("parse");
-    if !sc_word::text::structurally_equal(ir, &again) {
+    if !craft_word::text::structurally_equal(ir, &again) {
         return Err("the text form reads back as a different Word IR".into());
     }
-    if sc_word::print(&again, &db.snapshot().design) != text {
+    if craft_word::print(&again, &db.snapshot().design) != text {
         return Err("the text form does not print back to itself".into());
     }
     Ok((text.len(), start.elapsed()))
@@ -470,13 +470,13 @@ impl Runner {
     }
 
     /// The library set of `job` at the `tt` corner, none when the job names no library.
-    fn libset(&self, job: &Job) -> Result<Option<sc_db::LibSet>> {
+    fn libset(&self, job: &Job) -> Result<Option<craft_db::LibSet>> {
         if job.library.is_none() {
             return Ok(None);
         }
         let path = self.library()?.display().to_string();
-        let libs =
-            sc_db::LibSet::load("tt", &[path]).map_err(|d| anyhow!("loading the library: {d}"))?;
+        let libs = craft_db::LibSet::load("tt", &[path])
+            .map_err(|d| anyhow!("loading the library: {d}"))?;
         Ok(Some(libs))
     }
 
@@ -661,7 +661,7 @@ pub(crate) struct Measure {
     pub eval_time: Option<EvalTime>,
 }
 
-/// The time of `sc_word::Evaluator` on the module of a design with the most live ops.
+/// The time of `craft_word::Evaluator` on the module of a design with the most live ops.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EvalTime {
     /// The module name.
@@ -704,7 +704,7 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
         return Ok(None);
     };
     let ops = ir.ops_of(m);
-    let sources: Vec<sc_word::ValueId> = ops
+    let sources: Vec<craft_word::ValueId> = ops
         .iter()
         .filter(|o| {
             matches!(
@@ -712,7 +712,7 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
                 OpKind::Input | OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
             )
         })
-        .flat_map(|o| ir.op_results(*o).map(sc_word::ValueId::new))
+        .flat_map(|o| ir.op_results(*o).map(craft_word::ValueId::new))
         .collect();
     let mut seed = 0x5eed_u64;
     let mut next = || {
@@ -722,7 +722,7 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     };
-    let patterns: Vec<Vec<(sc_word::ValueId, sc_word::Bits)>> = (0..EVAL_PATTERNS)
+    let patterns: Vec<Vec<(craft_word::ValueId, craft_word::Bits)>> = (0..EVAL_PATTERNS)
         .map(|_| {
             sources
                 .iter()
@@ -735,7 +735,7 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
                             if rest < 32 { x & ((1 << rest) - 1) } else { x }
                         })
                         .collect();
-                    sc_word::Bits::from_words(w, &words).map(|b| (*v, b))
+                    craft_word::Bits::from_words(w, &words).map(|b| (*v, b))
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
@@ -746,7 +746,7 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
     let mut run = Duration::MAX;
     for _ in 0..3 {
         let t = Instant::now();
-        let ev = sc_word::Evaluator::new(ir, m).map_err(fail)?;
+        let ev = craft_word::Evaluator::new(ir, m).map_err(fail)?;
         prepare = prepare.min(t.elapsed());
         let t = Instant::now();
         for p in &patterns {
@@ -765,9 +765,9 @@ fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
 /// The best of three runs of `lower` on `ex`. A timing report for `--time`, not a result.
 #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
 fn best_of_three(
-    ex: &sc_frontend::exchange::Exchange,
+    ex: &craft_frontend::exchange::Exchange,
     opts: &LowerOptions,
-    libs: Option<&sc_db::LibSet>,
+    libs: Option<&craft_db::LibSet>,
 ) -> Duration {
     (0..3)
         .map(|_| {
@@ -784,7 +784,7 @@ fn measure(
     worker: &Worker,
     rtl: &Rtl,
     job: &Job,
-    libs: Option<&sc_db::LibSet>,
+    libs: Option<&craft_db::LibSet>,
     time: bool,
 ) -> Result<Measure> {
     let params: Vec<(String, String)> = job
@@ -793,13 +793,13 @@ fn measure(
         .filter_map(|p| p.split_once('='))
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
-    let bytes = worker.elaborate(&sc_frontend::slang::request(
+    let bytes = worker.elaborate(&craft_frontend::slang::request(
         rtl,
         &job.top,
         &params,
         &SlangOptions::default(),
     ))?;
-    let ex = sc_frontend::exchange::read(&bytes)
+    let ex = craft_frontend::exchange::read(&bytes)
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let opts = LowerOptions {
         array_warn_bits: 0,
@@ -1051,7 +1051,7 @@ fn run_manifest(
         // fails the run, `RTL0212` (array storage above `frontend.array_warn_bits`) first.
         let own: Vec<(String, u64)> = folded(&first.diags, Severity::Warning)
             .into_iter()
-            .filter(|(code, _)| code != sc_frontend::codes::SLANG_WARNING.as_str())
+            .filter(|(code, _)| code != craft_frontend::codes::SLANG_WARNING.as_str())
             .collect();
         if !own.is_empty() {
             failures.push(format!("{id}: warnings {own:?}"));
@@ -1673,7 +1673,7 @@ pub(crate) fn equiv_inputs(root: &Path, only: Option<&str>) -> Result<Vec<EquivI
                 .sum();
             out.push(EquivInput {
                 id: p.id,
-                bundle: sc_frontend::slang::request(
+                bundle: craft_frontend::slang::request(
                     &rtl,
                     &p.job.top,
                     &params,
@@ -1703,7 +1703,7 @@ fn print_times(times: &str, evals: &str) {
     print!("{times}");
     if !evals.is_empty() {
         println!(
-            "\ntime: sc_word::Evaluator on the module with the most ops, best of 3, {EVAL_PATTERNS} patterns"
+            "\ntime: craft_word::Evaluator on the module with the most ops, best of 3, {EVAL_PATTERNS} patterns"
         );
         println!("time: design\tmodule\tops\tprepare ms\tus per pattern");
         print!("{evals}");
@@ -2094,12 +2094,12 @@ mod tests {
 
     #[test]
     fn notes_fold_by_construct_and_code() {
-        use sc_api::diag::Diagnostic;
-        let construct = Diagnostic::new(sc_frontend::codes::RTL0301, "m").with_payload(
+        use craft_api::diag::Diagnostic;
+        let construct = Diagnostic::new(craft_frontend::codes::RTL0301, "m").with_payload(
             serde_json::json!({"context": "statement", "construct": "wait", "count": 3}),
         );
-        let plain = Diagnostic::new(sc_api::diag::Code::note("WRD0110"), "m");
-        let warning = Diagnostic::new(sc_frontend::codes::RTL0212, "w");
+        let plain = Diagnostic::new(craft_api::diag::Code::note("WRD0110"), "m");
+        let warning = Diagnostic::new(craft_frontend::codes::RTL0212, "w");
         let notes = folded(&[construct, plain, warning.clone()], Severity::Note);
         let warnings = folded(&[warning], Severity::Warning);
         assert_eq!(warnings["RTL0212"], 1);

@@ -17,10 +17,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_word::{OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_word::{OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
-use sc_kernel::try_map_costed;
+use craft_kernel::try_map_costed;
 
 use super::ShareFault;
 use super::graph::ModGraph;
@@ -46,7 +46,7 @@ fn plan(ir: &WordIr, g: &ModGraph, fault: Option<ShareFault>) -> Vec<Rewrite> {
     for (i, op) in g.ops.iter().enumerate() {
         if g.kinds[i] == OpKind::Icmp && ir.icmp_pred(*op) == Some(Pred::Ult) {
             let key = (g.args[i][0], g.args[i][1]);
-            let tag = ir.op_dp_region(*op).map(sc_core::id::DpRegionId::raw);
+            let tag = ir.op_dp_region(*op).map(craft_core::id::DpRegionId::raw);
             ults.entry(key).or_insert((*op, tag));
         }
     }
@@ -73,7 +73,7 @@ fn plan(ir: &WordIr, g: &ModGraph, fault: Option<ShareFault>) -> Vec<Rewrite> {
             continue;
         };
         if fault != Some(ShareFault::SignedIgnoresTag)
-            && *tag != ir.op_dp_region(*op).map(sc_core::id::DpRegionId::raw)
+            && *tag != ir.op_dp_region(*op).map(craft_core::id::DpRegionId::raw)
         {
             continue;
         }

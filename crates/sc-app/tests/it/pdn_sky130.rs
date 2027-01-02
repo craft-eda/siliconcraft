@@ -20,16 +20,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, Metric, StepStatus};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, Metric, StepStatus};
+use craft_cmd_base::BuildId;
+use craft_core::id::{SegId, ViaId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, MasterRef, RouteKind, RouteShape, ViaRef};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
-use sc_core::id::{SegId, ViaId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, MasterRef, RouteKind, RouteShape, ViaRef};
 use sc_def::Version;
 use sc_io::def::{self, LoadOptions};
 
@@ -56,7 +56,7 @@ fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
 }
 
 fn lib_params(out: &Path) -> serde_json::Value {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -75,7 +75,12 @@ fn lib_params(out: &Path) -> serde_json::Value {
 fn run(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -84,7 +89,7 @@ fn run(text: &str) -> (Session, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -379,7 +384,7 @@ fn supplies(d: &Design) -> Vec<def::SupplyNet> {
     let net = |name: &str| {
         (0..d.nets.len())
             .find(|&i| *d.nets.alive.get(i) && d.net_name(i) == name)
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .unwrap()
     };
     vec![

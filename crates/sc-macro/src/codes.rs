@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate (prefix `MAC`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A lever of the macro placement is out of range.
 pub const BAD_LEVER: Code = Code::error("MAC0001");

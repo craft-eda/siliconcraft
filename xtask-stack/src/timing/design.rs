@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::NetId;
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::NetId;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
 use sc_libbuild::{LibInputs, SourceFile, build};
 
 /// Combinational cells: name, input pins, output pin.
@@ -144,7 +144,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     let top = t.add_module("top");
     t.set_top(Some(top)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let mut rng = Rng(seed);
-    let port = |t: &mut sc_db::Txn<'_>, name: &str, dir: PortDir, net: NetId, at: Point| {
+    let port = |t: &mut craft_db::Txn<'_>, name: &str, dir: PortDir, net: NetId, at: Point| {
         let p = t.add_port(top, name, None, dir)?;
         t.connect_port(p, Some(net))?;
         let pin = t.add_io_pin(p)?;
@@ -154,10 +154,10 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
             Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
         )?;
         t.place_io_pin(pin, at, Orient::N, PlaceStatus::Placed)?;
-        Ok::<_, sc_db::DbError>(pin)
+        Ok::<_, craft_db::DbError>(pin)
     };
-    let e = |x: sc_db::DbError| anyhow::anyhow!("{x:?}");
-    let clk_net = t.add_net(sc_db::ROOT_SCOPE, "n_clk", top).map_err(e)?;
+    let e = |x: craft_db::DbError| anyhow::anyhow!("{x:?}");
+    let clk_net = t.add_net(craft_db::ROOT_SCOPE, "n_clk", top).map_err(e)?;
     port(&mut t, "clk", PortDir::Input, clk_net, Point { x: 0, y: 0 }).map_err(e)?;
     // Level 0: the input ports and the outputs of the flops.
     let flops = cells / 10;
@@ -165,7 +165,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     let mut level0: Vec<NetId> = Vec::with_capacity(INPUTS + flops);
     for i in 0..INPUTS {
         let n = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("n_in{i}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("n_in{i}"), top)
             .map_err(e)?;
         let y = i32::try_from(i * usize::try_from(side)? / INPUTS)?;
         port(
@@ -181,7 +181,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     let mut flop_q: Vec<NetId> = Vec::with_capacity(flops);
     for i in 0..flops {
         let q = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("nq{i}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("nq{i}"), top)
             .map_err(e)?;
         flop_q.push(q);
         level0.push(q);
@@ -200,7 +200,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
             let kind = rng.below(GATES.len());
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("g{made}"),
                     top,
                     MasterRef::LibCell(gate_ids[kind]),
@@ -226,7 +226,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
                 t.connect(pin, Some(src[idx])).map_err(e)?;
             }
             let out = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("n{made}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("n{made}"), top)
                 .map_err(e)?;
             let pin = t.add_pin(inst, GATES[kind].2).map_err(e)?;
             t.connect(pin, Some(out)).map_err(e)?;
@@ -241,7 +241,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
     for (i, &q) in flop_q.iter().enumerate() {
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("f{i}"),
                 top,
                 MasterRef::LibCell(flop),
@@ -286,7 +286,7 @@ pub fn synthetic(libs: &LibSet, cells: usize, seed: u64) -> Result<Db> {
 ///
 /// # Errors
 /// An SDC that does not read.
-pub fn read_sdc(text: &str, name: &str) -> Result<Vec<sc_db::constraints::Constraint>> {
+pub fn read_sdc(text: &str, name: &str) -> Result<Vec<craft_db::constraints::Constraint>> {
     match sc_io::sdc::read(text.as_bytes(), name) {
         Ok((cmds, _)) => Ok(cmds),
         Err(d) => bail!("{name}: {d:?}"),
@@ -305,14 +305,15 @@ pub const IBEX_VARIANT: &str = "ibex.minimal";
 pub fn ibex(root: &Path, libs: &LibSet) -> Result<Db> {
     let run = crate::pulp::pnr::synth_run(root, crate::pulp::kit::Kit::SKY130, IBEX_VARIANT)?;
     let (netlist, sdc) = (run.netlist, run.sdc);
-    let reg = sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false))
-        .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
+    let reg =
+        sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false))
+            .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs.clone())
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let _ = t.commit("libs");
-    let mut ctx = sc_kernel::Ctx::new(db);
+    let mut ctx = craft_kernel::Ctx::new(db);
     for k in reg.knobs() {
         ctx.env.knobs.insert(k.name.clone(), k.default.clone());
     }

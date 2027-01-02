@@ -1,15 +1,15 @@
-//! `elaborate` with the knob `frontend.sv_reader` at `astli`: the sources read by `sc-astli`
+//! `elaborate` with the knob `frontend.sv_reader` at `astli`: the sources read by `craft-astli`
 //! and what it says of them as diagnostics.
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_astli::{DEFAULT, Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
-use sc_frontend::codes::{
+use craft_api::diag::{Diagnostic, Location};
+use craft_astli::{DEFAULT, Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
+use craft_frontend::codes::{
     ASTLI_ERROR, ASTLI_NO_EFFECT, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED,
     ASTLI_WARNING, RTL0284, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
 };
-use sc_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
-use sc_frontend::lower::{Lowered, Peaks};
-use sc_frontend::rtl::Rtl;
+use craft_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
+use craft_frontend::lower::{Lowered, Peaks};
+use craft_frontend::rtl::Rtl;
 use serde_json::json;
 
 use super::reader::{folded, span};
@@ -37,7 +37,7 @@ pub(super) fn read(
         translate_off: options.translate_off,
         synthesis_define: options.synthesis_define,
     };
-    match sc_astli::elaborate(rtl, read, &tops, library) {
+    match craft_astli::elaborate(rtl, read, &tops, library) {
         Ok(done) => {
             let mut diags = settings(rtl, options, &done.findings);
             diags.extend(diagnostics(done.findings));

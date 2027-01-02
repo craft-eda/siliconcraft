@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::RUN_DIR_IN_USE;
 use crate::sink::io_error;

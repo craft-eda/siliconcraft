@@ -21,8 +21,8 @@
     reason = "test code"
 )]
 
-use sc_core::id::InstId;
-use sc_db::{Db, LibSet, MasterRef, Txn};
+use craft_core::id::InstId;
+use craft_db::{Db, LibSet, MasterRef, Txn};
 use sc_opt::rewrite::fixtures::{chain, sky130};
 use sc_opt::rewrite::{RoundView, size_by_gain};
 use sc_synth::net_region::NetView;
@@ -261,9 +261,9 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let cell = |n: &str| libs.cell(&full(n)).unwrap();
-    let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, sc_core::id::NetId)]| {
+    let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, craft_core::id::NetId)]| {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
             .unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
@@ -274,23 +274,26 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     let pi: Vec<_> = (0..PIS)
         .map(|p| {
             let src = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("pi_in{p}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("pi_in{p}"), top)
                 .unwrap();
             let n = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("pi{p}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("pi{p}"), top)
                 .unwrap();
             put(&mut t, &format!("d{p}"), PI_DRIVER, &[("A", src), ("Y", n)]);
             n
         })
         .collect();
     let outs: Vec<_> = (0..dag.len())
-        .map(|g| t.add_net(sc_db::ROOT_SCOPE, &format!("n{g}"), top).unwrap())
+        .map(|g| {
+            t.add_net(craft_db::ROOT_SCOPE, &format!("n{g}"), top)
+                .unwrap()
+        })
         .collect();
     let mut used = vec![false; dag.len()];
     let mut gates = Vec::new();
     for (g, gate) in dag.iter().enumerate() {
         let pins = ["A", "B"];
-        let mut conn: Vec<(&str, sc_core::id::NetId)> = Vec::new();
+        let mut conn: Vec<(&str, craft_core::id::NetId)> = Vec::new();
         for (k, s) in gate.ins.iter().enumerate() {
             let n = match *s {
                 Src::Pi(p) => pi[p],
@@ -306,7 +309,9 @@ fn dag_design(libs: &LibSet, dag: &[Gate]) -> (Db, Vec<InstId>) {
     }
     for g in 0..dag.len() {
         if !used[g] {
-            let q = t.add_net(sc_db::ROOT_SCOPE, &format!("q{g}"), top).unwrap();
+            let q = t
+                .add_net(craft_db::ROOT_SCOPE, &format!("q{g}"), top)
+                .unwrap();
             put(&mut t, &format!("r{g}"), FLOP, &[("D", outs[g]), ("Q", q)]);
         }
     }

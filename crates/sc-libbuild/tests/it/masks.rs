@@ -2,9 +2,9 @@
 //! compiled library keeps, the round trip through the file and the diagnostics.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::id::LayerId;
+use craft_db::library::{
     KeepOutMask, LayerMaskShift, Library, Master, RoutingTableKind, ShiftClass, decode,
     unhonoured_rule_warnings,
 };

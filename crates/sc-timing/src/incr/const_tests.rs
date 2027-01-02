@@ -9,10 +9,10 @@
     reason = "t is a timer, x a transaction, n a net"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::NetId;
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::NetId;
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 
 use super::IncrStats;
 use super::edit::tests::{assert_fresh, insert_buffer, knobs, net, pin, timer};
@@ -49,7 +49,7 @@ fn cased() -> Db {
     let n3 = net(&db, pin(&db, "g3", "Y"));
     let mut x = db.begin();
     let top = x.design().top.unwrap();
-    let mut new = |name: &str| x.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+    let mut new = |name: &str| x.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
     let (mode, m, m2, mx, hi, n7, ncb) = (
         new("n_mode"),
         new("n_m"),
@@ -87,7 +87,7 @@ fn cased() -> Db {
     ];
     for (name, master, pins) in cells {
         let i = x
-            .add_inst(sc_db::ROOT_SCOPE, name, top, cell(master))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, cell(master))
             .unwrap();
         for &(p, n) in pins {
             let pin = x.add_pin(i, p).unwrap();
@@ -272,7 +272,7 @@ fn add_cells(db: &mut Db, cells: &[(&str, &str, &[PinOn<'_>])]) {
     for &(name, master, pins) in cells {
         let i = x
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(libs.cell(master).unwrap()),
@@ -282,7 +282,7 @@ fn add_cells(db: &mut Db, cells: &[(&str, &str, &[PinOn<'_>])]) {
             let pin = x.add_pin(i, p).unwrap();
             let net = match n {
                 Some(Ok(n)) => Some(n),
-                Some(Err(name)) => Some(x.add_net(sc_db::ROOT_SCOPE, name, top).unwrap()),
+                Some(Err(name)) => Some(x.add_net(craft_db::ROOT_SCOPE, name, top).unwrap()),
                 None => None,
             };
             if net.is_some() {
@@ -459,14 +459,14 @@ fn run() -> (IncrStats, Vec<u64>) {
 
 #[test]
 fn the_rule_for_constants_is_identical_at_any_thread_count() {
-    let one = sc_kernel::run_at(1, run).unwrap();
+    let one = craft_kernel::run_at(1, run).unwrap();
     assert!(
         one.0.topology >= 4 && one.0.rebuilds_constants >= 2,
         "{:?}",
         one.0
     );
     for threads in [8, 16] {
-        let again = sc_kernel::run_at(threads, run).unwrap();
+        let again = craft_kernel::run_at(threads, run).unwrap();
         assert!(again == one, "{threads} threads differ from 1 thread");
     }
 }

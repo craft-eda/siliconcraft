@@ -2,10 +2,10 @@
 //! value of each sink over the edges; the estimates of a model are those of its detail.
 #![allow(clippy::float_cmp, reason = "exact hand values")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::{SinkWire, StageDetail, StageEst, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 
 fn w(delay_ps: f64, slew_ps: f64) -> SinkWire {
     SinkWire { delay_ps, slew_ps }

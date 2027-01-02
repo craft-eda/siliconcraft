@@ -3,8 +3,8 @@
 //! For each module, [`self_check`] draws random values for the free values of the Word IR
 //! module (its inputs and the results of its registers, latches, clock gates and instances),
 //! gives the same bits to the matching cut inputs of the Bit IR module, evaluates the Word IR
-//! with [`sc_word::ParallelEvaluator`] (64 patterns per word, with the value and care rules of
-//! [`sc_word::Evaluator`]) and the Bit IR with [`sc_check::simulate`], and compares on the
+//! with [`craft_word::ParallelEvaluator`] (64 patterns per word, with the value and care rules of
+//! [`craft_word::Evaluator`]) and the Bit IR with [`sc_check::simulate`], and compares on the
 //! care bits of the evaluator, one word of 64 patterns at a time:
 //!
 //! - every Word IR value with its literals;
@@ -13,7 +13,7 @@
 //!   gate, the pins of each instance and fixed cell, and the next state of each flop and
 //!   latch. The next state is read from the pins and the present value, with the priority of
 //!   the Bit IR (asynchronous control, synchronous control, enable), and compared with
-//!   [`sc_word::reg_next_lanes`] and [`sc_word::latch_next_lanes`]; so a wrong polarity of a
+//!   [`craft_word::reg_next_lanes`] and [`craft_word::latch_next_lanes`]; so a wrong polarity of a
 //!   reset, a wrong enable or a wrong clock is found.
 //!
 //! The pairing of a value with its literals is the [`ValueMap`](super::ValueMap), which is
@@ -25,16 +25,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{
     BInstId, BModuleId, BPortId, BitPortDir, CellId, Lit, NodeKind, SeqInfo, SetReset, TriId,
 };
-use sc_check::{CHK0001, Patterns, Values, comb_cut, patterns, simulate};
-use sc_word::{
+use craft_word::{
     OpId, OpKind, ParallelEvaluator, PlaneVals, StrId, ValueId, WModuleId, WordIr,
     latch_next_lanes, reg_next_lanes,
 };
+use sc_check::{CHK0001, Patterns, Values, comb_cut, patterns, simulate};
 
 use super::Lowered;
 use crate::codes::SYN0004;
@@ -44,7 +44,7 @@ const MAX_REPORTED: usize = 16;
 
 /// The `SplitMix64` output function, for the choice of a one-hot select.
 const fn mix(mut z: u64) -> u64 {
-    sc_core::rng::step(&mut z)
+    craft_core::rng::step(&mut z)
 }
 
 /// A probe that differs: the label, the pattern, the expected bit, the bit of the Bit IR and

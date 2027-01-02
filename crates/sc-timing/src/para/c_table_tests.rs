@@ -6,7 +6,7 @@
     reason = "hand values in numeric tests"
 )]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;

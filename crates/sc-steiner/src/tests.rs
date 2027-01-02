@@ -7,8 +7,8 @@
 
 #![allow(clippy::many_single_char_names)]
 
+use craft_core::geom::Point;
 use proptest::prelude::*;
-use sc_core::geom::Point;
 
 use super::bi1s;
 use super::flute::{self, Ctx};
@@ -689,7 +689,7 @@ fn lut_bad_line_is_tim0402() {
 fn lut_diagnostic_carries_a_span() {
     let e = Lut::parse(b"d=4\n1\n0Z\n", POST_D4).expect_err("bad segment");
     match &e.locations[..] {
-        [sc_api::diag::Location::Span { file, start, .. }] => {
+        [craft_api::diag::Location::Span { file, start, .. }] => {
             assert_eq!(file, "POWV9.dat");
             assert_eq!(*start, 7);
         }

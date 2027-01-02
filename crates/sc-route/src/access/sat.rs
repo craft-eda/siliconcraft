@@ -6,10 +6,10 @@
 //! others, assumptions disable all but the cheapest route of each pin; on UNSAT every pin named
 //! by the core gets its next route, until a model is found or no assumption is left.
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, Var};
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, Var};
 
 /// A selection problem: per pin its routes, cheapest first, and the conflicting pairs of routes.
 /// Route numbers are `0..routes`.

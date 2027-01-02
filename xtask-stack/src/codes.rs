@@ -7,7 +7,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use sc_api::diag::Severity;
+    use craft_api::diag::Severity;
     use sc_app::codes::registered;
 
     /// The code strings of every `pub` or `pub(crate)` `const NAME: Code = Code::error("...")`
@@ -102,38 +102,38 @@ mod tests {
     #[test]
     fn each_crate_uses_its_own_prefixes() {
         let prefixes = [
-            ("sc-api", vec!["API"]),
-            ("sc-kernel", vec!["KRN", "APP"]),
-            ("sc-format", vec!["IO"]),
-            ("sc-liberty", vec!["LIB"]),
-            ("sc-verilog", vec!["VLG"]),
+            ("craft-api", vec!["API"]),
+            ("craft-kernel", vec!["KRN", "APP"]),
+            ("craft-format", vec!["IO"]),
+            ("craft-liberty", vec!["LIB"]),
+            ("craft-verilog", vec!["VLG"]),
             ("sc-bookshelf", vec!["BKS"]),
             ("sc-routefmt", vec!["GDE", "IGR"]),
             ("sc-gds", vec!["GDS"]),
             ("sc-def", vec!["DEF"]),
-            ("sc-lef", vec!["LEF"]),
+            ("craft-lef", vec!["LEF"]),
             ("sc-sdc", vec!["SDC"]),
             ("sc-io", vec!["BKS", "DEF", "GDS", "VLG"]),
-            ("sc-db", vec!["SCL", "DB"]),
+            ("craft-db", vec!["SCL", "DB"]),
             ("sc-spef", vec!["SPF"]),
             ("sc-sdf", vec!["SDF"]),
             ("sc-saif", vec!["SAF"]),
-            ("sc-wave", vec!["WAV"]),
-            ("sc-rckit", vec!["RCM"]),
-            ("sc-rcx-rules", vec!["RCX"]),
+            ("craft-wave", vec!["WAV"]),
+            ("craft-rckit", vec!["RCM"]),
+            ("craft-rcx-rules", vec!["RCX"]),
             ("sc-extract", vec!["EXT"]),
             ("sc-libbuild", vec!["LB"]),
             ("sc-tiles", vec!["TIL"]),
-            ("sc-word", vec!["WRD"]),
-            ("sc-word-lean", vec!["WLN"]),
-            ("sc-aiger", vec!["BIT"]),
+            ("craft-word", vec!["WRD"]),
+            ("craft-lean", vec!["WLN"]),
+            ("craft-aiger", vec!["BIT"]),
             ("sc-blif", vec!["BLF"]),
-            ("sc-bit", vec!["BIT"]),
-            ("sc-worker", vec!["WRK"]),
+            ("craft-bit", vec!["BIT"]),
+            ("craft-worker", vec!["WRK"]),
             ("sc-bundle", vec!["BND"]),
             ("sc-blocks", vec!["BLK"]),
-            ("sc-sat", vec!["SAT"]),
-            ("sc-bv", vec!["SBV"]),
+            ("craft-sat", vec!["SAT"]),
+            ("craft-bv", vec!["SBV"]),
             ("sc-check", vec!["CHK"]),
             ("sc-synth", vec!["SYN", "APP"]),
             ("sc-pins", vec!["PIN"]),
@@ -155,18 +155,18 @@ mod tests {
             ("sc-route", vec!["RTE"]),
             ("sc-drc", vec!["DRC"]),
             ("sc-place", vec!["PLC"]),
-            ("sc-frontend", vec!["RTL"]),
+            ("craft-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
-            ("sc-cmd-base", vec!["APP"]),
+            ("craft-cmd-base", vec!["APP"]),
             ("sc-cmd-pass", vec!["PCM"]),
             ("sc-cmd-io", vec!["APP"]),
             ("sc-cmd-synth", vec!["APP"]),
             ("sc-cmd-view", vec!["APP"]),
-            ("sc-equiv", vec!["EQV"]),
-            ("sc-equiv-rtl", vec!["EQV"]),
-            ("sc-equiv-word", vec!["EQV"]),
-            ("sc-equiv-model", vec!["EQV"]),
-            ("sc-equiv-net", vec!["EQV"]),
+            ("fc-equiv", vec!["EQV"]),
+            ("fc-rtl", vec!["EQV"]),
+            ("craft-word-model", vec!["EQV"]),
+            ("craft-model", vec!["EQV"]),
+            ("fc-netlist", vec!["EQV"]),
         ];
         for krate in registered() {
             let want = &prefixes
@@ -189,14 +189,14 @@ mod tests {
     /// The crates of the equivalence group, which may raise only `EQV` codes. A test compares
     /// the list with `members` of `[isolated.equiv]` in `xtask/layers.toml`.
     const EQUIV_CRATES: [&str; 8] = [
-        "sc-equiv",
-        "sc-equiv-aig",
-        "sc-equiv-cert",
-        "sc-equiv-model",
-        "sc-equiv-net",
-        "sc-equiv-rtl",
-        "sc-equiv-search",
-        "sc-equiv-word",
+        "fc-equiv",
+        "craft-model-aig",
+        "fc-cert",
+        "craft-model",
+        "fc-netlist",
+        "fc-rtl",
+        "fc-search",
+        "craft-word-model",
     ];
 
     /// The members of `[isolated.equiv]` in `xtask/layers.toml`.
@@ -235,14 +235,14 @@ mod tests {
     }
 
     /// The `EQV` numbers a crate of the equivalence group may use, as an inclusive range.
-    /// `sc-equiv-aig`, `sc-equiv-search` and `sc-equiv-cert` raise no codes and have no range.
+    /// `craft-model-aig`, `fc-search` and `fc-cert` raise no codes and have no range.
     fn equiv_range(krate: &str) -> Option<(u32, u32)> {
         match krate {
-            "sc-equiv" => Some((1, 99)),
-            "sc-equiv-rtl" => Some((100, 199)),
-            "sc-equiv-word" => Some((200, 299)),
-            "sc-equiv-model" => Some((300, 399)),
-            "sc-equiv-net" => Some((400, 499)),
+            "fc-equiv" => Some((1, 99)),
+            "fc-rtl" => Some((100, 199)),
+            "craft-word-model" => Some((200, 299)),
+            "craft-model" => Some((300, 399)),
+            "fc-netlist" => Some((400, 499)),
             _ => None,
         }
     }
@@ -265,8 +265,8 @@ mod tests {
         }
     }
 
-    /// The `BIT` numbers of `sc-aiger`: the reader (0201 to 0214) and the writer codes 0301,
-    /// 0304 and 0305. `sc-bit` has every other `BIT` number.
+    /// The `BIT` numbers of `craft-aiger`: the reader (0201 to 0214) and the writer codes 0301,
+    /// 0304 and 0305. `craft-bit` has every other `BIT` number.
     fn is_aiger_bit(n: u32) -> bool {
         (201..=214).contains(&n) || matches!(n, 301 | 304 | 305)
     }
@@ -275,17 +275,17 @@ mod tests {
     fn bit_out_of_range(krate: &str, code: &str) -> Option<String> {
         let number = code.strip_prefix("BIT")?.parse::<u32>().ok()?;
         match krate {
-            "sc-aiger" if !is_aiger_bit(number) => Some(format!(
-                "{code} in sc-aiger is not one of BIT0201 to BIT0214, BIT0301, BIT0304, BIT0305"
+            "craft-aiger" if !is_aiger_bit(number) => Some(format!(
+                "{code} in craft-aiger is not one of BIT0201 to BIT0214, BIT0301, BIT0304, BIT0305"
             )),
-            "sc-bit" if is_aiger_bit(number) => {
-                Some(format!("{code} in sc-bit belongs to sc-aiger"))
+            "craft-bit" if is_aiger_bit(number) => {
+                Some(format!("{code} in craft-bit belongs to craft-aiger"))
             }
             _ => None,
         }
     }
 
-    /// The `VLG` numbers of `sc-verilog`: the reader codes 0001 to 0007. `sc-io` has every other
+    /// The `VLG` numbers of `craft-verilog`: the reader codes 0001 to 0007. `sc-io` has every other
     /// `VLG` number (the loader and the writer).
     fn is_verilog_reader_vlg(n: u32) -> bool {
         (1..=7).contains(&n)
@@ -295,11 +295,11 @@ mod tests {
     fn vlg_out_of_range(krate: &str, code: &str) -> Option<String> {
         let number = code.strip_prefix("VLG")?.parse::<u32>().ok()?;
         match krate {
-            "sc-verilog" if !is_verilog_reader_vlg(number) => Some(format!(
-                "{code} in sc-verilog is not one of VLG0001 to VLG0007"
+            "craft-verilog" if !is_verilog_reader_vlg(number) => Some(format!(
+                "{code} in craft-verilog is not one of VLG0001 to VLG0007"
             )),
             "sc-io" if is_verilog_reader_vlg(number) => {
-                Some(format!("{code} in sc-io belongs to sc-verilog"))
+                Some(format!("{code} in sc-io belongs to craft-verilog"))
             }
             _ => None,
         }
@@ -468,10 +468,10 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
 
         // The check can fail.
-        assert!(vlg_out_of_range("sc-verilog", "VLG0001").is_none());
-        assert!(vlg_out_of_range("sc-verilog", "VLG0007").is_none());
-        assert!(vlg_out_of_range("sc-verilog", "VLG0008").is_some());
-        assert!(vlg_out_of_range("sc-verilog", "VLG0101").is_some());
+        assert!(vlg_out_of_range("craft-verilog", "VLG0001").is_none());
+        assert!(vlg_out_of_range("craft-verilog", "VLG0007").is_none());
+        assert!(vlg_out_of_range("craft-verilog", "VLG0008").is_some());
+        assert!(vlg_out_of_range("craft-verilog", "VLG0101").is_some());
         assert!(vlg_out_of_range("sc-io", "VLG0005").is_some());
         assert!(vlg_out_of_range("sc-io", "VLG0101").is_none());
         assert!(vlg_out_of_range("sc-io", "VLG0201").is_none());
@@ -495,15 +495,15 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
 
         // The check can fail.
-        assert!(bit_out_of_range("sc-aiger", "BIT0201").is_none());
-        assert!(bit_out_of_range("sc-aiger", "BIT0305").is_none());
-        assert!(bit_out_of_range("sc-aiger", "BIT0302").is_some());
-        assert!(bit_out_of_range("sc-aiger", "BIT0101").is_some());
-        assert!(bit_out_of_range("sc-aiger", "BIT0215").is_some());
-        assert!(bit_out_of_range("sc-bit", "BIT0214").is_some());
-        assert!(bit_out_of_range("sc-bit", "BIT0301").is_some());
-        assert!(bit_out_of_range("sc-bit", "BIT0302").is_none());
-        assert!(bit_out_of_range("sc-bit", "BIT0601").is_none());
+        assert!(bit_out_of_range("craft-aiger", "BIT0201").is_none());
+        assert!(bit_out_of_range("craft-aiger", "BIT0305").is_none());
+        assert!(bit_out_of_range("craft-aiger", "BIT0302").is_some());
+        assert!(bit_out_of_range("craft-aiger", "BIT0101").is_some());
+        assert!(bit_out_of_range("craft-aiger", "BIT0215").is_some());
+        assert!(bit_out_of_range("craft-bit", "BIT0214").is_some());
+        assert!(bit_out_of_range("craft-bit", "BIT0301").is_some());
+        assert!(bit_out_of_range("craft-bit", "BIT0302").is_none());
+        assert!(bit_out_of_range("craft-bit", "BIT0601").is_none());
     }
 
     #[test]
@@ -522,19 +522,19 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
 
         // The check can fail: synthetic codes outside the ranges.
-        assert!(equiv_out_of_range("sc-equiv", "EQV0001").is_none());
-        assert!(equiv_out_of_range("sc-equiv", "EQV0099").is_none());
-        assert!(equiv_out_of_range("sc-equiv", "EQV0100").is_some());
-        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0099").is_some());
-        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0199").is_none());
-        assert!(equiv_out_of_range("sc-equiv-word", "EQV0300").is_some());
-        assert!(equiv_out_of_range("sc-equiv-model", "EQV0399").is_none());
-        assert!(equiv_out_of_range("sc-equiv-model", "EQV0400").is_some());
-        assert!(equiv_out_of_range("sc-equiv-net", "EQV0400").is_none());
-        assert!(equiv_out_of_range("sc-equiv-net", "EQV0499").is_none());
-        assert!(equiv_out_of_range("sc-equiv-net", "EQV0399").is_some());
-        assert!(equiv_out_of_range("sc-equiv-model", "WRD0300").is_some());
-        assert!(equiv_out_of_range("sc-equiv-search", "EQV0001").is_some());
+        assert!(equiv_out_of_range("fc-equiv", "EQV0001").is_none());
+        assert!(equiv_out_of_range("fc-equiv", "EQV0099").is_none());
+        assert!(equiv_out_of_range("fc-equiv", "EQV0100").is_some());
+        assert!(equiv_out_of_range("fc-rtl", "EQV0099").is_some());
+        assert!(equiv_out_of_range("fc-rtl", "EQV0199").is_none());
+        assert!(equiv_out_of_range("craft-word-model", "EQV0300").is_some());
+        assert!(equiv_out_of_range("craft-model", "EQV0399").is_none());
+        assert!(equiv_out_of_range("craft-model", "EQV0400").is_some());
+        assert!(equiv_out_of_range("fc-netlist", "EQV0400").is_none());
+        assert!(equiv_out_of_range("fc-netlist", "EQV0499").is_none());
+        assert!(equiv_out_of_range("fc-netlist", "EQV0399").is_some());
+        assert!(equiv_out_of_range("craft-model", "WRD0300").is_some());
+        assert!(equiv_out_of_range("fc-search", "EQV0001").is_some());
         // A crate of the group may raise no other prefix, each one of them; another crate may.
         for krate in EQUIV_CRATES {
             let why = equiv_out_of_range(krate, "WRD0001");
@@ -543,8 +543,8 @@ mod tests {
                 "{krate}"
             );
         }
-        assert!(equiv_out_of_range("sc-word", "WRD0001").is_none());
-        assert!(equiv_out_of_range("sc-equiv-cert", "EQV0001").is_some());
+        assert!(equiv_out_of_range("craft-word", "WRD0001").is_none());
+        assert!(equiv_out_of_range("fc-cert", "EQV0001").is_some());
     }
 
     /// Checks that an explanation ends with `Severity: <error|warning|note>.` as its last
@@ -768,7 +768,7 @@ mod tests {
         let allowed: Vec<_> = hits
             .iter()
             .filter(|h| {
-                !h.contains("/sc-app/src/policy.rs:") && !h.contains("/sc-api/src/diag.rs:")
+                !h.contains("/sc-app/src/policy.rs:") && !h.contains("/craft-api/src/diag.rs:")
             })
             .collect();
         assert!(allowed.is_empty(), "{allowed:?}");

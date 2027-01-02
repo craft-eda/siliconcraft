@@ -15,8 +15,8 @@ pub mod trigram;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 
 pub(crate) use commands::add_all;
 pub use index::HierIndex;
@@ -187,6 +187,6 @@ impl ViewHier {
 /// The hierarchy state of the view a command runs on: the one of the server, or a fresh one for a
 /// session (its index is built for the call).
 #[must_use]
-pub fn of(ctx: &sc_kernel::Ctx) -> Arc<ViewHier> {
+pub fn of(ctx: &craft_kernel::Ctx) -> Arc<ViewHier> {
     ctx.env.provided.get::<ViewHier>().unwrap_or_default()
 }

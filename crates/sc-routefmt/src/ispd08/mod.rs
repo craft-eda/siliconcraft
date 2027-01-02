@@ -18,9 +18,9 @@ pub use crate::codes::{
 };
 pub use constructs::CONSTRUCTS;
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 
-use sc_format::{ReadResult, Span, check_len};
+use craft_format::{ReadResult, Span, check_len};
 
 /// The inventory of the format: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/ispd08-inventory.tsv");

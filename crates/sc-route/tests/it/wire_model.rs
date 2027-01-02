@@ -4,17 +4,17 @@
     reason = "exact float checks; test helpers unwrap"
 )]
 
+use craft_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_grid::tiles::TileGrid;
-use sc_rcx_rules::{Expect, Fill, MetalGeom};
 use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
 use sc_route::wire_model::{NetRc, net_rcs};
 
-const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+const SKY130HD: &[u8] = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
 /// Metals 1 to 6 of sky130: li1, met1 to met5.
 fn expect() -> Expect {
-    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let (r, _) = craft_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
     let g = |w, p, h| MetalGeom {
         width_um: w,
         pitch_um: p,
@@ -151,7 +151,7 @@ fn the_sum_is_the_same_at_one_and_eight_threads() {
     }
     let rg = gr.route_grid(None).unwrap();
     let run = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || net_rcs(&gr, &rg, &f, &|_, _| {}).unwrap()).unwrap()
+        craft_kernel::pool::run_at(threads, || net_rcs(&gr, &rg, &f, &|_, _| {}).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }

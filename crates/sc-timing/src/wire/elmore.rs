@@ -11,8 +11,8 @@
 //! downstream capacitance of every node in reverse preorder, then the delay in preorder
 //! (`T_i = T_parent + R_i C_down(i)`).
 
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 
 use super::unit_rc::UnitRc;
 use crate::delay::PackedLib;
@@ -102,7 +102,7 @@ impl RcTree {
         unit: &UnitRc,
         dbu_per_um: f64,
         pin_caps_ff: &[f64],
-        rate: Option<&dyn Fn(sc_core::geom::Point, sc_core::geom::Point) -> (f64, f64)>,
+        rate: Option<&dyn Fn(craft_core::geom::Point, craft_core::geom::Point) -> (f64, f64)>,
     ) -> RcTree {
         let n = tree.nodes.len();
         let mut t = RcTree {
@@ -296,7 +296,7 @@ fn lengths_um(a: Point, b: Point, dbu_per_um: f64) -> (f64, f64) {
 /// The Elmore delay in ps of every node of `t` (kOhm times fF is ps).
 #[must_use]
 pub fn elmore(t: &RcTree) -> Vec<f64> {
-    sc_core::rc::elmore(&t.parent, &t.r, &t.c).1
+    craft_core::rc::elmore(&t.parent, &t.r, &t.c).1
 }
 
 #[cfg(test)]
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn pin_cap_uses_driver_edge() {
         use crate::delay::testlib::{a_y, master, one, pin};
-        use sc_db::library::PinDirection;
+        use craft_db::library::PinDirection;
         let m = master(
             "INV",
             vec![

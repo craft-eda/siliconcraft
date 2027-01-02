@@ -1,6 +1,6 @@
 //! `cargo xtask equiv record|check`: the recorded slang AST JSON of the reader cases.
 //!
-//! The cases are `crates/sc-equiv-rtl/tests/rtl/read_*.sv`, written from the IEEE text; the
+//! The cases are `crates/fc-rtl/tests/rtl/read_*.sv`, written from the IEEE text; the
 //! worker's `--ast-json` mode (one bundle per case, the case name as top) gives the JSON stored
 //! in `tests/ast/`. `check` compares the canonical dump of a fresh run with the stored one, not
 //! the bytes.
@@ -12,9 +12,9 @@ use anyhow::{Context, Result, bail};
 use crate::frontend::{Case, Worker, case_bundle, load_cases_in};
 
 /// The own RTL cases of the reader, relative to the workspace root.
-pub const RTL_DIR: &str = "crates/sc-equiv-rtl/tests/rtl";
+pub const RTL_DIR: &str = "crates/fc-rtl/tests/rtl";
 /// The recorded AST JSON of the cases.
-pub const AST_DIR: &str = "crates/sc-equiv-rtl/tests/ast";
+pub const AST_DIR: &str = "crates/fc-rtl/tests/ast";
 
 /// The cases of which a second run is recorded too (`<case>.again.json`), so a test can show that
 /// two runs of the worker read to the same dump.
@@ -62,7 +62,7 @@ pub fn record(root: &Path, only: Option<&str>) -> Result<()> {
 
 /// The canonical dump of the AST JSON `json`, or the codes and messages of the reader.
 pub fn dump(json: &[u8]) -> Result<String> {
-    match sc_equiv_rtl::json::read(json) {
+    match fc_rtl::json::read(json) {
         Ok((ast, _)) => Ok(ast.canonical_dump()),
         Err(diags) => bail!(
             "the reader refuses the JSON: {}",

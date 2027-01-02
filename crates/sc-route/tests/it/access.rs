@@ -4,14 +4,14 @@
 //! Tracks every 100 DBU from 50 on M1 and M2 along x and y. Spacing 40 on metal and 60 between
 //! cuts; the via has an M1 metal of 40 by 40, a cut of 30 by 30 and an M2 metal of 80 by 40.
 
-use sc_api::live::Live;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::{
+use craft_api::live::Live;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::library::{
     CutSpacing, Direction, EolKeepOut, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
 };
-use sc_db::tracks::TrackPattern;
+use craft_db::tracks::TrackPattern;
+use craft_kernel::Job;
 use sc_drc::{Rule, Tech};
-use sc_kernel::Job;
 use sc_route::access::points::DIR_SOUTH;
 use sc_route::access::rules::{OWNER_CONTEXT, OWNER_OBS};
 use sc_route::access::sat::{Problem, select};
@@ -983,7 +983,7 @@ fn crowded() -> AccessInput {
 fn the_result_is_the_same_at_any_thread_count() {
     let i = crowded();
     for sel in [Selection::Sat, Selection::Dp] {
-        let once = |t: usize| sc_kernel::run_at(t, || run(&i, sel).data.encode().unwrap());
+        let once = |t: usize| craft_kernel::run_at(t, || run(&i, sel).data.encode().unwrap());
         let base = once(1);
         for t in [2, 8] {
             assert!(once(t) == base, "{sel:?} at {t} threads");
@@ -1254,7 +1254,7 @@ fn a_keep_out_of_the_technology_moves_a_point() {
             forward: 100,
             except_within: None,
             corner_only: false,
-            clauses: sc_db::library::KeepOutClauses::default(),
+            clauses: craft_db::library::KeepOutClauses::default(),
         }],
         ..plain(40)
     };
@@ -1353,7 +1353,7 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
     let build = |rect_only: bool| {
         let mut rules_v = vec![plain(40), cut_rule(60), plain(40), cut_rule(60), plain(40)];
         if rect_only {
-            rules_v[0].rect_only = Some(sc_db::library::RectOnly {
+            rules_v[0].rect_only = Some(craft_db::library::RectOnly {
                 except_non_core_pins: false,
             });
         }
@@ -1387,14 +1387,14 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
 fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
     // 50 past the cut at a line end of `M2` under 100: the upper pad of `VIA12` has 25.
     let mut m2 = plain(40);
-    m2.eol_enclosures.push(sc_db::library::EolEnclosure {
+    m2.eol_enclosures.push(craft_db::library::EolEnclosure {
         eol_width: 100,
         mask: None,
         cut_within: None,
         except_no_cut: None,
         cut_class: None,
         side: None,
-        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
+        need: craft_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
     });
     let ruled = with_rules(&[plain(40), cut_rule(60), m2, cut_rule(60), plain(40)]);
     let item = |layer, owner, rect, routed| Item {
@@ -1422,7 +1422,7 @@ fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
 /// The rules of [`rules`] with a `LAYER` table of 30 between `V2` and `V1`, layers without cut
 /// classes.
 fn rules_between_cuts() -> DrcRules {
-    use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+    use craft_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
     let all = CutClassRef {
         class: CutClassRef::ALL,
         edge: None,
@@ -1433,7 +1433,7 @@ fn rules_between_cuts() -> DrcRules {
         same: None,
         same_mask: false,
         layer: Some(CutTableLayer {
-            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            layer: craft_core::id::LayerId::new(u32::from(V1)),
             no_stack: false,
             non_zero_enclosure: false,
             except_enclosure: None,
@@ -1485,7 +1485,7 @@ fn an_access_via_keeps_off_a_cut_of_the_layer_above_in_its_cell_and_in_the_desig
 
 #[test]
 fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
-    use sc_db::library::{
+    use craft_db::library::{
         CutClassRef, CutExceptEnclosure, CutSpacingTable, CutTableEntry, CutTableLayer,
     };
     let all = CutClassRef {
@@ -1498,7 +1498,7 @@ fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
         same: None,
         same_mask: false,
         layer: Some(CutTableLayer {
-            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            layer: craft_core::id::LayerId::new(u32::from(V1)),
             no_stack: false,
             non_zero_enclosure: false,
             except_enclosure: Some(CutExceptEnclosure {
@@ -1539,7 +1539,7 @@ fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
 
 #[test]
 fn a_keep_out_exception_for_absent_metal_does_not_pass_an_access_point() {
-    use sc_db::library::{KeepOutClauses, KeepOutCut};
+    use craft_db::library::{KeepOutClauses, KeepOutCut};
     // A keep-out of `M2` with each exception that holds because something is absent. Pin access
     // does not have the routes yet, so it reads the rule without them.
     let base = KeepOutClauses::default();

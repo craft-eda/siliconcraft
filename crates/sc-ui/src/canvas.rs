@@ -945,7 +945,7 @@ const LABEL_MIN: f32 = 7.0;
 /// The steps in which the font grows from the smallest to the largest.
 const LABEL_STEP: f32 = 0.5;
 /// The fewest characters of a name that an elided label keeps.
-const LABEL_MIN_TAIL: usize = sc_core::fit_name::MIN_TAIL;
+const LABEL_MIN_TAIL: usize = craft_core::fit_name::MIN_TAIL;
 /// The width of a monospace character over its font size.
 const LABEL_ASPECT: f32 = 0.6;
 /// The distance of two lines of a label over its font size.
@@ -1195,7 +1195,7 @@ fn wrap(segs: &[&str], cut: bool, cols: usize, lines: usize) -> Option<Vec<Strin
     let mut len = cur.chars().count();
     for (i, seg) in segs.iter().enumerate() {
         let piece = if i + 1 < segs.len() {
-            sc_core::hier_name::prefix_of(seg)
+            craft_core::hier_name::prefix_of(seg)
         } else {
             (*seg).to_owned()
         };
@@ -1226,7 +1226,7 @@ fn choose(segs: &[&str], cols: usize, lines: usize) -> Option<(usize, Vec<String
 
 /// The label of a path in a space of `w` by `h` points, at the largest font in which it fits.
 fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
-    let segs: Vec<&str> = sc_core::hier_name::split(path)
+    let segs: Vec<&str> = craft_core::hier_name::split(path)
         .filter(|s| !s.is_empty())
         .collect();
     if segs.is_empty() {
@@ -1250,7 +1250,7 @@ fn layout(path: &str, w: f32, h: f32) -> Option<(Vec<String>, f32)> {
         if cols < 1 + LABEL_MIN_TAIL {
             return None;
         }
-        let cut = sc_core::fit_name::fit_name(leaf, cols as f32, &|s| s.chars().count() as f32);
+        let cut = craft_core::fit_name::fit_name(leaf, cols as f32, &|s| s.chars().count() as f32);
         return Some((vec![cut], LABEL_MIN));
     };
     let steps = ((LABEL_MAX - LABEL_MIN) / LABEL_STEP).round() as u32;

@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::NetId;
-use sc_db::Db;
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::NetId;
+use craft_db::Db;
+use craft_kernel::Env;
 use sc_synth::datapath::AdderSite;
 use sc_synth::timing::ModuleNets;
 use sc_synth::{FS_INF, Fs, fs_of_ps};
@@ -120,7 +120,7 @@ fn worst_of(a: Times, b: Times) -> Times {
 /// The times of site `s` in the module `e` of the trial.
 fn site_in(
     env: &Env,
-    prov: &mut sc_kernel::Lease<Timing>,
+    prov: &mut craft_kernel::Lease<Timing>,
     fork: &Db,
     s: &Boundary,
     e: &ModuleNets,
@@ -135,7 +135,7 @@ fn site_in(
     leaf_nodes.dedup();
     let inputs: Vec<Lit> = leaf_nodes
         .iter()
-        .map(|&n| with_net(e, Lit::new(sc_bit::NodeId::new(n), false)))
+        .map(|&n| with_net(e, Lit::new(craft_bit::NodeId::new(n), false)))
         .collect();
     let outputs: Vec<Lit> = s.outs.iter().map(|&l| with_net(e, l)).collect();
     // The remap replaces cells, so the tag of a region is not read from the cells: the

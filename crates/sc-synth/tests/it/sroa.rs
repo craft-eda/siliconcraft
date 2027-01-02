@@ -11,12 +11,12 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::run_at;
-use sc_pass::{Check as _, Pass as _, Subject as _, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_kernel::run_at;
+use craft_pass::{Check as _, Pass as _, Subject as _, run_pass};
+use craft_word::{OpKind, StrId};
 use sc_synth::host::{Mutation, WordText, host_env, run_word};
 use sc_synth::{RowHooks, Sroa, SroaCfg, SroaFault, SroaRefinement, WordSubject};
-use sc_word::{OpKind, StrId};
 
 /// A memory of `n` rows of `w` bits with one write port and one read port, as the pass gets it
 /// from `memory_map`, with the rows named from the top.
@@ -145,11 +145,11 @@ module \"top\" {
     assert_eq!(check.take_rest().len(), 0);
     assert_eq!(check.take_undecided(), 0);
     assert!(check.take_units() > 0);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
 }
 
 /// The `undef` ops of the only module of `s`, with their anchors.
-fn undefs(s: &WordSubject) -> Vec<Option<sc_word::Anchor>> {
+fn undefs(s: &WordSubject) -> Vec<Option<craft_word::Anchor>> {
     let m = s.ir.modules()[0];
     s.ir.ops_of(m)
         .into_iter()
@@ -177,9 +177,9 @@ module \"top\" {
     let check = SroaRefinement::default();
     let s = run_with(text, None, &check).unwrap();
     assert_eq!(check.take_rest().len(), 0);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
     let pads: Vec<_> = (0..4)
-        .map(|d| Some(sc_word::Anchor::source(7).with_leaf(sc_word::Leaf::Pad(d))))
+        .map(|d| Some(craft_word::Anchor::source(7).with_leaf(craft_word::Leaf::Pad(d))))
         .collect();
     assert_eq!(undefs(&s), pads);
 }
@@ -205,9 +205,9 @@ module \"top\" {
     let check = SroaRefinement::default();
     let s = run_with(text, None, &check).unwrap();
     assert_eq!(check.take_rest().len(), 0);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
     let pads: Vec<_> = (0..4)
-        .map(|d| Some(sc_word::Anchor::source(0).with_leaf(sc_word::Leaf::Pad(d))))
+        .map(|d| Some(craft_word::Anchor::source(0).with_leaf(craft_word::Leaf::Pad(d))))
         .collect();
     assert_eq!(undefs(&s), pads);
 }
@@ -233,12 +233,12 @@ module \"top\" {
     let check = SroaRefinement::default();
     let s = run_with(text, None, &check).unwrap();
     assert_eq!(check.take_rest().len(), 0);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
     assert_eq!(
         undefs(&s),
         vec![
-            Some(sc_word::Anchor::source(0)),
-            Some(sc_word::Anchor::source(1))
+            Some(craft_word::Anchor::source(0)),
+            Some(craft_word::Anchor::source(1))
         ]
     );
     let m = s.ir.modules()[0];
@@ -463,8 +463,8 @@ fn corrupt_elem_arg_is_syn1701(text: &str, kind: OpKind, slot: u32) {
         .into_iter()
         .filter(|o| after.ir.op_kind(*o) == OpKind::Reg)
         .collect();
-    let r0 = sc_word::ValueId::new(after.ir.op_results(regs[0]).start);
-    let r1 = sc_word::ValueId::new(after.ir.op_results(regs[1]).start);
+    let r0 = craft_word::ValueId::new(after.ir.op_results(regs[0]).start);
+    let r1 = craft_word::ValueId::new(after.ir.op_results(regs[1]).start);
     let op = after
         .ir
         .ops_of(m)
@@ -919,7 +919,7 @@ fn sroa_at(text: &str, threads: usize) -> (String, sc_synth::SroaCounts, u32) {
         assert!(rest.is_empty(), "{rest:?}");
         let units = check.take_units();
         (
-            sc_word::text::print(&s.ir, &t.db().snapshot().design),
+            craft_word::text::print(&s.ir, &t.db().snapshot().design),
             pass.counts,
             units,
         )
@@ -957,7 +957,7 @@ fn single_use_after(text: &str) -> WordSubject {
     let check = SroaRefinement::default();
     let s = run_with(text, None, &check).unwrap();
     assert_eq!(check.take_rest().len(), 0);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
     s
 }
 
@@ -1054,7 +1054,7 @@ fn two_webs_that_clone_one_cone_make_no_two_copies_of_its_free_value() {
     // The cone is written to two arrays in one step, so its free value is one choice for both:
     // it is one frozen value, and no copy is made (a copy for each web is a choice for each).
     let s = single_use_after(TWO_WEBS_ONE_CONE);
-    assert_eq!(undefs(&s), vec![Some(sc_word::Anchor::source(5))]);
+    assert_eq!(undefs(&s), vec![Some(craft_word::Anchor::source(5))]);
     let m = s.ir.modules()[0];
     let mut keys: Vec<_> =
         s.ir.ops_of(m)

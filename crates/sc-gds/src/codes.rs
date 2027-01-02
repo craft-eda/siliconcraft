@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A layer map file that is not a readable technology file, or has a bad `layer_map` string or unit.
 pub const GDS0001: Code = Code::error("GDS0001");

@@ -4,16 +4,16 @@
 //! they were read. A design with several modes needs the mode named. The command is serial: its
 //! work is one pass over the commands, which are few against the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{SDC_WRITE_MODE_UNKNOWN, SDC_WRITE_MODE_UNNAMED};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteSdcCmd));
 }
 
@@ -92,7 +92,7 @@ io.write_sdc -path out/help/flat_out.sdc -label sdc
                 ));
             }
             None => match modes.as_slice() {
-                [] => sc_db::constraints::DEFAULT_MODE.to_owned(),
+                [] => craft_db::constraints::DEFAULT_MODE.to_owned(),
                 [one] => (*one).to_owned(),
                 _ => {
                     return Err(Diagnostic::new(
@@ -117,7 +117,10 @@ io.write_sdc -path out/help/flat_out.sdc -label sdc
             ctx.env.emit(d);
         }
         std::fs::write(&p.path, &written.text).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot write {}: {e}", p.path),
+            )
         })?;
         ctx.env
             .events

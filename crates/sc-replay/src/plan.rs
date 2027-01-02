@@ -36,8 +36,8 @@
 //! # Work
 //!
 //! Everything is built by rows in parallel, with the kernel's parallel placed build
-//! (`sc_sim::Graph::placed`): the tables (drivers, readers, arcs), the clock sets (a parallel
-//! search by frontier, `sc_kernel::reach`), the levels of the nets by waves (`sc_kernel::levels`),
+//! (`craft_sim::Graph::placed`): the tables (drivers, readers, arcs), the clock sets (a parallel
+//! search by frontier, `craft_kernel::reach`), the levels of the nets by waves (`craft_kernel::levels`),
 //! the readiness of the nets of a wave, the pulse nets by rounds of gates, the numbers of the
 //! nodes (an exclusive scan over the sizes of the functions), the level of every node (by waves
 //! for the nets), the order of the nodes by level (the parallel stable sort), their slots, the
@@ -55,18 +55,18 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::library::{FnVar, Function, PinDirection};
-use sc_kernel::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::library::{FnVar, Function, PinDirection};
+use craft_kernel::{
     GRAIN, Levels, compact, csr_by_rows, csr_from_pairs, levels, map_range, min_into, reach,
     row_offsets, scatter, sort_by_key,
 };
+use craft_sim::{BuildError, Edge, Graph, Id, Spec};
 use sc_power::counted::{
     CellParts, Dag, Node, Op, PartKind, Program, Ref, Skip, Var, cell_parts, function_dag,
     gate_enable, plain_rising_clock,
 };
-use sc_sim::{BuildError, Edge, Graph, Id, Spec};
 
 use crate::codes::{
     RPL0005, RPL0011, RPL0012, RPL0014, RPL0015, RPL0039, RPL0040, RPL0041, RPL0042, RPL0043,
@@ -198,7 +198,7 @@ impl NetClass {
 
     /// The diagnostic code of the class, `None` for the simulated nets.
     #[must_use]
-    pub fn code(self) -> Option<sc_api::diag::Code> {
+    pub fn code(self) -> Option<craft_api::diag::Code> {
         Some(match self {
             NetClass::Simulated => return None,
             NetClass::Clock => RPL0039,
@@ -301,7 +301,7 @@ impl PartClass {
 
     /// The diagnostic code of the class.
     #[must_use]
-    pub fn code(self) -> sc_api::diag::Code {
+    pub fn code(self) -> craft_api::diag::Code {
         match self {
             PartClass::State => crate::codes::RPL0050,
             PartClass::Latch => crate::codes::RPL0057,
@@ -399,7 +399,7 @@ fn pin_vars(f: &Function) -> impl Iterator<Item = u16> + '_ {
 }
 
 /// How the function `f` of the pins of `m` is computed.
-fn calc_of(m: &sc_db::library::Master, f: &Function) -> Option<Calc> {
+fn calc_of(m: &craft_db::library::Master, f: &Function) -> Option<Calc> {
     let vars = f.vars();
     let plain: Option<Vec<Var>> = vars
         .iter()
@@ -418,7 +418,7 @@ fn calc_of(m: &sc_db::library::Master, f: &Function) -> Option<Calc> {
     function_dag(m, f).map(Calc::Ops)
 }
 
-fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId, counts: bool) -> CellFn {
+fn cell_fn(libs: &craft_db::LibSet, lc: LibCellId, counts: bool) -> CellFn {
     let m = libs.master(lc);
     let kind = match m.seq.as_ref() {
         None => Kind::Comb,
@@ -430,7 +430,7 @@ fn cell_fn(libs: &sc_db::LibSet, lc: LibCellId, counts: bool) -> CellFn {
         if p.direction != PinDirection::Output
             || matches!(
                 p.use_,
-                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
             )
         {
             continue;
@@ -1457,7 +1457,7 @@ impl Plan {
         // The order of the nodes by level (stable, so by number inside a level), and their slots.
         let lv: Vec<u32> = map_range(total, |i| lvl[i].load(Ordering::Relaxed));
         drop(lvl);
-        let depth = sc_kernel::tree_reduce(
+        let depth = craft_kernel::tree_reduce(
             &lv,
             GRAIN,
             |c| c.iter().copied().max().unwrap_or(0),

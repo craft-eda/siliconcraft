@@ -15,14 +15,14 @@
 //! memory: per running task one net (its shapes, pins, rows) and the modified antenna data of
 //! the pins that got a diode.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::{LayerArea, PinAntenna};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::{LayerArea, PinAntenna};
+use craft_kernel::{Job, try_map_costed};
 use sc_drc::antenna::net::{NetInput, PinRef, Row, check_net};
 use sc_drc::antenna::tech::at_or_below;
 use sc_drc::antenna::{AntennaTech, Dropped, Nets};
-use sc_kernel::{Job, try_map_costed};
 
 use crate::antenna::plan::{LIMIT_MARGIN, score};
 

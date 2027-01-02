@@ -1,5 +1,5 @@
 //! The cut store as an analysis of a session: the cuts of every module of the Bit IR in the
-//! database, kept by the manager ([`sc_kernel::Analyses`]) until a commit changes the `bit`
+//! database, kept by the manager ([`craft_kernel::Analyses`]) until a commit changes the `bit`
 //! extension.
 //!
 //! The key is the database, its generation and the limits. The cuts
@@ -14,11 +14,11 @@
 //! work of a module runs in parallel inside it, and the table of a module is sized by its own
 //! nodes); after the stage `lower` with the default flat mode the IR is one module.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BIT, BModuleId, BitIr};
-use sc_core::id::Epoch;
-use sc_db::{Db, Snapshot};
-use sc_kernel::{Analysis, Env, Refresh, Rollback};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BIT, BModuleId, BitIr};
+use craft_core::id::Epoch;
+use craft_db::{Db, Snapshot};
+use craft_kernel::{Analysis, Env, Refresh, Rollback};
 
 use super::api::enumerate;
 use super::store::Cuts;

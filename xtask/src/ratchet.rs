@@ -7,7 +7,7 @@
 //!
 //! - `hash-collections`: the files that name `std::collections::HashMap` or `HashSet` outside
 //!   test code. Iteration order of these types is random, so no output may depend on it; new
-//!   code uses `sc_core::sorted::SortedMap`/`SortedSet`, `BTreeMap` or an index map. The rule
+//!   code uses `craft_core::sorted::SortedMap`/`SortedSet`, `BTreeMap` or an index map. The rule
 //!   is here and not in clippy `disallowed-types` because clippy also fires in test code and has
 //!   no switch for it.
 //! - `unreachable-pub`: the files with an `allow(unreachable_pub)` (rustc lint, warn for the
@@ -290,7 +290,7 @@ pub fn compare(table: &Table, found: &Found) -> Vec<String> {
         "hash-collections",
         &table.hash_collections,
         &found.hash_collections,
-        "names std HashMap or HashSet outside test code; use sc_core::sorted::{SortedMap, SortedSet}, BTreeMap or an index map",
+        "names std HashMap or HashSet outside test code; use craft_core::sorted::{SortedMap, SortedSet}, BTreeMap or an index map",
         "no longer names std HashMap or HashSet outside test code",
     );
     list_findings(
@@ -448,7 +448,7 @@ mod tests {
         assert!(scan1("fn f() { let _ = ::std::collections::HashMap::<u8, u8>::new(); }\n").0);
         assert!(!scan1("use std::collections::{BTreeMap, VecDeque};\n").0);
         assert!(!scan1("use hashbrown::HashMap;\n").0);
-        assert!(!scan1("use sc_core::sorted::SortedMap;\n").0);
+        assert!(!scan1("use craft_core::sorted::SortedMap;\n").0);
     }
 
     #[test]

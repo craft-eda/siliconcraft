@@ -58,7 +58,7 @@ pub(crate) type Registry = Arc<Mutex<BTreeMap<String, ColumnEntry>>>;
 /// The lower-case hex form of a hash.
 #[must_use]
 pub fn hex(hash: &Hash) -> String {
-    sc_core::digest::hex(hash)
+    craft_core::digest::hex(hash)
 }
 
 /// A hash from its hex form.
@@ -67,7 +67,7 @@ pub fn hex(hash: &Hash) -> String {
 ///
 /// [`codes::MANIFEST_VALUE`] when the text is not 64 lower-case hex digits.
 pub fn parse_hex(text: &str, what: &str) -> Result<Hash, Diag> {
-    sc_core::digest::parse_hex(text).ok_or_else(|| {
+    craft_core::digest::parse_hex(text).ok_or_else(|| {
         Diag::new(
             codes::MANIFEST_VALUE,
             format!(
@@ -88,7 +88,7 @@ pub(crate) fn clip(s: &str) -> String {
 }
 
 pub(crate) fn check_name(name: &str) -> Result<(), Diag> {
-    if sc_core::names::plain_file_name(name) {
+    if craft_core::names::plain_file_name(name) {
         Ok(())
     } else {
         Err(Diag::new(

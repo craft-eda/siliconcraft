@@ -21,7 +21,7 @@
 //! The nets of the clock network have one rate per micron of Steiner length for every length,
 //! the clock row of the file (key `clock`), read by [`clock_c_for_library`].
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde_json::Value;
 
 use super::detour::Detour;

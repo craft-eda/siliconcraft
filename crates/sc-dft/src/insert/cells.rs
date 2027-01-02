@@ -4,9 +4,9 @@
 //! The roles of a multiplexer are found from its function, so a cell with the pins in any order
 //! is read right.
 
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{Master, MasterClass, PinDirection, PinUse, Repeater};
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{Master, MasterClass, PinDirection, PinUse, Repeater};
 
 use sc_netlist_logic::value::{V3, eval};
 

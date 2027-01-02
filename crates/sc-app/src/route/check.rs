@@ -3,16 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::{Ctx, Job};
 use sc_drc::{Rule, Scope, Tech, Violation};
-use sc_format::IO0002;
-use sc_kernel::{Ctx, Job};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RouteCheckCmd));
 }
 
@@ -164,7 +164,7 @@ pub(super) fn check_design(
 
 /// The check of design `d` under `scope`.
 pub(crate) fn check_of(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     scope: Scope,
     masks: Masks,
     job: &Job,
@@ -244,7 +244,7 @@ pub(crate) fn check_of(
 pub(crate) fn tally(violations: &[Violation]) -> Result<BTreeMap<(Rule, u16), u64>, Diagnostic> {
     const UNIT: usize = 1 << 16;
     let units: Vec<&[Violation]> = violations.chunks(UNIT).collect();
-    let parts = sc_kernel::try_map(&units, |_, part| {
+    let parts = craft_kernel::try_map(&units, |_, part| {
         let mut m: BTreeMap<(Rule, u16), u64> = BTreeMap::new();
         for v in *part {
             *m.entry((v.rule, v.layer)).or_default() += 1;
@@ -263,7 +263,7 @@ pub(crate) fn tally(violations: &[Violation]) -> Result<BTreeMap<(Rule, u16), u6
 /// The counts per rule kind (in code order, those with violations) of a tally, each with its
 /// counts per layer.
 pub(crate) fn rule_counts(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     tally: &BTreeMap<(Rule, u16), u64>,
 ) -> Vec<RuleCount> {
     let mut per: BTreeMap<Rule, BTreeMap<u16, u64>> = BTreeMap::new();
@@ -286,7 +286,7 @@ pub(crate) fn rule_counts(
 
 /// The counts per layer of a tally, in library order.
 pub(crate) fn layer_counts(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     tally: &BTreeMap<(Rule, u16), u64>,
 ) -> Vec<LayerCount> {
     let mut per: BTreeMap<u16, u64> = BTreeMap::new();
@@ -303,8 +303,8 @@ pub(crate) fn layer_counts(
 }
 
 /// The kind of library layer `l`: `routing`, `cut`, or another kind.
-pub(crate) fn layer_kind(libs: &sc_db::LibSet, l: u16) -> &'static str {
-    use sc_db::library::LayerKind;
+pub(crate) fn layer_kind(libs: &craft_db::LibSet, l: u16) -> &'static str {
+    use craft_db::library::LayerKind;
     match libs.layers().get(l as usize).map(|x| x.kind) {
         Some(LayerKind::Routing) => "routing",
         Some(LayerKind::Cut) => "cut",
@@ -316,7 +316,7 @@ pub(crate) fn layer_kind(libs: &sc_db::LibSet, l: u16) -> &'static str {
 }
 
 /// The name of library layer `l`.
-pub(crate) fn layer_name(libs: &sc_db::LibSet, l: u16) -> String {
+pub(crate) fn layer_name(libs: &craft_db::LibSet, l: u16) -> String {
     libs.layers()
         .get(l as usize)
         .map_or_else(|| format!("#{l}"), |x| x.name.clone())
@@ -324,8 +324,8 @@ pub(crate) fn layer_name(libs: &sc_db::LibSet, l: u16) -> String {
 
 /// The file of `violations_out`: one line per violation.
 pub(super) fn violations_text(
-    d: &sc_db::Design,
-    libs: &sc_db::LibSet,
+    d: &craft_db::Design,
+    libs: &craft_db::LibSet,
     violations: &[Violation],
 ) -> String {
     let mut t = String::from("code\trule\tlayer\txlo\tylo\txhi\tyhi\towners\n");
@@ -357,17 +357,17 @@ const LISTED: usize = 5;
 
 struct RouteCheckCmd;
 
-fn owner_name(d: &sc_db::Design, o: sc_drc::Owner) -> String {
+fn owner_name(d: &craft_db::Design, o: sc_drc::Owner) -> String {
     match o {
-        sc_drc::Owner::Net(n) => sc_io::def::write::net_name(d, sc_core::id::NetId::new(n))
+        sc_drc::Owner::Net(n) => sc_io::def::write::net_name(d, craft_core::id::NetId::new(n))
             .unwrap_or_else(|_| format!("net#{n}")),
         sc_drc::Owner::FloatingPower => "(unconnected power pins)".to_owned(),
         sc_drc::Owner::FloatingGround => "(unconnected ground pins)".to_owned(),
         sc_drc::Owner::Pin(i, p) if i == u32::MAX => format!("(I/O pin {p})"),
         sc_drc::Owner::Pin(i, p) => {
-            sc_core::hier_name::object(&d.inst_name(i), &format!("pin#{p}"))
+            craft_core::hier_name::object(&d.inst_name(i), &format!("pin#{p}"))
         }
-        sc_drc::Owner::Obstruction(i) => sc_core::hier_name::object(&d.inst_name(i), "OBS"),
+        sc_drc::Owner::Obstruction(i) => craft_core::hier_name::object(&d.inst_name(i), "OBS"),
         sc_drc::Owner::Blockage(b) => format!("(blockage {b})"),
     }
 }
@@ -386,7 +386,7 @@ impl Command<Ctx> for RouteCheckCmd {
             &[],
         )
         .with_outputs(&["violations_out", "anatomy_out", "instances_out"])
-        .with_serving(sc_api::command::Serving::Job)
+        .with_serving(craft_api::command::Serving::Job)
         .with_description(
             "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`), minimum cut (`DRC0019`), wires in the preferred direction off the tracks (`DRC0020`), obstruction cuts that join two nets (`DRC0021`), the enclosure of a cut at a line end (`DRC0022`), the spacing table between two cut layers (`DRC0023`), the spacing of a cut with adjacent cuts (`DRC0024`), shapes without a mask on a layer with several masks (`DRC0025`) and wires of another mask than their track (`DRC0026`) and ports of a pin with `LEF58_MUSTJOINALLPORTS` that no routed metal joins to the rest of the net (`DRC0112`, under every scope) and a pin with `LEF58_VIAINPINONLY` that routed metal reaches by a planar connection or a via outside it (`DRC0113`, under every scope). The mask clauses of the rules are checked on the masks of the shapes. The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
             `scope` decides which shapes are the check's own: `routed` (regular wiring, the scope of the reference checker), `wiring` (regular and special wiring) or `all`. A pair of two shapes outside the scope is not checked, and a shape rule needs a part of the polygon in the scope. Stored rules that are not checked are notes (`DRC0101`).\n\n\

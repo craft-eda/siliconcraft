@@ -8,16 +8,16 @@
     reason = "tests unwrap, widths are small, and a, b, x, y name the circuits"
 )]
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_core::id::LibCellId;
+use craft_kernel::{Job, determinism_check};
+use craft_sat::{BatSolver, Budget, SatSolver};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
     MEMBER_TRIES, OutStatus, PairIndex, Pairs, Patterns, SeqPin, SharedOpts, Stop, check_comb,
     check_comb_outputs, check_comb_shared, check_comb_stop, check_simulated, comb_cut, id_key,
     pair, simulate,
 };
-use sc_core::id::LibCellId;
-use sc_kernel::{Job, determinism_check};
-use sc_sat::{BatSolver, Budget, SatSolver};
 
 // ---- builders ----
 
@@ -365,7 +365,7 @@ fn clock_gate_enable_is_compared() {
     let (a, b) = (gated(false), gated(true));
     let pairs = paired(&a, &b);
     let r = run(&a, &b, &opts());
-    let seq = sc_bit::SeqId::new(0);
+    let seq = craft_bit::SeqId::new(0);
     let pin = |p| CutPoint::Seq { seq, pin: p };
     assert!(matches!(status(&r, pin(SeqPin::Gate)), OutStatus::Differs(c) if !c.is_empty()));
     assert_eq!(*status(&r, pin(SeqPin::Clk)), OutStatus::Equal);
@@ -423,8 +423,8 @@ fn pins(swap_cell: bool, swap_inst: bool) -> (BitIr, BModuleId) {
 fn fixed_and_inst_inputs_are_outputs() {
     let a = pins(false, false);
     let cut = comb_cut(&a.0, a.1);
-    let cell = sc_bit::CellId::new(0);
-    let inst = sc_bit::BInstId::new(0);
+    let cell = craft_bit::CellId::new(0);
+    let inst = craft_bit::BInstId::new(0);
     let outs: Vec<CutPoint> = cut.outputs.iter().map(|o| o.0).collect();
     for p in [
         CutPoint::Cell { cell, pin: 0 },
@@ -554,7 +554,7 @@ fn unreset_flop_is_free_not_zero() {
         panic!("y should differ: {r:?}");
     };
     let q = CutPoint::Seq {
-        seq: sc_bit::SeqId::new(0),
+        seq: craft_bit::SeqId::new(0),
         pin: SeqPin::Q,
     };
     assert!(
@@ -595,7 +595,7 @@ fn set_against_reset_control_differs_when_it_can_fire() {
     );
     let r = run(&a, &b, &opts());
     let pin = CutPoint::Seq {
-        seq: sc_bit::SeqId::new(0),
+        seq: craft_bit::SeqId::new(0),
         pin: SeqPin::Async,
     };
     let OutStatus::Differs(cex) = status(&r, pin) else {
@@ -757,14 +757,14 @@ fn tri_state_enable_and_data_are_outputs() {
     };
     let (a, b) = (build(false), build(true));
     let r = run(&a, &b, &opts());
-    let tri = sc_bit::TriId::new(0);
+    let tri = craft_bit::TriId::new(0);
     let en = CutPoint::Tri {
         tri,
-        pin: sc_bit::TriPin::En,
+        pin: craft_bit::TriPin::En,
     };
     let data = CutPoint::Tri {
         tri,
-        pin: sc_bit::TriPin::Data,
+        pin: craft_bit::TriPin::Data,
     };
     assert!(matches!(status(&r, en), OutStatus::Differs(_)));
     assert_eq!(*status(&r, data), OutStatus::Equal);
@@ -936,7 +936,7 @@ fn a_check_of_no_output_validates_the_module_and_one_of_some_outputs_its_cones()
     ir.add_output(m, "y", 0, y).unwrap();
     let _d = ir.and(m, b, c, None).unwrap();
     let other = ir.add_module("other");
-    let moved = sc_bit::fuzz::with_node_module(&ir, b.node(), other);
+    let moved = craft_bit::fuzz::with_node_module(&ir, b.node(), other);
     let cut = comb_cut(&moved, m);
     let key = id_key(&moved);
     let pairs = pair(&cut, &cut, &key, &key).unwrap();
@@ -1032,7 +1032,7 @@ fn the_shared_check_gives_the_verdicts_of_the_check_at_any_thread_count() {
         let small = SharedOpts {
             pairs: 16,
             conflicts: 100,
-            carries: sc_prove::Carries::None,
+            carries: craft_prove::Carries::None,
             ..SharedOpts::default()
         };
         let shared = determinism_check(|| {
@@ -1335,7 +1335,7 @@ fn escalation_asks_a_set_against_a_reset_control_again() {
         ctrl_flop(SetReset::Set, false),
     );
     let pin = CutPoint::Seq {
-        seq: sc_bit::SeqId::new(0),
+        seq: craft_bit::SeqId::new(0),
         pin: SeqPin::Async,
     };
     let (r, _) = run_counted(&a, &b, &escalating(0));
@@ -1732,7 +1732,7 @@ fn a_gate_that_reads_another_module_is_chk0106() {
     let b = ir.add_input(m, "b", 0).unwrap();
     let g = ir.and(m, a, b, None).unwrap();
     let other = ir.add_module("other");
-    let moved = sc_bit::fuzz::with_node_module(&ir, g.node(), other);
+    let moved = craft_bit::fuzz::with_node_module(&ir, g.node(), other);
     assert_eq!(moved.nodes_of(other), vec![g.node()]);
     let cut = comb_cut(&moved, other);
     assert!(cut.inputs.is_empty() && cut.outputs.is_empty());
@@ -2088,21 +2088,21 @@ impl SatSolver for Watching {
     fn name(&self) -> &'static str {
         "watching"
     }
-    fn new_var(&mut self) -> sc_sat::Var {
+    fn new_var(&mut self) -> craft_sat::Var {
         self.inner.new_var()
     }
     fn num_vars(&self) -> u32 {
         self.inner.num_vars()
     }
-    fn add_clause(&mut self, lits: &[sc_sat::Lit]) {
+    fn add_clause(&mut self, lits: &[craft_sat::Lit]) {
         self.inner.add_clause(lits);
     }
     fn solve(
         &mut self,
-        assumptions: &[sc_sat::Lit],
+        assumptions: &[craft_sat::Lit],
         budget: Budget,
         job: &Job,
-    ) -> Result<sc_sat::SatResult, sc_api::diag::Diagnostic> {
+    ) -> Result<craft_sat::SatResult, craft_api::diag::Diagnostic> {
         self.calls
             .push((self.inner.decision_vars(), self.inner.num_vars()));
         self.inner.solve(assumptions, budget, job)
@@ -2110,13 +2110,13 @@ impl SatSolver for Watching {
     fn reset(&mut self) {
         self.inner.reset();
     }
-    fn restrict_decisions(&mut self, vars: &[sc_sat::Var]) {
+    fn restrict_decisions(&mut self, vars: &[craft_sat::Var]) {
         self.inner.restrict_decisions(vars);
     }
     fn decision_vars(&self) -> u32 {
         self.inner.decision_vars()
     }
-    fn stats(&self) -> sc_sat::SatStats {
+    fn stats(&self) -> craft_sat::SatStats {
         self.inner.stats()
     }
 }
@@ -2171,27 +2171,27 @@ impl SatSolver for Plain {
     fn name(&self) -> &'static str {
         "plain"
     }
-    fn new_var(&mut self) -> sc_sat::Var {
+    fn new_var(&mut self) -> craft_sat::Var {
         self.inner.new_var()
     }
     fn num_vars(&self) -> u32 {
         self.inner.num_vars()
     }
-    fn add_clause(&mut self, lits: &[sc_sat::Lit]) {
+    fn add_clause(&mut self, lits: &[craft_sat::Lit]) {
         self.inner.add_clause(lits);
     }
     fn solve(
         &mut self,
-        assumptions: &[sc_sat::Lit],
+        assumptions: &[craft_sat::Lit],
         budget: Budget,
         job: &Job,
-    ) -> Result<sc_sat::SatResult, sc_api::diag::Diagnostic> {
+    ) -> Result<craft_sat::SatResult, craft_api::diag::Diagnostic> {
         self.inner.solve(assumptions, budget, job)
     }
     fn reset(&mut self) {
         self.inner.reset();
     }
-    fn stats(&self) -> sc_sat::SatStats {
+    fn stats(&self) -> craft_sat::SatStats {
         self.inner.stats()
     }
 }

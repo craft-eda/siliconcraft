@@ -25,10 +25,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{Constraints, DEFAULT_MODE};
-use sc_db::{Corner, Design, ScenarioDef};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{Constraints, DEFAULT_MODE};
+use craft_db::{Corner, Design, ScenarioDef};
+use craft_kernel::Job;
 
 use crate::checks::latch::Seeds;
 use crate::codes::{IMPLICIT_SCENARIO_MODE, NO_LIBRARY, SCENARIO_MODES, SCENARIO_NO_MODE};
@@ -54,7 +54,7 @@ pub(crate) struct Views {
 
 impl Views {
     /// One corner with the library set `libs` and the one implicit scenario.
-    pub(crate) fn single(libs: &sc_db::LibSet) -> Views {
+    pub(crate) fn single(libs: &craft_db::LibSet) -> Views {
         let arc = Arc::new(libs.clone());
         let corner = Corner::base(&arc);
         let scenarios = vec![ScenarioDef {
@@ -142,7 +142,8 @@ impl Views {
                 ),
             ));
         }
-        let mut scenarios = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+        let mut scenarios =
+            craft_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
         if let Some(m) = only {
             if d.scenarios.is_empty()
                 && (modes.contains(&m) || (modes.is_empty() && m == DEFAULT_MODE))

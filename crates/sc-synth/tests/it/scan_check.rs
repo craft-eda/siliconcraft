@@ -11,11 +11,11 @@
 
 use std::sync::Arc;
 
-use sc_bit::{BitIr, DffSpec};
-use sc_core::id::InstId;
-use sc_db::{Db, LibSet};
+use craft_bit::{BitIr, DffSpec};
+use craft_core::id::InstId;
+use craft_db::{Db, LibSet};
+use craft_kernel::Job;
 use sc_dft::{InsertOpts, RuleOpts, ScanRecord, TestConstants};
-use sc_kernel::Job;
 use sc_synth::{
     LowerOpts, NoScanTwin, check_golden, check_netlist, lower, propagate_port_constants,
 };
@@ -88,7 +88,7 @@ fn synth_check_proves_a_stitched_netlist() {
     assert_eq!(registers(true), registers(false));
 }
 
-fn mux_netlist() -> (sc_bit::BitIr, Db) {
+fn mux_netlist() -> (craft_bit::BitIr, Db) {
     let ir = register(2, true, false);
     let (mut db, out) = map_in(&ir, asap7_lib(), asap7_libs(), scan(NoScanTwin::Mux, &[])).unwrap();
     assert_eq!(out.scan.mux, 2);
@@ -132,7 +132,7 @@ fn an_inserted_cell_on_a_functional_cone_is_an_error() {
             })
             .unwrap();
         let net = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.nets.is_alive(n) && d.net_name(n) == "d" && d.nets.bit_of(n) == Some(0))
             .unwrap();
         (pin, net, name)

@@ -8,13 +8,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, TaskKey, fail_in, split_failure};
+use craft_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
+use craft_sat::{Budget, SatKnobs};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Env, TaskKey, fail_in, split_failure};
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
-use sc_sat::{Budget, SatKnobs};
 
 use crate::dce::BitSubject;
 use crate::specialise::{

@@ -5,14 +5,14 @@
 //!
 //! The work that grows with the design is the pass over the clusters (the innermost block of each
 //! and the first macro rule that matches it), parallel over chunks of clusters with
-//! `sc_kernel::try_map_costed`; the results come back in cluster order. The checks of the blocks
+//! `craft_kernel::try_map_costed`; the results come back in cluster order. The checks of the blocks
 //! are serial: they grow with the file, not with the design.
 
 use std::collections::BTreeMap;
 
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::hier_name;
 use sc_bundle::{BlockKind, Routing};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::hier_name;
 
 use crate::dbu::{Constraints, Island, MacroArray};
 use crate::file::clip;
@@ -118,7 +118,7 @@ impl Model {
         dbu_per_um: u32,
     ) -> (Model, Vec<Diag>) {
         let mut d = Vec::new();
-        let Ok(units) = sc_core::units::DbuPerMicron::new(dbu_per_um) else {
+        let Ok(units) = craft_core::units::DbuPerMicron::new(dbu_per_um) else {
             // The netlist part reader refuses a zero scale, so this is a part built by hand.
             d.push(Diag::new(
                 codes::OFF_GRID,
@@ -511,7 +511,7 @@ fn cluster_pass(
     for (r, rp) in rules.iter().enumerate() {
         by_path.entry(rp).or_default().push(r);
     }
-    let chunks = sc_kernel::try_map_costed(
+    let chunks = craft_kernel::try_map_costed(
         &ranges,
         |&(lo, hi)| (hi - lo) as u64,
         |_, &(lo, hi)| {

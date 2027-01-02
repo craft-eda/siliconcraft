@@ -2,7 +2,7 @@
 //! A check is a Tcl `if` that raises an error when the answer differs, so a read that
 //! succeeds has the answers; the failing cases name the error.
 
-use sc_api::diag::Severity;
+use craft_api::diag::Severity;
 use sc_upf::CommandKind;
 use sc_upf::model::Direction;
 

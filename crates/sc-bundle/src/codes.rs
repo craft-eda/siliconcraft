@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate (prefix `BND`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A part manifest is larger than its cap or is not JSON of its format.
 pub const MANIFEST: Code = Code::error("BND0001");

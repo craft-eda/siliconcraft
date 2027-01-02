@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use sc_api::event::EventBody;
+use craft_api::event::EventBody;
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
-use sc_cmd_base::BuildId;
 use serde_json::json;
 
 use super::place_sky130::{Memory, flow_text, step};
@@ -43,7 +43,12 @@ fn with_taps(text: &str) -> String {
 fn run_any(text: &str) -> (bool, Vec<(String, String)>, Session) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -52,7 +57,7 @@ fn run_any(text: &str) -> (bool, Vec<(String, String)>, Session) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -98,10 +103,10 @@ fn cells(s: &Session) -> Vec<(String, String, i32, i32)> {
     let libs = d.libs.as_deref().unwrap();
     let mut v = Vec::new();
     for i in 0..d.insts.len() {
-        if !d.insts.is_alive(sc_core::id::InstId::new(i)) {
+        if !d.insts.is_alive(craft_core::id::InstId::new(i)) {
             continue;
         }
-        let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+        let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
             continue;
         };
         v.push((
@@ -142,8 +147,8 @@ fn fillers_leave_no_gap_and_are_the_same_twice() {
         );
         let mut width = 0i64;
         for i in 0..d.insts.len() {
-            if d.insts.is_alive(sc_core::id::InstId::new(i)) && *d.insts.y.get(i) == o.y {
-                let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+            if d.insts.is_alive(craft_core::id::InstId::new(i)) && *d.insts.y.get(i) == o.y {
+                let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
                     continue;
                 };
                 width += i64::from(libs.master(c).size.x);

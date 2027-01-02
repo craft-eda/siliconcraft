@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use sc_alloc_probe::Counting;
-use sc_core::hier_name::HierPath;
+use craft_alloc_probe::Counting;
+use craft_core::hier_name::HierPath;
 use sc_upf::model::Direction;
 use sc_upf::{DesignView, FileError, Files, Name, ObjectKind, ReadOpts, ScopeId, SupplyPin, read};
 

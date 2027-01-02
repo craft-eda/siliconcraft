@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use sc_db::library::{Layer, LayerKind};
+use craft_db::library::{Layer, LayerKind};
 
 use crate::codes::{LB0075, LB0076, LB0077, LB0078, LB0175, LB0176, LB0177};
 use crate::ctx::Ctx;
@@ -172,9 +172,9 @@ impl TechRc {
         &self,
         layers: &[Layer],
         ctx: &mut Ctx,
-    ) -> Option<Arc<sc_rcx_rules::Rules>> {
+    ) -> Option<Arc<craft_rcx_rules::Rules>> {
         let input = self.rcx.as_ref()?;
-        let (rules, notes) = match sc_rcx_rules::read(&input.bytes, &input.name) {
+        let (rules, notes) = match craft_rcx_rules::read(&input.bytes, &input.name) {
             Ok(r) => r,
             Err(ds) => {
                 for d in ds {

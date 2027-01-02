@@ -4,7 +4,7 @@ title: Extension sections
 
 ## Decision
 
-Crates above `sc-db` (the word level and the bit level) store their data in the design and in checkpoints through extensions. An extension is a value that implements `db::ext::Extension` and that a design holds under the name of its `ExtensionDef`. The definition lists the checkpoint sections the value owns, with their element types, and a loader that builds the value from them. A `SectionRegistry` lists the definitions a build reads. `Db::from_checkpoint`, `read`, `read_owned` and `migrate` take the registry; `write` takes none and writes every extension in the design.
+Crates above `craft-db` (the word level and the bit level) store their data in the design and in checkpoints through extensions. An extension is a value that implements `db::ext::Extension` and that a design holds under the name of its `ExtensionDef`. The definition lists the checkpoint sections the value owns, with their element types, and a loader that builds the value from them. A `SectionRegistry` lists the definitions a build reads. `Db::from_checkpoint`, `read`, `read_owned` and `migrate` take the registry; `write` takes none and writes every extension in the design.
 
 The reader decides which extensions a file holds in this order:
 
@@ -43,7 +43,7 @@ Extensions are journalled by whole-value replacement. A value is built over copy
 
 ## Evidence
 
-- `crates/sc-db/src/ext.rs` tests: `register_rejects_bad_defs`, `extension_round_trips` (70 000 rows, two chunks, second write byte-identical), `unregistered_extension_section_is_db0108`, `incomplete_extension_is_malformed`, `extension_chunk_corruption_detected`, `extension_region_out_of_range_is_malformed`, `extension_undo_redo`, `compaction_keeps_extensions`, `dissolve_retags_extensions`.
+- `crates/craft-db/src/ext.rs` tests: `register_rejects_bad_defs`, `extension_round_trips` (70 000 rows, two chunks, second write byte-identical), `unregistered_extension_section_is_db0108`, `incomplete_extension_is_malformed`, `extension_chunk_corruption_detected`, `extension_region_out_of_range_is_malformed`, `extension_undo_redo`, `compaction_keeps_extensions`, `dissolve_retags_extensions`.
 - Chunk sharing, measured by `extension_edit_shares_chunks`: after a change to row 69 999 of a 70 000-row column, chunk 0 is the same allocation in the old and the new value and chunk 1 is not.
 - A design without extensions writes no extension section, so its checkpoint holds the core sections only. The schema version stays 1.
 

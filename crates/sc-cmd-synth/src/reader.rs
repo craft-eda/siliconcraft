@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_frontend::lower::Lowered;
-use sc_kernel::{Ctx, Job, fail};
+use craft_api::diag::{Diagnostic, Location, Severity};
+use craft_frontend::lower::Lowered;
+use craft_kernel::{Ctx, Job, fail};
 
 use super::elaborate::{Elaborated, finish_word};
 
@@ -68,10 +68,10 @@ pub(super) fn span(path: impl Into<String>, bytes: Range<usize>) -> Location {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::Knobs as _;
-    use sc_db::Db;
-    use sc_frontend::lower::Peaks;
-    use sc_word::{WordIr, WordKnobs};
+    use craft_api::knob::Knobs as _;
+    use craft_db::Db;
+    use craft_frontend::lower::Peaks;
+    use craft_word::{WordIr, WordKnobs};
 
     use super::*;
 

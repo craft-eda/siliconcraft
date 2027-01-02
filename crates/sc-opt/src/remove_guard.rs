@@ -22,11 +22,11 @@ use std::collections::BTreeMap;
 
 use crate::codes::QUERY_UNSUPPORTED;
 use crate::remove::{Guard, Named};
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId};
-use sc_db::constraints::SrcSpan;
-use sc_db::{LibSet, Snapshot};
-use sc_kernel::Cx;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId};
+use craft_db::constraints::SrcSpan;
+use craft_db::{LibSet, Snapshot};
+use craft_kernel::Cx;
 use sc_timing::source::{ObjRef, SrcPin, TimingSource};
 
 /// The place of a command: the file and the line, with one newline table per file.
@@ -143,7 +143,7 @@ pub fn guard(
 /// `OPT0116` for a query the resolver cannot answer; an error of the source.
 pub fn guard_on(
     timer: &sc_timing::Timer,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     snap: &Snapshot,
     libs: &LibSet,
     set: &[InstId],
@@ -202,7 +202,7 @@ struct Cands<'a> {
 fn name_objects(
     g: &mut Guard,
     c: &Cands<'_>,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     named: Vec<sc_timing::cons::named::NamedBy>,
     lines: &mut Lines<'_>,
 ) -> Result<(), Diagnostic> {
@@ -217,7 +217,7 @@ fn name_objects(
     for &i in set {
         if let Some(p) = d.pins_of(i).first() {
             let full = flat.pin(SrcPin(p.raw()));
-            if let Some((inst, _)) = sc_core::hier_name::split_pin(&full) {
+            if let Some((inst, _)) = craft_core::hier_name::split_pin(&full) {
                 inst_by_name.insert(inst.to_owned(), i);
             }
         }
@@ -230,10 +230,10 @@ fn name_objects(
     }
     // The nets of the output ports of the top: a repair that binds a port to another net asks
     // whether a constraint names the net it leaves.
-    for p in (0..d.ports.len()).map(sc_core::id::PortId::new) {
+    for p in (0..d.ports.len()).map(craft_core::id::PortId::new) {
         if d.ports.is_alive(p)
             && d.top == Some(*d.ports.module.get(p.raw()))
-            && *d.ports.dir.get(p.raw()) == sc_db::PortDir::Output
+            && *d.ports.dir.get(p.raw()) == craft_db::PortDir::Output
             && let Some(n) = d.ports.net_of(p)
         {
             net_by_name.insert(flat.net(n.raw()), n);

@@ -7,21 +7,21 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::LayerId;
-use sc_db::library::RcModel;
-use sc_db::library::model::LayerKind;
-use sc_format::IO0002;
-use sc_kernel::Ctx;
-use sc_rcx_rules::Rules;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::LayerId;
+use craft_db::library::RcModel;
+use craft_db::library::model::LayerKind;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
+use craft_rcx_rules::Rules;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ExtractCmd));
 }
 
@@ -129,7 +129,7 @@ pub struct NearestSize {
 
 /// The networks to store, the diagnostics and the sums of a model.
 type Made = (
-    Vec<(sc_core::id::NetId, sc_db::RcNet)>,
+    Vec<(craft_core::id::NetId, craft_db::RcNet)>,
     Vec<Diagnostic>,
     Option<ModelSums>,
 );
@@ -145,7 +145,7 @@ fn write_file(path: &str, text: &str) -> Result<(), Diagnostic> {
 /// # Errors
 /// `APP1494` when the libraries of these corners have not the same one.
 pub(super) fn library_model<'a>(
-    design: &'a sc_db::Design,
+    design: &'a craft_db::Design,
     rc_corner: &str,
 ) -> Result<Option<&'a RcModel>, Diagnostic> {
     let of: Vec<_> = design
@@ -154,7 +154,7 @@ pub(super) fn library_model<'a>(
         .filter(|c| c.rc == rc_corner)
         .collect();
     let Some(first) = of.first() else {
-        return Ok(design.libs.as_deref().and_then(sc_db::LibSet::rc_model));
+        return Ok(design.libs.as_deref().and_then(craft_db::LibSet::rc_model));
     };
     let model = first.libs.rc_model();
     if let Some(other) = of.iter().find(|c| c.libs.rc_model() != model) {
@@ -171,7 +171,7 @@ pub(super) fn library_model<'a>(
 
 /// The library set of the corners that read the parasitics of an RC corner, or of the design when no corner names
 /// it.
-fn library_of<'a>(design: &'a sc_db::Design, rc_corner: &str) -> Option<&'a sc_db::LibSet> {
+fn library_of<'a>(design: &'a craft_db::Design, rc_corner: &str) -> Option<&'a craft_db::LibSet> {
     let of = design.corners.iter().find(|c| c.rc == rc_corner);
     of.map(|c| &*c.libs).or(design.libs.as_deref())
 }
@@ -295,7 +295,7 @@ fn model_layers(
 /// A model, the name in it of each metal from metal 1, the metal of each library layer and the
 /// temperature.
 struct ModelSource {
-    corner: std::sync::Arc<sc_rckit::Corner>,
+    corner: std::sync::Arc<craft_rckit::Corner>,
     names: Vec<String>,
     numbers: Vec<Option<u8>>,
     temp_c: f64,
@@ -305,11 +305,11 @@ struct ModelSource {
 
 impl ModelSource {
     /// The model file `path` with the parameters of the call.
-    fn of_file(libs: &sc_db::LibSet, path: &str, p: &ExtractParams) -> Result<Self, Diagnostic> {
+    fn of_file(libs: &craft_db::LibSet, path: &str, p: &ExtractParams) -> Result<Self, Diagnostic> {
         let bytes = std::fs::read(path)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
         let corner = p.model_corner.as_deref().unwrap_or_default();
-        let corner = sc_rckit::Corner::read(path, &bytes, corner, &[])?;
+        let corner = craft_rckit::Corner::read(path, &bytes, corner, &[])?;
         drop(bytes);
         let layers: Vec<(&str, bool)> = libs
             .layers()
@@ -327,7 +327,7 @@ impl ModelSource {
     }
 
     /// The model of the library with the choices of its build.
-    fn of_library(libs: &sc_db::LibSet, rc: &RcModel) -> Self {
+    fn of_library(libs: &craft_db::LibSet, rc: &RcModel) -> Self {
         let choices = rc.choices();
         let mut in_file = choices.layers.iter();
         let mut names = Vec::new();
@@ -354,8 +354,8 @@ impl ModelSource {
 /// The networks from a model, with the files that only a model has written.
 fn from_model(
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
-    (source, libs): (ModelSource, Option<&sc_db::LibSet>),
+    snap: &craft_db::Snapshot,
+    (source, libs): (ModelSource, Option<&craft_db::LibSet>),
     p: &ExtractParams,
 ) -> Result<Made, Diagnostic> {
     let names: Vec<&str> = source.names.iter().map(String::as_str).collect();
@@ -418,9 +418,9 @@ fn from_model(
 }
 
 /// The layers with metal of a size that the model does not have.
-fn nearest_sizes(d: &sc_db::Design, coverage: &[sc_extract::Coverage]) -> Vec<NearestSize> {
-    let layers = d.libs.as_deref().map_or(&[][..], sc_db::LibSet::layers);
-    let name = |id: sc_core::id::LayerId| layers.get(id.index()).map_or("", |l| l.name.as_str());
+fn nearest_sizes(d: &craft_db::Design, coverage: &[sc_extract::Coverage]) -> Vec<NearestSize> {
+    let layers = d.libs.as_deref().map_or(&[][..], craft_db::LibSet::layers);
+    let name = |id: craft_core::id::LayerId| layers.get(id.index()).map_or("", |l| l.name.as_str());
     let some = coverage
         .iter()
         .filter(|c| c.nearest_um.iter().any(|um| *um > 0.0));
@@ -433,7 +433,7 @@ fn nearest_sizes(d: &sc_db::Design, coverage: &[sc_extract::Coverage]) -> Vec<Ne
 }
 
 /// One line per net: ground, coupling, both and resistance.
-fn nets_text(d: &sc_db::Design, made: &sc_extract::Extraction) -> String {
+fn nets_text(d: &craft_db::Design, made: &sc_extract::Extraction) -> String {
     use std::fmt::Write as _;
     let mut text = String::from("net\tground_ff\tcoupling_ff\ttotal_ff\tres_kohm\n");
     for n in &made.nets {
@@ -453,7 +453,7 @@ fn nets_text(d: &sc_db::Design, made: &sc_extract::Extraction) -> String {
 /// The networks with their coupling capacitors as SPEF.
 fn spef_text(
     ctx: &Ctx,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     made: &sc_extract::Extraction,
 ) -> Result<String, Diagnostic> {
     let nets = made.coupled()?;
@@ -478,8 +478,8 @@ fn spef_text(
 /// The networks from the pattern tables, with the terms written when `p` asks for them.
 fn from_tables(
     ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
-    libs: &sc_db::LibSet,
+    snap: &craft_db::Snapshot,
+    libs: &craft_db::LibSet,
     p: &ExtractParams,
 ) -> Result<Made, Diagnostic> {
     let mut from_file = None;
@@ -500,7 +500,7 @@ fn from_tables(
 /// `APP1434` when the library has not as many routing layers as the rules have metals
 /// (`LayerCount`): numbering either from the bottom or from the top would give a wire the
 /// tables of another metal.
-fn metals_of(libs: &sc_db::LibSet, rules: &Rules) -> Result<Vec<Option<u8>>, Diagnostic> {
+fn metals_of(libs: &craft_db::LibSet, rules: &Rules) -> Result<Vec<Option<u8>>, Diagnostic> {
     let layers = libs.layers();
     let kinds: Vec<bool> = layers
         .iter()
@@ -527,13 +527,13 @@ fn metals_of(libs: &sc_db::LibSet, rules: &Rules) -> Result<Vec<Option<u8>>, Dia
 pub(super) fn rules_of<'a>(
     ctx: &mut Ctx,
     file: Option<&str>,
-    libs: Option<&'a sc_db::LibSet>,
+    libs: Option<&'a craft_db::LibSet>,
     slot: &'a mut Option<Rules>,
 ) -> Result<&'a Rules, Diagnostic> {
     if let Some(path) = file {
         let bytes = std::fs::read(path)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
-        let (rules, notes) = match sc_rcx_rules::read(&bytes, path) {
+        let (rules, notes) = match craft_rcx_rules::read(&bytes, path) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading the OpenRCX rules")),
         };
@@ -542,7 +542,7 @@ pub(super) fn rules_of<'a>(
         }
         return Ok(&*slot.insert(rules));
     }
-    libs.and_then(sc_db::LibSet::rcx_rules).ok_or_else(|| {
+    libs.and_then(craft_db::LibSet::rcx_rules).ok_or_else(|| {
         Diagnostic::new(
             crate::codes::EXTRACT_NO_RULES,
             "no extraction rules: the call gives no `rules` file and the loaded library has no \
@@ -552,7 +552,7 @@ pub(super) fn rules_of<'a>(
 }
 
 /// The routing layer names of `layers`, for a message.
-type Names = fn(&[sc_db::library::model::Layer]) -> String;
+type Names = fn(&[craft_db::library::model::Layer]) -> String;
 
 /// [`metals_of`] on the flags "is a routing layer" of the layers in order; the error has the
 /// number of routing layers and the function that names them.
@@ -582,7 +582,10 @@ fn number_layers(routing: &[bool], rules: &Rules) -> Result<Vec<Option<u8>>, (us
 }
 
 /// The terms of the nets as tab-separated text: a header, then one line per net.
-fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::Terms)]) -> String {
+fn terms_text(
+    design: &craft_db::Design,
+    terms: &[(craft_core::id::NetId, sc_extract::Terms)],
+) -> String {
     use std::fmt::Write as _;
     let mut text = String::from("net");
     for g in sc_extract::Group::ALL {
@@ -643,7 +646,7 @@ impl Command<Ctx> for ExtractCmd {
 io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
 route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label global
 route.detailed -label detailed
-route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
+route.extract -rules crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules -label extract
 ",
             ),
         ]})
@@ -677,7 +680,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
                 .map(|c| c.rc.clone())
                 .ok_or_else(|| {
                     Diagnostic::new(
-                        sc_kernel::codes::NO_RC_CORNER,
+                        craft_kernel::codes::NO_RC_CORNER,
                         "the design has no corner, so no RC corner to store the networks for",
                     )
                 })?,
@@ -735,7 +738,7 @@ mod tests {
         Rules::from_tables(
             count,
             false,
-            sc_rcx_rules::SectionCounts::default(),
+            craft_rcx_rules::SectionCounts::default(),
             Vec::new(),
         )
     }
@@ -751,16 +754,16 @@ mod tests {
 
     #[test]
     fn the_bits_of_a_bus_are_written_with_their_bit() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
         let a = t
-            .add_net_bit(sc_db::ROOT_SCOPE, "addr", Some(3), top)
+            .add_net_bit(craft_db::ROOT_SCOPE, "addr", Some(3), top)
             .unwrap();
         let b = t
-            .add_net_bit(sc_db::ROOT_SCOPE, "addr", Some(4), top)
+            .add_net_bit(craft_db::ROOT_SCOPE, "addr", Some(4), top)
             .unwrap();
-        let c = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "clk", top).unwrap();
         let _ = t.commit("nets");
         let snap = db.snapshot();
         let mut one = sc_extract::Terms::default();

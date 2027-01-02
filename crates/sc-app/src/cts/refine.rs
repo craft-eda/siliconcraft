@@ -18,21 +18,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::{DesignPlacement, MasterRef, PlaceStatus, Snapshot};
+use craft_kernel::Ctx;
 use sc_buffer::{BufferCell, BuildKnobs};
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LibCellId, NetId};
 use sc_ctree::{ClockTreeRecord, NodeData, Obj, Role, Tree};
 use sc_cts::codes::{INTERNAL, REBUILT, REFINE_NO_LATENCY, REFINED, UNCLOCKED};
 use sc_cts::refine::{
     Cx, Figures, Kind, Limits, Meas, NONE, Pass, RCell, RNode, RTree, Set, Split, SplitCx, figures,
 };
 use sc_cts::{CtsKnobs, CtsRefineKnobs};
-use sc_db::{DesignPlacement, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::Ctx;
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
 use sc_place::{ObjSrc, PlaceModel};
 use sc_timing::incr::IncrStats;
@@ -66,7 +66,7 @@ struct CellTable {
 }
 
 fn rcell(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     timer: &Timer,
     id: LibCellId,
     max_cap: f64,
@@ -106,7 +106,7 @@ fn rcell(
 }
 
 impl CellTable {
-    fn new(libs: &sc_db::LibSet, timer: &Timer, cells: &Cells) -> CellTable {
+    fn new(libs: &craft_db::LibSet, timer: &Timer, cells: &Cells) -> CellTable {
         let mut t = CellTable {
             cells: Vec::new(),
             index: BTreeMap::new(),
@@ -124,7 +124,7 @@ impl CellTable {
     }
 
     /// The index of buffer cell `id`, added as a cell the refinement does not use.
-    fn of(&mut self, libs: &sc_db::LibSet, timer: &Timer, id: LibCellId) -> Option<u16> {
+    fn of(&mut self, libs: &craft_db::LibSet, timer: &Timer, id: LibCellId) -> Option<u16> {
         if let Some(&i) = self.index.get(&id) {
             return Some(i);
         }
@@ -140,10 +140,10 @@ impl CellTable {
 /// gates hung under their gate node.
 #[allow(clippy::too_many_lines, reason = "one arm per role")]
 fn forests(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     rec: &ClockTreeRecord,
     timer: &Timer,
-    place: &dyn sc_db::PlacementView,
+    place: &dyn craft_db::PlacementView,
     table: &mut CellTable,
 ) -> Result<Vec<Forest>, Diagnostic> {
     let libs = d.libs.as_deref().ok_or_else(|| {
@@ -457,7 +457,7 @@ struct Run {
     lim: Limits,
     split: BuildKnobs,
     /// The objects `set_dont_touch` marks, and the fixes they stopped over the command.
-    marks: sc_db::dont_touch::DontTouch,
+    marks: craft_db::dont_touch::DontTouch,
     blocked: std::cell::RefCell<sc_opt::Blocked>,
 }
 
@@ -780,7 +780,7 @@ fn commit(ctx: &mut Ctx, r: &Run, s: &State, moves: &Moves) -> Result<(), Diagno
             &mut names,
             &plans,
             &resizes,
-            sc_db::InstOrigin::Netlist,
+            craft_db::InstOrigin::Netlist,
             marks,
         )?;
         for &(inst, at) in &applied.buffers {

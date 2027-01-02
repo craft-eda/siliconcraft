@@ -2,15 +2,15 @@
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_db::checkpoint::{CheckpointError, migrate};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_db::checkpoint::{CheckpointError, migrate};
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Adds the built-in commands to `reg`.
-pub(crate) fn add_infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub(crate) fn add_infrastructure(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(MigrateCmd));
 }
 
@@ -72,7 +72,7 @@ impl Command<Ctx> for MigrateCmd {
         };
         Ok(DbMigrated {
             found,
-            current: sc_db::checkpoint::SCHEMA_VERSION,
+            current: craft_db::checkpoint::SCHEMA_VERSION,
         })
     }
 }
@@ -87,30 +87,30 @@ fn io_error(path: &str, e: &std::io::Error) -> CheckpointError {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::Diagnostic;
-    use sc_api::fact::FactSet;
-    use sc_api::knob::Knobs;
-    use sc_db::Db;
-    use sc_db::MasterRef;
-    use sc_db::checkpoint::{CheckpointHash, Reader, SCHEMA_VERSION, write};
+    use craft_api::diag::Diagnostic;
+    use craft_api::fact::FactSet;
+    use craft_api::knob::Knobs;
+    use craft_db::Db;
+    use craft_db::MasterRef;
+    use craft_db::checkpoint::{CheckpointHash, Reader, SCHEMA_VERSION, write};
     use sc_libbuild::LibFitKnobs;
     use serde_json::json;
 
     use super::*;
     use crate::registry::Registry;
-    use sc_api::command::Registry as _;
-    use sc_cmd_base::BuildId;
+    use craft_api::command::Registry as _;
+    use craft_cmd_base::BuildId;
 
     fn ctx_with_insts() -> Ctx {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
-        t.add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+        t.add_inst(craft_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
             .unwrap();
         let dead = t
-            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .add_inst(craft_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
             .unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "u2", top, MasterRef::Module(top))
+        t.add_inst(craft_db::ROOT_SCOPE, "u2", top, MasterRef::Module(top))
             .unwrap();
         t.delete_inst(dead).unwrap();
         let _ = t.commit("setup");
@@ -184,9 +184,9 @@ mod tests {
         let mut t = ctx.db.begin();
         let leaf = t.add_module("leaf");
         let top = t.add_module("top");
-        t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::Module(leaf))
+        t.add_inst(craft_db::ROOT_SCOPE, "a", top, MasterRef::Module(leaf))
             .unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "b", top, MasterRef::Module(leaf))
+        t.add_inst(craft_db::ROOT_SCOPE, "b", top, MasterRef::Module(leaf))
             .unwrap();
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("setup");
@@ -401,12 +401,12 @@ mod tests {
             to: None,
             set: set
                 .iter()
-                .map(|s| sc_cmd_base::parse_set(s).unwrap())
+                .map(|s| craft_cmd_base::parse_set(s).unwrap())
                 .collect(),
             hermetic: false,
             python: false,
             build: build_id(),
-            workers: sc_worker::Workers::default(),
+            workers: craft_worker::Workers::default(),
         };
         crate::prepare::prepare(&reg, &flow, &opts).unwrap()
     }
@@ -490,7 +490,7 @@ mod tests {
         // The returned error is the first error and is not also an event.
         let first_error = expected
             .iter()
-            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+            .find(|d| d.severity() == craft_api::diag::Severity::Error)
             .unwrap();
         assert_eq!(&first, first_error);
         assert!(!std::path::Path::new(&f.path("o.sclib")).exists());

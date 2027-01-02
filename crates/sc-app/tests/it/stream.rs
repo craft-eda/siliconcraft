@@ -16,18 +16,18 @@ use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 
 use common::{build, flow_of, opts, registry_with};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::event::{EventBuf, TaskKey};
-use sc_api::progress::{Cadence, Change, Detail, Field, Good, Kind, Stop, StopClass};
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{EventBuf, TaskKey};
+use craft_api::progress::{Cadence, Change, Detail, Field, Good, Kind, Stop, StopClass};
+use craft_kernel::Ctx;
+use craft_kernel::job::Progress;
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, open_execution};
 use sc_app::session::{CancelHandle, Session};
 use sc_app::sink::{MemorySink, Sink};
 use sc_app::stream::file::{StreamLine, StreamWriter};
 use sc_app::stream::{SpanKind, StreamEvent, StreamListener};
-use sc_kernel::Ctx;
-use sc_kernel::job::Progress;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -121,7 +121,7 @@ impl Command<Ctx> for Rows {
         let _p = ctx.env.live.phase("p");
         let items: Vec<u32> = (0..ROW_COUNT).map(|i| (7 * i) % ROW_COUNT).collect();
         let live = &ctx.env.live;
-        sc_kernel::try_map(&items, |_, &iter| {
+        craft_kernel::try_map(&items, |_, &iter| {
             let _u = live.unit(&format!("u{iter}"));
             live.row(&ROWS, iter, Some(ROW_COUNT), &[f64::from(iter), -0.0]);
             Ok(())
@@ -339,7 +339,7 @@ impl Command<Ctx> for Tasks {
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
         let keys: Vec<u64> = (0..64).collect();
         let done = Mutex::new(Vec::new());
-        sc_kernel::try_map(&keys, |_, &k| {
+        craft_kernel::try_map(&keys, |_, &k| {
             let mut b = EventBuf::default();
             b.metric_in(
                 Some(TaskKey(k)),
@@ -495,7 +495,7 @@ fn loop_rows_and_tasks() -> String {
 #[test]
 fn stream_events_follow_the_step_order() {
     let live = Arc::new(Collect::default());
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(live.clone());
     let r = s
@@ -528,7 +528,7 @@ fn stream_events_follow_the_step_order() {
 #[test]
 fn a_step_that_ends_well_on_a_cancel_is_stored_and_ends_the_run() {
     let cancel = CancelHandle::default();
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_cancel(cancel.clone());
     // The cancel is asked for before the run: the job of the first step is cancelled as soon
@@ -543,14 +543,14 @@ fn a_step_that_ends_well_on_a_cancel_is_stored_and_ends_the_run() {
         .unwrap();
     assert_eq!(
         r.steps,
-        [("s1".to_owned(), sc_api::event::StepStatus::Ok)],
+        [("s1".to_owned(), craft_api::event::StepStatus::Ok)],
         "the step after it does not run"
     );
     assert!(r.cancelled);
     assert!(!r.ok);
     // Without a cancel the same flow runs both steps (the hold step needs one to end, so a
     // flow of the other step alone stands for it).
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_cancel(CancelHandle::default());
     let r = s
@@ -567,7 +567,7 @@ fn a_step_that_ends_well_on_a_cancel_is_stored_and_ends_the_run() {
 #[test]
 fn every_listener_gets_every_event() {
     let (a, b) = (Arc::new(Collect::default()), Arc::new(Collect::default()));
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(a.clone())
         .with_live(b.clone());
@@ -696,10 +696,10 @@ fn a_record_without_a_stream_file_still_has_rows() {
 
 /// A sink whose events the test can read after the run.
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Vec<sc_api::event::Event>>>);
+struct Shared(Arc<Mutex<Vec<craft_api::event::Event>>>);
 
 impl Sink for Shared {
-    fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+    fn events(&mut self, e: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
         self.0.lock().unwrap().extend_from_slice(e);
         Ok(())
     }
@@ -709,7 +709,7 @@ impl Sink for Shared {
 fn two_runs_in_one_process_do_not_mix() {
     let run = |step: &str| {
         let live = Arc::new(Collect::default());
-        let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+        let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
             .unwrap()
             .with_live(live.clone());
         let text = format!(
@@ -744,7 +744,7 @@ fn two_runs_in_one_process_do_not_mix() {
         assert_eq!(rows, 32, "every row of {own} reached its listener once");
         let recorded: Vec<&str> = record
             .iter()
-            .filter(|e| matches!(e.body, sc_api::event::EventBody::Row { .. }))
+            .filter(|e| matches!(e.body, craft_api::event::EventBody::Row { .. }))
             .map(|e| e.step.as_str())
             .collect();
         assert_eq!(
@@ -951,7 +951,7 @@ fn depths_of_stream(events: &[StreamEvent]) -> Vec<(String, &'static str, u8)> {
 #[test]
 fn a_loop_has_the_number_of_loops_open_when_it_started_as_its_depth() {
     let live = Arc::new(Collect::default());
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(live.clone());
     let sink = Shared::default();
@@ -987,10 +987,10 @@ fn a_loop_has_the_number_of_loops_open_when_it_started_as_its_depth() {
         .unwrap()
         .iter()
         .filter_map(|e| match &e.body {
-            sc_api::event::EventBody::Row { kind, depth, .. } => {
+            craft_api::event::EventBody::Row { kind, depth, .. } => {
                 Some((kind.clone(), "row", *depth))
             }
-            sc_api::event::EventBody::Stop { kind, depth, .. } => {
+            craft_api::event::EventBody::Stop { kind, depth, .. } => {
                 Some((kind.clone(), "stop", *depth))
             }
             _ => None,
@@ -1018,7 +1018,7 @@ fn a_run_whose_step_the_stream_does_not_see_is_warned_about() {
     let sub = tracing_subscriber::registry();
     let sink = Shared::default();
     let r = tracing::subscriber::with_default(sub, || {
-        let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+        let mut s = Session::new(registry(), build(), &craft_worker::Workers::default()).unwrap();
         s.run_flow(
             &flow(&flow_of(&[("s1", "t.noop", ""), ("s2", "t.noop", "")])),
             &opts(),
@@ -1033,7 +1033,7 @@ fn a_run_whose_step_the_stream_does_not_see_is_warned_about() {
         .unwrap()
         .iter()
         .filter_map(|e| match &e.body {
-            sc_api::event::EventBody::Diagnostic { diagnostic, .. } => {
+            craft_api::event::EventBody::Diagnostic { diagnostic, .. } => {
                 Some((e.step.clone(), diagnostic.code().as_str().to_owned()))
             }
             _ => None,
@@ -1050,17 +1050,17 @@ fn a_run_whose_step_the_stream_does_not_see_is_warned_about() {
         .unwrap()
         .iter()
         .find_map(|e| match &e.body {
-            sc_api::event::EventBody::Diagnostic { diagnostic, .. } => Some(diagnostic.clone()),
+            craft_api::event::EventBody::Diagnostic { diagnostic, .. } => Some(diagnostic.clone()),
             _ => None,
         })
         .unwrap();
-    assert_eq!(d.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(d.severity(), craft_api::diag::Severity::Warning);
     assert!(d.message.contains("rows"), "{}", d.message);
 }
 
 #[test]
 fn a_bad_detail_is_counted_without_a_listener() {
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default()).unwrap();
     let sink = Shared::default();
     let r = s
         .run_flow(
@@ -1076,7 +1076,7 @@ fn a_bad_detail_is_counted_without_a_listener() {
 #[test]
 fn a_bad_row_is_counted_and_never_recorded() {
     let live = Arc::new(Collect::default());
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(live.clone());
     let sink = Shared::default();
@@ -1100,7 +1100,7 @@ fn a_bad_row_is_counted_and_never_recorded() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|e| matches!(e.body, sc_api::event::EventBody::Row { .. }))
+        .filter(|e| matches!(e.body, craft_api::event::EventBody::Row { .. }))
         .count();
     assert_eq!(recorded, 1);
 }
@@ -1233,7 +1233,7 @@ fn lines_wait_in_the_buffer_until_a_step_end_or_100_ms() {
 #[test]
 fn task_metrics_go_live_in_the_step() {
     let live = Arc::new(Collect::default());
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(live.clone());
     s.run_flow(
@@ -1278,7 +1278,7 @@ fn lock_and_run_use_one_check_of_the_input_files() {
     let lock = std::fs::read_to_string(root.join("config.lock")).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let r =
-        sc_db::checkpoint::Reader::open_copy(&root.join("checkpoints/s1.sckpt"), scratch.path())
+        craft_db::checkpoint::Reader::open_copy(&root.join("checkpoints/s1.sckpt"), scratch.path())
             .unwrap();
     let step_hash = format!("{}", r.hash());
     assert!(
@@ -1342,7 +1342,7 @@ fn a_session_run_keeps_the_sinks_open_until_finish() {
     #[derive(Clone, Default)]
     struct Count(Arc<Mutex<(usize, usize)>>);
     impl Sink for Count {
-        fn events(&mut self, e: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+        fn events(&mut self, e: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
             self.0.lock().unwrap().0 += e.len();
             Ok(())
         }
@@ -1352,7 +1352,7 @@ fn a_session_run_keeps_the_sinks_open_until_finish() {
         }
     }
     let count = Count::default();
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default()).unwrap();
     let mut run = s.open_run(vec![Box::new(count.clone())]);
     s.run_in(&mut run, &flow(&two_loops()), &opts()).unwrap();
     assert_eq!(
@@ -1419,7 +1419,7 @@ fn job_progress_is_readable_while_a_step_runs() {
     std::thread::scope(|sc| {
         let runner = sc.spawn(|| {
             let f = Flow::parse(&text, "f.toml", &reg).unwrap();
-            let mut s = Session::new(reg.clone(), build(), &sc_worker::Workers::default())
+            let mut s = Session::new(reg.clone(), build(), &craft_worker::Workers::default())
                 .unwrap()
                 .with_cancel(cancel.clone());
             s.run_flow(&f, &opts(), &mut [Box::new(MemorySink::default())])
@@ -1456,7 +1456,7 @@ fn job_progress_names_its_step() {
         cancel: cancel.clone(),
         seen: Mutex::default(),
     });
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_cancel(cancel.clone())
         .with_live(probe.clone());
@@ -1482,7 +1482,7 @@ fn job_progress_names_its_step() {
 #[test]
 #[cfg(debug_assertions)]
 fn an_unlisted_phase_fails_the_step_without_a_listener() {
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default()).unwrap();
     let sink = MemorySink::default();
     let r = s
         .run_flow(
@@ -1522,11 +1522,11 @@ mod standard {
     use std::sync::Arc;
 
     use super::{Collect, StreamEvent};
+    use craft_cmd_base::BuildId;
     use sc_app::Registry;
     use sc_app::flow::Flow;
     use sc_app::session::Session;
     use sc_app::sink::MemorySink;
-    use sc_cmd_base::BuildId;
 
     fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
         let params = toml::Value::try_from(params).unwrap();
@@ -1534,7 +1534,7 @@ mod standard {
     }
 
     fn lib_params(out: &Path) -> serde_json::Value {
-        let hd = sc_testdata::sky130_hd();
+        let hd = craft_testdata::sky130_hd();
         let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1552,7 +1552,7 @@ mod standard {
 
     fn flow_text(dir: &Path, knobs: &str) -> String {
         let p = |n: &str| dir.join(n);
-        std::fs::write(p("flat.v"), sc_testdata::SKY130_FLAT_V).unwrap();
+        std::fs::write(p("flat.v"), craft_testdata::SKY130_FLAT_V).unwrap();
         let sdc = Path::new(crate::manifest_dir()).join("help/data/flat.sdc");
         let sclib = p("hd.sclib");
         let fp = serde_json::json!({
@@ -1617,7 +1617,7 @@ mod standard {
         let build = BuildId::from_parts("0.0.0", None, false);
         let reg = Arc::new(Registry::standard(&build).unwrap());
         let live = Arc::new(Collect::default());
-        let mut s = Session::new(reg.clone(), build, &sc_worker::Workers::default())
+        let mut s = Session::new(reg.clone(), build, &craft_worker::Workers::default())
             .unwrap()
             .with_live(live.clone());
         let flow = Flow::parse(&flow_text(dir.path(), knobs), "flow.toml", &reg).unwrap();
@@ -1746,7 +1746,7 @@ fn the_timer_phase_opens_only_with_timing_driven_placement() {
 #[test]
 fn progress_goes_live_in_its_unit_and_never_reaches_the_record() {
     let live = Arc::new(Collect::default());
-    let mut s = Session::new(registry(), build(), &sc_worker::Workers::default())
+    let mut s = Session::new(registry(), build(), &craft_worker::Workers::default())
         .unwrap()
         .with_live(live.clone());
     let text = flow_of(&[("s1", "t.count", "")]);

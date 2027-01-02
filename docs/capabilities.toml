@@ -41,7 +41,7 @@ need = "Change notification so derived views update incrementally"
 reference = "odb callbacks"
 status = "done"
 issues = [11]
-note = "sc-db `Dirty`: changed records, conservative geometry coverage and topology, library, name, floorplan and constraint flags, kept for recent epochs"
+note = "craft-db `Dirty`: changed records, conservative geometry coverage and topology, library, name, floorplan and constraint flags, kept for recent epochs"
 
 [[capability]]
 guide = "working/checkpoints-and-undo#checkpoints-at-every-step"
@@ -50,7 +50,7 @@ need = "Checkpoint and resume at any flow step"
 reference = "odb save/load of a database file"
 status = "done"
 issues = []
-note = "sc-db `checkpoint/`; Merkle manifest; resume equals continuous run is a property test"
+note = "craft-db `checkpoint/`; Merkle manifest; resume equals continuous run is a property test"
 
 [[capability]]
 guide = "working/checkpoints-and-undo#format-stability-and-migration"
@@ -140,7 +140,7 @@ need = "Know the supplies, isolation, level shifting and retention of every cell
 reference = "OpenSTA liberty reader"
 status = "done"
 issues = [1492]
-note = "sc-liberty reads the supply pins, related pins, pin roles, voltage ranges and operating conditions; the lib build compiles them into every master: supply pins with type and voltage, the supplies each pin names, power-down functions, isolation, level shifter, retention and power gating pin roles, cell class flags"
+note = "craft-liberty reads the supply pins, related pins, pin roles, voltage ranges and operating conditions; the lib build compiles them into every master: supply pins with type and voltage, the supplies each pin names, power-down functions, isolation, level shifter, retention and power gating pin roles, cell class flags"
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"
@@ -320,7 +320,7 @@ need = "Logic network exchange with external optimisers"
 reference = "Yosys/ABC internal"
 status = "done"
 issues = []
-note = "sc-bit `aiger/`, AIGER 1.9"
+note = "craft-bit `aiger/`, AIGER 1.9"
 
 [[capability]]
 guide = "finishing/layout-output#layout-streams"
@@ -355,7 +355,7 @@ need = "Elaborate RTL with parameters, generate, interfaces"
 reference = "Yosys read_verilog (yosys-slang optional)"
 status = "done"
 issues = [66]
-note = "`read`, `elaborate`; pinned slang worker, sc-frontend lowering to the Word IR, or the library astli with `frontend.sv_reader`; interface instances and ports are flattened into their signals at the port boundary"
+note = "`read`, `elaborate`; pinned slang worker, craft-frontend lowering to the Word IR, or the library astli with `frontend.sv_reader`; interface instances and ports are flattened into their signals at the port boundary"
 
 [[capability]]
 guide = "synthesis/elaboration#language-coverage"
@@ -400,7 +400,7 @@ need = "Isolation of third-party parsers"
 reference = "none"
 status = "done"
 issues = []
-note = "sc-worker with Landlock on Linux, a seccomp filter where the kernel has no Landlock (with a note), and the sandbox of the system on macOS"
+note = "craft-worker with Landlock on Linux, a seccomp filter where the kernel has no Landlock (with a note), and the sandbox of the system on macOS"
 
 [[capability]]
 docs = "design/frontend-and-synthesis/word-ir"
@@ -409,7 +409,7 @@ need = "Word-level representation of operators"
 reference = "Yosys RTLIL"
 status = "done"
 issues = []
-note = "sc-word: model, verifier, text form"
+note = "craft-word: model, verifier, text form"
 
 [[capability]]
 guide = "synthesis/logic-optimisation#word-level-optimisation"
@@ -445,7 +445,7 @@ need = "Bit-level logic network"
 reference = "Yosys/ABC AIG"
 status = "done"
 issues = []
-note = "sc-bit"
+note = "craft-bit"
 
 [[capability]]
 guide = "synthesis/logic-optimisation#technology-independent-optimisation"
@@ -472,7 +472,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`logic_opt` stage runs a pipeline of passes, one for each command of the script (balance, rewrite, refactor, resubstitution, SAT sweeping, heavy rewriting), each on the whole body with the ports of `sc-logic` and a compaction at its end, then the pass `fx` (an area cover by cuts and the extraction of the divisors that nodes share, on the logic outside the regions; with a knob, off in the first round, for the resubstitution of the nodes of the cover with the don't cares of a window, each change proved by SAT), the script once more, a last balance and the pass `relax_area`: it maps the Bit IR once in a trial and, when the worst slack is at least a share of the clock period, ends the adders with a constant operand and runs the script again with the don't-care step on; a design with less slack that is not at its limit has only the adders with that slack at their own results ended and the script run again, and any other design is left unchanged; it needs no worker."
+note = "`logic_opt` stage runs a pipeline of passes, one for each command of the script (balance, rewrite, refactor, resubstitution, SAT sweeping, heavy rewriting), each on the whole body with the ports of `craft-logic` and a compaction at its end, then the pass `fx` (an area cover by cuts and the extraction of the divisors that nodes share, on the logic outside the regions; with a knob, off in the first round, for the resubstitution of the nodes of the cover with the don't cares of a window, each change proved by SAT), the script once more, a last balance and the pass `relax_area`: it maps the Bit IR once in a trial and, when the worst slack is at least a share of the clock period, ends the adders with a constant operand and runs the script again with the don't-care step on; a design with less slack that is not at its limit has only the adders with that slack at their own results ended and the script run again, and any other design is left unchanged; it needs no worker."
 
 [[capability]]
 guide = "synthesis/mapping#four-way-multiplexer-cells"
@@ -847,7 +847,7 @@ reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` makes the claims of the equivalence check itself and repeats each step of the proof, with CaDiCaL for what needs a solver and a formally proved checker (`sc-lrat`) for its proofs. certifaiger is the independent oracle of its tests."
+note = "`fc-cert` makes the claims of the equivalence check itself and repeats each step of the proof, with CaDiCaL for what needs a solver and a formally proved checker (`craft-lrat`) for its proofs. certifaiger is the independent oracle of its tests."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#fuzzing-the-flow"
@@ -1866,7 +1866,7 @@ need = "Power data in library"
 reference = "OpenSTA power"
 status = "done"
 issues = [32]
-note = "sc-libbuild `power.rs`, sc-db `library/`: leakage per state, internal power tables per pin and related pin, supply voltage"
+note = "sc-libbuild `power.rs`, craft-db `library/`: leakage per state, internal power tables per pin and related pin, supply voltage"
 
 [[capability]]
 guide = "power/power-analysis#power-estimation"
@@ -1902,7 +1902,7 @@ need = "Measured activity of a netlist from the waveform of its simulation"
 reference = "OpenSTA read_vcd"
 status = "done"
 issues = [1439]
-note = "sc-wave reads VCD and FST files by time window without holding the trace, and reports the toggles, the time at each value and the values at clock edges."
+note = "craft-wave reads VCD and FST files by time window without holding the trace, and reports the toggles, the time at each value and the values at clock edges."
 
 [[capability]]
 guide = "power/power-analysis#activity"
@@ -2129,7 +2129,7 @@ need = "Text-mode monitoring"
 reference = "none"
 status = "done"
 issues = []
-note = "sc-cli `tui/`, `watch/`, `view.rs`, `plain.rs`; sc-app `sink/live.rs`, `trace.rs`; sc-api `live.rs`"
+note = "craft-cli `tui/`, `watch/`, `view.rs`, `plain.rs`; sc-app `sink/live.rs`, `trace.rs`; craft-api `live.rs`"
 
 [[capability]]
 guide = "working/commands-and-flows#flows-and-steps"
@@ -2165,7 +2165,7 @@ need = "Uniform command surface"
 reference = "Tcl commands"
 status = "done"
 issues = []
-note = "sc-api, sc-app, sc-cli"
+note = "craft-api, sc-app, craft-cli"
 
 [[capability]]
 guide = "working/commands-and-flows#running-a-command"
@@ -2226,7 +2226,7 @@ need = "Actionable messages"
 reference = "utl logging"
 status = "done"
 issues = []
-note = "sc-api `diag`"
+note = "craft-api `diag`"
 
 [[capability]]
 guide = "working/threads#threads-and-identical-results"
@@ -2235,7 +2235,7 @@ need = "Reproducible multithreaded results"
 reference = "none claimed"
 status = "done"
 issues = []
-note = "sc-kernel building blocks"
+note = "craft-kernel building blocks"
 
 [[capability]]
 docs = "design/platform/scheduled-benchmarks"
@@ -5484,7 +5484,7 @@ kind = "Dividers and remainder"
 name = "Power-of-two extract or shift"
 capability = "Datapath extraction and generation (adders, multipliers, compressors)"
 status = "done"
-evidence = ["crates/sc-word/src/fold/divide.rs"]
+evidence = ["crates/craft-word/src/fold/divide.rs"]
 
 [[architecture]]
 kind = "Shifters"

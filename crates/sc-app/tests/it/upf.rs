@@ -5,15 +5,15 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody, Metric};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, EventBody, Metric};
+use craft_cmd_base::BuildId;
+use craft_testdata::{TWO_DOMAIN_TOP_UPF, TWO_DOMAIN_TOP_V};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::{RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
 use sc_power_intent::PowerIntent;
-use sc_testdata::{TWO_DOMAIN_TOP_UPF, TWO_DOMAIN_TOP_V};
 use sc_upf::model::StrategyKind;
 
 #[derive(Clone, Default)]
@@ -41,7 +41,12 @@ pub(crate) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
 pub(crate) fn run(text: &str) -> (Session, RunReport, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -50,7 +55,7 @@ pub(crate) fn run(text: &str) -> (Session, RunReport, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -69,7 +74,7 @@ pub(crate) fn sclib() -> &'static Path {
         l.get_or_init(|| {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("hd.sclib");
-            let hd = sc_testdata::sky130_hd();
+            let hd = craft_testdata::sky130_hd();
             let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
@@ -192,7 +197,7 @@ fn read_upf_on_the_two_domain_netlist() {
             .as_ref()
             .unwrap()
             .iter()
-            .map(sc_core::hier_name::HierPath::as_flat)
+            .map(craft_core::hier_name::HierPath::as_flat)
             .collect::<Vec<_>>(),
         ["u_sw"]
     );

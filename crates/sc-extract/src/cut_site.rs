@@ -8,8 +8,8 @@
 //!
 //! The work of a cut is a few searches on each metal, and sorting what they find.
 
-use sc_core::geom::Rect;
-use sc_core::id::NetId;
+use craft_core::geom::Rect;
+use craft_core::id::NetId;
 
 use crate::around::rect_of;
 use crate::cap::{side_of, window};
@@ -103,7 +103,7 @@ fn run(mut parts: Vec<(i64, i64)>, from: i64) -> i64 {
     parts.into_iter().fold(from, on)
 }
 
-fn wide((a, b): (sc_core::geom::Dbu, sc_core::geom::Dbu)) -> (i64, i64) {
+fn wide((a, b): (craft_core::geom::Dbu, craft_core::geom::Dbu)) -> (i64, i64) {
     (i64::from(a), i64::from(b))
 }
 
@@ -286,7 +286,7 @@ pub(crate) fn around_cut(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     fn rect(x: [i32; 2], y: [i32; 2]) -> Rect {
         Rect {

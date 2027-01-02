@@ -847,7 +847,7 @@ pub(crate) fn equiv_steps_text(e: &EquivStep<'_>) -> Result<String> {
 }
 
 /// Converts frontend knob pairs into `--set NAME=VALUE` arguments.
-pub(crate) fn knob_sets(knobs: &[(String, sc_api::knob::KnobValue)]) -> Result<Vec<String>> {
+pub(crate) fn knob_sets(knobs: &[(String, craft_api::knob::KnobValue)]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(knobs.len() * 2);
     for (name, value) in knobs {
         out.push("--set".to_owned());
@@ -879,7 +879,7 @@ pub(super) fn pulp_compat_set() -> String {
 /// The `--set` arguments of a variant: its frontend knobs and the `dont_use` list.
 fn set_args_with(
     id: &str,
-    frontend_knobs: &[(String, sc_api::knob::KnobValue)],
+    frontend_knobs: &[(String, craft_api::knob::KnobValue)],
     dont_use: &[String],
     equiv: Option<&EquivRun>,
     table: &BTreeMap<String, EquivEntry>,
@@ -4596,7 +4596,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // VHDL knobs pass through verbatim.
         let vhdl_knobs = [(
             "frontend.vhdl_std".to_owned(),
-            sc_api::knob::KnobValue::Str("vhdl-2008".to_owned()),
+            craft_api::knob::KnobValue::Str("vhdl-2008".to_owned()),
         )];
         let vhdl_sets = set_args_with(
             "microwatt.core",

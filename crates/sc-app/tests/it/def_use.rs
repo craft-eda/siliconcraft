@@ -1,16 +1,16 @@
 //! The `USE` of the nets and pins of a DEF file survives the commands and a checkpoint.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::fact::FactSet;
-use sc_db::checkpoint::{CheckpointHash, read, write};
-use sc_kernel::Ctx;
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, read, write};
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
 /// The flat sky130 design with a clock, a scan and a reset net and pins of several uses.
 fn source() -> String {
-    sc_testdata::SKY130_FLAT_DEF
+    craft_testdata::SKY130_FLAT_DEF
         .replace(
             " - clk ( PIN clk ) ( f0 CLK ) ( f1 CLK ) ( f2 CLK ) ( f3 CLK ) ;",
             " - clk ( PIN clk ) ( f0 CLK ) ( f1 CLK ) ( f2 CLK ) ( f3 CLK ) + USE CLOCK ;",
@@ -57,7 +57,7 @@ fn write_def(reg: &sc_app::Registry, ctx: &mut Ctx, out: &std::path::Path) -> St
 fn read_def(reg: &sc_app::Registry, path: &std::path::Path) -> Ctx {
     let mut ctx = new_ctx();
     let mut t = ctx.db.begin();
-    t.set_libs(sc_db::LibSet::load("tt", &[sclib(reg).to_owned()]).unwrap())
+    t.set_libs(craft_db::LibSet::load("tt", &[sclib(reg).to_owned()]).unwrap())
         .unwrap();
     let _ = t.commit("lib.load");
     run(reg, "io.read_placed_def", &mut ctx, json!({"def": path})).unwrap();

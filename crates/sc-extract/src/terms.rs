@@ -9,7 +9,7 @@
 //! column is the coupling to other wires and to the supply wires, folded into ground as in
 //! the networks.
 
-use sc_rcx_rules::Context;
+use craft_rcx_rules::Context;
 
 /// A table group of the capacitance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

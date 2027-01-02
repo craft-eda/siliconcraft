@@ -3,12 +3,12 @@
 # An entry that allows nothing is an error.
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/*.sv"
+path = "crates/craft-frontend/tests/rtl/*.sv"
 word = "synopsys"
 reason = "RTL test inputs that use the de facto pragma `// synopsys translate_off` and `translate_on`, which the frontend must accept as users write it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/exchange/*.json"
+path = "crates/craft-frontend/tests/exchange/*.json"
 word = "synopsys"
 reason = "Expected exchange files list the `--translate-off-format` values, which name the pragma keyword `synopsys`"
 
@@ -18,42 +18,42 @@ word = "synopsys"
 reason = "Help examples print the `--translate-off-format` values, which name the pragma keyword `synopsys`"
 
 [[allow]]
-path = "crates/sc-frontend/src/codes.rs"
+path = "crates/craft-frontend/src/codes.rs"
 word = "synopsys"
 reason = "Diagnostic RTL0414 names the pragma keyword `synopsys` that users write"
 
 [[allow]]
-path = "crates/sc-frontend/src/exchange/format.md"
+path = "crates/craft-frontend/src/exchange/format.md"
 word = "synopsys"
 reason = "The exchange format reference lists the pragma keyword `synopsys` of `--translate-off-format`"
 
 [[allow]]
-path = "crates/sc-frontend/src/exchange/tests.rs"
+path = "crates/craft-frontend/src/exchange/tests.rs"
 word = "synopsys"
 reason = "Test input with the pragma keyword `synopsys` that users write"
 
 [[allow]]
-path = "crates/sc-frontend/tests/it/slang.rs"
+path = "crates/craft-frontend/tests/it/slang.rs"
 word = "synopsys"
 reason = "Test input with the pragma keyword `synopsys` that users write"
 
 [[allow]]
-path = "crates/sc-slang/src/bundle.rs"
+path = "crates/craft-slang/src/bundle.rs"
 word = "synopsys"
 reason = "The translate-off format value names the pragma keyword `synopsys`"
 
 [[allow]]
-path = "crates/sc-slang/src/knobs.rs"
+path = "crates/craft-slang/src/knobs.rs"
 word = "synopsys"
 reason = "The knob `frontend.translate_off_format` lists the pragma keyword `synopsys`"
 
 [[allow]]
-path = "crates/sc-downto/src/regions.rs"
+path = "crates/craft-downto/src/regions.rs"
 word = "synopsys"
 reason = "The table of the pragmas that users write, such as `-- synopsys translate_off`, whose regions are skipped or refused"
 
 [[allow]]
-path = "docs/site/src/content/docs/crates/sc-downto.md"
+path = "docs/site/src/content/docs/crates/craft-downto.md"
 word = "synopsys"
 reason = "Names the pragma keyword `synopsys` of the directives whose regions are skipped"
 
@@ -98,17 +98,17 @@ word = "*"
 reason = "The word list itself"
 
 [[allow]]
-path = "crates/sc-astli/tests/it/differential.rs"
+path = "crates/craft-astli/tests/it/differential.rs"
 word = "vcs"
 reason = "Names the fixture of the compat mode `vcs` of the third-party slang driver"
 
 [[allow]]
-path = "crates/sc-frontend/tests/it/lower.rs"
+path = "crates/craft-frontend/tests/it/lower.rs"
 word = "vcs"
 reason = "Names the fixture of the compat mode `vcs` of the third-party slang driver"
 
 [[allow]]
-path = "crates/sc-frontend/tests/word/opt_enum_conv_vcs.word"
+path = "crates/craft-frontend/tests/word/opt_enum_conv_vcs.word"
 word = "vcs"
 reason = "The fixture of the compat mode `vcs` of the third-party slang driver"
 
@@ -133,67 +133,67 @@ word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-equiv-rtl/tests/rtl/*.options.json"
+path = "crates/fc-rtl/tests/rtl/*.options.json"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/src/codes.rs"
+path = "crates/craft-frontend/src/codes.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/src/exchange/format.md"
+path = "crates/craft-frontend/src/exchange/format.md"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/src/exchange/tests.rs"
+path = "crates/craft-frontend/src/exchange/tests.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/it/fixtures.rs"
+path = "crates/craft-frontend/tests/it/fixtures.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/opt_enum_conv.sv"
+path = "crates/craft-frontend/tests/rtl/opt_enum_conv.sv"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/opt_enum_conv_vcs.options.json"
+path = "crates/craft-frontend/tests/rtl/opt_enum_conv_vcs.options.json"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/opt_enum_conv_vcs.sv"
+path = "crates/craft-frontend/tests/rtl/opt_enum_conv_vcs.sv"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/reversed_select_vcs.options.json"
+path = "crates/craft-frontend/tests/rtl/reversed_select_vcs.options.json"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/rtl/reversed_select_vcs.sv"
+path = "crates/craft-frontend/tests/rtl/reversed_select_vcs.sv"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-frontend/tests/exchange/*.json"
+path = "crates/craft-frontend/tests/exchange/*.json"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-slang/src/bundle.rs"
+path = "crates/craft-slang/src/bundle.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-slang/src/knobs.rs"
+path = "crates/craft-slang/src/knobs.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
@@ -233,17 +233,17 @@ word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "crates/sc-api/AGENTS.md"
+path = "crates/craft-api/AGENTS.md"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-api/src/live.rs"
+path = "crates/craft-api/src/live.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-api/src/progress.rs"
+path = "crates/craft-api/src/progress.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
@@ -258,32 +258,32 @@ word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/AGENTS.md"
+path = "crates/craft-cli/AGENTS.md"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/src/endview.rs"
+path = "crates/craft-cli/src/endview.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/src/loopview.rs"
+path = "crates/craft-cli/src/loopview.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/src/plain.rs"
+path = "crates/craft-cli/src/plain.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/src/tui/runframe.rs"
+path = "crates/craft-cli/src/tui/runframe.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 
 [[allow]]
-path = "crates/sc-cli/src/view.rs"
+path = "crates/craft-cli/src/view.rs"
 word = "cadence"
 reason = "The English word, as the update rate of a progress display (`Cadence`)"
 

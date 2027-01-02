@@ -17,8 +17,8 @@
 
 use std::ops::Deref;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 use sc_timing::Timer;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::DrcReport;

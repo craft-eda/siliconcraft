@@ -23,8 +23,8 @@ pub mod knobs;
 pub mod nets;
 pub mod tile;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, TaskKey};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, TaskKey};
 
 use crate::codes;
 use crate::problem::{NONE, Outcome, Placer, Problem};
@@ -164,7 +164,7 @@ impl Placer for HierPlacer {
             let model = anneal::Model::new(p, &cl, &hard, &soft_area, &net, s, limit);
             env.job.charge(work * s.starts as u64)?;
             let starts: Vec<usize> = (0..s.starts).collect();
-            let runs = sc_kernel::try_map(&starts, |_, &k| {
+            let runs = craft_kernel::try_map(&starts, |_, &k| {
                 env.job.check()?;
                 let key = RUN_KEY + ((t - 1) * s.starts + k) as u64;
                 let mut rng = env.rng(TaskKey(key));

@@ -11,15 +11,15 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
+use craft_db::library::{Fit, SlewFit};
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeEval, TreeSink, evaluate};
 use sc_buffer::vg::Shape;
 use sc_buffer::{
     BufferCell, BuildKnobs, DriverIn, SinkWire, Src, StageDetail, StageModel, StageSink, Term,
 };
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
-use sc_db::library::{Fit, SlewFit};
 use sc_steiner::{Lut, SteinerKnobs};
 
 /// The sky130 buffers of the model, by the raw id of their `LibCellId` here (a model index, not a
@@ -178,7 +178,7 @@ impl StageModel for Sky {
     }
 }
 
-/// The splitmix64 generator of `sc-testdata` style: one state word, one output per step.
+/// The splitmix64 generator of `craft-testdata` style: one state word, one output per step.
 pub struct Rng(pub u64);
 
 impl Rng {

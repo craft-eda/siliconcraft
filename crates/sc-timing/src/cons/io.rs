@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::constraints::{Constraint, IoDir, LoadKind, MinMax, ObjSpec, RiseFall, SrcSpan};
-use sc_db::library::PinDirection;
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::constraints::{Constraint, IoDir, LoadKind, MinMax, ObjSpec, RiseFall, SrcSpan};
+use craft_db::library::PinDirection;
 
 use super::query::{Obj, Want};
 use super::units::span;
@@ -73,7 +73,7 @@ pub(super) fn lib_pin_cap(
     text: &str,
     mm: MinMax,
 ) -> Result<f64, String> {
-    let Ok(parts) = sc_core::hier_name::parse(sc_core::hier_name::Form::Flat, text) else {
+    let Ok(parts) = craft_core::hier_name::parse(craft_core::hier_name::Form::Flat, text) else {
         return Err("write the library pin as `library/cell/pin`".to_owned());
     };
     let [library, cell, pin] = parts[..] else {
@@ -613,7 +613,7 @@ impl Cx<'_> {
             .src
             .find(
                 QueryKind::Port,
-                &sc_text::glob::Pattern::parse("*"),
+                &craft_text::glob::Pattern::parse("*"),
                 &mut budget,
             )
             .unwrap_or_default();

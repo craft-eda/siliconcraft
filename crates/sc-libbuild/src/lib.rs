@@ -35,11 +35,11 @@ pub use build::{
     Built, LibInputs, SourceFile, build, build_files, build_files_multi, build_multi,
     build_multi_rc, build_multi_vt, build_with,
 };
+pub use craft_format::IO0002;
 pub use driver_fit::{FitFail, fit_tables};
 pub use fit::{FitKnobs, FitSummary};
 pub use knobs::{LibFitKnobs, LibSyntheticKnobs};
 pub use rc_model::RcModelInput;
-pub use sc_format::IO0002;
 pub use synthetic::{
     SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource, build_synthetic,
 };

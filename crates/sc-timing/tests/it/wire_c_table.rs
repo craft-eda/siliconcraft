@@ -10,8 +10,8 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use crate::layer_rc::{build_notes, clock_notes};
 
 /// The ASAP7 library set under a library name that no stored kit file matches.
-fn with_rc() -> &'static sc_db::LibSet {
-    static S: std::sync::OnceLock<sc_db::LibSet> = std::sync::OnceLock::new();
+fn with_rc() -> &'static craft_db::LibSet {
+    static S: std::sync::OnceLock<craft_db::LibSet> = std::sync::OnceLock::new();
     S.get_or_init(|| {
         let mut set = crate::layer_rc::with_rc().clone();
         let mut lib = (*set.libs[0].library).clone();
@@ -313,13 +313,13 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
 
 /// The made-up file for fine layers, without the ends of the lowest one.
 fn fine_model(names: &[&str]) -> Vec<u8> {
-    let mut content = sc_rckit::testing::fine(names);
+    let mut content = craft_rckit::testing::fine(names);
     let ends = format!("{} with", names[0]);
     for (_, set) in &mut content.capacitance {
         set.patterns
             .retain(|p| !(p.per_box && p.pattern.starts_with(&ends)));
     }
-    sc_rckit::testing::bytes(content)
+    craft_rckit::testing::bytes(content)
 }
 
 /// A library with a model takes the resistance and the capacitance of the same two layers, no table
@@ -328,7 +328,7 @@ fn fine_model(names: &[&str]) -> Vec<u8> {
 /// Breaks when the mean of the layers, a fitted table or a knob reaches the estimate.
 #[test]
 fn a_library_with_a_model_has_one_source() {
-    use sc_db::library::{LayerKind, RcChoices, RcModel};
+    use craft_db::library::{LayerKind, RcChoices, RcModel};
     let mut set = crate::layer_rc::with_rc().clone();
     let mut lib = (*set.libs[0].library).clone();
     // The kit has a table by net length, so the model must take its place.
@@ -339,7 +339,7 @@ fn a_library_with_a_model_has_one_source() {
             .c_table
             .is_some()
     );
-    let routing = |l: &sc_db::library::Layer| l.kind == LayerKind::Routing;
+    let routing = |l: &craft_db::library::Layer| l.kind == LayerKind::Routing;
     let names: Vec<String> = lib
         .layers
         .iter()
@@ -404,7 +404,7 @@ fn a_library_with_a_model_has_one_source() {
     let via = ctx.unit.via;
     assert_eq!(via.pin_c, [h, v].map(|m| all.stack(0, m, [false, true])));
     assert_eq!(via.bend_c, all.stack(h, v, [true; 2]));
-    assert!(via.bend_c >= 2.0 * sc_rckit::testing::END && via.pin_c[1] > via.bend_c);
+    assert!(via.bend_c >= 2.0 * craft_rckit::testing::END && via.pin_c[1] > via.bend_c);
     assert_eq!((clock.via.pin_c, clock.via.bend_c), ([0.0; 2], 0.0));
     let note = ctx.notes.iter().find(|n| n.code().as_str() == "TIM0462");
     assert!(note.unwrap().message.contains(&names[0]), "{note:?}");
@@ -429,10 +429,10 @@ fn a_library_with_a_model_has_one_source() {
 /// missing.
 #[test]
 fn a_model_without_the_layer_of_the_pins_keeps_the_rest_of_the_stacks() {
-    use sc_db::library::{LayerKind, RcChoices, RcModel};
+    use craft_db::library::{LayerKind, RcChoices, RcModel};
     let mut set = crate::layer_rc::with_rc().clone();
     let mut lib = (*set.libs[0].library).clone();
-    let routing = |l: &&sc_db::library::Layer| l.kind == LayerKind::Routing;
+    let routing = |l: &&craft_db::library::Layer| l.kind == LayerKind::Routing;
     let names: Vec<String> = lib
         .layers
         .iter()
@@ -450,7 +450,7 @@ fn a_model_without_the_layer_of_the_pins_keeps_the_rest_of_the_stacks() {
             .map(|n| (*n != names[0]).then(|| n.clone()))
             .collect(),
     };
-    let bytes = sc_rckit::testing::bytes(sc_rckit::testing::fine(&refs));
+    let bytes = craft_rckit::testing::bytes(craft_rckit::testing::fine(&refs));
     lib.rc_model = Some(std::sync::Arc::new(
         RcModel::new("m", bytes, choices).unwrap(),
     ));
@@ -462,7 +462,7 @@ fn a_model_without_the_layer_of_the_pins_keeps_the_rest_of_the_stacks() {
     set.libs[0].library = std::sync::Arc::new(lib);
     let ctx = wire_ctx(&set, &TimingKnobs::default(), &WireKnobs::default()).unwrap();
     let via = ctx.unit.via;
-    let least = sc_rckit::testing::END;
+    let least = craft_rckit::testing::END;
     assert!(via.bend_c >= 2.0 * least, "{via:?}");
     assert!(via.end_c.iter().all(|c| *c >= least), "{via:?}");
     assert!(via.pin_c.iter().all(|c| *c >= least), "{via:?}");

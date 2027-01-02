@@ -25,8 +25,8 @@
     reason = "areas to f64; sizes are whole database units; the letters of the rule"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{for_chunks_mut, tree_reduce};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{for_chunks_mut, tree_reduce};
 
 use crate::codes::{PIN_DENSITY_ADJUST, PIN_DENSITY_SKIPPED};
 use crate::knobs::GlobalKnobs;

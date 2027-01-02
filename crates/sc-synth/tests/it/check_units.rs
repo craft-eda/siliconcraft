@@ -2,17 +2,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{Lit, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{Lit, NodeKind};
+use craft_core::id::InstId;
+use craft_db::{Design, MasterRef};
+use craft_kernel::Job;
+use craft_word::{OpSpec, WordIr};
 use sc_check::{CheckOpts, comb_cut};
-use sc_core::id::InstId;
-use sc_db::{Design, MasterRef};
-use sc_kernel::Job;
 use sc_synth::codes::SYN0543;
 use sc_synth::{
     Checked, LowerOpts, MapOpts, check_golden_units, check_netlist_units, lower, map_design,
 };
-use sc_word::{OpSpec, WordIr};
 
 use crate::check::{design_ir, hier_ir, mapped, opts};
 use crate::common::fixture::{cell, libs, match_lib, new_db};
@@ -52,7 +52,7 @@ fn verdicts(errs: &[Diagnostic]) -> Vec<(String, String)> {
 }
 
 /// The first two-input gate gets the cell of its dual function.
-fn edited(ir: &WordIr) -> sc_db::Db {
+fn edited(ir: &WordIr) -> craft_db::Db {
     let mut db = mapped(ir);
     let mut t = db.begin();
     let d = t.design();
@@ -136,8 +136,8 @@ fn the_units_of_a_hierarchy_give_the_report_of_the_whole_modules_at_any_thread_c
     let run = || verdicts(&check_units(&golden, &snap.design, 1).unwrap_err());
     let split = run();
     assert_eq!(whole, split);
-    assert_eq!(sc_kernel::pool(1).unwrap().install(run), split);
-    assert_eq!(sc_kernel::pool(4).unwrap().install(run), split);
+    assert_eq!(craft_kernel::pool(1).unwrap().install(run), split);
+    assert_eq!(craft_kernel::pool(4).unwrap().install(run), split);
 }
 
 /// An output that no unit decides is open, not a failure: the same warnings and the same
@@ -224,7 +224,7 @@ fn a_unit_error_fails_the_module() {
     map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
     let _ = t.commit("map");
     let snap = db.snapshot();
-    let run = |bit: &sc_bit::BitIr, unit_cost: u64| {
+    let run = |bit: &craft_bit::BitIr, unit_cost: u64| {
         check_netlist_units(
             bit,
             &snap.design,
@@ -257,7 +257,7 @@ fn a_unit_error_fails_the_module() {
         .flat_map(|g| l.bit.fanins(g).map(Lit::node))
         .find(|&h| l.bit.node_kind(h) == NodeKind::And && !roots.contains(&h))
         .expect("a gate that reads a gate");
-    let bad = sc_bit::fuzz::with_node_module(&l.bit, moved, top);
+    let bad = craft_bit::fuzz::with_node_module(&l.bit, moved, top);
     l.bit = bad;
     for unit_cost in [u64::MAX, 1] {
         let errs = run(&l.bit, unit_cost).unwrap_err();

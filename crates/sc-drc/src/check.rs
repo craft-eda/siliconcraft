@@ -15,9 +15,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::mask::Mask;
-use sc_db::library::EnclosureSide;
+use craft_core::geom::{Point, Rect};
+use craft_core::mask::Mask;
+use craft_db::library::EnclosureSide;
 
 use crate::adjacent::CutFacts;
 use crate::engine::{Engine, Poly};
@@ -25,7 +25,7 @@ use crate::poly::{self, Dir, Edge, Piece};
 use crate::rules::{Axis, FacingEdge, Overhang, Side, SpacingPair};
 use crate::shape::{Class, Masks, Owner, mask_bit};
 use crate::violation::{Measure, Rule, Violation};
-use sc_db::library::LayerKind;
+use craft_db::library::LayerKind;
 
 /// A maximal rectangle with its polygon.
 #[derive(Clone, Copy)]

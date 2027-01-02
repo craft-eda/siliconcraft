@@ -1997,10 +1997,10 @@ fn write_routed(dir: &std::path::Path) -> std::path::PathBuf {
     let mut t = db.begin();
     t.set_extension(Arc::new(g)).unwrap();
     let _ = t.commit("route");
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("routed.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }
 
@@ -2012,7 +2012,7 @@ fn write_routed(dir: &std::path::Path) -> std::path::PathBuf {
 #[test]
 fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
     use crate::snapshot::{Look, Options, Overlay, render as snap};
-    use sc_craft_adapter::theme::Brightness;
+    use craft_ui_adapter::theme::Brightness;
     if device_or_skip().is_none() {
         eprintln!("no adapter: skipped");
         return;
@@ -2192,7 +2192,7 @@ fn the_views_of_a_served_design_are_written_with_their_facts() {
     assert_eq!(facts["notes"][0]["text"], notes[0].text);
 }
 
-fn snapshot_image_path(brightness: sc_craft_adapter::theme::Brightness) -> std::path::PathBuf {
+fn snapshot_image_path(brightness: craft_ui_adapter::theme::Brightness) -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
         .join("src/tiles/testdata")
         .join(format!(
@@ -2209,7 +2209,7 @@ fn snapshot_image_path(brightness: sc_craft_adapter::theme::Brightness) -> std::
 fn a_snapshot_is_the_frame_of_the_window_in_its_theme_and_each_theme_and_scheme_differs() {
     use crate::snapshot::{Look, Options, Overlay, frame, render as snap};
     use crate::view_style::LayerScheme;
-    use sc_craft_adapter::theme::{self, Brightness};
+    use craft_ui_adapter::theme::{self, Brightness};
     if device_or_skip().is_none() {
         eprintln!("no adapter: skipped");
         return;

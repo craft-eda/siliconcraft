@@ -11,12 +11,12 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId};
+use craft_db::library::Master;
+use craft_db::{Design, LibSet};
 use sc_buffer::{Sizes, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId};
-use sc_db::library::Master;
-use sc_db::{Design, LibSet};
 use sc_timing::Scenario;
 use sc_timing::stage::StageCalc;
 use sc_timing::types::{El, Rf, VertexId};
@@ -144,10 +144,11 @@ pub struct MoveEnv<'a> {
     /// The test faults of the moves.
     pub faults: MoveFaults,
     /// The nets a move left whole for a terminal of no known direction, for the note `OPT0028`.
-    pub whole: &'a std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
+    pub whole: &'a std::sync::Mutex<BTreeSet<craft_core::id::NetId>>,
     /// The nets a buffer plan left at a block (a block keeps its ports) with the block module,
     /// for the note `OPT0156`.
-    pub block_stops: &'a std::sync::Mutex<std::collections::BTreeMap<sc_core::id::NetId, String>>,
+    pub block_stops:
+        &'a std::sync::Mutex<std::collections::BTreeMap<craft_core::id::NetId, String>>,
     /// What a buffer removal leaves alone.
     pub guard: &'a crate::remove::Guard,
 }
@@ -591,7 +592,7 @@ pub fn target_cell_of(
 impl MoveEnv<'_> {
     /// Whether the net of the stage stays whole (`Hier::keeps_whole`); the net is noted for
     /// `OPT0028`. Without a hierarchy index there is no answer and the move goes on.
-    pub(super) fn keeps_whole(&self, net: sc_core::id::NetId, fault: bool) -> bool {
+    pub(super) fn keeps_whole(&self, net: craft_core::id::NetId, fault: bool) -> bool {
         if fault || !self.hier.is_some_and(|h| h.keeps_whole(net)) {
             return false;
         }
@@ -600,14 +601,14 @@ impl MoveEnv<'_> {
     }
 
     /// Notes that the plan of `net` stopped at the block module `module`.
-    pub(super) fn note_block(&self, net: sc_core::id::NetId, module: String) {
+    pub(super) fn note_block(&self, net: craft_core::id::NetId, module: String) {
         if let Ok(mut b) = self.block_stops.lock() {
             b.insert(net, module);
         }
     }
 
     /// Notes that `net` was left whole.
-    pub(super) fn note_whole(&self, net: sc_core::id::NetId) {
+    pub(super) fn note_whole(&self, net: craft_core::id::NetId) {
         if let Ok(mut w) = self.whole.lock() {
             w.insert(net);
         }
@@ -632,7 +633,7 @@ pub(super) fn ranked_sinks(env: &MoveEnv<'_>, t: &Target<'_>) -> Vec<(usize, f64
         let pin = t.extra.sink_pins.get(i).copied().flatten();
         let inst = pin.map(|p| *env.design.pins.inst.get(p.raw()));
         let n = inst.map_or_else(String::new, |i| env.design.inst_name(i).to_string());
-        (n, pin.map_or(u32::MAX, sc_core::id::PinId::raw))
+        (n, pin.map_or(u32::MAX, craft_core::id::PinId::raw))
     };
     let mut ranked: Vec<(usize, f64)> = (0..s.sinks.len())
         .map(|i| (i, slack(t.extra.sink_vertex[i], Some(t.out_rf)) - drvr))

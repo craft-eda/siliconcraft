@@ -4,18 +4,18 @@
     reason = "exact float checks; test helpers unwrap"
 )]
 
+use craft_rcx_rules::{Expect, MetalGeom};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_grid::tiles::TileGrid;
-use sc_rcx_rules::{Expect, MetalGeom};
 use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
 use sc_route::wire_geom::net_rcs_pins;
 use sc_route::wire_model::NetRc;
 use sc_route::wire_network::{NetParasitics, Network, net_parasitics_pins};
 
-const SKY130HD: &[u8] = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
+const SKY130HD: &[u8] = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
 
 fn field() -> (TileGrid, RateField) {
-    let (r, _) = sc_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
+    let (r, _) = craft_rcx_rules::read(SKY130HD, "rcx_patterns.rules").unwrap();
     let g = |w, p, h| MetalGeom {
         width_um: w,
         pitch_um: p,
@@ -165,7 +165,7 @@ fn the_sum_over_pins_is_the_same_at_one_and_eight_threads() {
         out.push((25_000, 15_000 + i64::from(n % 5) * 100));
     };
     let run = |t: usize| {
-        sc_kernel::pool::run_at(t, || net_rcs_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
+        craft_kernel::pool::run_at(t, || net_rcs_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }
@@ -312,7 +312,7 @@ fn the_networks_are_the_same_at_one_and_eight_threads() {
         out.push((25_000, 15_000 + i64::from(n % 5) * 100));
     };
     let run = |t: usize| {
-        sc_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
+        craft_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }

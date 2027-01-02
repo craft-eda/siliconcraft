@@ -1,9 +1,9 @@
 //! The one DEF file write of the commands: the flat design with the supply nets of its power grid.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_format::IO0002;
 use sc_def::{ScanChains, Version};
 use sc_floorplan::pdn::data::SupplyUse;
-use sc_format::IO0002;
 use sc_io::def;
 
 /// Writes the flat `design` as DEF to the file `out` with the supply nets of the power grid,
@@ -14,7 +14,7 @@ use sc_io::def;
 /// The errors of `sc_floorplan::pdn::supply::def_supply_pins`, `sc_floorplan::ring::ring_net_conns`
 /// (`FLP0129`, `FLP0130`) and `def::write_ring`, and `IO0002` when the file cannot be written.
 pub fn write_def_file(
-    design: &sc_db::Design,
+    design: &craft_db::Design,
     version: Version,
     special_via_form: def::SpecialViaForm,
     out: &str,
@@ -36,8 +36,8 @@ pub fn write_def_file(
         .map(|r| def::RingNet {
             name: r.name,
             use_: match r.use_ {
-                sc_db::library::PinUse::Power => def::SupplyUse::Power,
-                sc_db::library::PinUse::Ground => def::SupplyUse::Ground,
+                craft_db::library::PinUse::Power => def::SupplyUse::Power,
+                craft_db::library::PinUse::Ground => def::SupplyUse::Ground,
                 _ => def::SupplyUse::Signal,
             },
             conns: r.conns,

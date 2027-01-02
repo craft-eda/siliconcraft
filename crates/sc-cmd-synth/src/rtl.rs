@@ -7,23 +7,23 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::SYNTH_CONTRACTS;
-use sc_format::{IO0001, IO0002};
-use sc_frontend::codes::{
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::SYNTH_CONTRACTS;
+use craft_format::{IO0001, IO0002};
+use craft_frontend::codes::{
     NO_COMPILATION_UNIT, ROOT_SPEC, RTL_ALREADY_READ, SOURCE_EXTENSION, SOURCE_NOT_UTF8,
     SOURCE_REPEATED,
 };
-use sc_frontend::exchange::bundle::CompilationUnit;
-use sc_frontend::rtl::{RTL, Rtl, RtlInput};
-use sc_kernel::Ctx;
+use craft_frontend::exchange::bundle::CompilationUnit;
+use craft_frontend::rtl::{RTL, Rtl, RtlInput};
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RtlReadCmd));
 }
 
@@ -94,7 +94,7 @@ pub(crate) struct RtlRead {
 struct RtlReadCmd;
 
 /// The contract row of `command`.
-pub(super) fn contract(command: &str) -> &'static sc_api::fact::SynthContract {
+pub(super) fn contract(command: &str) -> &'static craft_api::fact::SynthContract {
     #[allow(
         clippy::expect_used,
         reason = "the table has a row for each synthesis command"

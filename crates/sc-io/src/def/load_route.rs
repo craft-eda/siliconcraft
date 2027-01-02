@@ -8,11 +8,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LayerId, NetId, ViaDefId};
-use sc_core::mask::{Mask, ViaMask};
-use sc_db::library::{LayerKind, Shape, ViaParams};
-use sc_db::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{LayerId, NetId, ViaDefId};
+use craft_core::mask::{Mask, ViaMask};
+use craft_db::library::{LayerKind, Shape, ViaParams};
+use craft_db::{
     DbError, Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef,
 };
 
@@ -26,9 +26,9 @@ use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{
     Def, DefOrient, DefTrackDir, Name, NameBit, Pt, Wire, WireItem, WireStatus,
 };
+use craft_format::Spanned;
 use sc_def::codes::DEF0013;
 use sc_def::{WireIter, Wires};
-use sc_format::Spanned;
 
 /// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
 const VIAS_PER_BYTE: u64 = 16;
@@ -504,7 +504,7 @@ impl<'a> Loader<'a> {
                     bad = true;
                     continue;
                 };
-                if sc_db::route_tables::part_masked(layers[1], &rects) {
+                if craft_db::route_tables::part_masked(layers[1], &rects) {
                     self.err(
                         DEF0153,
                         span,
@@ -1492,10 +1492,10 @@ impl<'a> Loader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
-    use sc_core::id::{LayerId, ViaDefId};
-    use sc_db::ViaRef;
-    use sc_db::library::Shape;
+    use craft_core::geom::{Point, Rect};
+    use craft_core::id::{LayerId, ViaDefId};
+    use craft_db::ViaRef;
+    use craft_db::library::Shape;
 
     use crate::codes::DEF0151;
     use crate::def::load::tests::{body, db_with_libs, opts, parse};
@@ -1559,12 +1559,12 @@ mod tests {
                 Ok(_) => {
                     let _ = txn.commit("def");
                     let path = tmp.join(if serial { "a" } else { "b" });
-                    let hash = sc_db::checkpoint::CheckpointHash::root(b"t");
-                    sc_db::checkpoint::writer::write(
+                    let hash = craft_db::checkpoint::CheckpointHash::root(b"t");
+                    craft_db::checkpoint::writer::write(
                         &db,
                         hash,
                         "t",
-                        sc_api::fact::FactSet::new(),
+                        craft_api::fact::FactSet::new(),
                         &path,
                     )
                     .unwrap();
@@ -1732,7 +1732,7 @@ mod tests {
             rect: Rect::new(Point { x: -h, y: -h }, Point { x: h, y: h }),
         };
         first[0].shapes = vec![sq(2, 4), sq(0, 18), sq(1, 18)];
-        let other = sc_db::library::ViaDef {
+        let other = craft_db::library::ViaDef {
             name: "VIA12B".to_owned(),
             ..first[0].clone()
         };
@@ -1760,7 +1760,7 @@ mod tests {
         ];
         for (vias, n, want, differ) in cases {
             let src = body(&format!("VIAS {n} ;\n{vias}END VIAS\n{wiring}"));
-            let mut db = sc_db::Db::new();
+            let mut db = craft_db::Db::new();
             let mut txn = db.begin();
             txn.set_libs(libs.clone()).unwrap();
             let (_, diags) = load(&mut parse(&src), opts(), &mut txn)
@@ -1777,7 +1777,7 @@ mod tests {
                     w.message
                 );
                 assert_eq!(w.payload["count"], differ);
-                assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+                assert_eq!(w.severity(), craft_api::diag::Severity::Warning);
             }
         }
     }
@@ -1842,7 +1842,7 @@ mod tests {
             let mut lib = (*set.libs[0].library).clone();
             lib.extra.wrong_way_widths = vec![(m1, 280)];
             set.libs[0].library = std::sync::Arc::new(lib);
-            let mut db = sc_db::Db::new();
+            let mut db = craft_db::Db::new();
             let mut t = db.begin();
             t.set_libs(set).unwrap();
             let _ = t.commit("libs");
@@ -1851,7 +1851,7 @@ mod tests {
         let src = body(
             "NONDEFAULTRULES 1 ;\n - rule + LAYER M1 WIDTH 50 ;\nEND NONDEFAULTRULES\nNETS 2 ;\n - n + ROUTED M1 ( 0 0 ) ( 1000 0 ) NEW M1 ( 0 0 ) ( 0 1000 ) NEW M2 ( 0 0 ) ( 0 1000 ) ;\n - r + NONDEFAULTRULE rule + ROUTED M1 ( 0 2000 ) ( 0 3000 ) ;\nEND NETS\n",
         );
-        let widths = |db: &mut sc_db::Db| {
+        let widths = |db: &mut craft_db::Db| {
             let mut txn = db.begin();
             load(&mut parse(&src), opts(), &mut txn).unwrap();
             let g = &txn.design().segs;

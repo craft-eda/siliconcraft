@@ -1,10 +1,10 @@
 //! The clocks of an equivalence run: the knob `equiv.clock`, or the clocks that the constraints of the
 //! design create on ports.
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{Cmd, Constraints, ObjSpec, Query, QueryKind};
-use sc_equiv::model::seq::{ClockPort, ClockSpec};
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{Cmd, Constraints, ObjSpec, Query, QueryKind};
+use craft_text::glob::Pattern;
+use fc_equiv::model::seq::{ClockPort, ClockSpec};
 
 use crate::codes::{EQUIV_CLOCK_SOURCE, EQUIV_CLOCKS_FROM};
 
@@ -92,7 +92,7 @@ fn ports_of(source: &ObjSpec, clock: &str) -> Result<Vec<String>, Diagnostic> {
     };
     match source {
         // A bare name with a hierarchy separator is a pin.
-        ObjSpec::Name { text, .. } if sc_core::hier_name::split_pin(text).is_some() => {
+        ObjSpec::Name { text, .. } if craft_core::hier_name::split_pin(text).is_some() => {
             Ok(Vec::new())
         }
         ObjSpec::Name { text, .. } => Ok(vec![literal(text)?]),
@@ -107,7 +107,7 @@ fn ports_of(source: &ObjSpec, clock: &str) -> Result<Vec<String>, Diagnostic> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use sc_db::constraints::{Constraint, SrcSpan};
+    use craft_db::constraints::{Constraint, SrcSpan};
 
     use super::*;
 

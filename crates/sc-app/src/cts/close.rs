@@ -25,12 +25,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 use sc_ctree::{Adopted, Obj, Role};
 use sc_cts::{
     BuildLimits, Corr, DelayModel, NodeKind, evaluate, node_times, sink_latencies, tune_to,
 };
-use sc_kernel::Job;
 
 use super::commit::Made;
 
@@ -220,7 +220,7 @@ pub(super) fn balance(
     let mut probe: Vec<Option<Settled>> = (0..n).map(|_| None).collect();
     for d in (0..=deepest).rev() {
         let ids = at_depth(d);
-        let tuned = sc_kernel::try_map(&ids, |_, &k| {
+        let tuned = craft_kernel::try_map(&ids, |_, &k| {
             tune_one(
                 &made[k],
                 &made[k].built,
@@ -260,7 +260,7 @@ pub(super) fn balance(
                 (p.goal - p.lat[s]).max(0.0)
             })
             .collect();
-        let tuned = sc_kernel::try_map(&ids, |j, &k| {
+        let tuned = craft_kernel::try_map(&ids, |j, &k| {
             let own = latest(&probe[k].lat);
             let floor = if need[j] > 0.0 {
                 own + need[j]
@@ -299,7 +299,7 @@ pub(super) fn balance(
 /// The latency of each sink of each tree from its root pin under the model, with its offset
 /// and the change its gate input slew gives the tree below it; one task per tree.
 pub(super) fn local(made: &[Made], model: &dyn DelayModel) -> Vec<Vec<f64>> {
-    sc_kernel::map_range(made.len(), |k| {
+    craft_kernel::map_range(made.len(), |k| {
         let x = &made[k];
         corrected(x, &vec![0.0; x.sinks.len()], model)
     })
@@ -458,12 +458,16 @@ pub(super) fn take_sites(
 const BACK_STEPS: i64 = 32;
 
 /// The point `k` steps of [`BACK_STEPS`] from `from` toward `to`, rounded toward `from`.
-fn toward(from: sc_core::geom::Point, to: sc_core::geom::Point, k: i64) -> sc_core::geom::Point {
+fn toward(
+    from: craft_core::geom::Point,
+    to: craft_core::geom::Point,
+    k: i64,
+) -> craft_core::geom::Point {
     let f = |a: i32, b: i32| -> i32 {
         let d = i64::from(b) - i64::from(a);
         i32::try_from(i64::from(a) + d * k / BACK_STEPS).unwrap_or(a)
     };
-    sc_core::geom::Point {
+    craft_core::geom::Point {
         x: f(from.x, to.x),
         y: f(from.y, to.y),
     }
@@ -495,7 +499,7 @@ pub(super) fn snap(
             if moved[i] || moved[p] {
                 let pa = x.built.nodes[p].at;
                 let v = &mut x.built.nodes[i];
-                v.wire_dbu = sc_core::geom::manhattan(pa, v.at) + v.detour_dbu;
+                v.wire_dbu = craft_core::geom::manhattan(pa, v.at) + v.detour_dbu;
             }
         }
         x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);

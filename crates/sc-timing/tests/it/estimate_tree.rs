@@ -4,7 +4,7 @@
 //! `TIM0448` (its last part needs `SC_ASAP7`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_steiner::{Lut, steiner};
 use sc_timing::para::wire_ctx;
 use sc_timing::wire::elmore::{RcTree, elmore};

@@ -14,7 +14,7 @@
 //!   current rows, paired by index, every other source value by its id, and one shared input for
 //!   each free-producing combinational op: `undef`, `array_get`/`read_port` past the end,
 //!   `onehot_mux` off one-hot, `shiftx` past the operand, and division or remainder by zero). Both are mapped
-//!   by `sc_equiv_word::to_model`, mitered by `sc_equiv_word::model::miter` (the value before
+//!   by `craft_word_model::to_model`, mitered by `craft_word_model::model::miter` (the value before
 //!   the pass is the reference, with its free values; the value after it must refine it), and
 //!   each bit of a unit (each bad of the miter) is one SAT call under the assumption of its bad
 //!   on the one solver that holds the cone of the unit (`solve_groups`, shared with the golden
@@ -23,7 +23,7 @@
 //!   of a whole array would ask the budget of one bit for thousands.
 //!
 //! The miter of a piece of a web (both sides, every bit of every unit) is swept once before the calls
-//! (`sweep_proved`, the serial SAT sweeping of `sc_logic`): the values that the two sides compute
+//! (`sweep_proved`, the serial SAT sweeping of `craft_logic`): the values that the two sides compute
 //! alike merge from the inputs up, so a bit behind a long chain of writes is proved by the merges
 //! below it, and a bit whose bad merged with the constant 0 needs no call. Each merge is a proof
 //! (a structural match of the hashed network or a SAT call that answered unsatisfiable; a call
@@ -38,7 +38,7 @@
 //! proves nothing and leaves every bit to its own call. Fault `RowHooks::no_sweep`.
 //!
 //! The verdicts: unsatisfiable is proved; a model is replayed on the reference evaluator of the
-//! Word IR (`sc_word::refines` on the output of the unit), and a difference it confirms is
+//! Word IR (`craft_word::refines` on the output of the unit), and a difference it confirms is
 //! `SYN1701` (the pass fails and the subject is restored), one it does not is `SYN1703`; a call
 //! that the budget stops is `SYN1702` (a warning with the count and the first unit, never a
 //! rejection: the budget is not raised to avoid it).
@@ -84,19 +84,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_equiv_word::model::aig::aig::Node as ANode;
-use sc_equiv_word::model::aig::{Aig, Lit as ALit};
-use sc_equiv_word::model::miter::{MiterSpec, build};
-use sc_equiv_word::model::rules::Rules;
-use sc_equiv_word::model::seq::ClockSpec;
-use sc_kernel::{Env, Job, try_map_costed};
-use sc_pass::{Check, Mismatch};
-use sc_sat::{BatSolver, Budget, Circuit, Lit, SatKnobs, SatResult, SatSolver, Var};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, Job, try_map_costed};
+use craft_pass::{Check, Mismatch};
+use craft_sat::{BatSolver, Budget, Circuit, Lit, SatKnobs, SatResult, SatSolver, Var};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, StrId, Ty, ValueId, WModuleId, WordIr, refines,
 };
+use craft_word_model::model::aig::aig::Node as ANode;
+use craft_word_model::model::aig::{Aig, Lit as ALit};
+use craft_word_model::model::miter::{MiterSpec, build};
+use craft_word_model::model::rules::Rules;
+use craft_word_model::model::seq::ClockSpec;
 
 use crate::codes::{SYN1701, SYN1702, SYN1703, SYN1705, SYN1712, SYN1713, SYN1724};
 use crate::sroa::{Remap, SroaEvidence, WebEvidence};
@@ -666,7 +666,7 @@ impl<'a> Side<'a> {
         let lim = Bits::from_u64(iw, u64::from(len))?;
         let lim = self.add(OpSpec::Const(&lim))?;
         let ok = self.add(OpSpec::Icmp {
-            pred: sc_word::Pred::Ult,
+            pred: craft_word::Pred::Ult,
             a: idx,
             b: lim,
         })?;
@@ -732,7 +732,7 @@ impl<'a> Side<'a> {
         let zero = Bits::zero(w);
         let zero = self.add(OpSpec::Const(&zero))?;
         let nz = self.add(OpSpec::Icmp {
-            pred: sc_word::Pred::Ne,
+            pred: craft_word::Pred::Ne,
             a: a[1],
             b: zero,
         })?;
@@ -826,7 +826,7 @@ impl<'a> Side<'a> {
         let src = self.src;
         let wa = src.value_width(src.op_args(op)[0]);
         let ws = src.value_width(src.op_args(op)[1]);
-        let Some(pw) = wa.checked_add(n).filter(|&p| p <= sc_word::MAX_WIDTH) else {
+        let Some(pw) = wa.checked_add(n).filter(|&p| p <= craft_word::MAX_WIDTH) else {
             return Err(self.refuse(&format!("{op} (shiftx) is wider than MAX_WIDTH")));
         };
         let key = self.source_key(res);
@@ -864,7 +864,7 @@ impl<'a> Side<'a> {
             let lim = Bits::from_u64(ws, u64::from(wa))?;
             let lim = self.add(OpSpec::Const(&lim))?;
             let past = self.add(OpSpec::Icmp {
-                pred: sc_word::Pred::Uge,
+                pred: craft_word::Pred::Uge,
                 a: start,
                 b: lim,
             })?;
@@ -918,7 +918,7 @@ impl<'a> Side<'a> {
         let kc = Bits::from_u64(iw, u64::from(k))?;
         let kc = self.add(OpSpec::Const(&kc))?;
         let hit = self.add(OpSpec::Icmp {
-            pred: sc_word::Pred::Eq,
+            pred: craft_word::Pred::Eq,
             a: idx,
             b: kc,
         })?;
@@ -991,7 +991,7 @@ impl<'a> Side<'a> {
         }
         let op = self.src.value_op(idx);
         (self.src.op_kind(op) == OpKind::Const)
-            .then(|| sc_word::guards::const_u64(&self.src.const_bits(op)))
+            .then(|| craft_word::guards::const_u64(&self.src.const_bits(op)))
             .flatten()
     }
 
@@ -1838,7 +1838,8 @@ fn structure_regs(
             ));
         }
         for (k, row) in r.rows.iter().enumerate() {
-            let want = sc_word::array_element_name(&old_name, n, w, u32::try_from(k).unwrap_or(n));
+            let want =
+                craft_word::array_element_name(&old_name, n, w, u32::try_from(k).unwrap_or(n));
             let at = format!("element {k} of register {:?}", r.name);
             if !after.is_alive(*row) || after.op_kind(*row) != OpKind::Reg {
                 return Err(r5(web, &format!("{at} is not a live register")));
@@ -1938,12 +1939,12 @@ fn row_of_copy(
                     }
                     let sel = after.value_op(args[0]);
                     let pair = (after.op_kind(sel) == OpKind::Icmp
-                        && after.icmp_pred(sel) == Some(sc_word::Pred::Eq))
+                        && after.icmp_pred(sel) == Some(craft_word::Pred::Eq))
                     .then(|| after.op_args(sel))
                     .and_then(|a| {
                         let c = after.value_op(a[1]);
                         (after.op_kind(c) == OpKind::Const)
-                            .then(|| sc_word::guards::const_u64(&after.const_bits(c)))
+                            .then(|| craft_word::guards::const_u64(&after.const_bits(c)))
                             .flatten()
                             .map(|k| (a[0], k))
                     });
@@ -2316,7 +2317,7 @@ fn input_bits(name: &str, width: u32, assign: &Assign, blind: bool) -> Result<Bi
             let key = if width == 1 {
                 name.to_owned()
             } else {
-                sc_core::names::bus_bit_name(name, i)
+                craft_core::names::bus_bit_name(name, i)
             };
             if assign.get(&key).copied().unwrap_or(false) {
                 words[(i / 32) as usize] |= 1 << (i % 32);
@@ -2341,7 +2342,7 @@ fn confirmed(
         }
         Ok(v)
     };
-    let value_of = |s: &Side<'_>| -> Result<sc_word::Val, Diagnostic> {
+    let value_of = |s: &Side<'_>| -> Result<craft_word::Val, Diagnostic> {
         let ev = Evaluator::new(&s.ir, s.m)?;
         let vals = ev.eval(&free(s)?)?;
         let driver = s
@@ -2783,13 +2784,13 @@ pub(crate) fn sweep_bads(
         .collect();
     let outputs: Vec<u32> = flat.iter().map(|l| lit(*l)).collect();
     drop((var_at, cone));
-    let zero = match sc_logic::recipe::sweep_zero_outputs(n_inputs, &ands, &outputs, conflicts, job)
-    {
-        Ok(z) if z.len() == flat.len() => z,
-        Ok(_) => return Ok(none(Some("the sweep lost an output".to_owned()))),
-        Err(sc_logic::recipe::ZeroError::Job(d)) => return Err(d),
-        Err(sc_logic::recipe::ZeroError::Failed(m)) => return Ok(none(Some(m))),
-    };
+    let zero =
+        match craft_logic::recipe::sweep_zero_outputs(n_inputs, &ands, &outputs, conflicts, job) {
+            Ok(z) if z.len() == flat.len() => z,
+            Ok(_) => return Ok(none(Some("the sweep lost an output".to_owned()))),
+            Err(craft_logic::recipe::ZeroError::Job(d)) => return Err(d),
+            Err(craft_logic::recipe::ZeroError::Failed(m)) => return Ok(none(Some(m))),
+        };
     let mut at = 0;
     let proved = bads
         .iter()
@@ -2852,7 +2853,7 @@ fn miter_units<'a>(
         b.input(&name, w)?;
     }
     let map = |s: &Side<'_>| {
-        sc_equiv_word::to_model(&s.ir, "t").map_err(|ds| {
+        craft_word_model::to_model(&s.ir, "t").map_err(|ds| {
             s.refuse(&format!(
                 "the model of a cone is refused: {}",
                 ds[0].message
@@ -3212,7 +3213,7 @@ impl Check<WordSubject> for SroaRefinement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_equiv_word::model::aig::aig::AigBuilder;
+    use craft_word_model::model::aig::aig::AigBuilder;
 
     /// A miter of `n` independent pairs of equal majority functions (sum of products against
     /// product of sums): each bad is proved by a few conflicts, all of them together need as many

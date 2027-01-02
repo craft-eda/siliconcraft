@@ -8,15 +8,15 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, ctx, emitted, registry};
 
 const BUF: &str = "sky130_fd_sc_hd__buf_1";
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
-const RULES: &str = "../sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const RULES: &str = "../craft-rcx-rules/data/sky130hd-rcx_patterns.rules";
 
 /// `d` (a `buf_1` behind input `a`) drives the data pins of `n` flops; the first one drives `z`.
 fn verilog(n: usize) -> String {
@@ -98,7 +98,7 @@ fn rules() -> String {
 }
 
 fn repair(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         call(
             reg,
             c,

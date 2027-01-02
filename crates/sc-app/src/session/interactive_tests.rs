@@ -12,8 +12,8 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_cmd_base::BuildId;
-    use sc_worker::Workers;
+    use craft_cmd_base::BuildId;
+    use craft_worker::Workers;
     use std::sync::Arc;
 
     #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -32,29 +32,33 @@ mod tests {
         action: ReadonlyAction,
     }
     struct ReadonlyQuery;
-    impl sc_api::command::Command<sc_kernel::Ctx> for ReadonlyQuery {
+    impl craft_api::command::Command<craft_kernel::Ctx> for ReadonlyQuery {
         type Params = ReadonlyParams;
         type Output = u32;
-        fn meta(&self) -> sc_api::command::CommandMeta {
-            sc_api::command::CommandMeta::new(
+        fn meta(&self) -> craft_api::command::CommandMeta {
+            craft_api::command::CommandMeta::new(
                 "test.readonly",
                 "Exercise the design read-only boundary.",
-                sc_api::command::CommandKind::Query,
-                sc_api::command::Stability::Experimental,
+                craft_api::command::CommandKind::Query,
+                craft_api::command::Stability::Experimental,
                 &[],
                 &[],
             )
             .with_stub_help()
             .with_optional_phases(&["integration"])
         }
-        fn run(&self, ctx: &mut sc_kernel::Ctx, params: ReadonlyParams) -> Result<u32, Diagnostic> {
+        fn run(
+            &self,
+            ctx: &mut craft_kernel::Ctx,
+            params: ReadonlyParams,
+        ) -> Result<u32, Diagnostic> {
             match params.action {
                 ReadonlyAction::Commit => {
                     let mut txn = ctx.db.begin();
                     txn.add_module("committed");
                     let _ = txn.commit("misclassified query");
                 }
-                ReadonlyAction::Replace => ctx.db = sc_db::Db::new(),
+                ReadonlyAction::Replace => ctx.db = craft_db::Db::new(),
                 ReadonlyAction::Compact => {
                     ctx.db.compact()?;
                 }
@@ -66,7 +70,7 @@ mod tests {
                     let _phase = ctx.env.live.phase("integration");
                     ctx.env.events.metric(None, "integration.value", 7.0);
                     ctx.env.emit(Diagnostic::new(
-                        sc_api::diag::API0005,
+                        craft_api::diag::API0005,
                         "integration observation",
                     ));
                 }
@@ -75,7 +79,7 @@ mod tests {
         }
     }
     pub(super) fn readonly_fixture() -> (Session, RunOptions, tempfile::TempDir) {
-        use sc_api::command::Registry as _;
+        use craft_api::command::Registry as _;
         let build = BuildId::from_parts("0.0.0", Some("abc"), false);
         let registry = Arc::new(
             Registry::standard_with_extra(&build, |registry| registry.add(Box::new(ReadonlyQuery)))
@@ -299,7 +303,7 @@ mod tests {
         let mut diags = Vec::new();
         push_late(
             &mut diags,
-            Diagnostic::new(sc_api::diag::API0001, "original failure"),
+            Diagnostic::new(craft_api::diag::API0001, "original failure"),
             "a",
         );
         session.reject_interactive(checkpoint, before, &mut diags, "a");
@@ -318,33 +322,33 @@ mod tests {
 
     struct CountCommand {
         id: &'static str,
-        kind: sc_api::command::CommandKind,
+        kind: craft_api::command::CommandKind,
         undoable: bool,
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
-    impl sc_api::command::Command<sc_kernel::Ctx> for CountCommand {
+    impl craft_api::command::Command<craft_kernel::Ctx> for CountCommand {
         type Params = ReadonlyParams;
         type Output = ();
-        fn meta(&self) -> sc_api::command::CommandMeta {
-            let meta = sc_api::command::CommandMeta::new(
+        fn meta(&self) -> craft_api::command::CommandMeta {
+            let meta = craft_api::command::CommandMeta::new(
                 self.id,
                 "Exercise whole-command actions.",
                 self.kind,
-                sc_api::command::Stability::Experimental,
+                craft_api::command::Stability::Experimental,
                 &[],
                 &[],
             )
             .with_undoable(self.undoable)
             .with_stub_help();
             if self.id == "test.consumer" {
-                meta.with_facts(&[sc_api::fact::Fact::Constraints], &[], &[])
-            } else if self.kind == sc_api::command::CommandKind::Mutation {
-                meta.with_facts(&[], &[sc_api::fact::Fact::Constraints], &[])
+                meta.with_facts(&[craft_api::fact::Fact::Constraints], &[], &[])
+            } else if self.kind == craft_api::command::CommandKind::Mutation {
+                meta.with_facts(&[], &[craft_api::fact::Fact::Constraints], &[])
             } else {
                 meta
             }
         }
-        fn run(&self, ctx: &mut sc_kernel::Ctx, p: ReadonlyParams) -> Result<(), Diagnostic> {
+        fn run(&self, ctx: &mut craft_kernel::Ctx, p: ReadonlyParams) -> Result<(), Diagnostic> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match p.action {
                 ReadonlyAction::Commit => {
@@ -352,10 +356,10 @@ mod tests {
                         let mut tx = ctx.db.begin();
                         let module = tx.add_module(label);
                         let inst = tx.add_inst(
-                            sc_db::ROOT_SCOPE,
+                            craft_db::ROOT_SCOPE,
                             label,
                             module,
-                            sc_db::tables::MasterRef::Module(module),
+                            craft_db::tables::MasterRef::Module(module),
                         )?;
                         let x = match label {
                             "first" => 10,
@@ -364,14 +368,14 @@ mod tests {
                         };
                         tx.place(
                             inst,
-                            sc_core::geom::Point { x, y: 5 },
-                            sc_core::geom::Orient::N,
-                            sc_db::tables::PlaceStatus::Placed,
+                            craft_core::geom::Point { x, y: 5 },
+                            craft_core::geom::Orient::N,
+                            craft_db::tables::PlaceStatus::Placed,
                         )?;
                         let _ = tx.commit(label);
                     }
                 }
-                ReadonlyAction::Replace => ctx.db = sc_db::Db::new(),
+                ReadonlyAction::Replace => ctx.db = craft_db::Db::new(),
                 _ => (),
             }
             Ok(())
@@ -383,7 +387,7 @@ mod tests {
         tempfile::TempDir,
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
-        use sc_api::command::{CommandKind, Registry as _};
+        use craft_api::command::{CommandKind, Registry as _};
         let (mut session, options, dir) = readonly_fixture();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         session.reg = Arc::new(
@@ -832,8 +836,8 @@ mod integration_live_tests {
 mod integration_sink_tests {
     use super::tests::{readonly_fixture, readonly_step};
     use crate::sink::Sink;
-    use sc_api::diag::Diagnostic;
-    use sc_api::event::{Event, Metric};
+    use craft_api::diag::Diagnostic;
+    use craft_api::event::{Event, Metric};
     use std::sync::{Arc, Mutex};
 
     struct Delivery {
@@ -845,7 +849,7 @@ mod integration_sink_tests {
             assert_ne!(events, &[]);
             self.calls.lock().unwrap().push((self.id, "events"));
             if self.id == 0 {
-                return Err(Diagnostic::new(sc_format::IO0002, "first events"));
+                return Err(Diagnostic::new(craft_format::IO0002, "first events"));
             }
             Ok(())
         }
@@ -855,7 +859,7 @@ mod integration_sink_tests {
             assert_eq!(metrics[0].value.to_bits(), 7.0f64.to_bits());
             self.calls.lock().unwrap().push((self.id, "metrics"));
             if self.id == 0 {
-                return Err(Diagnostic::new(sc_format::IO0002, "first metrics"));
+                return Err(Diagnostic::new(craft_format::IO0002, "first metrics"));
             }
             Ok(())
         }
@@ -883,7 +887,7 @@ mod integration_sink_tests {
             .unwrap();
         assert_eq!(result.disposition, super::InteractiveDisposition::Accepted);
         let error = result.sink_error.unwrap();
-        assert_eq!(error.code(), sc_format::IO0002);
+        assert_eq!(error.code(), craft_format::IO0002);
         assert_eq!(error.message, "first events");
         assert_eq!(
             *calls.lock().unwrap(),

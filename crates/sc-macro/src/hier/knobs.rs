@@ -1,10 +1,10 @@
 //! The knobs of the hierarchical placer (namespace `floorplan.macro_hier`).
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes;
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The knobs of the hierarchical macro placer, as the registry declares them.
     /// [`MacroHierKnobs::settings`] checks them and converts them to [`Settings`].
     pub struct MacroHierKnobs in "floorplan.macro_hier" {

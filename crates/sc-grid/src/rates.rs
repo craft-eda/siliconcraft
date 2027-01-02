@@ -1,7 +1,7 @@
 //! The wire rate field: the expected capacitance per um of a wire on each routing layer in each
 //! tile, from how full the tracks of the tiles are.
 //!
-//! [`RateField::build`] applies a model ([`WireRates`]: [`sc_rcx_rules::Expect`] for the extraction
+//! [`RateField::build`] applies a model ([`WireRates`]: [`craft_rcx_rules::Expect`] for the extraction
 //! tables, or the model of a library) to the occupancy of every tile: the signal tracks and the supply and blocked tracks of each layer. A wire in a tile
 //! then costs its length times the rate of its layer there; the field is the one place that
 //! knows the model, so a net sum over a global route and the estimate of the timer read the
@@ -16,8 +16,8 @@
 //! Work: one model evaluation per tile and layer, in parallel over chunks of tiles; the result
 //! does not depend on the thread count. Memory: 8 bytes per tile and layer.
 
-use sc_kernel::for_chunks_mut;
-use sc_rcx_rules::{Expect, Fill};
+use craft_kernel::for_chunks_mut;
+use craft_rcx_rules::{Expect, Fill};
 
 use crate::tiles::{Tile, TileGrid};
 

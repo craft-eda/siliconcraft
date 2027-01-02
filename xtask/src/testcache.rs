@@ -47,7 +47,7 @@ const ROOT_DATA: [&str; 3] = ["bench", "workers", "fuzz"];
 /// One test binary of `cargo nextest list`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bin {
-    /// The nextest binary id, `sc-word::it` or `sc-word` for the library tests.
+    /// The nextest binary id, `craft-word::it` or `craft-word` for the library tests.
     pub id: String,
     /// The package: the part of the id before `::`.
     pub package: String,
@@ -962,8 +962,8 @@ mod tests {
         let ws = affected::load(&root).unwrap();
         let mut fx = Fixtures::new(&root, &ws);
         let page = "docs/site/src/content/docs/formats/word-text.md";
-        assert!(fx.references("sc-word", true).files.contains(page));
-        assert!(fx.references("sc-equiv-word", true).files.contains(page));
+        assert!(fx.references("craft-word", true).files.contains(page));
+        assert!(fx.references("craft-word-model", true).files.contains(page));
         assert!(
             fx.references("xtask-stack", true).root,
             "view benchmarks must include root fixtures in their key"
@@ -974,7 +974,7 @@ mod tests {
                 .contains("siliconcraft")
         );
         assert!(
-            fx.references("sc-frontend", true)
+            fx.references("craft-frontend", true)
                 .bins
                 .contains("sc-fake-slang")
         );

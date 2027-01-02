@@ -6,10 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::diag::Severity;
-use sc_api::event::{Event, EventBody};
-use sc_api::json::canonical_bytes;
+use craft_api::diag::Diagnostic;
+use craft_api::diag::Severity;
+use craft_api::event::{Event, EventBody};
+use craft_api::json::canonical_bytes;
 use serde::Serialize;
 
 use crate::codes;

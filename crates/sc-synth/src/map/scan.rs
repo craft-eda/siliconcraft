@@ -9,8 +9,8 @@
 //! [`NoScanTwin::Exclude`] it stays plain and is counted. Nothing here is read when the options
 //! are absent: the mapping is then the one without them.
 
-use sc_api::diag::Diagnostic;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_text::glob::Pattern;
 
 use super::seq::Level;
 use crate::codes::{SYN1301, SYN1302, SYN1303, SYN1304, SYN1305, SYN1306, SYN1311};

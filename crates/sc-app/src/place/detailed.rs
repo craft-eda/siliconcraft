@@ -1,18 +1,18 @@
 //! `place.detailed`: independent-set matching, global swap and local re-ordering on a legal
 //! placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_place::knobs::DpKnobs;
 use sc_place::{ObjSrc, PlaceModel, detailed_weighted, hpwl};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlaceDetailedCmd));
 }
 
@@ -77,8 +77,8 @@ pub struct StepTimingOut {
 /// The objects that moved, how many ended elsewhere, and the mean and largest distance.
 fn displacement(
     model: &PlaceModel,
-    pos: &[sc_core::geom::Point],
-    orient: &[sc_core::geom::Orient],
+    pos: &[craft_core::geom::Point],
+    orient: &[craft_core::geom::Orient],
 ) -> (Vec<usize>, u64, f64, f64) {
     let moved: Vec<usize> = (0..model.objs.len())
         .filter(|&i| {
@@ -112,8 +112,8 @@ fn timer_after(
     ctx: &mut Ctx,
     t: &mut super::timing_weights::TimerWeigher,
     model: &PlaceModel,
-    pos: &[sc_core::geom::Point],
-    orient: &[sc_core::geom::Orient],
+    pos: &[craft_core::geom::Point],
+    orient: &[craft_core::geom::Orient],
 ) -> Result<Option<StepFiguresOut>, Diagnostic> {
     let _p = ctx.env.live.phase("timer");
     Ok(match t.figures_at(model, pos, orient, &ctx.env.job)? {
@@ -226,7 +226,7 @@ place.detailed -label detailed
                         t.place(inst, pos[i], orient[i], PlaceStatus::Placed)?;
                     }
                 }
-                Ok::<(), sc_db::DbError>(())
+                Ok::<(), craft_db::DbError>(())
             })();
             if let Err(e) = applied {
                 drop(t);
@@ -270,21 +270,21 @@ place.detailed -label detailed
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::CommandKind;
-    use sc_api::diag::Diagnostic;
-    use sc_api::event::Metric;
-    use sc_api::fact::Fact;
-    use sc_api::knob::{KnobValue, Knobs};
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::InstId;
-    use sc_db::{Db, PlaceStatus};
-    use sc_kernel::Ctx;
+    use craft_api::command::CommandKind;
+    use craft_api::diag::Diagnostic;
+    use craft_api::event::Metric;
+    use craft_api::fact::Fact;
+    use craft_api::knob::{KnobValue, Knobs};
+    use craft_core::geom::{Orient, Point};
+    use craft_core::id::InstId;
+    use craft_db::{Db, PlaceStatus};
+    use craft_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use sc_place::knobs::DpKnobs;
     use serde_json::{Value, json};
 
     use crate::Registry;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -327,7 +327,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let f = |ext: &str| {
-            sc_testdata::bookshelf_tiny()
+            craft_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()
@@ -579,7 +579,7 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = swap_design(&reg);
         let before = ctx.db.snapshot();
-        ctx.env.job = sc_kernel::Job::new(Some(1));
+        ctx.env.job = craft_kernel::Job::new(Some(1));
         let e = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap_err();
         assert_eq!(e.code().as_str(), "KRN0002");
         let after = ctx.db.snapshot();

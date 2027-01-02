@@ -23,15 +23,15 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{IoPinId, PinId, PortId};
+use craft_db::library::model::PinDirection;
+use craft_db::{Design, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use rayon::prelude::*;
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{IoPinId, PinId, PortId};
-use sc_db::library::model::PinDirection;
-use sc_db::{Design, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
 use sc_pins::{Anchor, Limit, Method, PinAt, Settings, Want, codes};
 use sc_place::model::{PinOrigin, PlaceModel};
 use schemars::JsonSchema;
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pins::{boundary_of, context, resolved, stored_geometry, top_ports};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlacePinsCmd));
 }
 
@@ -189,7 +189,7 @@ floorplan.place_pins -method assign -anchor net -section_slots 200 -label pins
                 None
             }
             Some(v) => {
-                let units = sc_core::units::DbuPerMicron::new(libs.dbu_per_micron()).ok();
+                let units = craft_core::units::DbuPerMicron::new(libs.dbu_per_micron()).ok();
                 let dbu = units
                     .filter(|_| v.is_finite() && v >= 0.0)
                     .and_then(|u| u.to_dbu(v).ok());
@@ -384,7 +384,7 @@ floorplan.place_pins -method assign -anchor net -section_slots 200 -label pins
                 tx.set_io_pin_shape(pin, Some(a.slot.layer), geo.shape(&a.slot))?;
                 tx.place_io_pin(pin, a.slot.at, Orient::N, PlaceStatus::Placed)?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(tx);
@@ -434,7 +434,7 @@ struct PortNets<'a> {
     /// The model pin slot of each database pin, `u32::MAX` for none.
     slot_of_pin: Vec<u32>,
     /// The pins of each net class (leaf instance pins), in pin order.
-    class_pins: sc_db::Csr<PinId>,
+    class_pins: craft_db::Csr<PinId>,
     /// Whether each top port has a fixed pin (whose pin stays and counts).
     held_port: Vec<bool>,
     /// The index of each port in the held list, by port row.
@@ -443,8 +443,8 @@ struct PortNets<'a> {
 
 impl<'a> PortNets<'a> {
     fn new(d: &Design, model: &'a PlaceModel, held: &[bool]) -> Result<PortNets<'a>, Diagnostic> {
-        let prefix = sc_db::hier::module_prefixes_or_diagnostic(d)?;
-        let classes = sc_db::hier::join_nets(d, &prefix);
+        let prefix = craft_db::hier::module_prefixes_or_diagnostic(d)?;
+        let classes = craft_db::hier::join_nets(d, &prefix);
         let class_of: Vec<u32> = (0..d.nets.len()).map(|n| classes.find(n)).collect();
         let mut slot_obj = vec![0_u32; model.pin_c2.len()];
         for obj in 0..model.objs.len() {
@@ -465,7 +465,7 @@ impl<'a> PortNets<'a> {
                 Some((class_of[net.index()] as usize, PinId::new(p)))
             })
             .collect();
-        let class_pins = sc_db::Csr::from_pairs(d.nets.len() as usize, || pairs.iter().copied());
+        let class_pins = craft_db::Csr::from_pairs(d.nets.len() as usize, || pairs.iter().copied());
         let top = d.top;
         let mut port_index = vec![u32::MAX; d.ports.len() as usize];
         let mut k = 0_u32;
@@ -571,7 +571,7 @@ impl<'a> PortNets<'a> {
         let Some(libs) = d.libs.as_deref() else {
             return Vec::new();
         };
-        let forward = !matches!(*d.ports.dir.get(port.raw()), sc_db::PortDir::Output);
+        let forward = !matches!(*d.ports.dir.get(port.raw()), craft_db::PortDir::Output);
         let dir_of = |p: PinId| -> Option<(PinDirection, bool)> {
             let inst = *d.pins.inst.get(p.raw());
             let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {

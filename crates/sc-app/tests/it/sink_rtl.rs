@@ -8,13 +8,13 @@ use super::common;
 use std::sync::{Arc, Mutex};
 
 use common::{build, flow_of, opts};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::{Diagnostic, Location};
-use sc_api::event::{Event, EventBody};
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::{Diagnostic, Location};
+use craft_api::event::{Event, EventBody};
+use craft_kernel::Ctx;
 use sc_app::flow::Flow;
 use sc_app::session::{Session, SessionHistoryPolicy};
 use sc_app::sink::{RtlText, Sink};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -45,7 +45,7 @@ impl Command<Ctx> for Span {
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
         ctx.env.emit(
-            Diagnostic::new(sc_frontend::codes::SLANG_WARNING, "a span").at(Location::Span {
+            Diagnostic::new(craft_frontend::codes::SLANG_WARNING, "a span").at(Location::Span {
                 file: FILE.into(),
                 start: 12,
                 end: 18,
@@ -118,7 +118,7 @@ fn an_ordinary_run_offers_the_rtl_before_a_span_diagnostic() {
     let dir = tempfile::tempdir().unwrap();
     let flow = Flow::parse(&steps(dir.path()), "t.toml", &reg()).unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let mut s = Session::new(reg(), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(reg(), build(), &craft_worker::Workers::default()).unwrap();
     let report = s
         .run_flow(&flow, &opts(), &mut [Box::new(Spy(Arc::clone(&seen)))])
         .unwrap();
@@ -130,7 +130,7 @@ fn an_ordinary_run_offers_the_rtl_before_a_span_diagnostic() {
 fn an_interactive_session_offers_the_rtl_before_a_span_diagnostic() {
     let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let mut s = Session::new(reg(), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(reg(), build(), &craft_worker::Workers::default()).unwrap();
     s.enable_interactive(SessionHistoryPolicy::new(3).unwrap())
         .unwrap();
     // An interactive step has no input step: each line is a flow of its own.
@@ -174,7 +174,7 @@ fn a_root_through_a_link_holds_a_source_by_its_real_path() {
         )
         .unwrap();
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let mut s = Session::new(reg(), build(), &sc_worker::Workers::default()).unwrap();
+        let mut s = Session::new(reg(), build(), &craft_worker::Workers::default()).unwrap();
         let report = s
             .run_flow(&flow, &opts(), &mut [Box::new(Spy(Arc::clone(&seen)))])
             .unwrap();

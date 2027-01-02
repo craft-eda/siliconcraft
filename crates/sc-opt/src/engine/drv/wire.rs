@@ -30,7 +30,7 @@
     reason = "the names and the nesting of the published source"
 )]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use super::super::buftree::{Bn, Item, Kind, dist};
 use super::super::elmore::{margined, wire_slew};

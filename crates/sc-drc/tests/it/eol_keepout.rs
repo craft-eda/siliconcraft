@@ -6,8 +6,8 @@
 //! 150 or wider where it can, so that it has no line end of its own that would find the
 //! trigger.
 
-use sc_core::geom::Rect;
-use sc_db::library::{
+use craft_core::geom::Rect;
+use craft_db::library::{
     EnclosureSide, EolKeepOut, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd,
     KeepOutOtherEol, KeepOutWay, LineEndGap,
 };
@@ -391,7 +391,7 @@ fn the_technology_names_a_condition_it_cannot_judge() {
     let notes = |gaps: &[(i32, i32, Option<u32>)]| {
         let mut k = base();
         k.clauses.line_end = Some(KeepOutLineEnd::Gap);
-        let mut rules = vec![sc_db::library::LayerRules::default(); 3];
+        let mut rules = vec![craft_db::library::LayerRules::default(); 3];
         rules[0].eol_keepout.push(k);
         rules[0].line_end_gaps = gaps
             .iter()

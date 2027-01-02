@@ -34,18 +34,18 @@ pub use record::{
     Stage, State, Tree, TreeMeta, UserData,
 };
 
-use sc_api::diag::Diagnostic;
-use sc_db::{Design, Txn};
+use craft_api::diag::Diagnostic;
+use craft_db::{Design, Txn};
 
 /// The instances the live clock trees of `design` are made of: the repeaters and gates, sorted.
 /// A register sink is not one: a repair may give it a larger cell, so it may have to move. Empty
 /// without a live record.
 #[must_use]
-pub fn tree_cells(design: &Design) -> Vec<sc_core::id::InstId> {
+pub fn tree_cells(design: &Design) -> Vec<craft_core::id::InstId> {
     let Some(rec) = ClockTreeRecord::of(design).filter(|r| r.is_live()) else {
         return Vec::new();
     };
-    let mut out: Vec<sc_core::id::InstId> = rec
+    let mut out: Vec<craft_core::id::InstId> = rec
         .trees()
         .iter()
         .flat_map(|t| {
@@ -72,7 +72,7 @@ pub fn tree_cells(design: &Design) -> Vec<sc_core::id::InstId> {
 pub fn drop_for_placement(
     txn: &mut Txn<'_>,
     command: &str,
-) -> Result<Option<Diagnostic>, sc_db::DbError> {
+) -> Result<Option<Diagnostic>, craft_db::DbError> {
     let Some(rec) = ClockTreeRecord::of(txn.design()).filter(|r| r.is_live()) else {
         return Ok(None);
     };

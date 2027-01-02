@@ -17,9 +17,9 @@
 
 use std::fmt::Write as _;
 
-use sc_alloc_probe::Live;
-use sc_kernel::run_at;
-use sc_pass::run_pass;
+use craft_alloc_probe::Live;
+use craft_kernel::run_at;
+use craft_pass::run_pass;
 use sc_synth::host::{WordText, host_env};
 use sc_synth::{MemoryMap, MemoryMapCfg, MemoryMapRefinement, WordSubject};
 

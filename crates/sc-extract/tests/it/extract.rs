@@ -1,7 +1,7 @@
-use sc_core::geom::Orient;
-use sc_core::id::{LibCellId, NetId};
-use sc_db::{MasterRef, PlaceStatus, Via, ViaRef};
-use sc_kernel::determinism_check;
+use craft_core::geom::Orient;
+use craft_core::id::{LibCellId, NetId};
+use craft_db::{MasterRef, PlaceStatus, Via, ViaRef};
+use craft_kernel::determinism_check;
 
 use crate::common::*;
 
@@ -109,14 +109,14 @@ fn dangling_stub_is_an_internal_node() {
         t.add_seg(wire(n, M1, pt(2_000, 0), pt(2_000, 1_000), 140))
             .unwrap();
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(0),
             at: pt(4_000, 0),
             orient: Orient::N,
-            kind: sc_db::RouteKind::Regular,
-            status: sc_db::RouteStatus::Routed,
-            shape: sc_db::RouteShape::None,
+            kind: craft_db::RouteKind::Regular,
+            status: craft_db::RouteStatus::Routed,
+            shape: craft_db::RouteShape::None,
         })
         .unwrap();
     });
@@ -165,14 +165,14 @@ fn via_r_from_the_library() {
         t.add_seg(wire(n, M2, pt(1_000, 0), pt(1_000, 2_000), 140))
             .unwrap();
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(0),
             at: pt(1_000, 0),
             orient: Orient::N,
-            kind: sc_db::RouteKind::Regular,
-            status: sc_db::RouteStatus::Routed,
-            shape: sc_db::RouteShape::None,
+            kind: craft_db::RouteKind::Regular,
+            status: craft_db::RouteStatus::Routed,
+            shape: craft_db::RouteShape::None,
         })
         .unwrap();
     });
@@ -201,7 +201,7 @@ fn a_pin_is_the_node_at_its_point() {
         t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "u",
                 top,
                 MasterRef::LibCell(LibCellId::new(0)),
@@ -227,7 +227,7 @@ fn identical_at_1_and_8_threads() {
     let mut t = w.db.begin();
     let nets: Vec<NetId> = names
         .iter()
-        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, w.top).unwrap())
+        .map(|n| t.add_net(craft_db::ROOT_SCOPE, n, w.top).unwrap())
         .collect();
     for (i, &n) in nets.iter().enumerate() {
         let y = i32::try_from(i).unwrap() * 480;
@@ -244,14 +244,14 @@ fn identical_at_1_and_8_threads() {
             t.add_seg(wire(n, M2, pt(x, y), pt(x, y + 5_000), 140))
                 .unwrap();
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net: n,
                 via: ViaRef::Lib(0),
                 at: pt(x, y),
                 orient: Orient::N,
-                kind: sc_db::RouteKind::Regular,
-                status: sc_db::RouteStatus::Routed,
-                shape: sc_db::RouteShape::None,
+                kind: craft_db::RouteKind::Regular,
+                status: craft_db::RouteStatus::Routed,
+                shape: craft_db::RouteShape::None,
             })
             .unwrap();
         }
@@ -261,7 +261,7 @@ fn identical_at_1_and_8_threads() {
     let snap = w.db.snapshot();
     let bits = determinism_check(|| {
         let ((nets, diags), terms) =
-            sc_extract::extract_terms(&snap, &rules, &metal_of, &sc_kernel::Job::new(None))
+            sc_extract::extract_terms(&snap, &rules, &metal_of, &craft_kernel::Job::new(None))
                 .unwrap();
         let mut v: Vec<u64> = Vec::new();
         for (n, t) in &terms {
@@ -292,7 +292,7 @@ fn identical_at_1_and_8_threads() {
     // The m3 wires over the m1 wires have a diagonal term, so the pass is part of what is
     // compared.
     let (_, terms) =
-        sc_extract::extract_terms(&snap, &rules, &metal_of, &sc_kernel::Job::new(None)).unwrap();
+        sc_extract::extract_terms(&snap, &rules, &metal_of, &craft_kernel::Job::new(None)).unwrap();
     let diag: f64 = terms
         .iter()
         .map(|(_, t)| t.fringe[sc_extract::Group::Diag as usize])
@@ -307,14 +307,14 @@ fn via_route(w: &mut World, name: &str, via: u32, y: i32) -> NetId {
         t.add_seg(wire(n, M2, pt(1_000, y), pt(1_000, y + 2_000), 140))
             .unwrap();
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(via),
             at: pt(1_000, y),
             orient: Orient::N,
-            kind: sc_db::RouteKind::Regular,
-            status: sc_db::RouteStatus::Routed,
-            shape: sc_db::RouteShape::None,
+            kind: craft_db::RouteKind::Regular,
+            status: craft_db::RouteStatus::Routed,
+            shape: craft_db::RouteShape::None,
         })
         .unwrap();
     });
@@ -349,7 +349,7 @@ fn a_path_without_extensions_has_the_centre_line_only() {
         t.add_seg(wire(a, M1, pt(0, 0), pt(10_000, 0), 140))
             .unwrap();
         // The same path with the extensions of the file given as 0.
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(b, M1, pt(0, 100_000), pt(10_000, 100_000), 140)
@@ -371,7 +371,7 @@ fn the_extension_of_a_neighbour_is_part_of_its_box() {
     // `a` has no extensions; `b` has the default ones, so its box is 0 to 5.07 um (and
     // -0.07), 0.34 um from `a`.
     let [a, _] = w.route(["a", "b"], |t, [a, b]| {
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             ext_a: Some(0),
             ext_b: Some(0),
             ..wire(a, M1, pt(0, 0), pt(10_000, 0), 140)
@@ -412,19 +412,19 @@ fn without_a_resistance_table_the_library_resistance_is_used_with_a_note() {
             .unwrap();
     });
     // Tables for metal 1 over the substrate only.
-    let row = |dist_um, fringe| sc_rcx_rules::Row {
+    let row = |dist_um, fringe| craft_rcx_rules::Row {
         dist_um,
         coupling: 0.0,
         fringe,
         res: 0.0,
     };
-    let rules = sc_rcx_rules::Rules::from_tables(
+    let rules = craft_rcx_rules::Rules::from_tables(
         3,
         false,
-        sc_rcx_rules::SectionCounts::default(),
-        vec![sc_rcx_rules::Table {
+        craft_rcx_rules::SectionCounts::default(),
+        vec![craft_rcx_rules::Table {
             metal: 1,
-            context: sc_rcx_rules::Context::Over { below: 0 },
+            context: craft_rcx_rules::Context::Over { below: 0 },
             width_um: 0.14,
             rows: vec![row(0.34, 0.1), row(2.0, 0.05)],
         }],

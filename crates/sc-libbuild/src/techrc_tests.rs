@@ -32,7 +32,7 @@ fn wires(layers: Vec<LayerRc>) -> TechRc {
     }
 }
 
-fn one(rc: &TechRc, layers: &mut [Layer]) -> Vec<sc_api::diag::Diagnostic> {
+fn one(rc: &TechRc, layers: &mut [Layer]) -> Vec<craft_api::diag::Diagnostic> {
     let mut ctx = Ctx::new();
     if rc.check(&mut ctx) {
         rc.apply(layers, &mut ctx);
@@ -61,7 +61,7 @@ fn both_sources_note_both_values_and_the_parameter_wins() {
     let d = one(&wires(vec![rc("met1", 0.5, 0.25)]), &mut layers);
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "LB0076");
-    assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
     let m = &d[0].message;
     assert!(
         m.contains("`met1`") && m.contains("0.5 kOhm/um, 0.25 fF/um"),

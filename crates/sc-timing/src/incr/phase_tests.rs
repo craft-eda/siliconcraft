@@ -1,9 +1,9 @@
 //! The phases of a timer build and of a sync that builds again (needs `SC_SKY130_HD`): each is
 //! a row under the phase of the command that is open, on the live handle of the job.
 
-use sc_api::live::Live;
-use sc_api::live::testing::PhaseLog;
-use sc_kernel::Job;
+use craft_api::live::Live;
+use craft_api::live::testing::PhaseLog;
+use craft_kernel::Job;
 
 use super::edit::tests::{insert_buffer, insert_buffer_in, knobs};
 use super::tests::chain;

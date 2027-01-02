@@ -5,8 +5,8 @@
 //! [`Rd`] hands out, so the same code runs on the plain state of the design and inside a
 //! strongly connected component (see [`crate::solve`]).
 
-use sc_db::Csr;
-use sc_db::library::{FnVar, Function, SeqKind, Sequential};
+use craft_db::Csr;
+use craft_db::library::{FnVar, Function, SeqKind, Sequential};
 
 use crate::activity::{Activity, ActivitySource};
 use crate::prob::{MAX_VARS, Table};
@@ -128,7 +128,7 @@ impl MasterRec {
                 en: cg.enable,
                 test: cg.test_pin,
                 latch_based: cg.latch_based,
-                falling: cg.edge == sc_db::library::GateEdge::Falling,
+                falling: cg.edge == craft_db::library::GateEdge::Falling,
             });
         } else if matches!(s.kind, SeqKind::Flop | SeqKind::Latch) {
             let get = |f: &Option<Function>, what: &'static str| -> Result<Table, SeqBad> {
@@ -152,13 +152,13 @@ impl MasterRec {
         rec
     }
 
-    pub(crate) fn of(master: &sc_db::library::Master) -> MasterRec {
+    pub(crate) fn of(master: &craft_db::library::Master) -> MasterRec {
         let fns: Vec<Option<&Function>> = master.pins.iter().map(|p| p.function.as_ref()).collect();
         let mut rec = MasterRec::build(&master.name, &fns, master.seq.as_ref());
         rec.outputs = master
             .pins
             .iter()
-            .map(|p| sc_db::PinRole::of_master_pin(p).may_drive())
+            .map(|p| craft_db::PinRole::of_master_pin(p).may_drive())
             .collect();
         rec
     }

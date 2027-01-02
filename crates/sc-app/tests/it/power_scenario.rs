@@ -2,16 +2,16 @@
 //! `SC_SKY130_HD`): the `scenario` parameter picks one of them.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
 fn standard() -> sc_app::Registry {
-    sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
+    sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 fn run(reg: &sc_app::Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
@@ -30,11 +30,11 @@ fn session(dir: &std::path::Path) -> (sc_app::Registry, Ctx) {
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
         .chain(sc_power::PowerKnobs::defs())
-        .chain([sc_kernel::backend_knob("sta")])
+        .chain([craft_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

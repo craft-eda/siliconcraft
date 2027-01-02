@@ -1,7 +1,7 @@
 use std::num::NonZeroU8;
 
-use sc_core::geom::Point;
-use sc_core::mask::Mask;
+use craft_core::geom::Point;
+use craft_core::mask::Mask;
 
 use super::{LayerMasks, WireMasks};
 

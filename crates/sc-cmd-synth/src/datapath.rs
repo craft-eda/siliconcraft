@@ -25,9 +25,9 @@
 //! a node, and the netlist and timer that follow it, are alive for the whole module), and the
 //! builds of the flops are not alive all at once (`map_design_live`).
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 pub(crate) use sc_opt::datapath::DatapathOut as Datapath;
 use sc_opt::datapath::tree::{TreeArrival, rebuild_trees_of};
 use sc_opt::datapath::{Datapath as DatapathPass, choose_architectures};

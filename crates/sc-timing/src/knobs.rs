@@ -1,6 +1,6 @@
 //! The knobs of the timer.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the timer.
     pub struct TimingKnobs in "timing" {
         /// The number of items one parallel chunk covers. The cut depends on this value and
@@ -153,7 +153,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the SDF file of `io.write_sdf`. The corners of the three columns are parameters
     /// of the command, because a knob has no free-text kind.
     pub struct SdfKnobs in "sdf" {
@@ -170,7 +170,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the timing of high-fanout nets before buffering.
     pub struct HfnKnobs in "timing.hfn" {
         /// The number of load terminals (sink pins and output ports) from which a net is a
@@ -180,7 +180,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
         /// The routing layers of signal nets, none or two names (a list, because a knob cannot
@@ -320,7 +320,7 @@ impl TimingKnobs {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobClass, KnobValue, Knobs};
+    use craft_api::knob::{KnobClass, KnobValue, Knobs};
 
     use super::*;
 
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_estimate_tree_is_measured_and_the_router_knobs_stay_proposed() {
-        use sc_api::knob::Provenance;
+        use craft_api::knob::Provenance;
         let defs = TimingKnobs::defs();
         let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
         // The tree of the estimate: measured against the routed and extracted sky130 Ibex, see
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn speed_knob_provenance_follows_the_measurements() {
-        use sc_api::knob::Provenance;
+        use craft_api::knob::Provenance;
         let defs = TimingKnobs::defs();
         let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
         // Measured, with the evidence on `design/timing/timing-speed`.

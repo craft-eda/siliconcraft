@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_db::library::TableVar;
+use craft_db::library::TableVar;
 use sc_timing::Rf;
 use sc_timing::delay::{PackedLib, PinThr, TableRef};
 use serde::{Deserialize, Serialize};
@@ -154,8 +154,8 @@ pub fn write(dir: &Path, digest: &str, t: &Table) -> Result<()> {
 }
 
 /// The thresholds of the output pin as the fit of the library build takes them.
-fn thresholds(thr: &PinThr) -> sc_db::library::Thresholds {
-    sc_db::library::Thresholds {
+fn thresholds(thr: &PinThr) -> craft_db::library::Thresholds {
+    craft_db::library::Thresholds {
         input_rise_pct: thr.input[0],
         input_fall_pct: thr.input[1],
         output_rise_pct: thr.output[0],
@@ -201,7 +201,7 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table, thr: &PinThr) -> R
         }
     }
     if let Some(old) = &lib.arcs[arc].wave[out.idx()] {
-        let table = |values: &[f64]| sc_db::library::Table {
+        let table = |values: &[f64]| craft_db::library::Table {
             var_1: Some(TableVar::InputSlewPs),
             index_1: t.slews.clone(),
             var_2: Some(TableVar::LoadFf),
@@ -222,7 +222,7 @@ pub fn patch(lib: &PackedLib, arc: usize, out: Rf, t: &Table, thr: &PinThr) -> R
             Err(sc_libbuild::FitFail::NoSolution(i, j)) => {
                 patched.arcs[arc].wave[out.idx()] = None;
                 patched.arcs[arc].wave_why[out.idx()] =
-                    Some(sc_db::library::WaveAbsent::FitNoSolution {
+                    Some(craft_db::library::WaveAbsent::FitNoSolution {
                         slew: u16::try_from(i).unwrap_or(u16::MAX),
                         load: u16::try_from(j).unwrap_or(u16::MAX),
                     });
@@ -266,8 +266,8 @@ mod tests {
         lib.arcs.push(sc_timing::delay::ArcRec {
             from_pin: 0,
             to_pin: 1,
-            kind: sc_db::library::ArcKind::Combinational,
-            sense: sc_db::library::Sense::Positive,
+            kind: craft_db::library::ArcKind::Combinational,
+            sense: craft_db::library::Sense::Positive,
             when: false,
             delay: [Some(t.clone()), Some(t.clone())],
             slew: [Some(t.clone()), Some(t)],
@@ -295,8 +295,8 @@ mod tests {
 
     /// The kit's waveform record of the arc of `tiny`: a CCS record that is not the fit of
     /// any table.
-    fn kit_wave() -> sc_db::library::DriverWaves {
-        sc_db::library::DriverWaves {
+    fn kit_wave() -> craft_db::library::DriverWaves {
+        craft_db::library::DriverWaves {
             slew: vec![10.0, 20.0],
             load: vec![1.0, 2.0],
             levels: vec![0.2, 0.5, 0.8],
@@ -304,18 +304,18 @@ mod tests {
             current: vec![0.1; 12],
             reference: vec![0.0, 0.0],
             swing: 0.7,
-            source: sc_db::library::WaveSource::Ccs,
+            source: craft_db::library::WaveSource::Ccs,
         }
     }
 
     /// The record of an arc as the lookup reads it.
-    fn wave_of(lib: &PackedLib, arc: usize, out: Rf) -> sc_db::library::DriverWaves {
+    fn wave_of(lib: &PackedLib, arc: usize, out: Rf) -> craft_db::library::DriverWaves {
         let w = lib.arcs[arc].wave[out.idx()].as_ref().unwrap();
         let r = |x: &std::ops::Range<u32>| lib.data[x.start as usize..x.end as usize].to_vec();
         let (slew, load, levels) = (r(&w.slew), r(&w.load), r(&w.levels));
         let n = slew.len() * load.len() * levels.len();
         let at = |s: u32| lib.data[s as usize..s as usize + n].to_vec();
-        sc_db::library::DriverWaves {
+        craft_db::library::DriverWaves {
             reference: r(&w.reference),
             time: at(w.t),
             current: at(w.i),
@@ -340,7 +340,7 @@ mod tests {
             slew: vec![8.0, 12.0, 9.0, 13.0],
         };
         let p = patch(&lib, 0, Rf::Rise, &t, &thr()).unwrap();
-        let table = |values: &[f64]| sc_db::library::Table {
+        let table = |values: &[f64]| craft_db::library::Table {
             var_1: Some(TableVar::InputSlewPs),
             index_1: t.slews.clone(),
             var_2: Some(TableVar::LoadFf),
@@ -348,7 +348,7 @@ mod tests {
             values: values.to_vec(),
         };
         let want = sc_libbuild::fit_tables(
-            &sc_db::library::Thresholds::default(),
+            &craft_db::library::Thresholds::default(),
             true,
             &table(&t.delay),
             &table(&t.slew),
@@ -356,7 +356,7 @@ mod tests {
         )
         .unwrap();
         let got = wave_of(&p, 0, Rf::Rise);
-        assert_eq!(got.source, sc_db::library::WaveSource::Fit);
+        assert_eq!(got.source, craft_db::library::WaveSource::Fit);
         assert_eq!(got, want);
         // The kit's record is not the fit, and the old library keeps it.
         assert_ne!(wave_of(&lib, 0, Rf::Rise), want);

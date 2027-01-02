@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sc_api::diag::Diagnostic;
-use sc_lef::{Lef, Macro};
-use sc_liberty::{Cell, Library};
+use craft_api::diag::Diagnostic;
+use craft_lef::{Lef, Macro};
+use craft_liberty::{Cell, Library};
 
 use crate::codes::{LB0003, LB0005, LB0012, LB0038, LB0042, LB0107, LB0174};
 use crate::ctx::Ctx;
@@ -15,7 +15,7 @@ fn is_power(use_: Option<&str>) -> bool {
 
 /// The direction word of a LEF pin as a Liberty direction, with the LEF default INPUT
 /// (LEF/DEF 5.7, p196) for a pin without `DIRECTION`. `None` for an unknown value.
-fn lef_direction(p: &sc_lef::Pin) -> Option<&'static str> {
+fn lef_direction(p: &craft_lef::Pin) -> Option<&'static str> {
     let Some(d) = p.direction.as_deref() else {
         return Some("input");
     };
@@ -257,7 +257,7 @@ fn pins(cell: &Cell, lib_file: &str, m: &Macro, lef_file: &str, ctx: &mut Ctx) {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Diagnostic, Location};
+    use craft_api::diag::{Diagnostic, Location};
 
     use super::*;
     use crate::physical::tests::{TECH, lef};
@@ -265,7 +265,7 @@ mod tests {
 
     fn liberty(cells: &str) -> Library {
         let src = format!("library (t) {{\n{cells}\n}}\n");
-        sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0
+        craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0
     }
 
     fn run(lib: &str, lef_src: &str) -> Vec<Diagnostic> {
@@ -326,7 +326,7 @@ mod tests {
             BUF_LEF,
         );
         assert_eq!(codes(&d), ["LB0038"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Warning);
         let m = &d[0].message;
         assert!(m.contains("INPUT") && m.contains("output"), "{m}");
         assert!(m.contains("Liberty is used"), "{m}");
@@ -373,7 +373,7 @@ mod tests {
         // Y is Liberty only; X is LEF only: one warning for the cell, not one for each pin.
         assert_eq!(names, ["buf"]);
         assert_eq!(codes(&d), ["LB0174"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Warning);
         assert_eq!(
             d[0].message,
             "cell `buf` is left out: its pins differ between t.lib and c.lef; \
@@ -486,12 +486,12 @@ mod tests {
 
     #[test]
     fn sky130_matches_lef() {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
         let tech_src = read(dir.join("sky130_fd_sc_hd__nom.tlef"));
-        let tech = sc_lef::read(&tech_src, "tech.lef").unwrap().0;
+        let tech = craft_lef::read(&tech_src, "tech.lef").unwrap().0;
         let lib_src = read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
-        let lib = sc_liberty::read(&lib_src, "sky.lib").unwrap().0;
+        let lib = craft_liberty::read(&lib_src, "sky.lib").unwrap().0;
         let mut names: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -500,7 +500,7 @@ mod tests {
         let files: Vec<(String, Lef)> = names
             .into_iter()
             .map(|p| {
-                let lef = sc_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
+                let lef = craft_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
                 (p.display().to_string(), lef)
             })
             .collect();
@@ -515,7 +515,7 @@ mod tests {
         assert!((li1.r_kohm_per_um.unwrap() - 12.8 / 0.17 / 1000.0).abs() < 1e-12);
         let errors: Vec<_> = d
             .iter()
-            .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+            .filter(|d| d.severity() == craft_api::diag::Severity::Error)
             .collect();
         assert_eq!(errors.len(), 0, "{errors:?}");
         let all: Vec<_> = d.iter().map(|d| d.code().as_str()).collect();

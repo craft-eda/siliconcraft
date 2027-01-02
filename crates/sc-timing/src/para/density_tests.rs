@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::density::{DensityTerm, WireDensity, net_box};
@@ -40,7 +40,7 @@ fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 }
 
 /// The map of the boxes `b` on tiles of `tile` um at 1000 database units per um.
-fn built(b: &[Option<Rect>], tile: f64) -> Result<WireDensity, sc_api::diag::Diagnostic> {
+fn built(b: &[Option<Rect>], tile: f64) -> Result<WireDensity, craft_api::diag::Diagnostic> {
     let boxes: Vec<_> = b.iter().map(|b| b.map(net_box)).collect();
     WireDensity::build(&boxes, tile, 1000.0)
 }
@@ -281,7 +281,7 @@ fn the_map_and_the_densities_are_the_same_at_1_and_8_threads() {
         })
         .collect();
     let at = |n: usize| {
-        sc_kernel::run_at(n, || {
+        craft_kernel::run_at(n, || {
             let m = built(&boxes, 7.0).unwrap();
             let rho: Vec<u64> = probes.iter().map(|&p| m.rho(p).to_bits()).collect();
             (m, rho)

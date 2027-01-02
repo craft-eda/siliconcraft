@@ -13,10 +13,10 @@
     reason = "tests; a, b are operands, s a select, w a width, k a narrow width"
 )]
 
-use sc_kernel::Env;
-use sc_pass::run_pass;
+use craft_kernel::Env;
+use craft_pass::run_pass;
+use craft_word::{NarrowOpts, OpKind, OpSpec, Pred, WordIr};
 use sc_synth::{NarrowCounts, WidthReduce, WordRefinement, WordSubject, narrow};
-use sc_word::{NarrowOpts, OpKind, OpSpec, Pred, WordIr};
 
 use crate::common::word_oracle::{B, regions};
 use crate::width_reduce_facts::module;
@@ -72,13 +72,13 @@ fn many_modules() -> WordIr {
 #[test]
 fn the_result_is_the_same_at_any_thread_count() {
     let ir = many_modules();
-    let one = sc_kernel::run_at(1, || run(&ir)).unwrap();
+    let one = craft_kernel::run_at(1, || run(&ir)).unwrap();
     assert!(one.1.stats.total() > 0);
     for threads in [8, 16] {
-        let n = sc_kernel::run_at(threads, || run(&ir)).unwrap();
+        let n = craft_kernel::run_at(threads, || run(&ir)).unwrap();
         assert_eq!(n.1, one.1, "{threads} threads");
         assert!(
-            sc_word::text::structurally_equal(&n.0, &one.0),
+            craft_word::text::structurally_equal(&n.0, &one.0),
             "{threads} threads"
         );
     }
@@ -103,7 +103,7 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     assert!(pass.counts.stats.total() > 0);
     let (direct, counts) = run(&ir);
     assert_eq!(pass.counts, counts);
-    assert!(sc_word::text::structurally_equal(&s.ir, &direct));
+    assert!(craft_word::text::structurally_equal(&s.ir, &direct));
 }
 
 #[test]
@@ -116,5 +116,5 @@ fn the_facts_off_pass_only_narrows_guarded_divisions() {
     let opts = NarrowOpts::default();
     let (after, counts) = narrow(&b.ir, opts).unwrap();
     assert_eq!(counts.stats.total(), 0);
-    assert!(sc_word::text::structurally_equal(&b.ir, &after));
+    assert!(craft_word::text::structurally_equal(&b.ir, &after));
 }

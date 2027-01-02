@@ -2,17 +2,17 @@
 //! a scope and the scope tree of a region read back from the netlist.
 //!
 //! The inline keeps the instance tree as the scope tree of the body.
-//! Every name here is built and split through [`sc_core::hier_name`]: a path is a [`HierPath`],
+//! Every name here is built and split through [`craft_core::hier_name`]: a path is a [`HierPath`],
 //! the name of an object of a scope is [`HierPath::object`], and the scope of a flat name is the
-//! scope part of [`sc_core::hier_name::split_leaf`], so no code splits a name at a separator by hand.
+//! scope part of [`craft_core::hier_name::split_leaf`], so no code splits a name at a separator by hand.
 
 use std::collections::BTreeSet;
 
-use sc_bit::{BModuleId, BitIr};
-use sc_core::hier_name::HierPath;
-use sc_core::id::ScopeId;
-use sc_core::names::NameLookup;
-use sc_db::Design;
+use craft_bit::{BModuleId, BitIr};
+use craft_core::hier_name::HierPath;
+use craft_core::id::ScopeId;
+use craft_core::names::NameLookup;
+use craft_db::Design;
 
 /// The instance path of each scope of module `m`, from its scope tree: the root is scope 0.
 /// Empty when the module has no tree or a name of it is no path segment.

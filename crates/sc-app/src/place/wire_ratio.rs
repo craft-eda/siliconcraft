@@ -11,8 +11,8 @@
 //! against vertical layers. Every sum is an integer, so the values do not depend on the thread
 //! count.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
 use sc_grid::capacity::{CapacityMap, TRACK_FRAC_BITS, TrackLayer, track_positions};
 use sc_grid::layers::RoutingLayer;
 

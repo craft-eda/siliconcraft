@@ -17,12 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::id::NetId;
-use sc_kernel::{Backend, Ctx, try_map_costed};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::id::NetId;
+use craft_kernel::{Backend, Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
 use sc_timing::codes::INVARIANT;
 use sc_timing::para::RcState;
@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::codes::{SPEF_WRITE_NO_COUPLING, SPEF_WRITE_UNUSABLE};
 use sc_timing::ctx::KNOBS_NO_MODEL;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteSpefCmd));
 }
 
@@ -89,8 +89,8 @@ pub(crate) struct SpefWritten {
 }
 
 /// The instance and pin of a flat pin name: the pin is the part after the last `/`.
-fn split_pin(name: &str) -> Result<(sc_core::hier_name::HierPath, &str), Diagnostic> {
-    sc_core::hier_name::HierPath::split_pin(name).ok_or_else(|| {
+fn split_pin(name: &str) -> Result<(craft_core::hier_name::HierPath, &str), Diagnostic> {
+    craft_core::hier_name::HierPath::split_pin(name).ok_or_else(|| {
         Diagnostic::new(
             INVARIANT,
             format!("the cell pin `{name}` has no instance part"),
@@ -150,8 +150,8 @@ struct Records {
 /// `routed`, which are in net order, one task per net.
 fn records(
     t: &Timer,
-    at: &dyn sc_db::PlacementView,
-    routed: &[(u32, Arc<sc_db::RcNet>)],
+    at: &dyn craft_db::PlacementView,
+    routed: &[(u32, Arc<craft_db::RcNet>)],
 ) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics(at)?.ok_or_else(|| {
         Diagnostic::new(INVARIANT, "the timer of `io.write_spef` has no wire model")
@@ -194,7 +194,7 @@ fn records(
 /// The record of net `n` from its Steiner tree.
 fn estimate(
     t: &Timer,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     um: &dyn Fn(i32) -> f64,
     n: &NetParasitics,
 ) -> Result<Estimated, Diagnostic> {
@@ -350,7 +350,7 @@ io.write_spef -path out/help/flat.spef -label spef
             .first()
             .and_then(|c| d.parasitics.iter().find(|p| p.rc_corner == c.rc))
             .map(|p| &**p);
-        let at = sc_db::DesignPlacement::new(&snap);
+        let at = craft_db::DesignPlacement::new(&snap);
         let routed = t.route_networks(&at)?;
         let rec = records(&t, &at, &routed)?;
         let mut ports: BTreeMap<String, SpefDir> = BTreeMap::new();
@@ -365,7 +365,7 @@ io.write_spef -path out/help/flat.spef -label spef
         }
         // The stored networks the timer uses (and those it does not time), and the networks of the
         // global route.
-        let mut used: Vec<(NetId, &sc_db::RcNet)> = stored
+        let mut used: Vec<(NetId, &craft_db::RcNet)> = stored
             .into_iter()
             .flat_map(|s| s.iter().map(|(n, rc)| (n, &**rc)))
             .collect();
@@ -425,7 +425,10 @@ io.write_spef -path out/help/flat.spef -label spef
             &nets,
         )?;
         std::fs::write(&p.path, text).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot write {}: {e}", p.path),
+            )
         })?;
         #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
         for (name, v) in [

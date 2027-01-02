@@ -15,8 +15,8 @@ use crate::codes::{
 use crate::coverage::Support;
 use crate::model::{ObjSpec, Query, QueryKind, RegisterResult, SrcSpan};
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::hier_name::{self, Form, HierPath};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::hier_name::{self, Form, HierPath};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -2560,8 +2560,8 @@ mod tests {
     /// The source text each diagnostic points at.
     fn at<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
         match &d.locations[..] {
-            [sc_api::diag::Location::Span { start, end, .. }] => {
-                &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            [craft_api::diag::Location::Span { start, end, .. }] => {
+                &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
             }
             other => panic!("{other:?}"),
         }
@@ -3091,7 +3091,7 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0001"]);
         assert!(matches!(
             &d[0].locations[..],
-            [sc_api::diag::Location::Span {
+            [craft_api::diag::Location::Span {
                 start: 2,
                 end: 3,
                 ..
@@ -3725,7 +3725,7 @@ mod tests {
         let (c, d) = eval_skipping(src, "t.sdc", None, &mut Vars::new(), &[skip(2)]);
         assert_eq!(names(&c), ["a", "c", "d"]);
         assert_eq!(codes(&d), ["SDC0024"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Warning);
         assert_eq!(at("a 1\nb [get_ports x]", &d[0]), "b [get_ports x]");
         assert!(d[0].message.contains("line 2"), "{}", d[0].message);
         assert!(
@@ -3750,7 +3750,7 @@ mod tests {
             let (c, d) = eval_skipping(src, "t.sdc", None, &mut Vars::new(), &[skip]);
             assert_eq!(names(&c), ["a", "b", "c"], "{line}");
             assert_eq!(codes(&d), ["SDC0025"], "{line}");
-            assert_eq!(d[0].severity(), sc_api::diag::Severity::Error);
+            assert_eq!(d[0].severity(), craft_api::diag::Severity::Error);
             assert!(
                 d[0].message.contains(&format!("line {line}")),
                 "{}",

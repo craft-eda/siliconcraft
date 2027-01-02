@@ -44,7 +44,7 @@ pub(super) fn def_text(die: i32) -> String {
         .collect()
 }
 
-pub(super) fn read(dir: &std::path::Path, text: &str) -> sc_kernel::Ctx {
+pub(super) fn read(dir: &std::path::Path, text: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -67,7 +67,7 @@ pub(super) fn read(dir: &std::path::Path, text: &str) -> sc_kernel::Ctx {
     ctx
 }
 
-fn tracks(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn tracks(ctx: &mut craft_kernel::Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "floorplan.tracks", ctx, p)
 }
 
@@ -80,7 +80,7 @@ fn track_lines(def: &str) -> String {
     out
 }
 
-fn write_def(ctx: &mut sc_kernel::Ctx, path: &std::path::Path) -> String {
+fn write_def(ctx: &mut craft_kernel::Ctx, path: &std::path::Path) -> String {
     run(
         &standard(),
         "io.write_def",
@@ -111,7 +111,7 @@ fn the_default_tracks_on_the_serial_link_die_are_those_of_the_reference_flow() {
     assert_eq!(track_lines(&text), REFERENCE);
     let mut again = read(dir.path(), &text);
     let (a, b) = (again.db.snapshot(), ctx.db.snapshot());
-    let rows = |d: &sc_db::Design| -> Vec<(u32, sc_db::TrackDir, i32, u32, i32)> {
+    let rows = |d: &craft_db::Design| -> Vec<(u32, craft_db::TrackDir, i32, u32, i32)> {
         let t = &d.tracks;
         (0..t.len())
             .map(|r| {
@@ -162,10 +162,10 @@ fn rules_replace_the_tracks_of_their_layers_only_and_undo_restores_them() {
     let mut ctx = read(dir.path(), &def_text(496_795));
     tracks(&mut ctx, json!({})).unwrap();
     let before = ctx.db.snapshot();
-    let count = |s: &sc_db::Snapshot| {
+    let count = |s: &craft_db::Snapshot| {
         let t = &s.design.tracks;
         (0..t.len())
-            .filter(|&r| t.is_alive(sc_core::id::TrackId::new(r)))
+            .filter(|&r| t.is_alive(craft_core::id::TrackId::new(r)))
             .count()
     };
     assert_eq!(count(&before), 12);

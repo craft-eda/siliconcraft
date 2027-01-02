@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use serde_json::{Value, json};
 
 use crate::route_must_join::{check, ctx_of, global, step};
@@ -48,7 +48,7 @@ const Y2: [(i32, i32, i32); 2] = [(2000, 2900, 850), (2000, 2900, 1870)];
 
 /// The library of the cells `one` and `two`, whose pins have the property when `only`.
 fn library(dir: &Path, name: &str, only: bool) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let p = if only { ONLY } else { "" };
     let cell = |cell: &str, y: &[(i32, i32, i32)], join: &str| {
         format!(
@@ -109,7 +109,7 @@ fn pins() -> Vec<(&'static str, Rect)> {
 
 /// [`DESIGN`] routed with `lib` at `threads` threads: the session, the output of the step and
 /// the DEF file.
-fn routed(dir: &Path, lib: &str, threads: usize) -> (sc_kernel::Ctx, Value, PathBuf) {
+fn routed(dir: &Path, lib: &str, threads: usize) -> (craft_kernel::Ctx, Value, PathBuf) {
     let placed = dir.join("placed.def");
     std::fs::write(&placed, DESIGN).unwrap();
     rayon::ThreadPoolBuilder::new()
@@ -131,7 +131,7 @@ fn routed(dir: &Path, lib: &str, threads: usize) -> (sc_kernel::Ctx, Value, Path
 }
 
 /// The routed shapes of the design: net, layer name and rectangle.
-fn shapes(ctx: &sc_kernel::Ctx) -> Vec<(String, String, Rect)> {
+fn shapes(ctx: &craft_kernel::Ctx) -> Vec<(String, String, Rect)> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
@@ -144,7 +144,7 @@ fn shapes(ctx: &sc_kernel::Ctx) -> Vec<(String, String, Rect)> {
                 return None;
             };
             Some((
-                sc_io::def::write::net_name(d, sc_core::id::NetId::new(n)).unwrap(),
+                sc_io::def::write::net_name(d, craft_core::id::NetId::new(n)).unwrap(),
                 libs.layers()[usize::from(s.layer)].name.clone(),
                 s.rect,
             ))
@@ -154,7 +154,7 @@ fn shapes(ctx: &sc_kernel::Ctx) -> Vec<(String, String, Rect)> {
 
 /// Per pin of [`pins`], whether a cut of `via` of its net has its centre on the centre line of
 /// the bar and lies within it along the bar.
-fn cut_in(ctx: &sc_kernel::Ctx) -> Vec<bool> {
+fn cut_in(ctx: &craft_kernel::Ctx) -> Vec<bool> {
     let shapes = shapes(ctx);
     pins()
         .iter()
@@ -252,7 +252,7 @@ fn route_check_reports_a_planar_connection_and_a_via_beside_the_pin() {
 #[test]
 fn a_cut_is_inside_a_pin_by_its_shape_on_the_layer_above() {
     let dir = tempfile::tempdir().unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let lef = dir.path().join("strap.lef");
     std::fs::write(
         &lef,

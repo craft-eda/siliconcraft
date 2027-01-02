@@ -2,12 +2,12 @@
 //! the ports and the boundary buffers by before the mapping are the names it finds them by after.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_bit::{BIT, BitIr};
+use craft_bit::{BIT, BitIr};
+use craft_text::glob::Pattern;
+use craft_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_synth::bit_objects::BitObjects;
-use sc_text::glob::Pattern;
 use sc_timing::source::netlist::NetlistSource;
 use sc_timing::source::{ObjectIndex, QueryKind};
-use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 use crate::synth_blocks::{call, ctx_of, nary, read_sdc, registry, steps};
 
@@ -280,7 +280,7 @@ fn the_clock_sources_before_the_mapping_are_those_of_the_timer_after_it() {
     let snap = c.db.snapshot();
     let ir: BitIr = snap.design.ext::<BitIr>(&BIT).unwrap().clone();
     let libs = crate::synth_lower::sky130();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let top = ir.roots()[0];
     let ix = BitObjects::new(&ir, top, libs, None).unwrap();
     let (packed, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
@@ -331,7 +331,7 @@ fn the_clock_sources_before_the_mapping_are_those_of_the_timer_after_it() {
         .roots
         .iter()
         .map(|&n| {
-            let net = nets.net(sc_bit::Lit::new(n, false)).unwrap();
+            let net = nets.net(craft_bit::Lit::new(n, false)).unwrap();
             snap.design.net_name(net).into_owned()
         })
         .collect();
@@ -450,7 +450,7 @@ fn a_pin_inside_a_kept_block_is_a_root_that_the_timer_finds_after_the_mapping() 
     let snap = c.db.snapshot();
     let ir: BitIr = snap.design.ext::<BitIr>(&BIT).unwrap().clone();
     let libs = crate::synth_lower::sky130();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let cons = snap.design.constraints.clone();
     let roots = sc_synth::roots_of_design(&ir, &cons, libs, None, &job, None).unwrap();
     assert!(roots.notes.is_empty(), "{:?}", roots.notes);
@@ -473,7 +473,7 @@ fn a_pin_inside_a_kept_block_is_a_root_that_the_timer_finds_after_the_mapping() 
         let net = stored
             .module(wrap)
             .unwrap()
-            .net(sc_bit::Lit::new(roots.roots[0], false))
+            .net(craft_bit::Lit::new(roots.roots[0], false))
             .unwrap();
         snap.design.net_name(net).into_owned()
     };

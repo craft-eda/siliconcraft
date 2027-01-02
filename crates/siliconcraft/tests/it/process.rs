@@ -1,5 +1,5 @@
 //! The `siliconcraft` binary as a process: its version, its allocator, the run directory that a
-//! run writes and the exit codes. The command line itself is tested in `sc-cli`.
+//! run writes and the exit codes. The command line itself is tested in `craft-cli`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::path::Path;

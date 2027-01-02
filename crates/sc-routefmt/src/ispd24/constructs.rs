@@ -4,8 +4,8 @@
 //! The inventory in `data/ispd24-inventory.tsv` lists the constructs of the contest paper and
 //! of the contest evaluator; `tests/it/keywords.rs` checks it against this table both ways.
 
-use sc_api::construct_table;
-use sc_format::coverage::Construct;
+use craft_api::construct_table;
+use craft_format::coverage::Construct;
 
 /// Every line form the readers know. Any other line is `IGR0201` (resources), `IGR0301`
 /// (nets) or `IGR0401` (route).

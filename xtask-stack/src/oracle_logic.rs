@@ -6,7 +6,7 @@
 //! rows only.
 //!
 //! For one pass and each input (`bench/reference/logic/inputs.toml`) it runs the pass of each tool
-//! on the AIG, reads the answer back with `sc_aiger` and gives one row: AND count and levels
+//! on the AIG, reads the answer back with `craft_aiger` and gives one row: AND count and levels
 //! (counted by us on the file, so every tool is counted the same way), the mapped delay and area of
 //! ABC's own mapper and timer (the same script for every row, so rows compare), and whether the
 //! answer is equal to the input. Equality is decided twice, by the SAT sweep of `sc-check` and by
@@ -29,12 +29,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use sc_aiger::{Aig, SymKind};
-use sc_bit::BitIr;
-use sc_bit::aiger::aig_to_module;
+use craft_aiger::{Aig, SymKind};
+use craft_bit::BitIr;
+use craft_bit::aiger::aig_to_module;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
 use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, check_comb, comb_cut, id_key, pair};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use serde::{Deserialize, Serialize};
 
 /// The input list, relative to the workspace root.
@@ -287,7 +287,7 @@ pub fn parse_stime(text: &str) -> Result<Mapped> {
 
 fn read_aig(path: &Path) -> Result<Aig> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    sc_aiger::read(&bytes, &path.display().to_string()).map_err(|ds| {
+    craft_aiger::read(&bytes, &path.display().to_string()).map_err(|ds| {
         anyhow::anyhow!(
             "{}: {}",
             path.display(),
@@ -308,7 +308,7 @@ fn output_names(aig: &Aig) -> Vec<String> {
         .collect()
 }
 
-fn module_of(aig: &Aig) -> Result<(BitIr, sc_bit::BModuleId)> {
+fn module_of(aig: &Aig) -> Result<(BitIr, craft_bit::BModuleId)> {
     // Ports are named by position, so two files with different or no symbols pair up.
     let mut bare = aig.clone();
     bare.symbols.clear();
@@ -590,11 +590,11 @@ fn recipe_script(input: &Path, files: &[PathBuf; 4]) -> String {
         format!("read {}", input.display()),
         "strash".to_owned(),
         w(&files[0]),
-        sc_logic::recipe::RECIPE_A.to_owned(),
+        craft_logic::recipe::RECIPE_A.to_owned(),
         w(&files[1]),
     ];
     let mut next = 2;
-    for seg in sc_logic::recipe::sat_sweep(FRAIG_CONFLICTS).split("; ") {
+    for seg in craft_logic::recipe::sat_sweep(FRAIG_CONFLICTS).split("; ") {
         parts.push(seg.to_owned());
         if (seg.starts_with("&fraig") || seg.starts_with("&dc2")) && next < files.len() {
             parts.extend(["&put".to_owned(), w(&files[next]), "&get -n".to_owned()]);
@@ -773,7 +773,7 @@ pub fn run(root: &Path, pass: &str, wanted: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_aiger::{AigAnd, Format, Symbol};
+    use craft_aiger::{AigAnd, Format, Symbol};
     use std::cell::RefCell;
 
     /// The workspace root, from the run time value of `CARGO_MANIFEST_DIR` (a test binary may be
@@ -836,7 +836,7 @@ mod tests {
     fn write(dir: &Path, name: &str, aig: &Aig) -> PathBuf {
         let p = dir.join(name);
         // ASCII: the hand-built AIGs are not in binary order
-        std::fs::write(&p, sc_aiger::write(aig, Format::Ascii).unwrap()).unwrap();
+        std::fs::write(&p, craft_aiger::write(aig, Format::Ascii).unwrap()).unwrap();
         p
     }
 
@@ -1049,7 +1049,7 @@ mod tests {
     fn the_recipe_script_follows_the_first_pass_and_writes_each_stage() {
         let files = [0, 1, 2, 3].map(|i| PathBuf::from(format!("/w/s{i}.aig")));
         let script = recipe_script(Path::new("/w/in.aig"), &files);
-        assert!(script.contains(sc_logic::recipe::RECIPE_A), "{script}");
+        assert!(script.contains(craft_logic::recipe::RECIPE_A), "{script}");
         assert!(script.contains("&fraig -x -C 3000"), "{script}");
         // each file is written once, in stage order
         let at = |f: &str| script.find(&format!("write_aiger {f}")).unwrap();

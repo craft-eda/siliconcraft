@@ -18,17 +18,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::PinId;
-use sc_core::names::NameLookup;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::PinId;
+use craft_core::names::NameLookup;
+use craft_db::{PlaceStatus, Snapshot};
+use craft_kernel::Ctx;
 use sc_ctree::{ClockTreeRecord, Obj, Role};
 use sc_cts::codes::{
     ANNOTATE_AFTER_TREE, ANNOTATION_KEPT, INTERNAL, NO_GATES_TO_ANNOTATE, TRIAL_NOT_LEGAL,
 };
-use sc_db::{PlaceStatus, Snapshot};
-use sc_kernel::Ctx;
 use sc_place::{ObjSrc, PlaceModel, Scope};
 use sc_timing::{
     ClockId, ClockSinkKey, El, Entry, LATENCY_ANNOTATIONS, LatencyAnnotations, Rf, Writer,
@@ -105,7 +105,7 @@ fn arrivals(t: &Trial<'_>) -> Vec<TreeArrivals> {
         .filter_map(|(_, p)| *p)
         .collect();
     let start = super::close::starts(&t.made, &t.parent, &t.planned, &none);
-    sc_kernel::map_range(t.made.len(), |k| {
+    craft_kernel::map_range(t.made.len(), |k| {
         let m = &t.made[k];
         let mut out = TreeArrivals::default();
         for (s, (obj, role)) in m.objs.iter().enumerate() {
@@ -138,7 +138,7 @@ pub(super) fn register_arrivals(t: &Trial<'_>) -> Vec<f64> {
 /// The entries of the gates of `t` and the figures of each clock, from the arrivals; and the
 /// number of gates that have a key an entry of another writer holds (`others`).
 fn estimate(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     a: &sc_ctree::Adopted,
     t: &Trial<'_>,
     others: &BTreeSet<EntryKey>,
@@ -284,7 +284,7 @@ fn legalised(ctx: &Ctx, snap: &Snapshot) -> Result<Snapshot, Diagnostic> {
 }
 
 /// The latency annotations of the design, or none.
-fn table_of(snap: &sc_db::Snapshot) -> LatencyAnnotations {
+fn table_of(snap: &craft_db::Snapshot) -> LatencyAnnotations {
     snap.design
         .ext::<LatencyAnnotations>(&LATENCY_ANNOTATIONS)
         .cloned()
@@ -292,7 +292,7 @@ fn table_of(snap: &sc_db::Snapshot) -> LatencyAnnotations {
 }
 
 /// The keys of the entries of writers other than the estimate.
-fn other_writers(snap: &sc_db::Snapshot) -> BTreeSet<EntryKey> {
+fn other_writers(snap: &craft_db::Snapshot) -> BTreeSet<EntryKey> {
     table_of(snap)
         .entries()
         .iter()

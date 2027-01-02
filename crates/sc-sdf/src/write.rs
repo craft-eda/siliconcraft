@@ -34,7 +34,7 @@
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 
-use sc_api::diag::Code;
+use craft_api::diag::Code;
 
 use crate::codes::{
     SDF0001, SDF0002, SDF0003, SDF0004, SDF0005, SDF0006, SDF0007, SDF0008, SDF0009,

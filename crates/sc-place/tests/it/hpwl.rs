@@ -14,9 +14,9 @@
 use crate::common;
 
 use common::{Parts, design, inst, load_db, model, nets as nets_text, nodes, obj, pl, scl};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::PlaceStatus;
-use sc_kernel::run_at;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::PlaceStatus;
+use craft_kernel::run_at;
 use sc_place::{hpwl, hpwl_f64, hpwl_per_net, hpwl_split};
 
 fn four_cells() -> Parts {

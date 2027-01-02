@@ -21,12 +21,12 @@
 //! the limit, so a driver is not resized for an input slew its own driver will repair. Our timer
 //! is not changed; the clamp is in the read of the driver's arcs ([`open`]).
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PinId, PortId};
+use craft_db::library::PinDirection;
+use craft_db::{Design, LibSet, PlaceStatus};
 use sc_buffer::Sizes;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
-use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, PlaceStatus};
 use sc_timing::Scenario;
 use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 use sc_timing::stage::{NetStage, StageCalc, StageTree};
@@ -468,7 +468,7 @@ pub fn open(cx: &Cx<'_>, id: NetId) -> Result<Option<Net>, Diagnostic> {
     if let Some(i) = inst {
         let m = cx.libs.master(cell);
         fixed = *d.insts.status.get(i.raw()) == PlaceStatus::Fixed
-            || m.class != sc_db::library::MasterClass::Core;
+            || m.class != craft_db::library::MasterClass::Core;
         tristate = m
             .pins
             .get(usize::from(out_pin))
@@ -773,7 +773,7 @@ fn fanout_resize(cx: &Cx<'_>, n: &Net, f: &Facts, repeaters: f64) -> Option<LibC
 /// reach.
 fn note_plan(
     out: &mut Planned,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     r: Result<crate::plan::BufferPlan, crate::engine::cross::Left>,
 ) {
     match r {

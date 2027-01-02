@@ -17,7 +17,7 @@ Layer 5.
 - the code tables (`codes::registered()` lists the codes of every crate that has codes),
 - the section registry of the IR extensions (`bit`, `rtl`, `word`, `word.golden`).
 
-Nothing here reads the command line; [sc-cli](/crates/sc-cli/) does. Codes use the prefix `APP`.
+Nothing here reads the command line; [craft-cli](/crates/craft-cli/) does. Codes use the prefix `APP`.
 
 Features: `parquet` (default) is the `metrics.parquet` sink; `tracy` is profiling: Tracy zones named by the step path and `<step> › <phase>`, the other span fields as zone text, and a plot of the resident set at step and phase boundaries. Tracy runs on demand: nothing is recorded or buffered until a viewer connects, and buffering stops when it disconnects. Connect a 0.14.x viewer (the client is Tracy 0.14.1, protocol 82). The `siliconcraft` feature `tracy-alloc` adds a profile of every allocation (no call stacks); use it only with a viewer attached.
 

@@ -1,7 +1,7 @@
 //! The lookup of a packed table: the rule (bilinear inside, linear extrapolation outside) is
-//! in `sc_db::library::table`.
+//! in `craft_db::library::table`.
 
-use sc_db::library::TableVar;
+use craft_db::library::TableVar;
 
 use super::packed::{ArcRec, PackedLib, TableRef};
 use super::{ArcOut, DelayCalc};
@@ -25,7 +25,7 @@ pub fn lookup(t: &TableRef, data: &[f64], x1: f64, x2: f64) -> f64 {
     let n1 = a1.len();
     let n2 = a2.len().max(1);
     let vals = &data[t.v as usize..t.v as usize + n1.max(1) * n2];
-    sc_db::library::lookup_grid(a1, a2, vals, x1, x2)
+    craft_db::library::lookup_grid(a1, a2, vals, x1, x2)
 }
 
 /// The value of `t` where `value` gives the argument of each axis variable.

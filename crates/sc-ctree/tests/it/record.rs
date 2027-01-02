@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Db, Extension, SectionRegistry};
 use proptest::prelude::*;
-use sc_api::fact::FactSet;
 use sc_ctree::{CTREE, ClockTreeRecord, Obj, State, UserData};
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Db, Extension, SectionRegistry};
 
 use crate::common::pin_of;
 use crate::sample::{adopted, record};

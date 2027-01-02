@@ -24,15 +24,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, UseIndex, name_key};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, UseIndex, name_key};
+use craft_core::id::DpRegionId;
+use craft_db::Role;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, SatKnobs};
 use sc_check::{
     CheckKnobs, CheckOpts, ConeSim, CutPoint, OutStatus, check_comb, comb_cut, keyed, pair,
 };
-use sc_core::id::DpRegionId;
-use sc_db::Role;
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, SatKnobs};
 
 use crate::adders::{BitSink, build_adder_as, live_positions};
 use crate::codes::{SYN1401, SYN1405, SYN1414};
@@ -1031,7 +1031,7 @@ fn check_rebuilt(
             .map(|(k, p)| one(k, p))
             .collect::<Result<Vec<_>, Diagnostic>>()?
     } else {
-        sc_kernel::try_map(picks, one)?
+        craft_kernel::try_map(picks, one)?
     };
     let mut open = Vec::new();
     for (k, c) in checks.iter().enumerate() {
@@ -1096,7 +1096,7 @@ const SCAN_PARTS: u32 = 32;
 /// The errors of the Bit IR edit.
 pub(crate) fn replace_indexed(ir: &mut BitIr, pairs: &[(Lit, Lit)]) -> Result<(), Diagnostic> {
     let mut idx = UseIndex::new(pairs.iter().map(|p| p.0.node()));
-    let hits = sc_kernel::map_range(SCAN_PARTS as usize, |part| {
+    let hits = craft_kernel::map_range(SCAN_PARTS as usize, |part| {
         idx.scan_part(ir, u32::try_from(part).unwrap_or(0), SCAN_PARTS)
     });
     for h in hits {

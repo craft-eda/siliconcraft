@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::Lit;
+use craft_bit::Lit;
 
 use super::cover::{Cover, Gate};
 use crate::matchlib::MatchLib;
@@ -287,7 +287,7 @@ enum Fold {
     /// The gate is a wire to a literal (a constant or one of its inputs).
     Wire(Lit),
     /// The gate is this cell on these inputs (one per pin, in pin order).
-    Cell(sc_core::id::LibCellId, Vec<Lit>),
+    Cell(craft_core::id::LibCellId, Vec<Lit>),
 }
 
 fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
@@ -315,7 +315,7 @@ fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
     let mut n_left = k;
     for v in (0..k).rev() {
         if let Some(value) = fixed[v] {
-            tt = sc_db::library::cofactor_bits(tt, n_left, v, value);
+            tt = craft_db::library::cofactor_bits(tt, n_left, v, value);
             n_left -= 1;
         }
     }
@@ -390,15 +390,15 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::{Arc, OnceLock};
 
-    use sc_bit::{Lit, NodeId};
-    use sc_core::id::LibCellId;
+    use craft_bit::{Lit, NodeId};
+    use craft_core::id::LibCellId;
 
     use super::*;
 
-    fn libs() -> &'static (sc_db::LibSet, MatchLib) {
-        static LIB: OnceLock<(sc_db::LibSet, MatchLib)> = OnceLock::new();
+    fn libs() -> &'static (craft_db::LibSet, MatchLib) {
+        static LIB: OnceLock<(craft_db::LibSet, MatchLib)> = OnceLock::new();
         LIB.get_or_init(|| {
-            let dir = sc_testdata::sky130_hd();
+            let dir = craft_testdata::sky130_hd();
             let file = |p: &std::path::Path| sc_libbuild::SourceFile {
                 bytes: std::fs::read(p).unwrap(),
                 path: p.display().to_string(),
@@ -414,12 +414,12 @@ mod tests {
                 tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
                 cell_lefs: cells.iter().map(|p| file(p)).collect(),
             };
-            let loaded = sc_db::LoadedLib {
+            let loaded = craft_db::LoadedLib {
                 path: "sky130".to_owned(),
                 digest: [0; 32],
                 library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
             };
-            let set = sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap();
+            let set = craft_db::LibSet::from_libraries("tt", vec![loaded]).unwrap();
             let lib = MatchLib::new(&set, &crate::DontUse::none()).unwrap();
             (set, lib)
         })

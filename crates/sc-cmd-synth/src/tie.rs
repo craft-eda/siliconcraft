@@ -7,13 +7,13 @@
 //! chosen cell has an output for each), split where the library's `max_capacitance` of the tie
 //! output pin (or `tie.max_fanout`) demands it.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
-use sc_pass::run_pass;
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
+use craft_pass::run_pass;
 use sc_synth::{InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::codes::TIE_UNPLACED;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, TieKnobs::defs());
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, TieKnobs::defs());
 }
 
 /// The parameters of the `ties` stage: none. The knobs `tie.cell` and `tie.max_fanout`
@@ -75,12 +75,15 @@ impl TiesInserted {
 /// The environment of a step with the knob values of a pass swapped in; the knobs of the step
 /// are put back when this goes out of scope, a panic included.
 pub(crate) struct PassKnobs<'a> {
-    pub(crate) env: &'a mut sc_kernel::Env,
-    saved: Option<sc_api::knob::KnobValues>,
+    pub(crate) env: &'a mut craft_kernel::Env,
+    saved: Option<craft_api::knob::KnobValues>,
 }
 
 impl<'a> PassKnobs<'a> {
-    pub(crate) fn swap(env: &'a mut sc_kernel::Env, values: sc_api::knob::KnobValues) -> Self {
+    pub(crate) fn swap(
+        env: &'a mut craft_kernel::Env,
+        values: craft_api::knob::KnobValues,
+    ) -> Self {
         let saved = Some(std::mem::replace(&mut env.knobs, values));
         PassKnobs { env, saved }
     }

@@ -2,7 +2,7 @@
 //! share their field compares.
 //!
 //! The pass runs in the stage `lower` after `expand_shiftx`. The `eq(x, c)` ops of one value `x`
-//! with two or more constants form a group (`sc_word::decoder_groups`). The count of gates
+//! with two or more constants form a group (`craft_word::decoder_groups`). The count of gates
 //! decides the form of a group: one AND tree of the bits for each constant (`m (n - 1)` two-input
 //! gates for `m` constants of `n` bits) against a split of `x` into two or three fields, each
 //! field compared once for each distinct field value (`f - 1` gates), and `j - 1` gates for
@@ -24,11 +24,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Bits, OpId, OpKind, OpSpec, Pred, Stage, ValueId, WModuleId, WordIr, check_stage,
     decoder_groups,
 };

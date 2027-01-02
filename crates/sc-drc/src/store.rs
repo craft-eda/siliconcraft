@@ -38,11 +38,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_db::library::LayerKind;
-use sc_kernel::union_find::{find, union};
-use sc_kernel::{Job, map_range, sort_by_key, tree_reduce, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_db::library::LayerKind;
+use craft_kernel::union_find::{find, union};
+use craft_kernel::{Job, map_range, sort_by_key, tree_reduce, try_map};
 
 use crate::check::{grow, owns};
 use crate::engine::{Engine, components, join_lists};

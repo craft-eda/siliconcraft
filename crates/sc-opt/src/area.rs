@@ -1,8 +1,8 @@
 //! The cell area of a design.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::InstId;
-use sc_db::{MasterRef, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::id::InstId;
+use craft_db::{MasterRef, Snapshot};
 
 /// The instances per partial sum of `design_area`.
 const CHUNK: u32 = 4096;
@@ -23,7 +23,7 @@ pub fn design_area(snap: &Snapshot) -> Result<f64, Diagnostic> {
     };
     let n = design.insts.len();
     let chunks = n.div_ceil(CHUNK) as usize;
-    let parts = sc_kernel::map_range(chunks, |c| {
+    let parts = craft_kernel::map_range(chunks, |c| {
         let lo = u32::try_from(c).unwrap_or(u32::MAX).saturating_mul(CHUNK);
         (lo..n.min(lo.saturating_add(CHUNK)))
             .map(InstId::new)

@@ -2,7 +2,7 @@
 //!
 //! [`WordSubject`] is a Word IR with the datapath region table its verifier needs.
 //! [`WordRefinement`] runs each module before and after a pass on the same random patterns
-//! with the reference evaluator and compares with [`sc_word::refines`], so a bit that the
+//! with the reference evaluator and compares with [`craft_word::refines`], so a bit that the
 //! module before cares about must be cared about and equal after the pass.
 //!
 //! What is compared, per module, with one pairing key per object:
@@ -11,10 +11,10 @@
 //! - each operand of each `latch`, `clock_gate` and `inst`, keyed by the kind, its name (the
 //!   position among the instances for an `inst`), and the operand index;
 //! - each `reg` by what it does, not by its operands, so a pass may move logic between the data
-//!   and the controls of a register: its clock, its next state (`sc_word::reg_next`) and, for
+//!   and the controls of a register: its clock, its next state (`craft_word::reg_next`) and, for
 //!   an asynchronous reset, the reset signal and value, keyed by its name;
 //! - each `memory` by what it does: the clock of its write ports and its next contents
-//!   (`sc_word::memory_next`, the ports applied by their priority), keyed by its name, so a
+//!   (`craft_word::memory_next`, the ports applied by their priority), keyed by its name, so a
 //!   pass may move, merge or drop write ports as long as the contents stay.
 //!
 //! The free values of a pattern are the inputs (keyed by name) and the results of those five
@@ -23,17 +23,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::DpRegionTable;
-use sc_kernel::{Env, TaskKey, try_map_costed};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_db::DpRegionTable;
+use craft_kernel::{Env, TaskKey, try_map_costed};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, ResetKind, StrId, Val, ValueId, VerifyOptions, WModuleId,
     WordIr, memory_next, refines, reg_next, verify,
 };
 
 use crate::codes::{SYN0003, SYN0004};
-use sc_api::knob::KnobValues;
-use sc_pass::{Check, Mismatch, SelfCheck, Subject, SubjectCodes};
+use craft_api::knob::KnobValues;
+use craft_pass::{Check, Mismatch, SelfCheck, Subject, SubjectCodes};
 
 /// The pseudo kind of `PassMeta::input_kinds` that names a type: an op that makes a value of
 /// array type. A pass for which no op kind is a sound test (a register of array type that
@@ -350,7 +350,7 @@ fn text(v: &Val) -> String {
 }
 
 /// A random value of `width` bits.
-fn random_bits(env_rng: &mut sc_kernel::Rng, width: u32) -> Bits {
+fn random_bits(env_rng: &mut craft_kernel::Rng, width: u32) -> Bits {
     let n = (width as usize).div_ceil(32);
     let mut words: Vec<u32> = (0..n).map(|_| env_rng.next_u32()).collect();
     if let (Some(last), rem @ 1..=31) = (words.last_mut(), width % 32) {
@@ -711,15 +711,15 @@ pub(crate) fn refine(
 
 #[cfg(test)]
 mod touched_tests {
-    use sc_core::id::NameId;
-    use sc_pass::Subject;
+    use craft_core::id::NameId;
+    use craft_pass::Subject;
 
     use super::*;
 
     fn subject() -> WordSubject {
         WordSubject {
             ir: WordIr::new(),
-            regions: sc_db::DpRegionTable::default(),
+            regions: craft_db::DpRegionTable::default(),
             onehot_conflicts: 0,
         }
     }

@@ -7,8 +7,8 @@
 
 use std::fmt::Write as _;
 
-use sc_core::geom::Point;
-use sc_kernel::Ctx;
+use craft_core::geom::Point;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{generated, new_ctx, run, standard};
@@ -21,7 +21,7 @@ const FLOOR: (f64, f64) = (120.0, 30.0);
 /// A library of sky130 hd and the blocks `wall` (obstructions on met1 to met4) and `floor`
 /// (obstructions on met1 to met3, so met4 routes over it).
 fn sclib_with_blocks(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -196,7 +196,7 @@ fn pins(ctx: &Ctx) -> Vec<(String, Point, String)> {
         .filter(|&i| *t.alive.get(i))
         .map(|i| {
             let port = *t.port.get(i);
-            let layer = t.layer_of(sc_core::id::IoPinId::new(i)).unwrap();
+            let layer = t.layer_of(craft_core::id::IoPinId::new(i)).unwrap();
             (
                 port.raw(),
                 d.port_names(port.raw()).0,

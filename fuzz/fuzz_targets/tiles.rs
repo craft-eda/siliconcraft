@@ -1,6 +1,6 @@
 #![no_main]
 
-use sc_alloc_probe::Counting;
+use craft_alloc_probe::Counting;
 use sc_tiles::{Limits, decode, decode_raw};
 
 #[global_allocator]

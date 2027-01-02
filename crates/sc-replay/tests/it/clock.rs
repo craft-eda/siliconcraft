@@ -10,18 +10,18 @@
     reason = "test code"
 )]
 
-use sc_db::library::{FnVar, Function, InternalPowerArc, Library};
+use craft_db::library::{FnVar, Function, InternalPowerArc, Library};
 use sc_power::counted::{InstCounts, Item, PartKind, SPLIT};
 use sc_replay::Netlist;
 
 use crate::common::{at, design_on, diags, edited_lib, message, run_with, vcd};
 
-fn pin(m: &sc_db::library::Master, name: &str) -> u16 {
+fn pin(m: &craft_db::library::Master, name: &str) -> u16 {
     u16::try_from(m.pins.iter().position(|p| p.name == name).unwrap()).unwrap()
 }
 
-fn one() -> sc_db::library::Table {
-    sc_db::library::Table {
+fn one() -> craft_db::library::Table {
+    craft_db::library::Table {
         var_1: None,
         index_1: vec![],
         var_2: None,
@@ -41,12 +41,12 @@ fn group(related: &[u16]) -> InternalPowerArc {
     }
 }
 
-fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut sc_db::library::Master {
+fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut craft_db::library::Master {
     lib.masters.iter_mut().find(|m| m.name == cell).unwrap()
 }
 
 /// The library with one group on the clock pin and one on the output of each cell of the test.
-fn lib() -> sc_db::LibSet {
+fn lib() -> craft_db::LibSet {
     edited_lib(|l| {
         for (cell, input, output) in [
             ("sky130_fd_sc_hd__dfxtp_1", "CLK", "Q"),

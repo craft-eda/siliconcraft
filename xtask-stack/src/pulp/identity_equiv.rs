@@ -1237,7 +1237,7 @@ fn step_files(
         ("run/events.txt".to_owned(), events.into_bytes()),
         (
             "run/metrics.txt".to_owned(),
-            super::identity::metrics_lines(&rows, false).into_bytes(),
+            super::identity::metrics_lines(&rows).into_bytes(),
         ),
     ];
     // The printed JSON of the step; a step that ended with an error prints none.

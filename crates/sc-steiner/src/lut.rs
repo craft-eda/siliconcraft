@@ -30,7 +30,7 @@
 
 use std::sync::OnceLock;
 
-use sc_api::diag::{Diagnostic, Location};
+use craft_api::diag::{Diagnostic, Location};
 
 use crate::codes::LUT_DATA;
 

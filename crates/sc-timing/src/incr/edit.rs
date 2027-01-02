@@ -24,9 +24,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::{PinRole, Snapshot};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::{PinRole, Snapshot};
+use craft_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
 use super::why::TopoSite;
@@ -895,7 +895,7 @@ impl Timer {
         // design net changed), for the nets of a pad.
         let mut moved_old: BTreeSet<u32> = BTreeSet::new();
         // A reconnected pin, its design net before and its flat net before.
-        let mut was: Vec<(SrcPin, Option<sc_core::id::NetId>, Option<u32>)> = Vec::new();
+        let mut was: Vec<(SrcPin, Option<craft_core::id::NetId>, Option<u32>)> = Vec::new();
         let mut gone: Vec<u32> = Vec::new();
         let mut delta = Delta::default();
         let old_base = {
@@ -1302,7 +1302,7 @@ impl Timer {
                 tie: constant.get(&n).copied().unwrap_or(false),
             };
             // A bidirectional pin drives only a net that nothing else drives, the one of
-            // `sc_db::pick_driver`; otherwise it is a sink (`TimingSource::input`).
+            // `craft_db::pick_driver`; otherwise it is a sink (`TimingSource::input`).
             let mut weak = Vec::new();
             for p in pins {
                 let Some(v) = g.vertex(p) else {
@@ -1326,9 +1326,9 @@ impl Timer {
                 }
             }
             if np.driver.is_none() && !weak.is_empty() {
-                let picked = sc_db::pick_driver(
+                let picked = craft_db::pick_driver(
                     false,
-                    weak.iter().map(|&(p, v)| sc_db::Terminal {
+                    weak.iter().map(|&(p, v)| craft_db::Terminal {
                         id: p,
                         role: PinRole::DriverIfAlone,
                         port: self.info[v as usize].kind == PinKind::InOutPort,

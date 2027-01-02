@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::CommandMeta;
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::fact::{Fact, FactSet, FrameFacts};
-use sc_api::knob::KnobDef;
-use sc_pass::{CheckKind, HostedPipeline, IrKind, PassMeta, SubjectCodes, walk};
+use craft_api::command::CommandMeta;
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::fact::{Fact, FactSet, FrameFacts};
+use craft_api::knob::KnobDef;
+use craft_pass::{CheckKind, HostedPipeline, IrKind, PassMeta, SubjectCodes, walk};
 
 use crate::codes;
 
@@ -118,7 +118,7 @@ pub(crate) fn contract_of(
         Some(f) => Some(f()),
         None => reg
             .command(p.command)
-            .map(sc_api::command::ErasedCommand::meta),
+            .map(craft_api::command::ErasedCommand::meta),
     }
 }
 
@@ -288,7 +288,7 @@ pub(crate) fn check_pipeline(
         if let Some(gate) = pass.gate {
             let boolean = knobs
                 .get(gate)
-                .is_some_and(|d| matches!(d.ty, sc_api::knob::KnobType::Bool));
+                .is_some_and(|d| matches!(d.ty, craft_api::knob::KnobType::Bool));
             let declared = pass.knobs.iter().any(|ns| under(ns, gate));
             let replayed = REPLAYED.iter().any(|ns| under(ns, gate));
             if !boolean || !declared || !replayed {
@@ -328,7 +328,7 @@ pub(crate) fn check_pipeline(
 fn is_input_kind(ir: IrKind, kind: &str) -> bool {
     ir == IrKind::Word
         && (kind == "!array"
-            || sc_word::OpKind::ALL
+            || craft_word::OpKind::ALL
                 .iter()
                 .any(|k| k.name().strip_prefix("word.").unwrap_or(k.name()) == kind))
 }
@@ -462,8 +462,8 @@ fn check_facts(id: &str, meta: &CommandMeta, passes: &[PassMeta]) -> Option<Diag
 mod tests {
     use super::*;
     use crate::registry::Registry;
-    use sc_cmd_base::BuildId;
-    use sc_pass::{CheckKind, IrKind, OutputBy};
+    use craft_cmd_base::BuildId;
+    use craft_pass::{CheckKind, IrKind, OutputBy};
     use sc_synth::{ClockGating, Dce, FfExtract, SeqConstprop, WidthReduce, runner_codes};
 
     fn registry() -> Registry {
@@ -776,7 +776,7 @@ mod tests {
         let reg = registry();
         let meta = stage_meta(&reg, "synth.clock_gating");
         let mut codes = runner_codes();
-        codes.mismatch = sc_api::diag::Code::error("SYN0002X");
+        codes.mismatch = craft_api::diag::Code::error("SYN0002X");
         let d = check_pipeline(
             "synth.clock_gating",
             &meta,
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(d.code().as_str(), "APP0039");
     }
 
-    fn with_defaults(defaults: &'static [sc_pass::PassDefault]) -> HostedPipeline {
+    fn with_defaults(defaults: &'static [craft_pass::PassDefault]) -> HostedPipeline {
         HostedPipeline {
             command: "synthesize",
             stage: "clock_gating",
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn an_option_of_a_default_entry_must_be_an_option_of_its_pass_and_fit_its_knob() {
-        use sc_pass::{DefaultValue, PassDefault};
+        use craft_pass::{DefaultValue, PassDefault};
         let table = knob_table(&registry());
         let ok = with_defaults(&[PassDefault {
             at: 0,
@@ -812,7 +812,7 @@ mod tests {
             ok.default_plan().passes[0].defaults,
             vec![(
                 "synth.clock_gating.min_width".to_owned(),
-                sc_api::knob::KnobValue::Int(4)
+                craft_api::knob::KnobValue::Int(4)
             )]
         );
         let unknown = with_defaults(&[PassDefault {

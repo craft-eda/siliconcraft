@@ -1,6 +1,6 @@
 //! The diagnostic codes of the UPF reader (`UPF0001` and up).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The command is not a UPF 1801-2018 command.
 pub const UPF0001: Code = Code::error("UPF0001");
@@ -938,9 +938,9 @@ mod tests {
             assert!(s.starts_with("UPF"), "{s}");
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             let sev = match c.severity() {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");

@@ -9,14 +9,16 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValues;
+use craft_api::knob::KnobValues;
+use craft_bit::{BIT, BitIr, NodeKind};
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_word::{
+    Anchor, OpKind, OpSpec, UNDEF_RECORDS, UndefRecords, UndefValue, ValueId, WordIr,
+};
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, NodeKind};
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use sc_synth::Tops;
-use sc_word::{Anchor, OpKind, OpSpec, UNDEF_RECORDS, UndefRecords, UndefValue, ValueId, WordIr};
 use serde_json::json;
 
 fn registry() -> Arc<Registry> {
@@ -65,7 +67,10 @@ pub(crate) fn ctx(reg: &Registry, word: WordIr) -> Ctx {
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let top = word.modules()[0];
     let mut t = c.db.begin();
@@ -98,7 +103,7 @@ fn the_records_of_a_decoded_read_are_stored_with_the_bit_ir() {
     assert!(rows.iter().all(|r| matches!(r.value, UndefValue::Const(_))));
     assert!(rows.iter().all(|r| r.run == 0));
     // The Word IR of the design keeps its array read: the expansion works on a copy.
-    let word = d.ext::<WordIr>(&sc_word::WORD).unwrap();
+    let word = d.ext::<WordIr>(&craft_word::WORD).unwrap();
     assert!(
         word.ops_of(word.modules()[0])
             .iter()
@@ -154,7 +159,7 @@ fn the_stage_lower_splits_an_array_register_before_it_expands_the_read() {
     let d = c.db.snapshot().design;
     assert!(d.ext::<UndefRecords>(&UNDEF_RECORDS).is_none());
     // The Word IR of the design keeps the register of array type: the passes work on a copy.
-    let word = d.ext::<WordIr>(&sc_word::WORD).unwrap();
+    let word = d.ext::<WordIr>(&craft_word::WORD).unwrap();
     assert!(word.ops_of(word.modules()[0]).iter().any(|o| {
         word.op_kind(*o) == OpKind::Reg
             && word
@@ -214,7 +219,7 @@ module \"top\" {
     let d = c.db.snapshot().design;
     assert!(d.ext::<UndefRecords>(&UNDEF_RECORDS).is_none());
     // The Word IR of the design keeps the memory: the passes work on a copy.
-    let word = d.ext::<WordIr>(&sc_word::WORD).unwrap();
+    let word = d.ext::<WordIr>(&craft_word::WORD).unwrap();
     assert!(
         word.ops_of(word.modules()[0])
             .iter()
@@ -291,9 +296,9 @@ module \"top\" {
     );
 }
 
-fn folded_array_exchange() -> sc_frontend::exchange::model::Exchange {
-    use sc_frontend::exchange::build::{ExBuilder, ModBuilder, span};
-    use sc_frontend::exchange::model::{BinOp, Expr, UnaryOp, VarKind};
+fn folded_array_exchange() -> craft_frontend::exchange::model::Exchange {
+    use craft_frontend::exchange::build::{ExBuilder, ModBuilder, span};
+    use craft_frontend::exchange::model::{BinOp, Expr, UnaryOp, VarKind};
 
     let mut ex = ExBuilder::new();
     let t1 = ex.bits(1, false, false);
@@ -367,7 +372,7 @@ fn a_folded_array_inject_over_a_cast_lowers_and_passes_synth_check() {
     let fake_dir = dir.path().join("fake");
     std::fs::create_dir_all(&fake_dir).unwrap();
     let ex_path = fake_dir.join("exchange.json");
-    std::fs::write(&ex_path, sc_frontend::exchange::write(&ex)).unwrap();
+    std::fs::write(&ex_path, craft_frontend::exchange::write(&ex)).unwrap();
 
     let reg = registry();
     crate::synth_check::call(
@@ -396,7 +401,7 @@ fn a_folded_array_inject_over_a_cast_lowers_and_passes_synth_check() {
         .db
         .snapshot()
         .design
-        .ext::<WordIr>(&sc_word::WORD)
+        .ext::<WordIr>(&craft_word::WORD)
         .unwrap()
         .clone();
     assert!(

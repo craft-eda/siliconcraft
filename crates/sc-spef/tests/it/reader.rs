@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::{Diagnostic, Location, Severity};
+use craft_api::diag::{Diagnostic, Location, Severity};
 use sc_spef::{
     CONSTRUCTS, INVENTORY, Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode,
     SpefPartner, SpefText, WRITES, read, read_each, write_spef_string,
@@ -80,7 +80,7 @@ fn line_of(text: &str, d: &Diagnostic) -> usize {
     let Some(Location::Span { start, .. }) = d.locations.first() else {
         panic!("no span: {d:?}");
     };
-    1 + text.as_bytes()[..sc_api::diag::text_index(*start)]
+    1 + text.as_bytes()[..craft_api::diag::text_index(*start)]
         .iter()
         .filter(|&&b| b == b'\n')
         .count()
@@ -360,7 +360,7 @@ fn ignored_constructs_give_one_note_each() {
         .collect();
     let mut want: Vec<String> = CONSTRUCTS
         .iter()
-        .filter(|c| c.support == sc_api::coverage::Support::Ignored)
+        .filter(|c| c.support == craft_api::coverage::Support::Ignored)
         .map(|c| format!("{}: {}", c.context, c.name))
         .collect();
     let mut got = seen.clone();
@@ -775,7 +775,7 @@ fn written_constructs_are_supported_rows() {
             .iter()
             .find(|c| c.context == *ctx && c.name == *name)
             .unwrap_or_else(|| panic!("no row for {ctx}: {name}"));
-        assert_eq!(row.support, sc_api::coverage::Support::Supported);
+        assert_eq!(row.support, craft_api::coverage::Support::Supported);
     }
     let keywords: Vec<&str> = WRITES.iter().map(|(_, n)| *n).collect();
     for (_, k) in sc_spef::WRITTEN {
@@ -787,7 +787,7 @@ fn written_constructs_are_supported_rows() {
 fn error_rows_are_rejected() {
     for c in CONSTRUCTS
         .iter()
-        .filter(|c| c.support == sc_api::coverage::Support::Error)
+        .filter(|c| c.support == craft_api::coverage::Support::Error)
     {
         let body = match c.name {
             "*R_NET" | "*D_PNET" | "*R_PNET" => format!("{} n 1\n*END\n", c.name),

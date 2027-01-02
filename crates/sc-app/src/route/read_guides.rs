@@ -17,15 +17,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::NetId;
-use sc_db::Design;
-use sc_db::library::model::LayerKind;
-use sc_format::IO0002;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::NetId;
+use craft_db::Design;
+use craft_db::library::model::LayerKind;
+use craft_format::IO0002;
+use craft_kernel::{Ctx, try_map};
 use sc_grid::layers::routing_layers;
-use sc_kernel::{Ctx, try_map};
 use sc_route::codes::{
     GRID_TOO_LARGE, GUIDE_BELOW_MIN, GUIDE_LAYER_UNKNOWN, GUIDE_NET_MISSING, GUIDE_NET_SPLIT,
     GUIDE_NET_UNKNOWN, GUIDE_OFF_GRID, GUIDE_OUTSIDE_DIE, NO_LAYER_PAIR, TOO_MANY_LAYERS,
@@ -45,7 +45,7 @@ use sc_route::groute::{Groute, GrouteGrid, GrouteLayer};
 /// Nets per task of the conversion.
 const NET_GRAIN: usize = 1 << 10;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadGuidesCmd));
 }
 
@@ -112,7 +112,7 @@ fn missing_nets(d: &Design, with_guide: &[bool]) -> (u64, Vec<String>) {
     let mut ports: BTreeMap<u32, u32> = BTreeMap::new();
     for p in 0..d.ports.len() {
         if *d.ports.alive.get(p)
-            && let Some(n) = d.ports.net_of(sc_core::id::PortId::new(p))
+            && let Some(n) = d.ports.net_of(craft_core::id::PortId::new(p))
         {
             *ports.entry(n.raw()).or_default() += 1;
         }
@@ -290,7 +290,7 @@ io.read_guides -guides out/help/read_guides.guide \
         }
         let view = SharedView(opened.extra);
         let source = opened.source;
-        let pin_cell = |c: sc_core::geom::Point| {
+        let pin_cell = |c: craft_core::geom::Point| {
             (
                 u16::try_from(ax.at(i64::from(c.x))).unwrap_or(u16::MAX),
                 u16::try_from(ay.at(i64::from(c.y))).unwrap_or(u16::MAX),

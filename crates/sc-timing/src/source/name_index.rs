@@ -28,7 +28,7 @@ pub(crate) struct NameIndex {
 impl NameIndex {
     /// The index of `items`, sorted by name with a stable parallel sort.
     pub(crate) fn new(mut items: Vec<(String, ObjRef)>) -> NameIndex {
-        sc_kernel::sort_by(&mut items, |a, b| a.0.cmp(&b.0));
+        craft_kernel::sort_by(&mut items, |a, b| a.0.cmp(&b.0));
         NameIndex {
             base: items,
             added: BTreeMap::new(),

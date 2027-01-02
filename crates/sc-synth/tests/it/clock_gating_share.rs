@@ -9,8 +9,8 @@
     reason = "tests; literals read best as a, b, e, m"
 )]
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
-use sc_pass::{Subject, run_pass};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_pass::{Subject, run_pass};
 use sc_synth::{
     BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, GateClass, RelKind, Relation,
 };
@@ -321,7 +321,7 @@ fn many() -> BitIr {
 fn sharing_gives_the_same_result_at_any_thread_count() {
     let one = |threads: usize| {
         let ir = many();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let done = share(ir, on(3));
             (
                 done.s.ir,
@@ -784,7 +784,7 @@ fn guided_and_cex_refinement_give_the_same_result_at_any_thread_count() {
     };
     let one = |threads: usize| {
         let (ir, want_gates, want_rels) = build();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let done = share(ir, on(3));
             (
                 done.s.ir,

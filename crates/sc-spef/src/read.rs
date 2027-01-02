@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use sc_api::diag::{Code, Diagnostic, Location};
+use craft_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     SPF0101, SPF0102, SPF0103, SPF0104, SPF0105, SPF0106, SPF0107, SPF0108, SPF0109, SPF0110,
@@ -38,7 +38,7 @@ use crate::codes::{
 };
 use crate::constructs::{known, lookup};
 use crate::model::{Spef, SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, SpefPartner};
-use sc_api::coverage::{Support, ignored_message};
+use craft_api::coverage::{Support, ignored_message};
 
 /// The reader stops after this many errors.
 pub const MAX_ERRORS: usize = 100;
@@ -494,7 +494,7 @@ pub fn read_each<T: Send, F: Fn(SpefNet) -> T + Sync + Send>(
 ) -> Result<(ReadEach<T>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let unread = |e: std::io::Error| {
         vec![Diagnostic::new(
-            sc_format::IO0002,
+            craft_format::IO0002,
             format!("cannot read {file}: {e}"),
         )]
     };
@@ -1614,7 +1614,7 @@ impl<'a> Parser<'a> {
                 };
                 out.push(n);
             } else if c == self.h.divider {
-                out.push(sc_core::hier_name::SEP);
+                out.push(craft_core::hier_name::SEP);
             } else {
                 out.push(c);
             }
@@ -1676,7 +1676,7 @@ impl<'a> Parser<'a> {
         {
             let inner = &raw[p + 1..raw.len() - 1];
             let digits = inner.strip_prefix('-').unwrap_or(inner);
-            // A bit has one written form, as `sc_core::names::split_bus_bit` reads it: `a[03]`
+            // A bit has one written form, as `craft_core::names::split_bus_bit` reads it: `a[03]`
             // and `a[-0]` are scalar names.
             if !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
@@ -1864,7 +1864,7 @@ impl<'a> Parser<'a> {
             && self
                 .h
                 .bus
-                .is_some_and(|b| sc_core::names::split_bus_bit(&key.0, b).is_some());
+                .is_some_and(|b| craft_core::names::split_bus_bit(&key.0, b).is_some());
         let mut conns = Vec::with_capacity(n.conns.len());
         for c in &n.conns {
             conns.extend(self.dir_conn(c));

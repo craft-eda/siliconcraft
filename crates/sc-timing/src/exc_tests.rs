@@ -11,8 +11,8 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_db::PortDir;
+use craft_api::diag::{Diagnostic, Location, Severity};
+use craft_db::PortDir;
 
 use crate::path::PathFilter;
 use crate::timer::Timer;
@@ -51,7 +51,7 @@ fn close2(a: [f64; 2], d: f64) {
 fn span_text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
     match &d.locations[..] {
         [Location::Span { start, end, .. }] => {
-            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
         }
         other => panic!("expected one span, got {other:?}"),
     }
@@ -86,7 +86,7 @@ fn false_path_from_to_removes_check() {
 
 /// `u_ff1/Q` reaches `u_ff2/D` through two branches into `u_and`: `u_a1 .. u_a3` (slow) and
 /// `u_b` (fast).
-fn branches() -> sc_db::Snapshot {
+fn branches() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -242,7 +242,7 @@ fn multicycle_hold_default_after_setup() {
 }
 
 /// `clk` (1000 ps) launches at `u_ff1`, `clk2` (500 ps) captures at `u_ff2`.
-fn two_clocks() -> sc_db::Snapshot {
+fn two_clocks() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -426,7 +426,7 @@ fn two_max_delays_the_smaller_is_checked() {
 type Inst<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 
 /// `n` independent flop pairs `s<i> -> d<i>` on `clk`.
-fn pairs(n: usize) -> sc_db::Snapshot {
+fn pairs(n: usize) -> craft_db::Snapshot {
     let names: Vec<[String; 6]> = (0..n)
         .map(|i| {
             [
@@ -506,7 +506,7 @@ fn many_point_to_point_exceptions() {
         ..knobs()
     };
     let (mut t, _) = timer_with(&snap, &sdc, &k).unwrap();
-    let Err(e) = t.update(&sc_kernel::Job::new(None)) else {
+    let Err(e) = t.update(&craft_kernel::Job::new(None)) else {
         panic!("more states than the knob allows");
     };
     assert_eq!(e.code().as_str(), "TIM0512");
@@ -554,7 +554,7 @@ fn from_a_clock_port_is_tim0256() {
 }
 
 /// `din -> u_inv -> dout` with no I/O delay.
-fn port_to_port() -> sc_db::Snapshot {
+fn port_to_port() -> craft_db::Snapshot {
     design(
         &[("u_inv", "INV", &[("A", "n_d"), ("Y", "n_o")])],
         &[
@@ -807,7 +807,7 @@ fn an_unclocked_path_ends_at_a_latch_data_pin() {
 }
 
 /// `u_ff -> u_x -> dout` and `u_ff -> dout2`, no output delay on either port.
-fn reg_to_outputs() -> sc_db::Snapshot {
+fn reg_to_outputs() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -1009,7 +1009,7 @@ type Owned = (String, &'static str, Vec<(String, String)>);
 
 /// 64 flops `s<i>` into an OR tree, through `u_x`, into `d`: one tag per launching flop
 /// reaches `u_x/Y`, each in its own state.
-fn or_tree(n: usize) -> sc_db::Snapshot {
+fn or_tree(n: usize) -> craft_db::Snapshot {
     let mut owned: Vec<Owned> = Vec::new();
     let mut level: Vec<String> = Vec::new();
     for i in 0..n {
@@ -1264,7 +1264,7 @@ fn forward_values_do_not_depend_on_the_piece_size() {
              set_multicycle_path 2 -setup -through [get_pins u_b/Y]\n"
         ),
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let run = |piece: usize| {
         let mut vals = t.sv[0].vals.clone();
         let mut tags = crate::prop::tags::TagTable::new();

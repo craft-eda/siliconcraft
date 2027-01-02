@@ -8,14 +8,14 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, Metric, StepStatus};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, Metric, StepStatus};
+use craft_cmd_base::BuildId;
+use craft_db::{MasterRef, PlaceStatus};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
-use sc_db::{MasterRef, PlaceStatus};
 
 /// A sink that keeps the events and metrics for the assertions.
 #[derive(Clone, Default)]
@@ -41,7 +41,7 @@ fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
 }
 
 fn lib_params(out: &Path) -> serde_json::Value {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -61,7 +61,12 @@ fn lib_params(out: &Path) -> serde_json::Value {
 fn run(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -70,7 +75,7 @@ fn run(text: &str) -> (Session, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -185,7 +190,7 @@ fn hierarchical_netlist_flattens_places_legally_and_writes_back() {
     // One flat top module of 10 cells, all placed, none a module instance.
     let top = d.top.unwrap();
     let live: Vec<u32> = (0..d.insts.len())
-        .filter(|&i| d.insts.is_alive(sc_core::id::InstId::new(i)))
+        .filter(|&i| d.insts.is_alive(craft_core::id::InstId::new(i)))
         .collect();
     assert_eq!(live.len(), 10);
     let mut names: Vec<String> = Vec::new();
@@ -207,9 +212,9 @@ fn hierarchical_netlist_flattens_places_legally_and_writes_back() {
     assert!(metric(&sink, "check", "place.hpwl.dbu") > 0.0);
 
     // The record: the instance tree and the definition of each instance.
-    let paths: Vec<&str> = sc_db::TopScopes::of(d).iter().map(|h| h.path).collect();
+    let paths: Vec<&str> = craft_db::TopScopes::of(d).iter().map(|h| h.path).collect();
     assert_eq!(paths, ["", "p0", "p0/s0", "p0/s1", "p1", "p1/s0", "p1/s1"]);
-    let defs: Vec<&str> = sc_db::TopScopes::of(d).iter().map(|h| h.def).collect();
+    let defs: Vec<&str> = craft_db::TopScopes::of(d).iter().map(|h| h.def).collect();
     assert_eq!(
         defs,
         ["top", "pair", "stage", "stage", "pair", "stage", "stage"]
@@ -217,7 +222,7 @@ fn hierarchical_netlist_flattens_places_legally_and_writes_back() {
 
     // The hierarchical netlist written back from the flat, placed design is the netlist as it
     // was read.
-    let back = sc_db::unflatten(d).unwrap();
+    let back = craft_db::unflatten(d).unwrap();
     let want = sc_io::verilog::write(&s0.db().snapshot().design).unwrap();
     let got = sc_io::verilog::write(&back).unwrap();
     assert_eq!(got, want);

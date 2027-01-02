@@ -1,5 +1,5 @@
 //! Canonicalization and folding of the Word IR (`canonicalize`): one unit test for each rule
-//! of `sc_word::fold` (a positive case, a negative case where it must not fire) and for the
+//! of `craft_word::fold` (a positive case, a negative case where it must not fire) and for the
 //! marks. Each case runs at widths 1 to 4 and at wider widths. At widths 1 to 4 it is exhaustive
 //! with the reference evaluator: each free value (an `undef`) is an input shared by its
 //! readers, and for every input and every choice on the rewritten side some choice on the
@@ -15,11 +15,11 @@
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width"
 )]
 
-use sc_core::id::DpRegionId;
-use sc_kernel::Env;
-use sc_pass::run_pass;
+use craft_core::id::DpRegionId;
+use craft_kernel::Env;
+use craft_pass::run_pass;
+use craft_word::{OpKind, OpSpec, Pred, Rule, ValueId, WordIr};
 use sc_synth::{CanonCounts, Canonicalize, WordRefinement, WordSubject, canonicalize};
-use sc_word::{OpKind, OpSpec, Pred, Rule, ValueId, WordIr};
 
 use crate::common::word_oracle::{
     B, exhaustive, kinds, proved_equal, regions, sorted, value, verified,
@@ -1422,7 +1422,7 @@ fn a_second_run_changes_nothing() {
     let (twice, c2) = run(&once);
     assert_eq!(c2.stats.total(), 0, "{:?}", c2.stats);
     assert_eq!((c2.added, c2.killed), (0, 0));
-    assert!(sc_word::text::structurally_equal(&once, &twice));
+    assert!(craft_word::text::structurally_equal(&once, &twice));
     verified(&once);
 }
 
@@ -1483,12 +1483,12 @@ fn many_modules() -> WordIr {
 #[test]
 fn the_result_is_the_same_at_any_thread_count() {
     let ir = many_modules();
-    let one = sc_kernel::run_at(1, || run(&ir)).unwrap();
+    let one = craft_kernel::run_at(1, || run(&ir)).unwrap();
     for threads in [8, 16] {
-        let n = sc_kernel::run_at(threads, || run(&ir)).unwrap();
+        let n = craft_kernel::run_at(threads, || run(&ir)).unwrap();
         assert_eq!(n.1, one.1, "{threads} threads");
         assert!(
-            sc_word::text::structurally_equal(&n.0, &one.0),
+            craft_word::text::structurally_equal(&n.0, &one.0),
             "{threads} threads"
         );
     }
@@ -1514,7 +1514,7 @@ fn the_pass_runs_through_the_runner_and_its_self_check() {
     assert!(pass.counts.stats.total() > 0);
     let (direct, counts) = run(&ir);
     assert_eq!(pass.counts, counts);
-    assert!(sc_word::text::structurally_equal(&s.ir, &direct));
+    assert!(craft_word::text::structurally_equal(&s.ir, &direct));
 }
 
 #[test]
@@ -1633,7 +1633,7 @@ fn a_constant_array_and_an_integer_constant_of_equal_bits_are_not_merged() {
     let mut b = B::new();
     let i = b.input("i", 1);
     let int0 = b.k(8, 0);
-    let bits = sc_word::Bits::from_u64(8, 0).unwrap();
+    let bits = craft_word::Bits::from_u64(8, 0).unwrap();
     let arr0 = b.op(OpSpec::ConstArray {
         bits: &bits,
         elem: 4,
@@ -1655,9 +1655,9 @@ fn a_constant_array_and_an_integer_constant_of_equal_bits_are_not_merged() {
         .map(|o| out.value_ty(value(&out, *o)))
         .collect();
     assert_eq!(consts.len(), 3, "{consts:?}");
-    assert!(consts.contains(&sc_word::Ty::Int(8)));
-    assert!(consts.contains(&sc_word::Ty::array(2, 4).unwrap()));
-    assert!(consts.contains(&sc_word::Ty::array(4, 2).unwrap()));
+    assert!(consts.contains(&craft_word::Ty::Int(8)));
+    assert!(consts.contains(&craft_word::Ty::array(2, 4).unwrap()));
+    assert!(consts.contains(&craft_word::Ty::array(4, 2).unwrap()));
 }
 
 /// A `mux` of array constants is not folded as an integer `mux`: `mux(s, 1, 0)` on one-bit
@@ -1667,8 +1667,8 @@ fn a_mux_of_array_constants_keeps_its_type() {
     let mut b = B::new();
     let s = b.input("s", 1);
     let i = b.input("i", 1);
-    let one = sc_word::Bits::from_u64(1, 1).unwrap();
-    let zero = sc_word::Bits::from_u64(1, 0).unwrap();
+    let one = craft_word::Bits::from_u64(1, 1).unwrap();
+    let zero = craft_word::Bits::from_u64(1, 0).unwrap();
     let a1 = b.op(OpSpec::ConstArray {
         bits: &one,
         elem: 1,
@@ -1697,7 +1697,7 @@ fn a_mux_of_array_constants_keeps_its_type() {
     for o in muxes {
         assert_eq!(
             out.value_ty(value(&out, *o)),
-            sc_word::Ty::array(1, 1).unwrap()
+            craft_word::Ty::array(1, 1).unwrap()
         );
     }
     assert!(!live.iter().any(|o| out.op_kind(*o) == OpKind::Not));

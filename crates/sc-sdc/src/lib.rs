@@ -1,7 +1,7 @@
 //! SDC reader and writer: scanner, Tcl-subset evaluator, command parsers, writer, port-count
 //! helper, construct table, inventory and codes (`SDC0001` to `SDC0034`).
 //!
-//! No database: `sc-io::sdc` maps between this parse model and `sc_db::constraints`.
+//! No database: `sc-io::sdc` maps between this parse model and `craft_db::constraints`.
 
 mod cmds;
 pub mod codes;
@@ -21,9 +21,9 @@ mod write;
 
 // Crate-private aliases keep the `crate::` paths of the reader modules valid.
 #[cfg(test)]
-pub(crate) use sc_format::span;
-pub(crate) use sc_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len, coverage};
-pub(crate) use sc_text::{glob, num};
+pub(crate) use craft_format::span;
+pub(crate) use craft_format::{MAX_DEPTH, ReadResult, Span, Spanned, check_len, coverage};
+pub(crate) use craft_text::{glob, num};
 
 pub use codes::{
     CODES, SDC0001, SDC0002, SDC0003, SDC0004, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009,

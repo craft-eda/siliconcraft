@@ -16,9 +16,9 @@ use crate::common;
 use common::{
     Parts, codes, design, inst, load_db, model, model_err, nets as nets_text, nodes, obj, pl, scl,
 };
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::model::{Site, Symmetry};
-use sc_db::{BlockageKind, PlaceStatus, PortDir, RegionKind};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::library::model::{Site, Symmetry};
+use craft_db::{BlockageKind, PlaceStatus, PortDir, RegionKind};
 use sc_place::codes::{
     BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, PIN_POSITION, PORT_NO_IO_PIN,
     REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
@@ -204,7 +204,7 @@ fn no_rows_is_plc0001() {
     assert_eq!(e.code().as_str(), NO_ROWS.as_str());
 }
 
-fn unplaced_macro(class: Option<sc_db::library::MasterClass>) -> sc_db::Db {
+fn unplaced_macro(class: Option<craft_db::library::MasterClass>) -> craft_db::Db {
     let parts = Parts {
         nodes: nodes(&[("c", 2, 4, false), ("macro", 6, 6, true)]),
         nets: nets_text(&[&[("c", 0.0, 0.0), ("macro", 0.0, 0.0)]]),
@@ -231,7 +231,7 @@ fn unplaced_macro(class: Option<sc_db::library::MasterClass>) -> sc_db::Db {
 
 #[test]
 fn unplaced_pad_is_plc0002() {
-    let db = unplaced_macro(Some(sc_db::library::MasterClass::Pad));
+    let db = unplaced_macro(Some(craft_db::library::MasterClass::Pad));
     let e = model_err(&db);
     assert_eq!(e.code().as_str(), UNPLACED_FIXED.as_str());
     assert!(e.message.contains("`macro`"), "{}", e.message);
@@ -245,7 +245,7 @@ fn unplaced_pad_is_plc0002() {
 
 #[test]
 fn a_placed_pad_cover_or_ring_is_never_movable_even_when_not_fixed() {
-    use sc_db::library::MasterClass;
+    use craft_db::library::MasterClass;
     for class in [MasterClass::Pad, MasterClass::Cover, MasterClass::Ring] {
         let mut db = unplaced_macro(Some(class));
         let mac = inst(&db, "macro");
@@ -277,8 +277,13 @@ fn shared_module_is_db0225() {
     let top = t.design().top.unwrap();
     let sub = t.add_module("sub");
     for name in ["u1", "u2"] {
-        t.add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::Module(sub))
-            .unwrap();
+        t.add_inst(
+            craft_db::ROOT_SCOPE,
+            name,
+            top,
+            craft_db::MasterRef::Module(sub),
+        )
+        .unwrap();
     }
     let _ = t.commit("modules");
     let e = model_err(&db);
@@ -344,7 +349,7 @@ fn mixed_row_heights_is_plc0005() {
     let mut db = load_db(&p, |lib| {
         lib.sites.push(Site {
             name: "tall".to_owned(),
-            class: sc_db::library::model::SiteClass::Core,
+            class: craft_db::library::model::SiteClass::Core,
             size: Point { x: 1, y: 8 },
             symmetry: Symmetry::default(),
         });
@@ -442,10 +447,10 @@ fn pin_without_a_shape_is_plc0012() {
 }
 
 /// Adds a top port `name` on net `n0` and, when `io` is given, a placed I/O pin for it.
-fn add_port(db: &mut sc_db::Db, name: &str, io: Option<(Point, Rect, Orient)>) {
+fn add_port(db: &mut craft_db::Db, name: &str, io: Option<(Point, Rect, Orient)>) {
     let mut t = db.begin();
     let top = t.design().top.unwrap();
-    let net = sc_core::id::NetId::new(0);
+    let net = craft_core::id::NetId::new(0);
     let port = t.add_port(top, name, None, PortDir::Input).unwrap();
     t.connect_port(port, Some(net)).unwrap();
     if let Some((at, shape, orient)) = io {
@@ -541,7 +546,7 @@ fn no_movable_is_plc0009() {
 #[test]
 fn cancelled_job_stops_the_build() {
     let db = design(&one_cell());
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     job.cancel();
     let e = sc_place::PlaceModel::build(&db.snapshot(), &job).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003");
@@ -554,7 +559,7 @@ fn zero_size_site_is_plc0013() {
     let mut db = load_db(&one_cell(), |lib| {
         lib.sites.push(Site {
             name: "zero".to_owned(),
-            class: sc_db::library::model::SiteClass::Core,
+            class: craft_db::library::model::SiteClass::Core,
             size: Point { x: 0, y: 4 },
             symmetry: Symmetry::default(),
         });
@@ -580,27 +585,32 @@ fn zero_size_site_is_plc0013() {
 
 /// The one-cell design with a module `sub` that holds a copy of `b`'s master and connects to
 /// net `n0` through its port `p`, instantiated by the names in `insts`.
-fn with_hierarchy(insts: &[&str]) -> sc_db::Db {
+fn with_hierarchy(insts: &[&str]) -> craft_db::Db {
     let mut db = design(&one_cell());
     let b = inst(&db, "b");
     let master = *db.snapshot().design.insts.master.get(b.raw());
     let mut t = db.begin();
     let top = t.design().top.unwrap();
     let sub = t.add_module("sub");
-    let pn = t.add_net(sc_db::ROOT_SCOPE, "pn", sub).unwrap();
+    let pn = t.add_net(craft_db::ROOT_SCOPE, "pn", sub).unwrap();
     let port = t.add_port(sub, "p", None, PortDir::Input).unwrap();
     t.connect_port(port, Some(pn)).unwrap();
-    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, master).unwrap();
+    let c = t.add_inst(craft_db::ROOT_SCOPE, "c", sub, master).unwrap();
     let pin = t.add_pin(c, "p0").unwrap();
     t.connect(pin, Some(pn)).unwrap();
     t.place(c, Point { x: 30, y: 0 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
     for name in insts {
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::Module(sub))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                name,
+                top,
+                craft_db::MasterRef::Module(sub),
+            )
             .unwrap();
         let pin = t.add_pin(u, "p").unwrap();
-        t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+        t.connect(pin, Some(craft_core::id::NetId::new(0))).unwrap();
     }
     let _ = t.commit("hierarchy");
     db
@@ -643,35 +653,37 @@ fn nested_uniquified_hierarchy_carries_the_path() {
     let top = t.design().top.unwrap();
     let inner = t.add_module("inner");
     let outer = t.add_module("outer");
-    let in_net = t.add_net(sc_db::ROOT_SCOPE, "in_net", inner).unwrap();
+    let in_net = t.add_net(craft_db::ROOT_SCOPE, "in_net", inner).unwrap();
     let in_port = t.add_port(inner, "p", None, PortDir::Input).unwrap();
     t.connect_port(in_port, Some(in_net)).unwrap();
-    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", inner, master).unwrap();
+    let c = t
+        .add_inst(craft_db::ROOT_SCOPE, "c", inner, master)
+        .unwrap();
     let pin = t.add_pin(c, "p0").unwrap();
     t.connect(pin, Some(in_net)).unwrap();
-    let out_net = t.add_net(sc_db::ROOT_SCOPE, "out_net", outer).unwrap();
+    let out_net = t.add_net(craft_db::ROOT_SCOPE, "out_net", outer).unwrap();
     let out_port = t.add_port(outer, "q", None, PortDir::Input).unwrap();
     t.connect_port(out_port, Some(out_net)).unwrap();
     let v1 = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "v1",
             outer,
-            sc_db::MasterRef::Module(inner),
+            craft_db::MasterRef::Module(inner),
         )
         .unwrap();
     let pin = t.add_pin(v1, "p").unwrap();
     t.connect(pin, Some(out_net)).unwrap();
     let u1 = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u1",
             top,
-            sc_db::MasterRef::Module(outer),
+            craft_db::MasterRef::Module(outer),
         )
         .unwrap();
     let pin = t.add_pin(u1, "q").unwrap();
-    t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+    t.connect(pin, Some(craft_core::id::NetId::new(0))).unwrap();
     let _ = t.commit("nested");
     let (m, notes) = model(&db);
     assert!(notes.is_empty(), "{notes:?}");
@@ -771,9 +783,9 @@ fn inserted_cells_are_where_a_new_build_has_them_and_their_removal_restores_the_
     let top = t.design().top.unwrap();
     let mut new = Vec::new();
     for (name, x) in [("c", 30), ("d", 34)] {
-        let c = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
+        let c = t.add_inst(craft_db::ROOT_SCOPE, name, top, master).unwrap();
         let pin = t.add_pin(c, "p0").unwrap();
-        t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+        t.connect(pin, Some(craft_core::id::NetId::new(0))).unwrap();
         t.place(c, Point { x, y: 0 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
         new.push((c, std::sync::Arc::<str>::from(name)));

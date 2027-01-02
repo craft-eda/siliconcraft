@@ -5,20 +5,20 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::knob::Knobs as _;
-use sc_core::id::{PinId, SegId};
-use sc_db::RouteKind;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{PinId, SegId};
+use craft_db::RouteKind;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard, wider_sclib};
 
 type Wiring = BTreeSet<String>;
 
-fn routed() -> sc_kernel::Ctx {
+fn routed() -> craft_kernel::Ctx {
     routed_with(sclib(&standard()))
 }
 
-fn routed_with(lib: &str) -> sc_kernel::Ctx {
+fn routed_with(lib: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -32,7 +32,7 @@ fn routed_with(lib: &str) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,
@@ -63,7 +63,7 @@ fn routed_with(lib: &str) -> sc_kernel::Ctx {
 }
 
 /// One line per wire and via of the regular wiring.
-fn wiring(ctx: &sc_kernel::Ctx) -> Wiring {
+fn wiring(ctx: &craft_kernel::Ctx) -> Wiring {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let mut out = Wiring::new();
@@ -98,12 +98,12 @@ fn of_net(w: &Wiring, net: u32) -> Wiring {
         .collect()
 }
 
-fn eco(ctx: &mut sc_kernel::Ctx) -> Value {
+fn eco(ctx: &mut craft_kernel::Ctx) -> Value {
     run(&standard(), "route.eco", ctx, json!({})).unwrap()
 }
 
 /// A net with a wire and two pins: the net row and its pins.
-fn two_pin_net(ctx: &sc_kernel::Ctx, skip: usize) -> (u32, Vec<u32>) {
+fn two_pin_net(ctx: &craft_kernel::Ctx, skip: usize) -> (u32, Vec<u32>) {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let pins = d.net_pins();
@@ -119,7 +119,7 @@ fn two_pin_net(ctx: &sc_kernel::Ctx, skip: usize) -> (u32, Vec<u32>) {
     found[skip].clone()
 }
 
-fn commit(ctx: &mut sc_kernel::Ctx, f: impl FnOnce(&mut sc_db::Txn<'_>)) {
+fn commit(ctx: &mut craft_kernel::Ctx, f: impl FnOnce(&mut craft_db::Txn<'_>)) {
     let mut t = ctx.db.begin();
     f(&mut t);
     let _ = t.commit("test");
@@ -213,7 +213,7 @@ fn a_moved_cell_has_its_nets_routed_again() {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         (
-            sc_core::geom::Point {
+            craft_core::geom::Point {
                 x: *d.insts.x.get(inst.raw()) + 2760,
                 y: *d.insts.y.get(inst.raw()),
             },
@@ -235,7 +235,7 @@ fn a_moved_cell_has_its_nets_routed_again() {
 #[test]
 fn the_eco_is_the_same_at_one_and_eight_threads() {
     let at = |threads: usize| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut ctx = routed();
             let (net, _) = two_pin_net(&ctx, 0);
             let row = {
@@ -317,7 +317,7 @@ fn a_design_with_no_wiring_is_refused_with_its_code() {
             t.delete_seg(SegId::new(r)).unwrap();
         }
         for r in vias {
-            t.delete_via(sc_core::id::ViaId::new(r)).unwrap();
+            t.delete_via(craft_core::id::ViaId::new(r)).unwrap();
         }
     });
     let e = run(&reg, "route.eco", &mut ctx, json!({})).unwrap_err();

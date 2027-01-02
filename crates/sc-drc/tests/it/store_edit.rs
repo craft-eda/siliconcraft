@@ -1,9 +1,9 @@
 //! Edits of a shape store: it must equal a store built from the live shapes.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Scope, Shape, Store, Violation};
-use sc_kernel::Job;
 
 use crate::common::wire;
 use crate::store::{layout, pieces, rules, same, tiled, whole};
@@ -52,7 +52,7 @@ fn an_edited_store_checks_like_an_engine_of_the_live_shapes() {
     assert_eq!(s.live_shapes(), after.len());
     let want = whole(&after);
     assert!(want.len() > 100, "{}", want.len());
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let (s, _) = edited(&shapes);
         let w = s.windows_of(64);
         s.check_windows(&w, &Job::default()).unwrap().violations

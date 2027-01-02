@@ -50,9 +50,9 @@
     reason = "the names of the ECS model and the thresholds"
 )]
 
+use craft_db::library::{DriverWaves, Table, Thresholds, WaveSource};
 use libm::log1p;
 use rayon::prelude::*;
-use sc_db::library::{DriverWaves, Table, Thresholds, WaveSource};
 
 use crate::ccs::{Edge, grid, levels, marks};
 

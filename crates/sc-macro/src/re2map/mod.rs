@@ -42,9 +42,9 @@ pub mod conn;
 pub mod knobs;
 pub mod relocate;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_kernel::Env;
 use sc_place::ObjSrc;
 use sc_place::gp::Init;
 
@@ -118,7 +118,7 @@ fn centroids(
 ) -> Result<Vec<[f64; 2]>, Diagnostic> {
     let objs = &p.model.objs;
     let chunks: Vec<usize> = (0..objs.len().div_ceil(CHUNK)).collect();
-    let parts = sc_kernel::try_map(&chunks, |_, &c| {
+    let parts = craft_kernel::try_map(&chunks, |_, &c| {
         let mut s = vec![[0.0_f64, 0.0, 0.0]; k];
         for o in c * CHUNK..((c + 1) * CHUNK).min(objs.len()) {
             let cl = obj_cluster[o];
@@ -259,8 +259,8 @@ impl Placer for Re2mapPlacer {
                 for o in 0..model.objs.len() {
                     if model.objs.movable[o] {
                         model.objs.at[o] = Point {
-                            x: sc_kernel::round_dbu(x[o]).unwrap_or(model.objs.at[o].x),
-                            y: sc_kernel::round_dbu(y[o]).unwrap_or(model.objs.at[o].y),
+                            x: craft_kernel::round_dbu(x[o]).unwrap_or(model.objs.at[o].x),
+                            y: craft_kernel::round_dbu(y[o]).unwrap_or(model.objs.at[o].y),
                         };
                     }
                 }

@@ -11,10 +11,10 @@
 //! The placed regime takes the timer knobs as the reader gives them; a view is placed when a
 //! cell has a position at the placement it is read at ([`regime`]).
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_core::id::InstId;
-use sc_db::{Design, MasterRef, PlacementView};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_core::id::InstId;
+use craft_db::{Design, MasterRef, PlacementView};
 
 use crate::TimingKnobs;
 use crate::codes::STEP_MODEL_FIXES;

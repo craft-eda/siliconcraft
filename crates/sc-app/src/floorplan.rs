@@ -3,13 +3,13 @@
 //! The planning is in `sc-floorplan`; this command checks nothing itself. It applies the plan
 //! in one transaction, after the whole plan exists, so a failed run opens none.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Rect};
-use sc_db::PlaceStatus;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Rect};
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_floorplan::{InitParams, IoPins, MacroMode, init};
-use sc_kernel::Ctx;
 use sc_pins::{PinBoundary, PinRecord, PinRequest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ pub mod write_pin_rules;
 
 use tracks::TrackRuleParam;
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(InitCmd));
     pdn::add(reg);
     pins::add(reg);
@@ -329,7 +329,7 @@ floorplan.init -utilisation 0.5 \
                 made: made.clone(),
                 ring: ring.clone(),
             }))?;
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);
@@ -353,7 +353,7 @@ floorplan.init -utilisation 0.5 \
             .design
             .libs
             .as_deref()
-            .map_or(1, sc_db::LibSet::dbu_per_micron);
+            .map_or(1, craft_db::LibSet::dbu_per_micron);
         let per_um2 = f64::from(dbu) * f64::from(dbu);
         #[allow(
             clippy::cast_precision_loss,

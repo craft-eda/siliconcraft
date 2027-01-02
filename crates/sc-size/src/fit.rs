@@ -29,7 +29,7 @@
 //! bilinearly); the shift is the only thing that makes a minorant between sample points exact
 //! only up to the finer sampling, which is stated in the invariants of the crate.
 
-use sc_db::library::{Table, TableVar};
+use craft_db::library::{Table, TableVar};
 
 use crate::lp::{self, LpError};
 

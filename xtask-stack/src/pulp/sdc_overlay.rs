@@ -230,7 +230,7 @@ mod tests {
             assert!(
                 diags
                     .iter()
-                    .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                    .all(|d| d.severity() != craft_api::diag::Severity::Error),
                 "{kit:?}: {diags:?}"
             );
             assert!(cs.len() >= 5, "{cs:?}");

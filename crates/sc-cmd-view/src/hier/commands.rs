@@ -3,17 +3,17 @@
 //! agent see the same colours; a change gives a new version and a new tile group name.
 //! In a session without a server the state lives for the call only.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::colour::{ColourState, Entry, Op};
-use sc_cmd_base::codes::INSPECT_INVALID;
+use craft_cmd_base::codes::INSPECT_INVALID;
 
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ColourCmd));
     reg.add(Box::new(SelectCmd));
 }

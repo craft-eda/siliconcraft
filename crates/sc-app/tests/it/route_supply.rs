@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::Knobs as _;
-use sc_db::RouteKind;
+use craft_api::knob::Knobs as _;
+use craft_db::RouteKind;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -47,7 +47,7 @@ fn supply_def(grid: bool, tied: bool) -> String {
         .replace("END DESIGN", &special)
 }
 
-fn design(grid: bool, tied: bool) -> sc_kernel::Ctx {
+fn design(grid: bool, tied: bool) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -61,7 +61,7 @@ fn design(grid: bool, tied: bool) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,
@@ -84,7 +84,7 @@ fn design(grid: bool, tied: bool) -> sc_kernel::Ctx {
 }
 
 /// Runs the global and the detailed route, returns the output and the diagnostics of the last.
-fn routed(ctx: &mut sc_kernel::Ctx) -> (serde_json::Value, Vec<sc_api::diag::Diagnostic>) {
+fn routed(ctx: &mut craft_kernel::Ctx) -> (serde_json::Value, Vec<craft_api::diag::Diagnostic>) {
     let reg = standard();
     run(
         &reg,
@@ -100,7 +100,7 @@ fn routed(ctx: &mut sc_kernel::Ctx) -> (serde_json::Value, Vec<sc_api::diag::Dia
 }
 
 /// The regular wires and vias of the design; none belongs to `VPWR`. Gives the wire count.
-fn only_signal_wiring(ctx: &sc_kernel::Ctx) -> usize {
+fn only_signal_wiring(ctx: &craft_kernel::Ctx) -> usize {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let mut wires = 0;
@@ -122,7 +122,7 @@ fn only_signal_wiring(ctx: &sc_kernel::Ctx) -> usize {
     wires
 }
 
-fn supply_note(diags: &[sc_api::diag::Diagnostic]) -> &sc_api::diag::Diagnostic {
+fn supply_note(diags: &[craft_api::diag::Diagnostic]) -> &craft_api::diag::Diagnostic {
     diags
         .iter()
         .find(|x| x.code().as_str() == "RTE0084")

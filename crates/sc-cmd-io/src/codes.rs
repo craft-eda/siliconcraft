@@ -1,6 +1,6 @@
 //! The diagnostic codes of the commands of this crate (prefix `APP`, shared with `sc-app`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A net of a SPEF file is not in the design.
 pub const SPEF_NET_UNKNOWN: Code = Code::warning("APP1429");

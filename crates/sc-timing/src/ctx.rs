@@ -1,11 +1,11 @@
 //! Helpers of the commands that read the timer of the committed design without building a full
 //! step timer: the clock network timer, the `set_dont_touch` marks and the note of a step that
-//! times one scenario only. They take the command context (`sc_kernel::Ctx`), so every command
+//! times one scenario only. They take the command context (`craft_kernel::Ctx`), so every command
 //! crate uses them.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_kernel::{Backend, Ctx, Cx};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Backend, Ctx, Cx};
 
 use crate::{Timer, TimingKnobs, WireKnobs};
 
@@ -68,7 +68,7 @@ pub fn clock_network_timer_in(
 ///
 /// # Errors
 /// The errors of the timer build.
-pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
+pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<craft_db::dont_touch::DontTouch, Diagnostic> {
     dont_touch_marks_in(&mut ctx.cx())
 }
 
@@ -77,16 +77,16 @@ pub fn dont_touch_marks(ctx: &mut Ctx) -> Result<sc_db::dont_touch::DontTouch, D
 ///
 /// # Errors
 /// As [`dont_touch_marks`].
-pub fn dont_touch_marks_in(cx: &mut Cx<'_>) -> Result<sc_db::dont_touch::DontTouch, Diagnostic> {
+pub fn dont_touch_marks_in(cx: &mut Cx<'_>) -> Result<craft_db::dont_touch::DontTouch, Diagnostic> {
     let snap = cx.db.snapshot();
     let commands = snap
         .design
         .constraints
         .cmds
         .iter()
-        .any(|k| matches!(k.cmd, sc_db::constraints::Cmd::SetDontTouch { .. }));
+        .any(|k| matches!(k.cmd, craft_db::constraints::Cmd::SetDontTouch { .. }));
     if !commands {
-        let mut out = sc_db::dont_touch::DontTouch::none();
+        let mut out = craft_db::dont_touch::DontTouch::none();
         for i in crate::source::netlist::kept_insts(&snap.design) {
             out.set_inst(i, true);
         }
@@ -115,7 +115,7 @@ pub fn note_first_scenario(ctx: &mut Ctx, step: &str) {
 pub fn note_first_scenario_in(cx: &mut Cx<'_>, step: &str) {
     let snap = cx.db.snapshot();
     let d = &snap.design;
-    let list = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+    let list = craft_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
     if let [first, _, ..] = list.as_slice() {
         let msg = format!(
             "`{step}` uses the scenario `{}` only; the design has {} scenarios",

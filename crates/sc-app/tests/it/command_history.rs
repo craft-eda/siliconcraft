@@ -2,14 +2,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 use super::common;
 use common::{build, opts};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_app::flow::Step;
 use sc_app::session::{
     InteractiveAdmissionError, InteractiveDisposition, Session, SessionHistoryPolicy,
 };
-use sc_kernel::Ctx;
 use std::sync::Arc;
 
 struct Mutation;
@@ -333,20 +333,20 @@ impl sc_app::store::StepStore for FaultStore {
     fn owns_recovery_baseline(
         &self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
+        h: craft_db::checkpoint::CheckpointHash,
     ) -> bool {
         self.inner.owns_recovery_baseline(p, h)
     }
     fn save(
         &mut self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
-        f: sc_api::fact::FactSet,
-        db: &sc_db::Db,
+        h: craft_db::checkpoint::CheckpointHash,
+        f: craft_api::fact::FactSet,
+        db: &craft_db::Db,
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().command_save {
             return Err(Diagnostic::new(
-                sc_format::IO0002,
+                craft_format::IO0002,
                 "injected ordinary save failure",
             ));
         }
@@ -355,25 +355,25 @@ impl sc_app::store::StepStore for FaultStore {
     fn load(
         &self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
+        h: craft_db::checkpoint::CheckpointHash,
     ) -> Result<sc_app::store::Loaded, Diagnostic> {
         self.inner.load(p, h)
     }
     fn alias(
         &mut self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
+        h: craft_db::checkpoint::CheckpointHash,
         i: &sc_app::flow::StepPath,
-        ih: sc_db::checkpoint::CheckpointHash,
+        ih: craft_db::checkpoint::CheckpointHash,
     ) -> Result<bool, Diagnostic> {
         self.inner.alias(p, h, i, ih)
     }
     fn save_recovery_baseline(
         &mut self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
-        f: sc_api::fact::FactSet,
-        db: &sc_db::Db,
+        h: craft_db::checkpoint::CheckpointHash,
+        f: craft_api::fact::FactSet,
+        db: &craft_db::Db,
     ) -> Result<(), Diagnostic> {
         let (fail, panic) = {
             let mut faults = self.faults.lock().unwrap();
@@ -385,7 +385,7 @@ impl sc_app::store::StepStore for FaultStore {
         assert!(!panic, "injected action save panic");
         if fail {
             return Err(Diagnostic::new(
-                sc_format::IO0002,
+                craft_format::IO0002,
                 "injected action baseline failure",
             ));
         }
@@ -394,11 +394,11 @@ impl sc_app::store::StepStore for FaultStore {
     fn discard_recovery_baseline(
         &mut self,
         p: &sc_app::flow::StepPath,
-        h: sc_db::checkpoint::CheckpointHash,
+        h: craft_db::checkpoint::CheckpointHash,
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().cleanup {
             return Err(Diagnostic::new(
-                sc_format::IO0002,
+                craft_format::IO0002,
                 "injected cleanup failure",
             ));
         }
@@ -592,11 +592,11 @@ fn actual_state_seed_after_undo_preserves_allocator_reservations() {
     undo(&mut session);
     assert_eq!(session.db().high_water(), hwm);
     let baseline = dir.path().join("run/checkpoints/session_recovery.r1.sckpt");
-    let reader = sc_db::checkpoint::Reader::open_copy(&baseline, dir.path()).unwrap();
-    let db = sc_db::Db::from_checkpoint(&reader, &sc_db::SectionRegistry::core()).unwrap();
+    let reader = craft_db::checkpoint::Reader::open_copy(&baseline, dir.path()).unwrap();
+    let db = craft_db::Db::from_checkpoint(&reader, &craft_db::SectionRegistry::core()).unwrap();
     assert_eq!(
         reader.hash(),
-        sc_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap()
+        craft_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap()
     );
     assert_ne!(
         reader.hash(),
@@ -609,8 +609,8 @@ fn actual_state_seed_after_undo_preserves_allocator_reservations() {
     assert_eq!(db.high_water(), session.db().high_water());
     assert_eq!(db.name_count(), session.db().name_count());
     assert_eq!(
-        sc_db::checkpoint::state_seed(&db, session.accepted_facts().unwrap()).unwrap(),
-        sc_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap()
+        craft_db::checkpoint::state_seed(&db, session.accepted_facts().unwrap()).unwrap(),
+        craft_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap()
     );
     run(&mut session, "b", "h.mutation");
     assert_eq!(session.db().high_water().modules, hwm.modules + 2);
@@ -649,27 +649,27 @@ impl Command<Ctx> for GeometrySetup {
         .with_stub_help()
     }
     fn run(&self, ctx: &mut Ctx, p: Self::Params) -> Result<(), Diagnostic> {
-        let libs = sc_db::LibSet::load("unit", &[p.library])
-            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
+        let libs = craft_db::LibSet::load("unit", &[p.library])
+            .map_err(|e| Diagnostic::new(craft_format::IO0002, e.to_string()))?;
         let mut tx = ctx.db.begin();
         tx.set_libs(libs)?;
         let top = tx.add_module("top");
         tx.set_top(Some(top))?;
         let inst = tx.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u",
             top,
-            sc_db::tables::MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+            craft_db::tables::MasterRef::LibCell(craft_core::id::LibCellId::new(0)),
         )?;
         tx.place(
             inst,
-            sc_core::geom::Point { x: 5, y: 5 },
-            sc_core::geom::Orient::N,
-            sc_db::tables::PlaceStatus::Placed,
+            craft_core::geom::Point { x: 5, y: 5 },
+            craft_core::geom::Orient::N,
+            craft_db::tables::PlaceStatus::Placed,
         )?;
-        tx.set_die(Some(sc_core::geom::Rect::new(
-            sc_core::geom::Point { x: 0, y: 0 },
-            sc_core::geom::Point { x: 100, y: 100 },
+        tx.set_die(Some(craft_core::geom::Rect::new(
+            craft_core::geom::Point { x: 0, y: 0 },
+            craft_core::geom::Point { x: 100, y: 100 },
         )))?;
         let _ = tx.commit("geometry fixture");
         Ok(())
@@ -696,17 +696,17 @@ impl Command<Ctx> for Move {
         let x = ctx.db.snapshot().design.insts.x.get(0) + 10;
         let mut tx = ctx.db.begin();
         tx.place(
-            sc_core::id::InstId::new(0),
-            sc_core::geom::Point { x, y: 5 },
-            sc_core::geom::Orient::N,
-            sc_db::tables::PlaceStatus::Placed,
+            craft_core::id::InstId::new(0),
+            craft_core::geom::Point { x, y: 5 },
+            craft_core::geom::Orient::N,
+            craft_db::tables::PlaceStatus::Placed,
         )?;
         let _ = tx.commit("move fixture");
         Ok(())
     }
 }
 fn tiny_library(path: &std::path::Path) {
-    use sc_db::library::{
+    use craft_db::library::{
         DelayKind, Footprint, Library, Master, MasterClass, Meta, Symmetry, Thresholds,
     };
     let library = Library {
@@ -714,7 +714,7 @@ fn tiny_library(path: &std::path::Path) {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
+        extra: craft_db::library::LibraryExtra::default(),
         name: "fixture".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,
@@ -728,7 +728,7 @@ fn tiny_library(path: &std::path::Path) {
             mask_shift: Vec::new(),
             name: "block".into(),
             class: MasterClass::Block,
-            size: sc_core::geom::Point { x: 1, y: 1 },
+            size: craft_core::geom::Point { x: 1, y: 1 },
             site: None,
             symmetry: Symmetry::default(),
             area_um2: None,
@@ -744,32 +744,32 @@ fn tiny_library(path: &std::path::Path) {
             seq: None,
             arcs: vec![],
             family: None,
-            footprint: sc_core::id::FootprintId::new(0),
+            footprint: craft_core::id::FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         }],
         families: vec![],
-        route: sc_db::library::route::RouteRules {
+        route: craft_db::library::route::RouteRules {
             vias: vec![],
             via_rules: vec![],
             layers: vec![],
             ..Default::default()
         },
         footprints: vec![Footprint {
-            members: vec![sc_core::id::LibCellId::new(0)],
+            members: vec![craft_core::id::LibCellId::new(0)],
         }],
         thresholds: Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
         source_units: None,
     };
-    let bytes = sc_db::library::encode(
+    let bytes = craft_db::library::encode(
         &library,
         [0; 32],
         &Meta {
@@ -893,7 +893,7 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
     assert_eq!(session.db().high_water().insts, 1);
     assert_eq!(
         session.db().changes_since(epoch).unwrap().insts,
-        [sc_core::id::InstId::new(0)]
+        [craft_core::id::InstId::new(0)]
     );
     assert_eq!(std::fs::read(out).unwrap(), bytes);
     let spef = registry.command("io.write_spef").unwrap().meta();

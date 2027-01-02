@@ -2,8 +2,8 @@
 //! detour through free ones, in the pattern route, the maze and the whole router, and a pin
 //! inside such a region still connects.
 
-use sc_core::geom::Rect;
-use sc_kernel::{Job, run_at};
+use craft_core::geom::Rect;
+use craft_kernel::{Job, run_at};
 use sc_route::cost::{CostModel, LogisticCost, NthuCost, RefineCost, UNIT};
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::maze::{MazeBox, MazeUnits, MazeWork, route_net};

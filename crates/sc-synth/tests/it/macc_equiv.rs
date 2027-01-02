@@ -1,12 +1,12 @@
-//! `word.macc` against the plain ops it stands for: the reference evaluator of `sc-word` and the
-//! mapping of `sc-equiv-word` (its encoding, bit-blasted and decided by SAT) agree with the
+//! `word.macc` against the plain ops it stands for: the reference evaluator of `craft-word` and the
+//! mapping of `craft-word-model` (its encoding, bit-blasted and decided by SAT) agree with the
 //! extension, multiplication, shift, addition and subtraction ops of the Word IR, whose meaning
 //! is held by the other tests. The proofs by SAT cover sums of signed, extended and shifted
 //! plain terms at 1 to 4, 8 and 16 bits, and also product terms at 1 to 4 bits. Product terms at
 //! 8 and 16 bits are not proved here: the miter of two builds of one wide product does not
 //! finish within the conflict budget of the test (the 8 bit case was tried and given up), so
-//! their encoding is held by the random model evaluation of `sc-equiv-word` (`tests/it/to_model.rs`,
-//! `macc_with_products_maps_to_the_page_at_8_and_16_bits`) and the evaluator by `sc-word`.
+//! their encoding is held by the random model evaluation of `craft-word-model` (`tests/it/to_model.rs`,
+//! `macc_with_products_maps_to_the_page_at_8_and_16_bits`) and the evaluator by `craft-word`.
 //! A fault in the reference (a dropped sign, a swapped extension, an ignored shift) is found.
 
 #![allow(
@@ -17,16 +17,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use sc_equiv_word::model::aig::aig::Node as ANode;
-use sc_equiv_word::model::aig::{Aig, Lit as ALit};
-use sc_equiv_word::model::miter::{MiterSpec, build};
-use sc_equiv_word::model::rules::Rules;
-use sc_equiv_word::model::seq::ClockSpec;
-use sc_equiv_word::{read_text, to_model};
-use sc_kernel::Job;
-use sc_sat::gates::add_and;
-use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
-use sc_word::{Bits, Evaluator, OpKind, ValueId, WordIr};
+use craft_kernel::Job;
+use craft_sat::gates::add_and;
+use craft_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
+use craft_word::{Bits, Evaluator, OpKind, ValueId, WordIr};
+use craft_word_model::model::aig::aig::Node as ANode;
+use craft_word_model::model::aig::{Aig, Lit as ALit};
+use craft_word_model::model::miter::{MiterSpec, build};
+use craft_word_model::model::rules::Rules;
+use craft_word_model::model::seq::ClockSpec;
+use craft_word_model::{read_text, to_model};
 
 /// What a text of the reference does differently from the page.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]

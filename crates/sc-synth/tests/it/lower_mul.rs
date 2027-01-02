@@ -20,18 +20,18 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
-use sc_check::{CheckOpts, Patterns, Values, check_comb, comb_cut, pair, simulate};
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::Job;
-use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_sat::{BatSolver, Budget};
-use sc_synth::lower::check::self_check;
-use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
-use sc_word::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify,
 };
+use sc_check::{CheckOpts, Patterns, Values, check_comb, comb_cut, pair, simulate};
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_synth::lower::check::self_check;
+use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -45,7 +45,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -128,7 +128,7 @@ fn lowered_plain(ir: &WordIr) -> Lowered {
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
     let l = lower(ir, sky130(), match_lib(), &LowerOpts::default())
         .unwrap_or_else(|d| panic!("{d:#?}"));
-    let report = sc_bit::verify(&l.bit, &table);
+    let report = craft_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     l
 }
@@ -222,7 +222,7 @@ fn depths(bit: &BitIr, m: BModuleId) -> BTreeMap<String, u32> {
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
     for p in bit.ports_of(m) {
         let i = bit.port_info(p);
-        if i.dir == sc_bit::BitPortDir::Out {
+        if i.dir == craft_bit::BitPortDir::Out {
             let d = go(bit, Lit::from_raw(i.driver), &mut memo);
             let e = out.entry(bit.str(i.name).to_owned()).or_insert(0);
             *e = (*e).max(d);
@@ -1404,7 +1404,7 @@ fn page_points(w: u32, pa: Pat, pb: Pat, newest_first: bool) -> (usize, usize) {
 fn mul_follows_the_multiplier_architecture_page() {
     // Synthesis builds every counter (sum, inner point, carry) and every adder carry that the
     // page places, at fixed widths and shapes; the gold model is tested against the same page
-    // in `sc-equiv-model` (`tests/it/blast_mul.rs`).
+    // in `craft-model` (`tests/it/blast_mul.rs`).
     for (w, pa, pb) in [
         (6, Pat::Plain, Pat::Plain),
         (8, Pat::Plain, Pat::Plain),

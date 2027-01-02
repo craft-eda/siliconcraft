@@ -6,8 +6,8 @@
     reason = "hand values in numeric tests"
 )]
 
-use sc_core::id::LibCellId;
-use sc_db::library::{Sense, TableVar};
+use craft_core::id::LibCellId;
+use craft_db::library::{Sense, TableVar};
 
 use super::*;
 use crate::delay::testlib::*;

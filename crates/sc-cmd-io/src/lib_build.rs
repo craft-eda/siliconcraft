@@ -2,16 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_db::checkpoint::hash::blake3_text;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_db::checkpoint::hash::blake3_text;
+use craft_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, build_files_multi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<Ctx>, tool_version: &str) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<Ctx>, tool_version: &str) {
     reg.add(Box::new(LibBuildCmd {
         tool_version: tool_version.to_owned(),
     }));
@@ -170,8 +170,9 @@ impl Command<Ctx> for LibBuildCmd {
             .map(PathBuf::from)
             .collect();
         let read = |path: &String| {
-            std::fs::read(path)
-                .map_err(|e| Diagnostic::new(sc_format::IO0002, format!("cannot read {path}: {e}")))
+            std::fs::read(path).map_err(|e| {
+                Diagnostic::new(craft_format::IO0002, format!("cannot read {path}: {e}"))
+            })
         };
         let rcx = match &p.rcx_rules {
             Some(path) => Some(sc_libbuild::RcxInput {
@@ -233,7 +234,7 @@ impl Command<Ctx> for LibBuildCmd {
                     out: p.out,
                 })
             }
-            Err(diags) => Err(sc_kernel::fail(
+            Err(diags) => Err(craft_kernel::fail(
                 ctx,
                 diags,
                 &format!("building `{}`", p.out),

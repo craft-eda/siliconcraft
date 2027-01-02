@@ -21,9 +21,9 @@
     reason = "literals read best as a, b, d, q, r, s"
 )]
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_word::{OpId, OpKind};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
 use crate::arch::{CANONICAL, DivArch};

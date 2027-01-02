@@ -1,7 +1,7 @@
 //! The module filter of the clone on a hand-built two-module design.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::PortDir;
+use craft_db::PortDir;
 use sc_opt::engine::clone::loads_in_module;
 
 use crate::common::{World, inst, pin_of, port, sub};
@@ -18,8 +18,8 @@ fn a_load_of_another_module_is_never_moved_to_the_copy() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n1);
     let d = inst(&w.libs, &mut t, top, "d", "INV1", &[("Y", a)]);
     let s0 = inst(&w.libs, &mut t, top, "s0", "INV1", &[("A", a)]);

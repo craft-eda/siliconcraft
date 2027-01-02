@@ -25,7 +25,7 @@
 //! depend on threads; its arithmetic is integer for the packing and `f64` in a fixed order
 //! for the cost.
 
-use sc_kernel::Rng;
+use craft_kernel::Rng;
 
 use super::cluster::Clusters;
 use super::knobs::Settings;

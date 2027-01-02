@@ -99,7 +99,7 @@ On cv32e40p.default 441 register bits are replaced by constants; the logic they 
 
 `synth.check` passes on every row after the change. `cvfpu.full` failed it before (`CHK0001` in `fpnew_sdotp_multi_1`, a copy of `uniquify` stage that has another structure than its origin). `ibex.minimal` ends at 2007 flip-flops, the count of a flat experiment that inlines every instance before the logic optimisation (17473 cells there, 28 fewer than here; area and timing of that experiment were taken in another state of the flow and do not compare). The correlate path of `ibex.minimal` is 0.9 ns longer than before the change: the map and the buffer trees differ. This is a measured regression of the timing of one variant that the cell count does not show.
 
-Tests in `crates/sc-bit/src/kill_tests.rs`, `crates/sc-synth/tests/it/dce.rs`, `crates/sc-synth/tests/it/check.rs`, `crates/sc-app/tests/it/synth_remove_unread.rs` and `crates/sc-app/tests/it/synth_remove_unread_flow.rs`:
+Tests in `crates/craft-bit/src/kill_tests.rs`, `crates/sc-synth/tests/it/dce.rs`, `crates/sc-synth/tests/it/check.rs`, `crates/sc-app/tests/it/synth_remove_unread.rs` and `crates/sc-app/tests/it/synth_remove_unread_flow.rs`:
 
 - removed: a dead register, a register read only by another unread register, a register read only through its own feedback, a cycle of two unread registers, an unread clock gate;
 - removed across a boundary: a loop through a child that nothing outside reads (the child output is driven by 0 and the instance input reads 0), a parent register that only a dead child register reads, a child register that no instance reads;

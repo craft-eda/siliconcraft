@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use sc_api::progress::{check_row, route_detailed_iter, route_global_iter};
+use craft_api::progress::{check_row, route_detailed_iter, route_global_iter};
 use sc_app::stream::StreamEvent;
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ fn loop_of(log: &StreamLog, name: &str) -> Loop {
 
 fn run_with(
     reg: &sc_app::Registry,
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     command: &str,
     params: Value,
 ) -> (Value, Arc<StreamLog>) {
@@ -94,7 +94,7 @@ fn last_detailed_row_is_the_output(access_points: bool) {
     let mut ctx = placed();
     ctx.env.knobs.insert(
         "route.detailed.access_points".to_owned(),
-        sc_api::knob::KnobValue::Bool(access_points),
+        craft_api::knob::KnobValue::Bool(access_points),
     );
     let _ = run(
         &reg,
@@ -133,16 +133,16 @@ fn last_detailed_row_is_the_output(access_points: bool) {
 
 /// The design after `route.global`, with the access points of row 0 fixed (so the repair runs
 /// after row 0) and `iterations` given when it is `Some`.
-fn globally_routed(reg: &sc_app::Registry, iterations: Option<i64>) -> sc_kernel::Ctx {
+fn globally_routed(reg: &sc_app::Registry, iterations: Option<i64>) -> craft_kernel::Ctx {
     let mut ctx = placed();
     ctx.env.knobs.insert(
         "route.detailed.access_points".to_owned(),
-        sc_api::knob::KnobValue::Bool(false),
+        craft_api::knob::KnobValue::Bool(false),
     );
     if let Some(n) = iterations {
         ctx.env.knobs.insert(
             "route.detailed.iterations".to_owned(),
-            sc_api::knob::KnobValue::Int(n),
+            craft_api::knob::KnobValue::Int(n),
         );
         ctx.env.knobs.mark_given("route.detailed.iterations");
     }
@@ -186,13 +186,13 @@ fn a_cancel_after_row_0_stores_and_reports_the_state_of_a_run_that_ends_at_row_0
         out["violations"].as_f64().unwrap()
     );
     let (diags, metrics) = ctx.env.events.take_sorted();
-    let warned: Vec<&sc_api::diag::Diagnostic> = diags
+    let warned: Vec<&craft_api::diag::Diagnostic> = diags
         .iter()
         .map(|d| &d.2)
         .filter(|d| d.code().as_str() == "RTE0051")
         .collect();
     assert_eq!(warned.len(), 1, "{diags:?}");
-    assert_eq!(warned[0].severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(warned[0].severity(), craft_api::diag::Severity::Warning);
     let kept = at_limit["violations_per_pass"]["1"].as_u64().unwrap();
     assert_eq!(
         warned[0].message,

@@ -15,12 +15,12 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_bit::{BModuleId, BitIr, DffSpec, SetReset};
-use sc_core::id::ModuleId;
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, LibSet, MasterRef, PortDir, Txn};
-use sc_kernel::Job;
+use craft_api::diag::{Code, Diagnostic};
+use craft_bit::{BModuleId, BitIr, DffSpec, SetReset};
+use craft_core::id::ModuleId;
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, LibSet, MasterRef, PortDir, Txn};
+use craft_kernel::Job;
 use sc_synth::codes::{SYN0514, SYN1302, SYN1303, SYN1304};
 use sc_synth::{
     DontUse, LowerOpts, MapOpts, Mapped, MatchLib, NoScanTwin, ScanMap, check_golden, import,
@@ -292,10 +292,10 @@ fn the_mapping_with_scan_does_not_depend_on_the_thread_count() {
                 .collect::<Vec<_>>(),
         )
     };
-    let a = sc_kernel::pool(1).unwrap().install(run);
+    let a = craft_kernel::pool(1).unwrap().install(run);
     for threads in [2, 8] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             a,
             "{threads} threads"
         );
@@ -351,7 +351,7 @@ fn hand(se_live: bool) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     let mut t: Txn<'_> = db.begin();
     let m: ModuleId = t.add_module("top");
     t.set_top(Some(m)).unwrap();
-    let net = |t: &mut Txn<'_>, name: &str| t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str| t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap();
     let port = |t: &mut Txn<'_>, name: &str, dir, n| {
         let p = t.add_port(m, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
@@ -369,7 +369,7 @@ fn hand(se_live: bool) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     let zero = t.add_const_net(m, false).unwrap();
     let i = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "q_reg",
             m,
             MasterRef::LibCell(cell("sdfxtp_1")),
@@ -417,7 +417,7 @@ fn an_imported_scan_cell_with_its_enable_inactive_is_the_plain_flop() {
 fn active_low_libs() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -451,7 +451,7 @@ fn active_low_libs() -> &'static LibSet {
             tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
-        let lib = sc_db::LoadedLib {
+        let lib = craft_db::LoadedLib {
             path: "sky130-active-low".to_owned(),
             digest: [0; 32],
             library: std::sync::Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),

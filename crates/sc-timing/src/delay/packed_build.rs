@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::mem::size_of;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::LibSet;
-use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
-use sc_db::library::{FittedDelay, Nldm};
-use sc_kernel::Job;
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::LibSet;
+use craft_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
+use craft_db::library::{FittedDelay, Nldm};
+use craft_kernel::Job;
 
 use super::packed::{ArcRec, CellRec, Packed, PackedLib, PinRec, UNTIMED};
 
@@ -105,8 +105,8 @@ pub(super) struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::delay::PackedBuildPlan;
-/// use sc_kernel::Job;
-/// let mut libs = sc_db::LibSet { corner: String::new(), libs: Vec::new() };
+/// use craft_kernel::Job;
+/// let mut libs = craft_db::LibSet { corner: String::new(), libs: Vec::new() };
 /// let job = Job::default();
 /// let plan = PackedBuildPlan::inspect(&libs, &job).unwrap();
 /// libs.libs.clear();
@@ -258,8 +258,8 @@ impl<'a> PackedBuildPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::delay::PackedBuildPlan;
-/// use sc_kernel::Job;
-/// let libs = sc_db::LibSet { corner: String::new(), libs: Vec::new() };
+/// use craft_kernel::Job;
+/// let libs = craft_db::LibSet { corner: String::new(), libs: Vec::new() };
 /// let job = Job::default();
 /// let mut packed = PackedBuildPlan::inspect(&libs, &job).unwrap()
 ///     .materialize(&job, |_| Ok::<_, ()>(())).unwrap();
@@ -338,7 +338,7 @@ impl Allocation {
         if !crate::build::cancelled_at(job, stage) {
             return Ok(());
         }
-        let code = sc_kernel::CODES
+        let code = craft_kernel::CODES
             .iter()
             .find(|info| info.code.as_str() == "KRN0003")
             .ok_or(PackedStorageError::Capacity("cancelled_code"))?;

@@ -11,19 +11,19 @@ workspace = true
 
 [dependencies]
 blake3 = "1.8.7"
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
 sc-saif = { path = "../sc-saif" }
 sc-timing = { path = "../sc-timing" }
-sc-wave = { path = "../sc-wave" }
+craft-wave = { path = "../craft-wave" }
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-testdata = { path = "../sc-testdata" }
-sc-verilog = { path = "../sc-verilog" }
+craft-testdata = { path = "../craft-testdata" }
+craft-verilog = { path = "../craft-verilog" }
 
 [[test]]
 name = "it"

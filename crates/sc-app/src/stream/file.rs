@@ -11,9 +11,9 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::Event;
-use sc_kernel::job::Progress;
+use craft_api::diag::Diagnostic;
+use craft_api::event::Event;
+use craft_kernel::job::Progress;
 use serde::{Deserialize, Serialize};
 
 use super::{StreamEvent, StreamListener};
@@ -237,7 +237,7 @@ impl StreamWriter {
         if !st.capped && st.written + text.len() as u64 > st.max_bytes && !keeps_past_cap(event) {
             st.capped = true;
             st.dropped += 1;
-            let cap = StreamEvent::Metric(sc_api::event::Metric {
+            let cap = StreamEvent::Metric(craft_api::event::Metric {
                 step: String::new(),
                 seq: 0,
                 iter: None,
@@ -334,7 +334,7 @@ impl Sink for StreamSink {
     fn finish(&mut self) -> Result<(), Diagnostic> {
         let mut st = self.0.state();
         if st.capped && st.failed.is_none() {
-            let dropped = StreamEvent::Metric(sc_api::event::Metric {
+            let dropped = StreamEvent::Metric(craft_api::event::Metric {
                 step: String::new(),
                 seq: 1,
                 iter: None,

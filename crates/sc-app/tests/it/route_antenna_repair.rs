@@ -10,11 +10,11 @@ use crate::timing_driven::{new_ctx, run, sclib, standard, wider_sclib};
 
 const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed.def");
 
-fn loaded(text: &str, dir: &std::path::Path) -> sc_kernel::Ctx {
+fn loaded(text: &str, dir: &std::path::Path) -> craft_kernel::Ctx {
     loaded_with(text, dir, sclib(&standard()))
 }
 
-fn loaded_with(text: &str, dir: &std::path::Path, lib: &str) -> sc_kernel::Ctx {
+fn loaded_with(text: &str, dir: &std::path::Path, lib: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -65,8 +65,9 @@ fn a_long_wire_gets_a_hop_and_the_result_passes_both_checks() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = loaded(&long, dir.path());
     let reg = standard();
-    let check =
-        |ctx: &mut sc_kernel::Ctx, id: &str, p: serde_json::Value| run(&reg, id, ctx, p).unwrap();
+    let check = |ctx: &mut craft_kernel::Ctx, id: &str, p: serde_json::Value| {
+        run(&reg, id, ctx, p).unwrap()
+    };
     let before = check(
         &mut ctx,
         "route.antenna_check",

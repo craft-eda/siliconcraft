@@ -12,9 +12,9 @@
 //!
 //! Memory: the objects the arguments resolve to, per command.
 
-use sc_api::diag::Severity;
-use sc_db::Snapshot;
-use sc_db::constraints::{Cmd, Constraints, ObjSpec, PathSpec, SrcSpan};
+use craft_api::diag::Severity;
+use craft_db::Snapshot;
+use craft_db::constraints::{Cmd, Constraints, ObjSpec, PathSpec, SrcSpan};
 
 use super::query::{Obj, Want};
 use super::{Env, make_cx, units};
@@ -62,7 +62,7 @@ impl Timer {
     pub fn named_objects(&self, snap: &Snapshot) -> Result<Vec<NamedBy>, Unresolved> {
         let cons: &Constraints = &snap.design.constraints;
         let lib = &self.sv[self.cur].lib;
-        let topo = self.src.input(lib, &sc_kernel::Job::new(None)).ok();
+        let topo = self.src.input(lib, &craft_kernel::Job::new(None)).ok();
         let rec = super::log::Recording::new(self.src.objects(), topo.as_ref());
         let e = Env {
             cons,

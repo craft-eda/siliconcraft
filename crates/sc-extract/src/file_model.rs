@@ -23,10 +23,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_rckit::Corner;
-use sc_rckit::metals::{Metal, metals};
-use sc_rcmodel::rule::{
+use craft_api::diag::Diagnostic;
+use craft_rckit::Corner;
+use craft_rckit::metals::{Metal, metals};
+use craft_rcmodel::rule::{
     self, At, Beside, First, Marks, PerUm, Prepared, Second, Side, Stop, Third, Where, Wire, Word,
 };
 

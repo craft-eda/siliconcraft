@@ -1,16 +1,16 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
 use crate::Registry;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 pub(super) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -35,7 +35,7 @@ pub(super) fn run(
 
 /// Builds the sky130 library into `dir/hd.sclib`.
 pub(super) fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -67,7 +67,7 @@ pub(super) fn netlist(reg: &Registry, dir: &std::path::Path) -> Ctx {
     )
     .unwrap();
     let v = dir.join("n.v");
-    std::fs::write(&v, sc_testdata::SKY130_FLAT_V).unwrap();
+    std::fs::write(&v, craft_testdata::SKY130_FLAT_V).unwrap();
     run(reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     let _ = ctx.env.events.take_sorted();
     ctx
@@ -234,7 +234,7 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     let mut last_port = None;
     for &pin in &pins {
         let at = *d.io_pins.at.get(pin);
-        let layer = d.io_pins.layer_of(sc_core::id::IoPinId::new(pin));
+        let layer = d.io_pins.layer_of(craft_core::id::IoPinId::new(pin));
         if at.y == 0 || at.y == die.hi.y {
             assert_eq!(layer, Some(met2), "pin {pin} at {at:?}");
             assert_eq!((at.x - 230) % 920, 0, "pin {pin} at {at:?}");
@@ -331,7 +331,7 @@ fn init_reports_the_cell_utilisation_and_the_raw_capacity() {
             .clone()
     };
     let u = note("FLP0159");
-    assert_eq!(u.severity(), sc_api::diag::Severity::Note);
+    assert_eq!(u.severity(), craft_api::diag::Severity::Note);
     assert!(
         u.message.starts_with(&format!(
             "utilisation {util:.4} with 0 blocks of 0.0 um2, standard cell utilisation {util:.4}"
@@ -466,7 +466,7 @@ fn the_default_plan_is_a_note_and_the_grid_undoes() {
     };
     let snap = ctx.db.snapshot();
     let live =
-        |alive: &sc_db::Column<bool>, n: u32| (0..n).filter(|&i| *alive.get(i)).count() as u64;
+        |alive: &craft_db::Column<bool>, n: u32| (0..n).filter(|&i| *alive.get(i)).count() as u64;
     assert_eq!(out["straps"], sum("segments"));
     assert_eq!(out["vias"], sum("vias"));
     assert_eq!(
@@ -556,40 +556,41 @@ fn pdn_check_reports_or_fails() {
 #[derive(Debug)]
 struct RawPdn(Vec<u8>);
 
-impl sc_db::Extension for RawPdn {
-    fn def(&self) -> &'static sc_db::ExtensionDef {
+impl craft_db::Extension for RawPdn {
+    fn def(&self) -> &'static craft_db::ExtensionDef {
         &sc_floorplan::PDN
     }
 
     fn sections(
         &self,
-    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
-        let mut col: sc_db::Column<u8> = sc_db::Column::new();
+    ) -> Result<Vec<craft_db::checkpoint::RawSection<'_>>, craft_db::checkpoint::CheckpointError>
+    {
+        let mut col: craft_db::Column<u8> = craft_db::Column::new();
         for &b in &self.0 {
             col.push(b);
         }
-        Ok(vec![sc_db::checkpoint::RawSection {
+        Ok(vec![craft_db::checkpoint::RawSection {
             stored: None,
             name: "pdn.record",
-            kind: sc_db::checkpoint::ElemKind::U8,
+            kind: craft_db::checkpoint::ElemKind::U8,
             rows: u64::from(col.len()),
             chunk: Box::new(move |i| col.chunk(i).to_vec()),
         }])
     }
 
-    fn content_eq(&self, _: &dyn sc_db::Extension) -> bool {
+    fn content_eq(&self, _: &dyn craft_db::Extension) -> bool {
         false
     }
 
     fn retag(
         &self,
-        _: sc_core::id::DpRegionId,
-        _: Option<sc_core::id::DpRegionId>,
-    ) -> Option<std::sync::Arc<dyn sc_db::Extension>> {
+        _: craft_core::id::DpRegionId,
+        _: Option<craft_core::id::DpRegionId>,
+    ) -> Option<std::sync::Arc<dyn craft_db::Extension>> {
         None
     }
 
-    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+    fn dp_region_modules(&self, _: craft_core::id::DpRegionId) -> Vec<u32> {
         Vec::new()
     }
 
@@ -621,15 +622,15 @@ fn a_checkpoint_with_an_old_power_grid_record_is_a_diagnostic() {
     t.set_extension(std::sync::Arc::new(RawPdn(old))).unwrap();
     let _ = t.commit("old record");
     let cp = dir.path().join("old.sccp");
-    sc_db::checkpoint::write(
+    craft_db::checkpoint::write(
         &db,
-        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        craft_db::checkpoint::CheckpointHash::root(b"t"),
         "test",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &cp,
     )
     .unwrap();
-    let e = sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry())
+    let e = craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry())
         .err()
         .unwrap();
     let d = Diagnostic::from(e);

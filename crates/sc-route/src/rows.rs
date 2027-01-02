@@ -8,9 +8,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::progress::{Kind, MAX_FIELDS, route_detailed_iter};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::progress::{Kind, MAX_FIELDS, route_detailed_iter};
 use sc_drc::Rule;
 
 use crate::codes::LAYERS_CUT;

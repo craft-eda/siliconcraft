@@ -14,12 +14,12 @@
     reason = "n is a net, w the inputs, g the graph, i a vertex record"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::NetId;
-use sc_db::RcNet;
+use craft_api::diag::Diagnostic;
+use craft_core::id::NetId;
+use craft_db::RcNet;
 use std::sync::Arc;
 
-use sc_kernel::try_map;
+use craft_kernel::try_map;
 use sc_steiner::Lut;
 
 use super::VInfo;
@@ -82,7 +82,7 @@ pub struct WireIn<'a> {
     /// The stored parasitics of the RC corner of the timer, read before the estimate. `None`
     /// for a design that has none in that RC corner (and for a scratch model of a move: the
     /// edit would drop the network of the nets it changes).
-    pub stored: Option<&'a sc_db::Parasitics>,
+    pub stored: Option<&'a craft_db::Parasitics>,
 }
 
 /// A buffered-net model and how the wire of a selected net reaches it.
@@ -117,7 +117,7 @@ impl DriveClasses {
     ) -> Result<DriveClasses, Diagnostic> {
         let ids: Vec<u32> = (0..u32::try_from(lib.cells.len()).unwrap_or(NONE)).collect();
         let cells = try_map(&ids, |_, &c| {
-            let id = sc_core::id::LibCellId::new(c);
+            let id = craft_core::id::LibCellId::new(c);
             let arcs = lib.arcs_of(id);
             lib.pins_of(id)
                 .iter()
@@ -125,7 +125,7 @@ impl DriveClasses {
                 .map(|(p, _)| {
                     let p = u16::try_from(p).unwrap_or(u16::MAX);
                     if arcs.iter().any(|a| a.to_pin == p) {
-                        model.drive_class_of(stage, 0, id, p, sc_core::geom::Point::default())
+                        model.drive_class_of(stage, 0, id, p, craft_core::geom::Point::default())
                     } else {
                         Ok(None)
                     }
@@ -140,7 +140,7 @@ impl DriveClasses {
 
     /// The class of pin `pin` of `cell`.
     #[must_use]
-    pub fn of(&self, cell: sc_core::id::LibCellId, pin: u16) -> Option<u8> {
+    pub fn of(&self, cell: craft_core::id::LibCellId, pin: u16) -> Option<u8> {
         self.cells
             .get(cell.raw() as usize)
             .and_then(|c| c.get(usize::from(pin)))
@@ -273,7 +273,7 @@ pub struct NoWireIn<'a> {
     pub classes: &'a DriveClasses,
     /// The stored parasitics of the RC corner of the timer: a net with a network has no row,
     /// the network wins.
-    pub stored: Option<&'a sc_db::Parasitics>,
+    pub stored: Option<&'a craft_db::Parasitics>,
 }
 
 /// The rows of the selected nets of `nets` with `timing.wire = none` (`BufWire::None`), one piece
@@ -285,15 +285,15 @@ pub struct NoWireIn<'a> {
 pub fn rows_without_wire(w: &NoWireIn<'_>, nets: &[u32]) -> Result<Vec<BufPiece>, Diagnostic> {
     use sc_buffer::buffered::{BufNetIn, BufSink, BufWire};
     let prefix =
-        sc_kernel::row_offsets(nets.len(), |i| pins_of(w.graph, nets[i]).saturating_mul(8))
+        craft_kernel::row_offsets(nets.len(), |i| pins_of(w.graph, nets[i]).saturating_mul(8))
             .ok_or_else(|| {
                 Diagnostic::new(
                     crate::codes::INVARIANT,
                     "the pins of the nets of one request do not fit 32 bits",
                 )
             })?;
-    let tasks = sc_kernel::cost_ranges(&prefix);
-    Ok(sc_kernel::map_range(tasks.len(), |t| {
+    let tasks = craft_kernel::cost_ranges(&prefix);
+    Ok(craft_kernel::map_range(tasks.len(), |t| {
         let mut piece = BufPiece::default();
         let mut sinks: Vec<BufSink> = Vec::new();
         for &n in &nets[tasks[t].clone()] {
@@ -405,7 +405,7 @@ pub struct SpecIn<'a> {
     /// Names for messages.
     pub names: &'a dyn Names,
     /// The stored parasitics of the RC corner of the timer.
-    pub stored: Option<&'a sc_db::Parasitics>,
+    pub stored: Option<&'a craft_db::Parasitics>,
 }
 
 impl<'a> WireIn<'a> {
@@ -432,7 +432,7 @@ fn spec_core(
     n: u32,
     clock_unit: bool,
     drive: Option<u8>,
-    stored: Option<std::sync::Arc<sc_db::RcNet>>,
+    stored: Option<std::sync::Arc<craft_db::RcNet>>,
 ) -> NetSpec {
     let g = c.graph;
     let driver = g.nets.driver[n as usize];
@@ -472,7 +472,7 @@ fn spec_core(
 #[must_use]
 pub fn signal_boxes(c: &SpecIn<'_>) -> Vec<Option<sc_grid::rudy::NetBox>> {
     let g = c.graph;
-    sc_kernel::map_range(g.nets.driver.len(), |i| {
+    craft_kernel::map_range(g.nets.driver.len(), |i| {
         let n = u32::try_from(i).unwrap_or(NONE);
         let driver = g.nets.driver[i];
         if !wired(g, c.clk, n) || c.clk.is_member(VertexId(driver)) {
@@ -511,7 +511,7 @@ pub fn density_map(
 /// are read, one task per net, and nothing positional is read except the location of a port.
 #[must_use]
 pub fn stored_models(c: &SpecIn<'_>, nets: &[u32]) -> (Models, Vec<u32>) {
-    let built = sc_kernel::map_range(nets.len(), |i| {
+    let built = craft_kernel::map_range(nets.len(), |i| {
         let n = nets[i];
         let stored = c.stored.and_then(|p| p.get(key_of(c.graph, n)).cloned());
         let net = stored.clone()?;

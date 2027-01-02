@@ -42,7 +42,7 @@ pub use result::{
 };
 
 /// The diagnostic type of this crate.
-pub type Diag = sc_api::diag::Diagnostic;
+pub type Diag = craft_api::diag::Diagnostic;
 
 /// A blake3 hash.
 pub type Hash = [u8; 32];

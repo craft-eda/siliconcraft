@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LibCellId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, LibCellId};
+use craft_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, Site,
     SiteClass, Symmetry,
 };
-use sc_db::tracks::TrackPattern;
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, TrackDir};
+use craft_db::tracks::TrackPattern;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, TrackDir};
 
 use sc_pins::{PinBoundary, PinRequest};
 
@@ -60,7 +60,7 @@ pub(crate) fn master(name: &str, class: MasterClass, size: Point) -> Master {
         name: name.into(),
         class,
         size,
-        site: Some(sc_core::id::SiteId::new(0)),
+        site: Some(craft_core::id::SiteId::new(0)),
         symmetry: Symmetry::default(),
         area_um2: None,
         dont_use: false,
@@ -77,10 +77,10 @@ pub(crate) fn master(name: &str, class: MasterClass, size: Point) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -101,16 +101,16 @@ pub(crate) fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
-        route: sc_db::library::RouteRules::default(),
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -171,7 +171,7 @@ pub(crate) fn design_of(libs: LibSet, master: &str, cells: usize, ports: usize) 
     t.set_top(Some(top)).unwrap();
     for i in 0..cells {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("u{i}"),
             top,
             MasterRef::LibCell(cell),
@@ -226,11 +226,11 @@ pub(crate) fn lef_rule(layer: &str) -> TrackRuleUm {
     }
 }
 
-pub(crate) fn plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
+pub(crate) fn plan(db: &Db, p: &InitParams) -> Result<Plan, craft_api::diag::Diagnostic> {
     init(&db.snapshot(), p)
 }
 
-pub(super) fn code(r: Result<Plan, sc_api::diag::Diagnostic>) -> (String, String) {
+pub(super) fn code(r: Result<Plan, craft_api::diag::Diagnostic>) -> (String, String) {
     let e = r.unwrap_err();
     (e.code().as_str().to_owned(), e.message)
 }
@@ -342,7 +342,7 @@ pub(crate) fn design_on(lib: Library, cells: usize, ports: usize) -> Db {
     t.set_top(Some(top)).unwrap();
     for i in 0..cells {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("u{i}"),
             top,
             MasterRef::LibCell(cell),
@@ -756,7 +756,7 @@ fn existing_die_or_io_pin_is_flp0004() {
 
     let mut db = design(unit(), "c4", 4, 2);
     let mut t = db.begin();
-    let port = sc_core::id::PortId::new(0);
+    let port = craft_core::id::PortId::new(0);
     t.add_io_pin(port).unwrap();
     let _ = t.commit("pin");
     let (c, m) = code(plan(&db, &params()));
@@ -781,7 +781,7 @@ fn module_instance_is_flp0006() {
     let mut t = db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
+    t.add_inst(craft_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
         .unwrap();
     let _ = t.commit("sub");
     let (c, m) = code(plan(&db, &params()));
@@ -798,9 +798,9 @@ fn a_block_instance_is_flp0018_and_not_flp0006() {
     let mut t = db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
+    t.add_inst(craft_db::ROOT_SCOPE, "h", top, MasterRef::Module(sub))
         .unwrap();
-    sc_db::set_block(&mut t, "sub").unwrap();
+    craft_db::set_block(&mut t, "sub").unwrap();
     let _ = t.commit("sub");
     let (c, m) = code(plan(&db, &params()));
     assert_eq!(c, "FLP0018");
@@ -810,10 +810,10 @@ fn a_block_instance_is_flp0018_and_not_flp0006() {
     );
     // Without the marker the module is expanded, and the plan is made.
     let mut t = db.begin();
-    sc_db::clear_blocks(&mut t).unwrap();
+    craft_db::clear_blocks(&mut t).unwrap();
     let _ = t.commit("clear");
     let mut t = db.begin();
-    let flat = sc_db::flatten(&mut t).unwrap();
+    let flat = craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
     assert_eq!(flat.scopes, 1);
     let p = plan(&db, &params()).unwrap();
@@ -1062,7 +1062,7 @@ fn with_blocks(blocks: usize, estimated: bool) -> Db {
     let top = t.design().top.unwrap();
     for i in 0..blocks {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("m{i}"),
             top,
             MasterRef::LibCell(blk),

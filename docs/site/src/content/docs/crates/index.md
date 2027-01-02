@@ -8,15 +8,15 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 
 | Layer | Crates |
 |---|---|
-| 0 | [sc-core](/crates/sc-core/), [sc-api](/crates/sc-api/), [sc-alloc-probe](/crates/sc-alloc-probe/), [sc-lrat](/crates/sc-lrat/), [sc-blast](/crates/sc-blast/) |
-| 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-gpu](/crates/sc-gpu/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/), [sc-aiger](/crates/sc-aiger/), [sc-blif](/crates/sc-blif/), [sc-irtext](/crates/sc-irtext/) |
-| 2 | [sc-kernel](/crates/sc-kernel/), [sc-pass](/crates/sc-pass/), [sc-io](/crates/sc-io/), [sc-worker](/crates/sc-worker/), [sc-slang](/crates/sc-slang/), [sc-ghdl](/crates/sc-ghdl/), [sc-downto](/crates/sc-downto/), [sc-astli](/crates/sc-astli/), [sc-frontend](/crates/sc-frontend/), [sc-libbuild](/crates/sc-libbuild/), [sc-pins](/crates/sc-pins/), [sc-buffer](/crates/sc-buffer/), [sc-sat](/crates/sc-sat/), [sc-prove](/crates/sc-prove/) |
-| 3 | [sc-cts](/crates/sc-cts/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/), [sc-equiv](/crates/sc-equiv/), [sc-equiv-aig](/crates/sc-equiv-aig/), [sc-equiv-rtl](/crates/sc-equiv-rtl/), [sc-equiv-word](/crates/sc-equiv-word/), [sc-word-lean](/crates/sc-word-lean/), [sc-equiv-model](/crates/sc-equiv-model/), [sc-equiv-net](/crates/sc-equiv-net/), [sc-equiv-search](/crates/sc-equiv-search/), [sc-equiv-cert](/crates/sc-equiv-cert/), [sc-route](/crates/sc-route/), [sc-drc](/crates/sc-drc/) |
+| 0 | [craft-core](/crates/craft-core/), [craft-api](/crates/craft-api/), [craft-alloc-probe](/crates/craft-alloc-probe/), [craft-lrat](/crates/craft-lrat/), [craft-blast](/crates/craft-blast/) |
+| 1 | [craft-db](/crates/craft-db/), [craft-mmap](/crates/craft-mmap/), [sc-gpu](/crates/sc-gpu/), [craft-word](/crates/craft-word/), [craft-bit](/crates/craft-bit/), [craft-aiger](/crates/craft-aiger/), [sc-blif](/crates/sc-blif/), [craft-irtext](/crates/craft-irtext/) |
+| 2 | [craft-kernel](/crates/craft-kernel/), [craft-pass](/crates/craft-pass/), [sc-io](/crates/sc-io/), [craft-worker](/crates/craft-worker/), [craft-slang](/crates/craft-slang/), [craft-ghdl](/crates/craft-ghdl/), [craft-downto](/crates/craft-downto/), [craft-astli](/crates/craft-astli/), [craft-frontend](/crates/craft-frontend/), [sc-libbuild](/crates/sc-libbuild/), [sc-pins](/crates/sc-pins/), [sc-buffer](/crates/sc-buffer/), [craft-sat](/crates/craft-sat/), [craft-prove](/crates/craft-prove/) |
+| 3 | [sc-cts](/crates/sc-cts/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/), [fc-equiv](/crates/fc-equiv/), [craft-model-aig](/crates/craft-model-aig/), [fc-rtl](/crates/fc-rtl/), [craft-word-model](/crates/craft-word-model/), [craft-lean](/crates/craft-lean/), [craft-model](/crates/craft-model/), [fc-netlist](/crates/fc-netlist/), [fc-search](/crates/fc-search/), [fc-cert](/crates/fc-cert/), [sc-route](/crates/sc-route/), [sc-drc](/crates/sc-drc/) |
 | 4 | the command crates (`sc-cmd-*`), none yet |
 | 5 | [sc-app](/crates/sc-app/) |
-| 6 | [sc-cli](/crates/sc-cli/) |
+| 6 | [craft-cli](/crates/craft-cli/) |
 | 7 | [siliconcraft](/crates/siliconcraft/) |
 
-The command line (`sc-cli`) holds no command logic; the program `siliconcraft` is its `main`. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `sc-api`.
+The command line (`craft-cli`) holds no command logic; the program `siliconcraft` is its `main`. Commands are in the registry of `sc-app`, which uses the engines and readers below it. The interface that commands and the registry share is in `craft-api`.
 
-The `sc-equiv*` crates form an isolated group: each depends only on the crates its own list names (see the dependency rule of Equivalence), and on external crates. See [Equivalence](/design/equivalence-check/).
+The equivalence crates form an isolated group: each depends only on the crates its own list names (see the dependency rule of Equivalence), and on external crates. See [Equivalence](/design/equivalence-check/).

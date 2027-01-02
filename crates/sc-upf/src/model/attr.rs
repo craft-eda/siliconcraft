@@ -4,7 +4,7 @@
 //! that attribute, so the model has one form. Which port a command reaches, and which of two
 //! commands wins for a port (5.7.7), is decided by [`crate::resolve()`].
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use super::strategy::ElementList;
 

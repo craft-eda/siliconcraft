@@ -29,11 +29,11 @@ pub use check::ScopeParam;
 pub(crate) use check::layer_name;
 
 /// Adds the routing commands and their knobs to `reg`.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    use sc_api::knob::Knobs as _;
-    sc_api::command::Registry::add_knobs(reg, sc_route::RouteEstimateKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    use craft_api::knob::Knobs as _;
+    craft_api::command::Registry::add_knobs(reg, sc_route::RouteEstimateKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
     antenna::add(reg);
     antenna_repair::add(reg);
     antenna_rounds::add(reg);

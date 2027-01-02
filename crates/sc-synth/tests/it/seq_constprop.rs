@@ -8,11 +8,11 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::{Check, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
 use sc_synth::{BitRefinement, BitSubject, HoldInputs, SeqConstprop};
 
@@ -369,7 +369,7 @@ fn the_pass_changes_nothing_and_the_notes_do_not_depend_on_the_threads() {
     ir.add_output(t, "o", 0, acc).unwrap();
     let before = ir.clone();
     let want = inputs(&[("rst_n", false)], Some("clk"));
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let (s, pass) = run(ir.clone(), vec![], vec![], want.clone());
         assert!(s.ir.content_eq(&before));
         pass.notes()
@@ -716,7 +716,7 @@ fn the_claims_do_not_depend_on_the_threads() {
     }
     ir.add_output(t, "o", 0, acc).unwrap();
     let w = want();
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let (_, pass) = run(ir.clone(), vec![], vec![], w.clone());
         pass.claims
     });
@@ -1082,7 +1082,7 @@ fn hier() -> (BitIr, BModuleId) {
 #[test]
 fn the_rounds_do_not_depend_on_the_threads() {
     let (ir, leaf) = hier();
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let (_, pass) = run_with(ir.clone(), vec![], |p| p.measure = true);
         let notes: Vec<String> = pass.notes().iter().map(|d| d.message.clone()).collect();
         (
@@ -1106,9 +1106,9 @@ fn the_rounds_do_not_depend_on_the_threads() {
 
 // ---- J4: the prover, the rewrite and the refinement ----
 
-use sc_bit::{BitPortDir, NodeId};
+use craft_bit::{BitPortDir, NodeId};
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_sat::Budget;
 use sc_synth::Dce;
 use sc_synth::codes::{SYN0122, SYN0912, SYN0914};
 use sc_synth::seq_constprop::{HoldRefinement, Hyp};
@@ -1185,7 +1185,7 @@ fn a_loop_through_instance_ports_is_bit0103_with_the_self_checks_off() {
     let mut e = env();
     e.knobs.insert(
         "run.self_check".into(),
-        sc_api::knob::KnobValue::Bool(false),
+        craft_api::knob::KnobValue::Bool(false),
     );
     let mut s = subject(ir);
     let before = s.clone();
@@ -1433,7 +1433,7 @@ fn a_hypothesis_that_holds_is_used_and_one_that_does_not_is_syn0912() {
 #[test]
 fn a_constant_async_control_and_a_constant_clock_survive_the_mapper_and_writer() {
     use crate::common::fixture::{libs, match_lib, new_db};
-    use sc_kernel::Job;
+    use craft_kernel::Job;
     use sc_synth::{MapOpts, check_netlist, map_design};
     let mut ir = BitIr::new();
     let (t, clk, rst, x) = top(&mut ir);
@@ -1482,7 +1482,7 @@ fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_aga
     let mut after = before.clone();
     let (mut pass, refinement): (SeqConstprop, HoldRefinement) =
         SeqConstprop::proving(want(), check_opts(10_000, true));
-    let proof = sc_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
+    let proof = craft_pass::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
     refinement
         .check(&before, &after, &proof, &env(), 0)
         .unwrap();
@@ -1552,7 +1552,7 @@ fn the_result_does_not_depend_on_the_threads() {
         acc = ir.xor(t, acc, v, None).unwrap();
     }
     ir.add_output(t, "o", 0, acc).unwrap();
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let (s, pass, r) = prove_run(ir.clone(), check_opts(10_000, true), &no_hook);
         r.unwrap();
         let mut rows: Vec<String> = pass
@@ -1599,7 +1599,11 @@ fn the_prover_copies_a_cone_whose_gate_reads_a_later_node() {
     let prover = Prover::new(&ir, &want(), (&[], &[]), &opts);
     let set = ProofSet::new(&[(t, q.node(), false)], &[]);
     let e = prover
-        .prove(set, &sc_kernel::Job::default(), &mut |s, _| Ok(s.clone()))
+        .prove(
+            set,
+            &craft_kernel::Job::default(),
+            &mut |s, _| Ok(s.clone()),
+        )
         .unwrap_err();
     assert_eq!(*e.code(), SYN0912, "{e:?}");
     assert!(e.message.contains("register q"), "{}", e.message);
@@ -1633,7 +1637,7 @@ fn a_hypothesis_on_a_bit_past_the_ports_of_its_direction_is_refused() {
     let prove = |hyps: &[Hyp]| {
         prover.prove(
             ProofSet::new(&[], hyps),
-            &sc_kernel::Job::default(),
+            &craft_kernel::Job::default(),
             &mut |s, _| Ok(s.clone()),
         )
     };
@@ -1656,7 +1660,7 @@ fn a_claim_or_hypothesis_on_a_module_that_does_not_exist_is_refused() {
     let opts = check_opts(10_000, true);
     let prover = Prover::new(&ir, &want(), (&[], &[]), &opts);
     let ghost = BModuleId::new(999);
-    let job = sc_kernel::Job::default();
+    let job = craft_kernel::Job::default();
     let set = ProofSet::new(&[(ghost, hold.node(), false)], &[]);
     let e = prover
         .prove(set, &job, &mut |s, _| Ok(s.clone()))
@@ -1686,7 +1690,7 @@ fn the_verifier_refuses_a_loop_across_instance_ports() {
     let (inst, outs) = ir.inst(t, w, "u", &[Lit::FALSE]).unwrap();
     ir.set_inst_input(inst, 0, outs[0]).unwrap();
     ir.add_output(t, "o", 0, outs[0]).unwrap();
-    let report = sc_bit::verify(&ir, &DpRegionTable::default());
+    let report = craft_bit::verify(&ir, &DpRegionTable::default());
     assert!(
         report.diags.iter().any(|d| d.code().as_str() == "BIT0103"),
         "{:?}",
@@ -1719,7 +1723,7 @@ fn a_constant_one_async_control_survives_the_mapper_and_writer() {
         &s.ir,
         &snap.design,
         &check_opts(100_000, false),
-        &sc_kernel::Job::default(),
+        &craft_kernel::Job::default(),
     )
     .unwrap_or_else(|d| panic!("{d:#?}"));
 }
@@ -1794,7 +1798,7 @@ fn a_drop_gives_the_same_result_at_any_thread_count() {
         index: 2,
         value: false,
     };
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let hook = move |p: &mut SeqConstprop| {
             p.extra_hyps.push(hyp);
             p.extra_claims.push((c, node, false));
@@ -1943,7 +1947,7 @@ fn the_cross_module_proof_does_not_depend_on_the_threads() {
     let (t, clk, rst, _) = top(&mut ir);
     let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
     ir.add_output(t, "o", 0, o).unwrap();
-    let out = sc_kernel::determinism_check(|| {
+    let out = craft_kernel::determinism_check(|| {
         let (s, pass, r) = prove_run(ir.clone(), check_opts(10_000, true), &no_hook);
         r.unwrap();
         let mut rows: Vec<String> = pass.notes().iter().map(|d| d.message.clone()).collect();
@@ -1959,7 +1963,7 @@ fn the_cross_module_proof_does_not_depend_on_the_threads() {
 /// The check of a pass that only analysed (no proof): nothing may change.
 struct Plain;
 
-impl sc_pass::Check<BitSubject> for Plain {
+impl craft_pass::Check<BitSubject> for Plain {
     type Evidence = Option<sc_synth::ProofSet>;
 
     fn check(
@@ -1969,7 +1973,7 @@ impl sc_pass::Check<BitSubject> for Plain {
         _: &Option<sc_synth::ProofSet>,
         env: &Env,
         patterns: u32,
-    ) -> Result<Vec<sc_pass::Mismatch>, sc_api::diag::Diagnostic> {
+    ) -> Result<Vec<craft_pass::Mismatch>, craft_api::diag::Diagnostic> {
         BitRefinement.check(before, after, &(), env, patterns)
     }
 }

@@ -7,7 +7,7 @@
 //! normalised by their value at a reference point so that a signal and its complement fall into
 //! one class \[@vaneijk00, section III\].
 //!
-//! It runs on the shared kernel `sc-sim`: the module is a [`sc_sim::Seq`] (the free sources are the
+//! It runs on the shared kernel `craft-sim`: the module is a [`craft_sim::Seq`] (the free sources are the
 //! inputs, the flops the registers, the next state the enable, then the synchronous, then the
 //! asynchronous control, as in [`super::base`]), and one run of `COLUMNS` words steps from the
 //! start state.
@@ -42,8 +42,8 @@
 //!   small against a round of simulation, which is `nodes * BLOCK * COLUMNS`). The hashes of a
 //!   step are folded in parallel over chunks of registers.
 
-use sc_kernel::{for_chunks_mut, sort_by};
-use sc_sim::{Flow, Schedule, Source, Stimulus, Tick, mix, run};
+use craft_kernel::{for_chunks_mut, sort_by};
+use craft_sim::{Flow, Schedule, Source, Stimulus, Tick, mix, run};
 
 use crate::seq_model::model::Model;
 use crate::seq_model::seq_of;
@@ -136,7 +136,7 @@ struct Run<'a> {
     /// The fewest and the most rounds, and the stable rounds in a row that end the run when it
     /// has the fewest (`None`: half of the rounds of the run, at least [`STABLE`]).
     limits: (u32, u32, Option<u32>),
-    seq: &'a sc_sim::Seq,
+    seq: &'a craft_sim::Seq,
 }
 
 /// Runs one run of the simulation and folds its samples into `f`; returns the rounds it ran.
@@ -311,8 +311,8 @@ fn count(per: &[PerReg]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::NodeId;
-    use sc_kernel::{Rng, TaskKey, run_at};
+    use craft_bit::NodeId;
+    use craft_kernel::{Rng, TaskKey, run_at};
 
     use super::*;
     use crate::seq_model::model::{Ctrl, Kind, Ll, Reg};

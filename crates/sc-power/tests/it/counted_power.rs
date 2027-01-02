@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::{InstId, NetId};
-use sc_db::Snapshot;
-use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Library, Table, TableVar};
-use sc_kernel::Job;
+use craft_core::id::{InstId, NetId};
+use craft_db::Snapshot;
+use craft_db::library::{
+    FnVar, Function, InternalPowerArc, LeakageState, Library, Table, TableVar,
+};
+use craft_kernel::Job;
 use sc_power::counted::{CellCounts, Item, PartKind, SPLIT, cell_parts};
 use sc_power::{
     Activity, ActivitySource, Group, InstPower, PowerKnobs, PowerReport, analyse, propagate,
@@ -39,18 +41,18 @@ fn close(a: f64, b: f64) {
     );
 }
 
-fn lib_with(edit: &dyn Fn(&mut Library)) -> sc_db::LibSet {
+fn lib_with(edit: &dyn Fn(&mut Library)) -> craft_db::LibSet {
     let mut lib = (*sky130().libs[0].library).clone();
     edit(&mut lib);
-    let loaded = sc_db::LoadedLib {
+    let loaded = craft_db::LoadedLib {
         path: "sky130".to_owned(),
         digest: [0; 32],
         library: std::sync::Arc::new(lib),
     };
-    sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
+    craft_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
 }
 
-fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut sc_db::library::Master {
+fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut craft_db::library::Master {
     lib.masters.iter_mut().find(|m| m.name == cell).unwrap()
 }
 
@@ -88,7 +90,7 @@ fn run_with_counts(
     snap: &Snapshot,
     user: &[(&str, f64, f64)],
     cells: CellCounts,
-) -> (PowerReport, Vec<sc_api::diag::Diagnostic>, Timer) {
+) -> (PowerReport, Vec<craft_api::diag::Diagnostic>, Timer) {
     let mut t = timer(snap);
     let user: BTreeMap<NetId, Activity> = user
         .iter()
@@ -113,7 +115,7 @@ fn run_with_counts(
 /// The counts of the instance `u` of `cell` in the library `libs`: the key of the cell and its
 /// layout, the mask of the counted parts, then `body`.
 fn counts(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     cell: &str,
     snap: &Snapshot,
     (cycles, ns, mask): (u64, f64, u64),
@@ -135,7 +137,7 @@ fn counts(
 const INV_CELL: &str = "sky130_fd_sc_hd__inv_1";
 
 /// The inverter: one group on the output with the planar tables, none on the input.
-fn inv_lib() -> sc_db::LibSet {
+fn inv_lib() -> craft_db::LibSet {
     lib_with(&|lib| {
         let a = pin_ix(lib, "sky130_fd_sc_hd__inv_1", "A");
         let y = pin_ix(lib, "sky130_fd_sc_hd__inv_1", "Y");
@@ -337,7 +339,7 @@ const XOR: &str = "module top(input clk, input a, input b, output y);\n\
     sky130_fd_sc_hd__xor2_1 u (.A(a), .B(b), .X(y));\nendmodule\n";
 
 /// An XOR2 whose output has a conditional group and a default group on the same related pin.
-fn default_group_lib() -> sc_db::LibSet {
+fn default_group_lib() -> craft_db::LibSet {
     let cell = "sky130_fd_sc_hd__xor2_1";
     lib_with(&|lib| {
         let (a, b, x) = (

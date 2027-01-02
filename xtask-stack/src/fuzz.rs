@@ -162,7 +162,7 @@ fn seed_corpus(target: Target) -> Result<()> {
         } else {
             "fst"
         };
-        let data = workspace_root().join("crates/sc-wave/tests/data");
+        let data = workspace_root().join("crates/craft-wave/tests/data");
         for entry in std::fs::read_dir(data)? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == ext)
@@ -177,7 +177,7 @@ fn seed_corpus(target: Target) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&dir)?;
-    for (i, seed) in sc_word::fuzz::seeds().iter().enumerate() {
+    for (i, seed) in craft_word::fuzz::seeds().iter().enumerate() {
         std::fs::write(dir.join(format!("page_{i:03}")), seed)?;
     }
     Ok(())

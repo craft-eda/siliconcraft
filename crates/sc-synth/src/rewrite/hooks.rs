@@ -7,7 +7,7 @@
 //! never sees the faults of another, so the result of a command does not depend on what else
 //! runs in the process. A command copies the faults once, on its own thread, when it calls
 //! [`Hooks::current`], and the workers of a wave read that copy. A command that runs on a pool
-//! thread (`sc_kernel::run_at`) needs its faults set on that thread, inside the closure.
+//! thread (`craft_kernel::run_at`) needs its faults set on that thread, inside the closure.
 
 #[cfg(feature = "testing")]
 use std::cell::Cell;

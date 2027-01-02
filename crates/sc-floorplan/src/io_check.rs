@@ -9,10 +9,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Orient, Point, Rect, place_rect};
-use sc_core::id::{InstId, LibCellId, ModuleId};
-use sc_db::{Design, LibSet};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Orient, Point, Rect, place_rect};
+use craft_core::id::{InstId, LibCellId, ModuleId};
+use craft_db::{Design, LibSet};
 use sc_pins::check::{Findings, LISTED};
 use sc_pins::io::{GUIDES, SupplyRole};
 
@@ -79,7 +79,7 @@ impl IoReport {
     pub fn clean(&self) -> bool {
         self.kinds
             .iter()
-            .all(|k| k.count == 0 || k.code.severity() != Some(sc_api::diag::Severity::Error))
+            .all(|k| k.count == 0 || k.code.severity() != Some(craft_api::diag::Severity::Error))
     }
 
     /// The count of `code`.
@@ -202,7 +202,8 @@ pub fn check(d: &Design, libs: &LibSet, top: ModuleId) -> Result<Option<IoReport
     };
     let made_in = record.map_or(&[][..], |r| &r.made[..]);
     let units = i64::from(libs.dbu_per_micron());
-    let lib_refs: Vec<&sc_db::library::Library> = libs.libs.iter().map(|l| &*l.library).collect();
+    let lib_refs: Vec<&craft_db::library::Library> =
+        libs.libs.iter().map(|l| &*l.library).collect();
     let (grid, _) = sc_pins::io::position_grid(io, &lib_refs, libs.dbu_per_micron())?;
     // The grid of a guide starts at the inner edge of its start corner: the one anchor of
     // `place_pads` and the read-time grid check.

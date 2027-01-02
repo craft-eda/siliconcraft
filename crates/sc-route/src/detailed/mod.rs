@@ -44,14 +44,14 @@ pub(crate) mod via_only;
 pub(crate) mod window;
 
 use crate::rows::RowUnits;
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
+use craft_kernel::Job;
 use sc_drc::Tech;
 use sc_drc::rules::Side;
 use sc_drc::{Owner, Store};
-use sc_kernel::Job;
 
 use self::graph::{Kit, LayerInfo, PairVia};
 use self::prep::NetGuide;
@@ -887,7 +887,7 @@ fn settle_holds(
     type Found = (Option<(usize, RoutedNet)>, bool, Option<RoutedNet>);
     let nets = input.held.nets();
     // One task per held net, reading the routes as they are; the answers come back in net order.
-    let judged: Vec<Found> = sc_kernel::map_range(nets.len(), |i| {
+    let judged: Vec<Found> = craft_kernel::map_range(nets.len(), |i| {
         let h = &nets[i];
         let Some(k) = input.net_index(h.net) else {
             return (None, true, None);
@@ -1053,7 +1053,7 @@ fn set_keys(orig: &DetailedInput) -> Vec<Key> {
     );
     let pins_of =
         |k: usize| (0..orig.nets[k].terminals.len()).filter(move |&p| has_set(orig, k, p));
-    sc_kernel::csr_by_rows(
+    craft_kernel::csr_by_rows(
         orig.nets.len(),
         init,
         |k| {
@@ -1080,12 +1080,12 @@ fn set_keys(orig: &DetailedInput) -> Vec<Key> {
 /// The shapes of the preferred vias of the pins that have a set of points leave `fixed`.
 fn drop_preferred_vias(fixed: &mut Vec<sc_drc::Shape>, input: &DetailedInput) {
     let mut out = set_keys(input);
-    sc_kernel::sort_by_key(&mut out, |k| *k);
-    let keep = sc_kernel::compact(fixed.len(), |i| {
+    craft_kernel::sort_by_key(&mut out, |k| *k);
+    let keep = craft_kernel::compact(fixed.len(), |i| {
         let s = &fixed[i];
         out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
     });
-    let kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
+    let kept = craft_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
     *fixed = kept;
 }
 
@@ -1106,7 +1106,7 @@ fn access_into_routes(
 ) {
     phases.serial("swap_access", || {
         drop_preferred_vias(fixed, input);
-        sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
+        craft_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
                 for (p, t) in input.nets[k].terminals.iter().enumerate() {

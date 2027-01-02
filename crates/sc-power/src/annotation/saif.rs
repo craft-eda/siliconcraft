@@ -1,8 +1,8 @@
 //! The SAIF source of the match: the instance tree of a backward file as the instances and
 //! entries of the matcher (see the parent module for the rules).
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 use sc_saif::{Activity as SaifActivity, Content, Instance, Kind, Saif, names};
 
 use super::{Body, FIRST, Input, Inst, Matched, SourceKind, Values, run, timescale_fs};
@@ -34,7 +34,7 @@ fn push_inst<'a>(
     at: (&str, usize, char),
 ) {
     let (scope_norm, scope_segments, divider) = at;
-    let below = sc_core::hier_name::below(scope_norm, norm);
+    let below = craft_core::hier_name::below(scope_norm, norm);
     let under = below.is_some();
     let rel = below.unwrap_or("");
     let (rel_path, esc) = if under {

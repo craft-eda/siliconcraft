@@ -27,7 +27,7 @@
 //! sides: the side after reads the same value through the renumbering, or the one `freeze` of a
 //! free operand, so an operand that the pass reads another way is copied down to its sources and
 //! its difference is found. Each side copies the ops of the ports once for each range of rows,
-//! maps them with `sc_equiv_word::to_model`, and the
+//! maps them with `craft_word_model::to_model`, and the
 //! miter of the range is decided by SAT under `sat.inproc_conflicts`, one solver for each row and
 //! one call for each bit of it, with the verdicts of the row check of `sroa` (`SYN1701`,
 //! `SYN1703`, `SYN1702`).
@@ -46,13 +46,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_equiv_word::model::aig::Lit as ALit;
-use sc_kernel::{Env, Job, try_map_costed};
-use sc_pass::{Check, Mismatch};
-use sc_sat::{Budget, SatKnobs};
-use sc_word::{Bits, OpId, OpKind, OpSpec, RegShape, StrId, Ty, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, Job, try_map_costed};
+use craft_pass::{Check, Mismatch};
+use craft_sat::{Budget, SatKnobs};
+use craft_word::{Bits, OpId, OpKind, OpSpec, RegShape, StrId, Ty, ValueId, WModuleId, WordIr};
+use craft_word_model::model::aig::Lit as ALit;
 
 use super::{
     Answer, Built, Group, Remap, RowHooks, Rows, Side, SroaRefinement, Unit, Verdict, miter_units,
@@ -346,7 +346,7 @@ impl Side<'_> {
     fn next_row(
         &mut self,
         mem: u32,
-        ports: &[sc_word::OpId],
+        ports: &[craft_word::OpId],
         k: u32,
         w: u32,
     ) -> Result<ValueId, Diagnostic> {
@@ -363,7 +363,7 @@ impl Side<'_> {
             let at = Bits::from_u64(iw, u64::from(k))?;
             let at = self.add(OpSpec::Const(&at))?;
             let hit = self.add(OpSpec::Icmp {
-                pred: sc_word::Pred::Eq,
+                pred: craft_word::Pred::Eq,
                 a: addr,
                 b: at,
             })?;
@@ -517,7 +517,7 @@ fn build_range<'a>(
             let kc = Bits::from_u64(iw, u64::from(k))?;
             let kc = a.add(OpSpec::Const(&kc))?;
             let hit = a.add(OpSpec::Icmp {
-                pred: sc_word::Pred::Eq,
+                pred: craft_word::Pred::Eq,
                 a: g.index,
                 b: kc,
             })?;
@@ -527,7 +527,7 @@ fn build_range<'a>(
             })?;
             let rk = a.row_of(g.array, k, w)?;
             let eq_free = a.add(OpSpec::Icmp {
-                pred: sc_word::Pred::Eq,
+                pred: craft_word::Pred::Eq,
                 a: g.free,
                 b: rk,
             })?;

@@ -317,10 +317,10 @@ fn checkpoint_digests(
     folders: &Folders,
 ) -> Result<(String, Vec<(String, usize)>)> {
     let fail = |e: &dyn std::fmt::Display| anyhow::anyhow!("{}: {e}", path.display());
-    let r = sc_db::checkpoint::Reader::open_copy(path, scratch).map_err(|e| fail(&e))?;
+    let r = craft_db::checkpoint::Reader::open_copy(path, scratch).map_err(|e| fail(&e))?;
     let mut m = r.manifest().clone();
     m.tool_version.clear();
-    m.hash = sc_db::checkpoint::CheckpointHash::root(b"");
+    m.hash = craft_db::checkpoint::CheckpointHash::root(b"");
     let mut changed = Vec::new();
     // The view keeps the header fields (hash, high-water marks, facts) and, per section, its
     // name, element kind and the hash of its normalised bytes. Row counts, offsets and chunk
@@ -514,7 +514,7 @@ fn step_hashes(
 /// again from their normalised names, because the postcard encoding of a name starts with its
 /// length, which depends on the length of the paths in it.
 fn constraints_view(bytes: &[u8], folders: &Folders) -> Result<Vec<u8>> {
-    let mut c = sc_db::constraints::Constraints::from_bytes(bytes)
+    let mut c = craft_db::constraints::Constraints::from_bytes(bytes)
         .map_err(|e| anyhow::anyhow!("constraints.bytes {e}"))?;
     for f in &mut c.files {
         *f = folders.text(f);
@@ -1362,9 +1362,9 @@ mod tests {
     #[test]
     fn constraints_digest_the_names_of_their_files_and_not_the_length_of_the_workspace_path() {
         let view = |root: &str| {
-            let c = sc_db::constraints::Constraints {
+            let c = craft_db::constraints::Constraints {
                 files: vec![format!("{root}/bench/default.sdc")],
-                file_modes: vec![sc_db::constraints::DEFAULT_MODE.to_owned()],
+                file_modes: vec![craft_db::constraints::DEFAULT_MODE.to_owned()],
                 cmds: Vec::new(),
             };
             let f = folders(Path::new("/var/tmp/logs-x"), Path::new(root));
@@ -1442,16 +1442,16 @@ mod tests {
 
     /// A checkpoint whose names hold `root` (a path of the workspace), written at `path`.
     fn checkpoint_with_path(root: &Path, path: &Path) {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         txn.add_module("top");
         txn.add_module(&format!("{}/lib/cells.lib", root.display()));
         let _ = txn.commit("names");
-        sc_db::checkpoint::write(
+        craft_db::checkpoint::write(
             &db,
-            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            craft_db::checkpoint::CheckpointHash::root(b"x"),
             "t",
-            sc_api::fact::FactSet::new(),
+            craft_api::fact::FactSet::new(),
             path,
         )
         .unwrap();
@@ -1475,16 +1475,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("b.sckpt");
         checkpoint_with_path(Path::new("/w/a"), &file);
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         txn.add_module("other");
         let _ = txn.commit("names");
         let other = dir.path().join("c.sckpt");
-        sc_db::checkpoint::write(
+        craft_db::checkpoint::write(
             &db,
-            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            craft_db::checkpoint::CheckpointHash::root(b"x"),
             "t",
-            sc_api::fact::FactSet::new(),
+            craft_api::fact::FactSet::new(),
             &other,
         )
         .unwrap();

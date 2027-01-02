@@ -13,9 +13,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_db::MasterRef;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_db::MasterRef;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, INV, codes, new_buffers, setup_with, sinks};
@@ -280,7 +280,7 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
         "run.threads",
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
+    let out = craft_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -293,9 +293,9 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
     .unwrap();
     let ck = dir.join("c.sckpt");
     let _ = std::fs::remove_file(&ck);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     (
         std::fs::read_to_string(&v).unwrap(),
         std::fs::read(&ck).unwrap(),

@@ -50,12 +50,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{Bits, OpId, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
 use crate::memory_map::{Make, Ref, Step, add_step, const_of, scan_module};
 use crate::resource_share::exclusive_pairs;
@@ -745,9 +745,12 @@ impl MemoryShare {
         "Merge the write ports of a memory that use the same address",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check", "sat"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["write_port"])
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
@@ -766,7 +769,7 @@ impl Pass<WordSubject> for MemoryShare {
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.counts = MemoryShareCounts::default();
         let cfg = self.cfg;
-        let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
+        let sat = craft_sat::SatKnobs::from_values(&env.knobs)?;
         let conflicts = cfg
             .conflicts
             .unwrap_or_else(|| u64::try_from(sat.inproc_conflicts).unwrap_or(1));

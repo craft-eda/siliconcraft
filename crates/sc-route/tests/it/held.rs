@@ -11,10 +11,10 @@
     reason = "small numbers in test code"
 )]
 
-use sc_api::live::Live;
-use sc_core::geom::{Point, Rect};
+use craft_api::live::Live;
+use craft_core::geom::{Point, Rect};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
-use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
 use sc_route::detailed::held::{Held, HeldNet};
 use sc_route::detailed::{
@@ -230,7 +230,7 @@ fn a_hold_that_the_result_does_not_keep_whole_is_reported_open() {
 fn the_held_eco_is_the_same_at_any_thread_count() {
     let i = with_held(held_net0());
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let e = run_eco(&i, &metal());
             (e.result.routes, e.report.rerouted, e.report.held_open)
         })
@@ -244,7 +244,7 @@ fn the_held_eco_is_the_same_at_any_thread_count() {
 fn run_eco_rules(
     i: &DetailedInput,
     metal: &[RoutedNet],
-    rules: impl Fn(&mut [sc_db::library::LayerRules]) + Copy,
+    rules: impl Fn(&mut [craft_db::library::LayerRules]) + Copy,
 ) -> EcoResult {
     route_eco(
         i,
@@ -263,7 +263,7 @@ fn run_eco_rules(
 }
 
 /// A minimum area of 0.03 square microns on `m2`: a lone `v23` pad of 0.01 breaks it.
-fn m2_area(rules: &mut [sc_db::library::LayerRules]) {
+fn m2_area(rules: &mut [craft_db::library::LayerRules]) {
     rules[2].area_um2 = Some(0.03);
 }
 

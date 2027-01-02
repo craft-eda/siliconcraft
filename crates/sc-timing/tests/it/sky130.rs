@@ -3,9 +3,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_core::id::LibCellId;
-use sc_db::library::{ArcKind, TableVar};
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::library::{ArcKind, TableVar};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::Rf;
 use sc_timing::delay::nldm::lookup;
@@ -21,7 +21,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn set() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -195,8 +195,8 @@ fn sky130_one_edge_arcs_have_a_fit_for_their_edge() {
 /// never falls with the load.
 #[test]
 fn sky130_buffer_stage_delay_does_not_fall_with_the_load() {
+    use craft_core::geom::Point;
     use sc_buffer::StageModel;
-    use sc_core::geom::Point;
     use sc_timing::stage::{StageCalc, StageSink, StageWire};
 
     let set = set();

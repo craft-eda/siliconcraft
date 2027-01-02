@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde_json::Value as Json;
 
 use super::value::Value;
@@ -334,7 +334,7 @@ fn params_of(schema: &Json) -> Vec<Param> {
 }
 
 /// The error of a call, at `at`.
-fn call_error(code: sc_api::diag::Code, message: String) -> Diagnostic {
+fn call_error(code: craft_api::diag::Code, message: String) -> Diagnostic {
     Diagnostic::new(code, message)
 }
 

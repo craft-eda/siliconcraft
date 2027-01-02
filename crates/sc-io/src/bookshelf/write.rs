@@ -15,11 +15,11 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, NetId, PinId};
-use sc_db::library::model::{MasterClass, PinDirection};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_db::library::model::{MasterClass, PinDirection};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
 
 use crate::codes::{
     BKS0201, BKS0202, BKS0204, BKS0205, BKS0206, BKS0207, BKS0208, BKS0209, BKS0210, BKS0211,
@@ -183,7 +183,7 @@ fn pin_key(name: &str) -> (u8, u64, &str) {
     }
 }
 
-fn name(d: &Design, id: sc_core::id::NameId) -> &str {
+fn name(d: &Design, id: craft_core::id::NameId) -> &str {
     d.names.get(id.raw())
 }
 
@@ -208,7 +208,7 @@ fn check_name(kind: &str, n: &str) -> Result<(), Diagnostic> {
 }
 
 /// The library set and the top module.
-fn check_libs(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic> {
+fn check_libs(d: &Design) -> Result<(&LibSet, craft_core::id::ModuleId), Diagnostic> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(BKS0208, "the design has no library set"));
     };
@@ -219,7 +219,7 @@ fn check_libs(d: &Design) -> Result<(&LibSet, sc_core::id::ModuleId), Diagnostic
 }
 
 /// The module and port checks that follow the instance checks.
-fn check_modules(d: &Design, top: sc_core::id::ModuleId) -> Result<(), Diagnostic> {
+fn check_modules(d: &Design, top: craft_core::id::ModuleId) -> Result<(), Diagnostic> {
     let live = (0..d.modules.len())
         .filter(|&i| *d.modules.alive.get(i))
         .count();
@@ -234,7 +234,7 @@ fn check_modules(d: &Design, top: sc_core::id::ModuleId) -> Result<(), Diagnosti
 
 struct Node {
     inst: InstId,
-    cell: sc_core::id::LibCellId,
+    cell: craft_core::id::LibCellId,
 }
 
 /// Writes the four files and the `.aux` file of a flat design.
@@ -519,11 +519,11 @@ fn write_files(d: &Design, names: &FileNames) -> Result<Written, Diagnostic> {
 
 fn union(a: Rect, b: Rect) -> Rect {
     Rect::new(
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: a.lo.x.min(b.lo.x),
             y: a.lo.y.min(b.lo.y),
         },
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: a.hi.x.max(b.hi.x),
             y: a.hi.y.max(b.hi.y),
         },

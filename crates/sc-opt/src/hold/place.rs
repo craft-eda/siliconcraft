@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::InstId;
-use sc_kernel::Cx;
+use craft_api::diag::Diagnostic;
+use craft_core::id::InstId;
+use craft_kernel::Cx;
 
 use crate::buffering::place_changed::{ChangedPlaced, emit_moves, place_cells, stats};
-use sc_core::geom::manhattan;
+use craft_core::geom::manhattan;
 
 /// What the placement of the changed cells did.
 pub struct Placed {

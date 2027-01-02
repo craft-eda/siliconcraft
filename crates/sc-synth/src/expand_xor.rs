@@ -6,8 +6,8 @@
 //! the stage `logic_opt` (`LOGIC_OPT` in `sc-cmd-synth` `pipelines.rs`) is the one place that
 //! says so. It opens a session on each
 //! module that has an XOR row, freezes the classes that every command honours (the gates of an
-//! array region, [`sc_logic::frozen::ACTIVE_EDIT`]; an arithmetic region is not among them, so its
-//! XOR rows are expanded), runs [`sc_logic::expand_xor_in`] and commits. A frozen XOR row stays
+//! array region, [`craft_logic::frozen::ACTIVE_EDIT`]; an arithmetic region is not among them, so its
+//! XOR rows are expanded), runs [`craft_logic::expand_xor_in`] and commits. A frozen XOR row stays
 //! as it is. The three ANDs of an XOR take its region tag and origin, and the role of a node an
 //! arithmetic region holds moves to its image; a role the commit drops is noted (`SYN0926`). A
 //! module with no XOR row is not opened. The XOR rows that `strash` or a later pass make again are
@@ -18,13 +18,13 @@
 //! page "Bit optimisation". The check is [`RewriteRefinement`](crate::rewrite::RewriteRefinement),
 //! because the edit adds nodes.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_bit::flat::Par;
-use sc_kernel::Env;
-use sc_logic::frozen::ACTIVE_EDIT;
-use sc_logic::{BitNet, Faults, KernelPar, expand_xor_in};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_bit::flat::Par;
+use craft_kernel::Env;
+use craft_logic::frozen::ACTIVE_EDIT;
+use craft_logic::{BitNet, Faults, KernelPar, expand_xor_in};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::codes::SYN0926;
 use crate::dce::BitSubject;
@@ -44,7 +44,7 @@ pub struct ExpandXorReport {
     /// The regions that lost what makes them an adder at a commit that dropped roles, in module
     /// then region order: the caller dissolves them at the end of its run (the pass has no prune
     /// hook of its own).
-    pub lost: Vec<sc_core::id::DpRegionId>,
+    pub lost: Vec<craft_core::id::DpRegionId>,
 }
 
 /// The test-only faults of the pass, by rule.
@@ -158,7 +158,7 @@ impl Pass<BitSubject> for ExpandXor {
 }
 
 /// Whether module `m` has an XOR row: a scan of its rows in blocks, in parallel.
-fn has_xor_row(ir: &sc_bit::BitIr, m: sc_bit::BModuleId) -> bool {
+fn has_xor_row(ir: &craft_bit::BitIr, m: craft_bit::BModuleId) -> bool {
     const BLOCK: usize = 16 * 1024;
     let nodes = ir.nodes_of(m);
     KernelPar
@@ -166,7 +166,7 @@ fn has_xor_row(ir: &sc_bit::BitIr, m: sc_bit::BModuleId) -> bool {
             let hi = ((k + 1) * BLOCK).min(nodes.len());
             nodes[k * BLOCK..hi]
                 .iter()
-                .any(|&n| ir.is_alive(n) && matches!(ir.node_kind(n), sc_bit::NodeKind::Xor))
+                .any(|&n| ir.is_alive(n) && matches!(ir.node_kind(n), craft_bit::NodeKind::Xor))
         })
         .into_iter()
         .any(|x| x)

@@ -3,9 +3,9 @@
 
 use crate::common;
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir, Snapshot};
-use sc_kernel::{Job, run_at};
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir, Snapshot};
+use craft_kernel::{Job, run_at};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 const SC: Scenario = Scenario(0);
@@ -64,7 +64,7 @@ fn netlist_with(cells: usize, seed: u64, sdc: &str, latches: bool) -> Snapshot {
     let gate_ids: Vec<_> = GATES.iter().map(|g| libs.cell(g.0).unwrap()).collect();
     let flop = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
-    let root = sc_db::ROOT_SCOPE;
+    let root = craft_db::ROOT_SCOPE;
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
@@ -565,7 +565,7 @@ fn exception_tags_deterministic_1_8_16() {
 
 /// One driver and `sinks` sinks on one net, all placed at random, each sink with an output port.
 fn big_fanout(sinks: usize) -> Snapshot {
-    use sc_core::geom::Rect;
+    use craft_core::geom::Rect;
     let libs = common::sky130().clone();
     let inv = libs.cell("sky130_fd_sc_hd__inv_1").unwrap();
     let mut db = Db::new();
@@ -575,17 +575,17 @@ fn big_fanout(sinks: usize) -> Snapshot {
     t.set_top(Some(top)).unwrap();
     let mut rng = Rng(2000);
     let mut ports = Vec::new();
-    let n_in = t.add_net(sc_db::ROOT_SCOPE, "n_in", top).unwrap();
+    let n_in = t.add_net(craft_db::ROOT_SCOPE, "n_in", top).unwrap();
     let p = t.add_port(top, "in0", None, PortDir::Input).unwrap();
     t.connect_port(p, Some(n_in)).unwrap();
     ports.push(p);
-    let big = t.add_net(sc_db::ROOT_SCOPE, "big", top).unwrap();
+    let big = t.add_net(craft_db::ROOT_SCOPE, "big", top).unwrap();
     let spot = |rng: &mut Rng| Point {
         x: i32::try_from(rng.below(2_000_000)).unwrap(),
         y: i32::try_from(rng.below(2_000_000)).unwrap(),
     };
     let drv = t
-        .add_inst(sc_db::ROOT_SCOPE, "drv", top, MasterRef::LibCell(inv))
+        .add_inst(craft_db::ROOT_SCOPE, "drv", top, MasterRef::LibCell(inv))
         .unwrap();
     for (p, n) in [("A", n_in), ("Y", big)] {
         let pin = t.add_pin(drv, p).unwrap();
@@ -595,11 +595,11 @@ fn big_fanout(sinks: usize) -> Snapshot {
         .unwrap();
     for i in 0..sinks {
         let out = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("n_out{i}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("n_out{i}"), top)
             .unwrap();
         let s = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("s{i}"),
                 top,
                 MasterRef::LibCell(inv),

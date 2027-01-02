@@ -1,11 +1,11 @@
 //! The area rules of `LEF58_AREA`: a legal and an illegal layout per clause, with invented
 //! values. 1000 DBU per micron, `m1` 100 wide, so 0.05 um2 is 50000 DBU2.
 
-use sc_core::geom::Rect;
-use sc_db::library::{AreaEdgeLength, AreaRule, LayerRules, MinSize};
+use craft_core::geom::Rect;
+use craft_db::library::{AreaEdgeLength, AreaRule, LayerRules, MinSize};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Measure, Partition, Rule, Scope, Shape, Tech, Violation};
-use sc_kernel::Job;
 
 use crate::common::{layers, tech, wire};
 

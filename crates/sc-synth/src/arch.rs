@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn the_canonical_adder_is_the_default_record() {
-        // A region the datapath step has not touched stores code 0 (`sc-db` cannot name the
+        // A region the datapath step has not touched stores code 0 (`craft-db` cannot name the
         // architecture); it must be the entry of the table.
         assert_eq!(AdderArch::CANONICAL.code(), 0);
         assert_eq!(AdderArch::ALL[0], AdderArch::CANONICAL);

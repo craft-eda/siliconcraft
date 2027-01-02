@@ -10,8 +10,8 @@
 //! TCAD 42(10), 2023, pp. 3374-3387). It turns the slack of each net into a weight; the slack
 //! comes from a timer, which is the caller's. See the design page `timing-driven-placement`.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 
 use crate::model::PlaceModel;
 

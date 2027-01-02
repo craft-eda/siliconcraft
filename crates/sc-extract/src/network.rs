@@ -28,12 +28,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
-use sc_core::id::{LayerId, PinId, SegId, ViaId};
-use sc_db::library::PinUse;
-use sc_db::route_tables::{SegForm, ViaRef};
-use sc_db::{Design, MasterRef, RcNode};
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
+use craft_core::id::{LayerId, PinId, SegId, ViaId};
+use craft_db::library::PinUse;
+use craft_db::route_tables::{SegForm, ViaRef};
+use craft_db::{Design, MasterRef, RcNode};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::extract::{ViaShapes, seg_rect_at};
 
@@ -204,8 +204,8 @@ pub(crate) struct ViaMetal {
 }
 
 impl ViaMetal {
-    pub(crate) fn new(d: &Design, libs: &sc_db::LibSet) -> Self {
-        let pads = |bottom: LayerId, top: LayerId, shapes: &[sc_db::library::Shape]| {
+    pub(crate) fn new(d: &Design, libs: &craft_db::LibSet) -> Self {
+        let pads = |bottom: LayerId, top: LayerId, shapes: &[craft_db::library::Shape]| {
             shapes
                 .iter()
                 .filter(|s| s.layer == bottom || s.layer == top)
@@ -235,7 +235,7 @@ impl ViaMetal {
     /// mask of the via goes before that of its definition.
     pub(crate) fn of<'a>(
         &'a self,
-        via: &sc_db::Via,
+        via: &craft_db::Via,
     ) -> impl Iterator<Item = (bool, Rect, u8)> + use<'a> {
         let (list, i) = match via.via {
             ViaRef::Lib(i) => (&self.lib, i),
@@ -260,7 +260,7 @@ pub(crate) struct OfModel<'a> {
     pub run: ModelRun<'a>,
     pub metal: &'a ViaMetal,
     /// The via definitions of the library whose resistances stand in for the model.
-    pub vias: &'a [sc_db::library::ViaDef],
+    pub vias: &'a [craft_db::library::ViaDef],
 }
 
 /// The rectangles of the via definitions, by the index of a `ViaRef`.
@@ -750,7 +750,7 @@ fn pin_name(d: &Design, pin: PinId) -> String {
     let inst = d.pins.inst.get(pin.raw()).raw();
     format!(
         "pin {}",
-        sc_core::hier_name::object(
+        craft_core::hier_name::object(
             &d.inst_name(inst),
             d.names.get(d.pins.port.get(pin.raw()).raw())
         )
@@ -758,7 +758,7 @@ fn pin_name(d: &Design, pin: PinId) -> String {
 }
 
 /// The library pin of an instance pin: the master and the index of the pin in it.
-fn master_pin(d: &Design, pin: PinId) -> Option<(&sc_db::library::Master, usize)> {
+fn master_pin(d: &Design, pin: PinId) -> Option<(&craft_db::library::Master, usize)> {
     let raw = pin.raw();
     let inst = d.pins.inst.get(raw).raw();
     let MasterRef::LibCell(cell) = *d.insts.master.get(inst) else {

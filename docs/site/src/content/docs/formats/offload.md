@@ -5,7 +5,7 @@ description: The host configuration and the engine manifest that the offload com
 
 ## Read and written
 
-The `offload.*` commands read the host configuration and the engine manifests, both TOML files outside the repository. They write the request of a job and read its status and result, JSON files in the job directory on the host, under contract `sc.offload.request` version 1. The formats are our own. The configuration is read by `sc_cmd_offload::config` into the types of `sc_worker::offload::config`; the job files are `sc_worker::offload::job`. The [worker processes](/design/platform/worker-processes/#offload-to-another-host) design page explains the runtime, and the [threads](/guide/working/threads/#remote-jobs) guide page shows how to run a job.
+The `offload.*` commands read the host configuration and the engine manifests, both TOML files outside the repository. They write the request of a job and read its status and result, JSON files in the job directory on the host, under contract `sc.offload.request` version 1. The formats are our own. The configuration is read by `sc_cmd_offload::config` into the types of `craft_worker::offload::config`; the job files are `craft_worker::offload::job`. The [worker processes](/design/platform/worker-processes/#offload-to-another-host) design page explains the runtime, and the [threads](/guide/working/threads/#remote-jobs) guide page shows how to run a job.
 
 ## Host configuration
 

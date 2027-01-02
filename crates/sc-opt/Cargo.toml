@@ -10,23 +10,23 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-bit = { path = "../sc-bit" }
+craft-api = { path = "../craft-api" }
+craft-bit = { path = "../craft-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
-sc-core = { path = "../sc-core" }
+craft-core = { path = "../craft-core" }
 sc-ctree = { path = "../sc-ctree" }
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }
 sc-floorplan = { path = "../sc-floorplan" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 sc-libbuild = { path = "../sc-libbuild", optional = true }
-sc-pass = { path = "../sc-pass" }
+craft-pass = { path = "../craft-pass" }
 sc-pins = { path = "../sc-pins" }
 sc-place = { path = "../sc-place" }
-sc-sat = { path = "../sc-sat" }
+craft-sat = { path = "../craft-sat" }
 sc-steiner = { path = "../sc-steiner" }
 sc-synth = { path = "../sc-synth" }
-sc-testdata = { path = "../sc-testdata", optional = true }
+craft-testdata = { path = "../craft-testdata", optional = true }
 sc-timing = { path = "../sc-timing" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
@@ -34,18 +34,18 @@ schemars = "1.2.3"
 
 # The fixtures of `rewrite::tests` for the tests of `sc-app`.
 [features]
-testing = ["dep:sc-libbuild", "dep:sc-testdata", "sc-synth/testing"]
+testing = ["dep:sc-libbuild", "dep:craft-testdata", "sc-synth/testing"]
 
 [dev-dependencies]
 sc-io = { path = "../sc-io" }
 datatest-stable = "0.3.3"
 sc-lit = { path = "../sc-lit" }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
-sc-word = { path = "../sc-word" }
+craft-word = { path = "../craft-word" }
 sc-libbuild = { path = "../sc-libbuild" }
 # The sky130 fixtures of `rewrite::fixtures` for the oracle bench.
 sc-opt = { path = ".", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 toml = "1.1.7"
 
 [[test]]

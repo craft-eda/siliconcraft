@@ -10,10 +10,10 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::hash::{HashTable, Key, tag_of};
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_core::id::{DpRegionId, ModuleId};
+use craft_api::diag::Diagnostic;
+use craft_bit::hash::{HashTable, Key, tag_of};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::id::{DpRegionId, ModuleId};
 
 use crate::codes::{SYN0434, SYN0435, SYN1413};
 use crate::matchlib::MatchLib;
@@ -396,7 +396,7 @@ pub(crate) fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>
     } else {
         let mut s = seed;
         (0..random_words)
-            .map(|_| (0..n).map(|_| sc_core::rng::step(&mut s)).collect())
+            .map(|_| (0..n).map(|_| craft_core::rng::step(&mut s)).collect())
             .collect()
     }
 }

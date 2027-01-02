@@ -1,6 +1,6 @@
 //! The nodes of the recorded hierarchy as objects: `hier_node`, asked for by `hier:<node>`.
 //!
-//! The tree is `sc_db::HierRecord` (the instance tree that `design.flatten` records), indexed once
+//! The tree is `craft_db::HierRecord` (the instance tree that `design.flatten` records), indexed once
 //! per view by [`crate::hier::HierIndex`], so a page costs the page: `design.object` with
 //! `include` `children` gives the children of a node in `sort` order (`area`, the default, or
 //! `name`) with the fields of each, one page of `limit` rows (at most 1000) from the cursor
@@ -11,8 +11,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 
 use super::commands::{
     EntryOut, FieldOut, FindOutput, FindParams, IncludeParam, ItemOut, ObjectOut, ObjectParams,
@@ -22,7 +22,7 @@ use super::model::ref_text;
 use super::{Kind, Limits, Mode};
 use crate::hier::colour::ColourState;
 use crate::hier::index::{HierIndex, Sort};
-use sc_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+use craft_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
 
 /// The most rows of a page of `hier_node`.
 pub(super) const MAX_PAGE: usize = 50;
@@ -141,7 +141,7 @@ fn entry(h: &HierIndex, state: &ColourState, n: u32, matched: Option<bool>) -> E
 /// no recorded hierarchy and `APP1424` for a record that is not a tree.
 pub(super) fn object(
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &ObjectParams,
     node: u32,
     limits: &Limits,
@@ -289,7 +289,7 @@ fn of_owner(
 )]
 pub(super) fn find(
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &FindParams,
     kinds: &[Kind],
     limits: &Limits,
@@ -349,7 +349,7 @@ pub(super) fn find(
     // One matcher for the request (its scratch space is made once), used by one row at a time.
     let fuzzy = std::cell::RefCell::new(
         (mode == Mode::Fuzzy)
-            .then(|| pat.as_deref().and_then(sc_core::fuzzy::Fuzzy::new))
+            .then(|| pat.as_deref().and_then(craft_core::fuzzy::Fuzzy::new))
             .flatten(),
     );
     let hits = |n: u32, matched: Option<bool>| -> (Option<u32>, Vec<u32>, Vec<u32>) {

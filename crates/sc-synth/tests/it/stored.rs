@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use sc_api::fact::FactSet;
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Db, SectionRegistry};
+use craft_api::fact::FactSet;
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Db, SectionRegistry};
 use sc_synth::{LIT_NETS, LitNets, ModuleNets, StoredLitNets};
 
 fn table() -> LitNets {
@@ -70,14 +70,15 @@ struct Tamper {
     values: Vec<u32>,
 }
 
-impl sc_db::Extension for Tamper {
-    fn def(&self) -> &'static sc_db::ExtensionDef {
+impl craft_db::Extension for Tamper {
+    fn def(&self) -> &'static craft_db::ExtensionDef {
         &LIT_NETS
     }
 
     fn sections(
         &self,
-    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
+    ) -> Result<Vec<craft_db::checkpoint::RawSection<'_>>, craft_db::checkpoint::CheckpointError>
+    {
         let mut out = self.inner.sections()?;
         let bytes: Vec<u8> = self.values.iter().flat_map(|v| v.to_le_bytes()).collect();
         for s in &mut out {
@@ -89,19 +90,19 @@ impl sc_db::Extension for Tamper {
         Ok(out)
     }
 
-    fn content_eq(&self, _: &dyn sc_db::Extension) -> bool {
+    fn content_eq(&self, _: &dyn craft_db::Extension) -> bool {
         false
     }
 
     fn retag(
         &self,
-        _: sc_core::id::DpRegionId,
-        _: Option<sc_core::id::DpRegionId>,
-    ) -> Option<Arc<dyn sc_db::Extension>> {
+        _: craft_core::id::DpRegionId,
+        _: Option<craft_core::id::DpRegionId>,
+    ) -> Option<Arc<dyn craft_db::Extension>> {
         None
     }
 
-    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+    fn dp_region_modules(&self, _: craft_core::id::DpRegionId) -> Vec<u32> {
         Vec::new()
     }
 
@@ -112,7 +113,7 @@ impl sc_db::Extension for Tamper {
 
 #[test]
 fn a_damaged_table_is_refused_and_never_panics() {
-    use sc_db::Extension as _;
+    use craft_db::Extension as _;
     // The modules have the net rows [0, 3), [3, 3) and [3, 4) with the literals 4, 7, 9 and 2,
     // and the Bit IR modules 0, 2 and 3.
     let cases: [(&str, Vec<u32>, &str); 5] = [

@@ -1,6 +1,6 @@
 //! Parse model of the SDC reader and writer: typed constraint commands and object queries.
 //!
-//! Independent of the database: `sc-io::sdc` maps between these types and `sc_db::constraints`.
+//! Independent of the database: `sc-io::sdc` maps between these types and `craft_db::constraints`.
 
 /// The stored constraints of one or more SDC files, in file order.
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -1,7 +1,7 @@
 //! The clauses of the `LEF58` rules, one hand-made layout each, with the version that passes.
 
-use sc_core::geom::Rect;
-use sc_db::library::{
+use craft_core::geom::Rect;
+use craft_db::library::{
     ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge,
     CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry,
     CutTablePrl, EnclosureSide, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing,
@@ -259,7 +259,7 @@ fn keepout(f: impl FnOnce(&mut EolKeepOut)) -> Tech {
         forward: 200,
         except_within: None,
         corner_only: false,
-        clauses: sc_db::library::KeepOutClauses::default(),
+        clauses: craft_db::library::KeepOutClauses::default(),
     };
     f(&mut e);
     tech(0, |r| r[0].eol_keepout.push(e))

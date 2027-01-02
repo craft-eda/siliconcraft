@@ -63,13 +63,13 @@ pub mod terms;
 
 use std::collections::BTreeMap;
 
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Rect, turn_rect};
+use craft_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
+use craft_db::{Design, RcNet, RouteKind, Snapshot};
+use craft_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
+use craft_rcx_rules::{Context, Rules};
 use rstar::RTree;
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Rect, turn_rect};
-use sc_core::id::{IoPinId, LayerId, NetId, PinId, SegId, ViaId};
-use sc_db::{Design, RcNet, RouteKind, Snapshot};
-use sc_kernel::{Job, csr_from_pairs, try_map, try_map_costed};
-use sc_rcx_rules::{Context, Rules};
 
 pub use codes::CODES;
 pub use coupled::{
@@ -220,8 +220,8 @@ impl Tech {
 /// The cell of the context grid of a layer along x and along y: the pitch across the tracks and
 /// the width along them (`initSearchForNets` and `initPlanes` of `OpenRCX`), 1 where the library
 /// gives no value, with a note.
-fn grid_of(l: &sc_db::library::model::Layer, notes: &mut Vec<Diagnostic>) -> (i64, i64) {
-    use sc_db::library::model::Direction;
+fn grid_of(l: &craft_db::library::model::Layer, notes: &mut Vec<Diagnostic>) -> (i64, i64) {
+    use craft_db::library::model::Direction;
     let (px, py) = (i64::from(l.pitch.x), i64::from(l.pitch.y));
     let width = i64::from(l.width);
     let across = match l.direction {
@@ -407,8 +407,8 @@ type Folded<T> = (Vec<(NetId, RcNet, T)>, Vec<Diagnostic>);
 
 /// The parts of a [`LayerTech`] that the library gives alone; the source of the capacitance adds
 /// its own.
-fn layer_tech(l: &sc_db::library::model::Layer, metal: Option<u8>) -> LayerTech {
-    use sc_db::library::model::Direction;
+fn layer_tech(l: &craft_db::library::model::Layer, metal: Option<u8>) -> LayerTech {
+    use craft_db::library::model::Direction;
     LayerTech {
         name: l.name.clone(),
         metal,
@@ -545,7 +545,7 @@ fn past_of(model: &dyn WireModel, metal: u8, dbu: f64) -> LayerEnd {
 }
 
 /// The libraries of the design.
-fn libs_of(d: &Design) -> Result<&sc_db::LibSet, Diagnostic> {
+fn libs_of(d: &Design) -> Result<&craft_db::LibSet, Diagnostic> {
     d.libs.as_deref().ok_or_else(|| {
         Diagnostic::new(
             codes::EXT0001,
@@ -657,7 +657,7 @@ fn tech_of(d: &Design, rules: &Rules, metal_of: &dyn Fn(LayerId) -> Option<u8>) 
 fn group<T: Copy + Send + Sync>(
     rows: usize,
     pairs: &[(u32, T)],
-) -> Result<sc_db::Csr<T>, Diagnostic> {
+) -> Result<craft_db::Csr<T>, Diagnostic> {
     csr_from_pairs(rows, pairs)
 }
 
@@ -669,10 +669,10 @@ pub type ExtractedTerms = (Extracted, Vec<(NetId, Terms)>);
 
 /// The shapes and pins of every net, and the nets that have wiring, in net order.
 struct ByNet {
-    segs: sc_db::Csr<SegId>,
-    vias: sc_db::Csr<ViaId>,
-    pins: sc_db::Csr<PinId>,
-    ios: sc_db::Csr<u32>,
+    segs: craft_db::Csr<SegId>,
+    vias: craft_db::Csr<ViaId>,
+    pins: craft_db::Csr<PinId>,
+    ios: craft_db::Csr<u32>,
     nets: Vec<NetId>,
 }
 
@@ -899,7 +899,7 @@ pub struct ModelOf<'a> {
     pub temp_c: f64,
     /// The library set of the corner that the networks are for, whose resistances stand in for what the model
     /// lacks; `None` for that of the design.
-    pub libs: Option<&'a sc_db::LibSet>,
+    pub libs: Option<&'a craft_db::LibSet>,
 }
 
 impl<'a> ModelOf<'a> {
@@ -1405,8 +1405,8 @@ fn diagnostic(d: &Design, issue: &Issue, net: NetId, count: u32) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Point;
-    use sc_db::library::model::{Direction, Layer, LayerKind};
+    use craft_core::geom::Point;
+    use craft_db::library::model::{Direction, Layer, LayerKind};
 
     fn layer(dir: Option<Direction>, pitch: (i32, i32), width: i32) -> Layer {
         Layer {

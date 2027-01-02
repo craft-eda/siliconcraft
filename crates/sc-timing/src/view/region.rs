@@ -12,10 +12,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_db::{Db, DesignPlacement, MasterRef, PortDir};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{Epoch, InstId, ModuleId, NetId};
+use craft_db::{Db, DesignPlacement, MasterRef, PortDir};
+use craft_kernel::Job;
 
 use super::{
     BoundaryTimes, Figures, RegionTimer, Rules, Tables, Timing, net_slack_at, worst_ready,

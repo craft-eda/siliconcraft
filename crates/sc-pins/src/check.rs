@@ -5,9 +5,9 @@
 //! parallel, so the work grows with the pins and the rules, not their product. The findings of
 //! each kind are in pin order (groups and pairs in rule order), whatever the thread count.
 
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::LayerId;
 use rayon::prelude::*;
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::LayerId;
 
 use crate::codes;
 use crate::ports::{Bound, PinAt, edge_name, opposite};

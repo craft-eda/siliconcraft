@@ -8,8 +8,8 @@
     reason = "hand values and short names in numeric tests"
 )]
 
-use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_db::PortDir;
+use craft_api::diag::{Diagnostic, Location, Severity};
+use craft_db::PortDir;
 
 use crate::checks::EndKind;
 use crate::codes::{
@@ -46,7 +46,7 @@ fn clock_at(t: &mut Timer, name: &str, pin_edge: Rf) -> f64 {
 
 /// `clk` clocks the divider `u_div` and the launching flop `u_src`; the clock `div` of the
 /// generated clock under test is on `u_div/Q` and clocks `u_ff`, which captures `u_src`.
-fn divider() -> sc_db::Snapshot {
+fn divider() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -263,7 +263,7 @@ fn unreachable_source_is_tim0271() {
         panic!("{e:?}")
     };
     assert!(
-        text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        text[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
             .starts_with("create_generated_clock -name div")
     );
     // The named master does not reach the source pin, though another clock does.
@@ -305,21 +305,23 @@ fn unreachable_source_is_tim0271() {
         "{HEAD}create_generated_clock -name div -source [get_ports clk] -divide_by 2 \
          [get_pins u_div/Q]\n"
     ));
-    if let sc_db::constraints::Cmd::CreateGeneratedClock { divide_by, .. } = &mut cons.cmds[2].cmd {
+    if let craft_db::constraints::Cmd::CreateGeneratedClock { divide_by, .. } =
+        &mut cons.cmds[2].cmd
+    {
         *divide_by = Some(0);
     }
     let snap = divider();
     let src = crate::source::netlist::NetlistSource::new(&snap).unwrap();
     let e = Timer::with_source(
         Box::new(src),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &cons,
         &knobs(),
         &crate::knobs::WireKnobs::default(),
         None,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .err()
     .unwrap();
@@ -374,7 +376,7 @@ fn a_clock_stops_at_the_pin_of_a_generated_clock() {
 /// `src_*` on `ca`, `dst_*` on `cb`, in asynchronous groups. `u_s1 -> u_d1` crosses (no path
 /// is timed), `u_d1 -> u_d2` does not, and `u_and` joins a crossing and a local path into
 /// `u_d3`, which keeps the local one. `dout` is captured by `cb` from `u_s1`.
-fn crossing() -> sc_db::Snapshot {
+fn crossing() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -580,7 +582,7 @@ fn icg_enable_setup_hold_hand_values() {
 /// `TIEHI` drives `u_ff/D` alone, `u_ff4/D` through an inverter and `u_and/A` next to a timed
 /// input: `u_ff/D` and `u_ff4/D` have no arrival and are not timed (`TIM0275`, not
 /// `TIM0505`), and `u_and` is timed through `B` only.
-fn tied() -> sc_db::Db {
+fn tied() -> craft_db::Db {
     design_db(
         &[
             ("u_t", "TIEHI", &[("HI", "n_hi")]),
@@ -679,7 +681,7 @@ fn const_net_disables_arcs() {
     let snap = db.snapshot();
     let d = &snap.design;
     let n_y = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| d.net_name(n) == "n_y")
         .unwrap();
     let mut x = db.begin();
@@ -694,7 +696,7 @@ fn const_net_disables_arcs() {
 /// `rb -> u_r/RB -> (clear arc) -> u_r/Q -> dout`: the clear arc is not in the graph by
 /// default (`TIM0110`), so `Q` has only the clock launch; with `timing.preset_clear_arcs` the
 /// reset path from the port is timed through it.
-fn reset_flop() -> sc_db::Snapshot {
+fn reset_flop() -> craft_db::Snapshot {
     design(
         &[(
             "u_r",
@@ -1098,7 +1100,7 @@ const TOGGLE_SDC: &str = "set_units -time ps -capacitance fF\n\
 
 /// A toggle divider behind a buffer (two inverters): `u_div/Q -> u_b1 -> u_b2 -> {u_ff/CK,
 /// u_fb -> u_div/D}`.
-fn buffered_toggle() -> sc_db::Db {
+fn buffered_toggle() -> craft_db::Db {
     design_db(
         &[
             (
@@ -1146,7 +1148,7 @@ fn a_buffered_toggle_divider_times_its_feedback_from_the_generated_clock() {
 /// timer, and after a netlist edit that builds again the feedback is still timed.
 #[test]
 fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = buffered_toggle();
     let k = crate::knobs::TimingKnobs {
         wire: "steiner".to_owned(),
@@ -1165,15 +1167,15 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
         &db,
         &k,
         &crate::knobs::WireKnobs::default(),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
-    t.update(&sc_kernel::Job::new(None)).unwrap();
+    t.update(&craft_kernel::Job::new(None)).unwrap();
     let snap = db.snapshot();
     let d = &snap.design;
     let inst = |name: &str| {
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == name)
             .unwrap()
     };
@@ -1183,18 +1185,18 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
         fb,
         Point { x: 90_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
-    let fresh = |db: &sc_db::Db| {
+    let fresh = |db: &craft_db::Db| {
         let (mut f, _) = Timer::from_db_committed(
             db,
             &k,
             &crate::knobs::WireKnobs::default(),
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
         let v = at(&mut f, "u_div/D");
@@ -1209,18 +1211,18 @@ fn a_buffered_toggle_divider_syncs_like_a_fresh_timer() {
     let snap = db.snapshot();
     let d = &snap.design;
     let pin_ck = (0..d.pins.len())
-        .map(sc_core::id::PinId::new)
+        .map(craft_core::id::PinId::new)
         .find(|&p| *d.pins.inst.get(p.raw()) == ff && db.name(*d.pins.port.get(p.raw())) == "CK")
         .unwrap();
     let n_b1 = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| d.net_name(n) == "n_b1")
         .unwrap();
     let before = t.incr_stats().rebuilds;
     let mut x = db.begin();
     x.connect(pin_ck, Some(n_b1)).unwrap();
     let _ = x.commit("rewire");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert!(t.incr_stats().rebuilds > before);
     let v = at(&mut t, "u_div/D");
     let got = t.slack(v, SC, El::Late).unwrap();
@@ -1523,7 +1525,7 @@ fn cell_arc_off(t: &Timer, from: &str, to: &str) -> bool {
 type Inst<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 
 /// `AND2(n_a, din) -> u_ff/D` and the instances `extra` (which drive or use `n_a`).
-fn and_into_flop(extra: &[Inst<'_>]) -> sc_db::Snapshot {
+fn and_into_flop(extra: &[Inst<'_>]) -> craft_db::Snapshot {
     let mut insts: Vec<Inst<'_>> = vec![
         (
             "u_and",
@@ -1802,7 +1804,7 @@ fn the_last_case_analysis_on_a_pin_wins() {
 /// A pad: the port `io` and the bidirectional pin of the pad cell `u_pad` (`BIO`) are on one
 /// net. The chip logic reads `Y` and drives `A` through an AND gate, a loopback through the
 /// pad. The flop `u_q1` also drives the gate, and the flop `u_cap` reads `Y`.
-fn pad_loopback() -> sc_db::Snapshot {
+fn pad_loopback() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -1999,42 +2001,42 @@ fn a_through_list_of_a_split_pad_covers_the_driver_side_and_the_end_of_the_port(
 
 /// The core drives a pad of the module `ring` through `a`; the pad pin `IO` is on the inout port
 /// `pad` of `ring`, which is on the net of the inout port `io` of the top.
-fn ringed_pad() -> sc_db::Db {
-    use sc_db::MasterRef;
+fn ringed_pad() -> craft_db::Db {
+    use craft_db::MasterRef;
     let libs = crate::timer::tests::libs();
     let bio = libs.cell("BIO").unwrap();
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let ring = t.add_module("ring");
     let (ra, rp, ry) = (
-        t.add_net(sc_db::ROOT_SCOPE, "ra", ring).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "rp", ring).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "ry", ring).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "ra", ring).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "rp", ring).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "ry", ring).unwrap(),
     );
     for (name, dir, net) in [("a", PortDir::Input, ra), ("pad", PortDir::Inout, rp)] {
         let p = t.add_port(ring, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
     let u_pad = t
-        .add_inst(sc_db::ROOT_SCOPE, "u_pad", ring, MasterRef::LibCell(bio))
+        .add_inst(craft_db::ROOT_SCOPE, "u_pad", ring, MasterRef::LibCell(bio))
         .unwrap();
     for (pin, net) in [("A", ra), ("IO", rp), ("Y", ry)] {
         let q = t.add_pin(u_pad, pin).unwrap();
         t.connect(q, Some(net)).unwrap();
     }
     let (nd, nio) = (
-        t.add_net(sc_db::ROOT_SCOPE, "n_d", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "n_io", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "n_d", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "n_io", top).unwrap(),
     );
     for (name, dir, net) in [("d", PortDir::Input, nd), ("io", PortDir::Inout, nio)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
     let ur = t
-        .add_inst(sc_db::ROOT_SCOPE, "u_ring", top, MasterRef::Module(ring))
+        .add_inst(craft_db::ROOT_SCOPE, "u_ring", top, MasterRef::Module(ring))
         .unwrap();
     for (port, net) in [("a", nd), ("pad", nio)] {
         let q = t.add_pin(ur, port).unwrap();
@@ -2079,12 +2081,12 @@ fn a_through_inout_hierarchy_pin_covers_the_path_into_the_port_of_a_split_pad() 
     );
 }
 
-fn pad_db() -> sc_db::Db {
+fn pad_db() -> craft_db::Db {
     pad_db_with(&[], "n_io")
 }
 
 /// The design of `pad_db` with more ports and the pad on the net `pad_net`.
-fn pad_db_with(extra: &[(&str, PortDir, &str)], pad_net: &str) -> sc_db::Db {
+fn pad_db_with(extra: &[(&str, PortDir, &str)], pad_net: &str) -> craft_db::Db {
     let mut ports = vec![
         ("clk", PortDir::Input, "n_clk"),
         ("d", PortDir::Input, "n_d"),
@@ -2121,22 +2123,22 @@ fn pad_db_with(extra: &[(&str, PortDir, &str)], pad_net: &str) -> sc_db::Db {
     // The ports at the left edge, for Steiner wires.
     for k in 0..i32::try_from(ports.len()).unwrap() {
         let pin = cons
-            .add_io_pin(sc_core::id::PortId::new(k.unsigned_abs()))
+            .add_io_pin(craft_core::id::PortId::new(k.unsigned_abs()))
             .unwrap();
         cons.set_io_pin_shape(
             pin,
             None,
-            sc_core::geom::Rect::new(
-                sc_core::geom::Point { x: 0, y: 0 },
-                sc_core::geom::Point { x: 10, y: 10 },
+            craft_core::geom::Rect::new(
+                craft_core::geom::Point { x: 0, y: 0 },
+                craft_core::geom::Point { x: 10, y: 10 },
             ),
         )
         .unwrap();
         cons.place_io_pin(
             pin,
-            sc_core::geom::Point { x: 0, y: 3_000 * k },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_core::geom::Point { x: 0, y: 3_000 * k },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
     }
@@ -2150,12 +2152,12 @@ fn pad_db_with(extra: &[(&str, PortDir, &str)], pad_net: &str) -> sc_db::Db {
     db
 }
 
-fn pad_timer(db: &sc_db::Db, bidirect_inst_paths: bool, wire: &str) -> Timer {
+fn pad_timer(db: &craft_db::Db, bidirect_inst_paths: bool, wire: &str) -> Timer {
     pad_timer_with(db, bidirect_inst_paths, wire, knobs().overflow_rebuild)
 }
 
 fn pad_timer_with(
-    db: &sc_db::Db,
+    db: &craft_db::Db,
     bidirect_inst_paths: bool,
     wire: &str,
     overflow_rebuild: f64,
@@ -2171,28 +2173,33 @@ fn pad_timer_with(
         db,
         &k,
         &crate::knobs::WireKnobs::default(),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
-    t.update(&sc_kernel::Job::new(None)).unwrap();
+    t.update(&craft_kernel::Job::new(None)).unwrap();
     t
 }
 
-fn named_inst(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
+fn named_inst(db: &craft_db::Db, name: &str) -> craft_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| d.inst_name(i) == name)
         .unwrap()
 }
 
-fn move_inst(db: &mut sc_db::Db, name: &str, x: i32) {
-    use sc_core::geom::{Orient, Point};
+fn move_inst(db: &mut craft_db::Db, name: &str, x: i32) {
+    use craft_core::geom::{Orient, Point};
     let i = named_inst(db, name);
     let mut t = db.begin();
-    t.place(i, Point { x, y: 0 }, Orient::N, sc_db::PlaceStatus::Placed)
-        .unwrap();
+    t.place(
+        i,
+        Point { x, y: 0 },
+        Orient::N,
+        craft_db::PlaceStatus::Placed,
+    )
+    .unwrap();
     let _ = t.commit("move");
 }
 
@@ -2223,7 +2230,7 @@ fn a_move_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
         assert_eq!(t.graph().shadows.is_empty(), knob);
         for (inst, x) in [("u_and", 92_000), ("u_pad", 184_000), ("u_cap", 276_000)] {
             move_inst(&mut db, inst, x);
-            t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+            t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
             assert_eq!(t.incr_stats().rebuilds, 0, "{inst} {knob} {wire}");
             let mut f = pad_timer(&db, knob, wire);
             assert_eq!(
@@ -2247,7 +2254,7 @@ fn check_full_catches_a_stale_cache_entry_on_a_split_vertex() {
     // A stale delay that nothing reads: every value agrees, the cache does not.
     t.corrupt_arc_delay(a, false);
     move_inst(&mut db, "u_and", 92_000);
-    let e = t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap_err();
+    let e = t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap_err();
     assert_eq!(*e.code(), crate::codes::CACHE_MISMATCH, "{e:?}");
     assert!(
         e.message.contains("from `u_pad/IO` to `io` is ")
@@ -2257,7 +2264,7 @@ fn check_full_catches_a_stale_cache_entry_on_a_split_vertex() {
     );
 }
 
-fn pin_of(db: &sc_db::Db, inst: &str, pin: &str) -> sc_core::id::PinId {
+fn pin_of(db: &craft_db::Db, inst: &str, pin: &str) -> craft_core::id::PinId {
     let i = named_inst(db, inst);
     let snap = db.snapshot();
     let d = &snap.design;
@@ -2267,11 +2274,11 @@ fn pin_of(db: &sc_db::Db, inst: &str, pin: &str) -> sc_core::id::PinId {
         .unwrap()
 }
 
-fn net_named(db: &sc_db::Db, name: &str) -> sc_core::id::NetId {
+fn net_named(db: &craft_db::Db, name: &str) -> craft_core::id::NetId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| d.net_name(n) == name)
         .unwrap()
 }
@@ -2290,7 +2297,7 @@ fn a_reconnect_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
         let mut x = db.begin();
         x.connect(d_pin, Some(n_q1)).unwrap();
         let _ = x.commit("reconnect");
-        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
         assert_eq!(t.incr_stats().rebuilds, rebuilds, "{knob}");
         let mut f = pad_timer(&db, knob, "none");
         assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob}");
@@ -2298,7 +2305,7 @@ fn a_reconnect_in_a_design_with_a_pad_is_patched_and_equals_a_fresh_timer() {
 }
 
 /// An inverter on `net` that drives the new net `out` and takes over the sink `sink`.
-fn insert_inverter(db: &mut sc_db::Db, name: &str, net: &str, sink: (&str, &str), out: &str) {
+fn insert_inverter(db: &mut craft_db::Db, name: &str, net: &str, sink: (&str, &str), out: &str) {
     let inv = db
         .snapshot()
         .design
@@ -2311,9 +2318,14 @@ fn insert_inverter(db: &mut sc_db::Db, name: &str, net: &str, sink: (&str, &str)
     let top = db.snapshot().design.top.unwrap();
     let mut x = db.begin();
     let b = x
-        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            name,
+            top,
+            craft_db::MasterRef::LibCell(inv),
+        )
         .unwrap();
-    let o = x.add_net(sc_db::ROOT_SCOPE, out, top).unwrap();
+    let o = x.add_net(craft_db::ROOT_SCOPE, out, top).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(b, "Y").unwrap();
@@ -2321,12 +2333,12 @@ fn insert_inverter(db: &mut sc_db::Db, name: &str, net: &str, sink: (&str, &str)
     x.connect(sink, Some(o)).unwrap();
     x.place(
         b,
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: 55_000,
             y: 3_000,
         },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("insert");
@@ -2343,7 +2355,7 @@ fn an_insertion_away_from_a_pad_is_patched_and_equals_a_fresh_timer() {
         let mut t = pad_timer(&db, knob, wire);
         let before = t.graph().pad_nets.clone();
         insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
-        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
         assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
         assert_eq!(t.incr_stats().topology, 1, "{knob} {wire}");
         // One net was added: the nets of the split moved up by one.
@@ -2353,14 +2365,14 @@ fn an_insertion_away_from_a_pad_is_patched_and_equals_a_fresh_timer() {
         assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
         // The net of the pad drives two sinks: one of them behind the second inverter.
         insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
-        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
         assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
         assert_eq!(t.incr_stats().topology, 2, "{knob} {wire}");
         let mut f = pad_timer(&db, knob, wire);
         assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
         // A move after the patches is patched as well.
         move_inst(&mut db, "u_and", 92_000);
-        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
         assert_eq!(t.incr_stats().rebuilds, 0, "{knob} {wire}");
         let mut f = pad_timer(&db, knob, wire);
         assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f), "{knob} {wire}");
@@ -2374,16 +2386,16 @@ fn a_renumbering_after_an_insertion_keeps_the_split_vertices() {
     let mut db = pad_db();
     let mut t = pad_timer_with(&db, false, "none", 0.0);
     insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 2), "{s:?}");
     assert!(s.renumbers > 0, "{s:?}");
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
     move_inst(&mut db, "u_pad", 184_000);
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
 }
@@ -2396,7 +2408,7 @@ fn an_insertion_on_the_net_of_a_pad_builds_again_and_equals_a_fresh_timer() {
     let mut t = pad_timer(&db, false, "none");
     // A second reader of the net of the pad: `u_cap/D` reads the port side of it.
     insert_inverter(&mut db, "u_i1", "n_io", ("u_cap", "D"), "n_i1");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
@@ -2410,20 +2422,20 @@ fn an_insertion_before_the_input_of_a_pad_is_patched_and_equals_a_fresh_timer() 
     let mut db = pad_db();
     let mut t = pad_timer(&db, false, "none");
     insert_inverter(&mut db, "u_i1", "n_a", ("u_pad", "A"), "n_i1");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     let s = t.incr_stats();
     assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
     db.undo().unwrap();
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
     insert_inverter(&mut db, "u_i2", "n_a", ("u_pad", "A"), "n_i2");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0);
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
@@ -2432,14 +2444,14 @@ fn an_insertion_before_the_input_of_a_pad_is_patched_and_equals_a_fresh_timer() 
 
 /// The design of `pad_db` with a second reader of the net of the pad, and the pin of the pad
 /// moved to a net of its own: the net of the pad loses a pin of the pad.
-fn move_pad_pin_off_its_net(db: &mut sc_db::Db, t: &mut Timer) -> Result<(), String> {
+fn move_pad_pin_off_its_net(db: &mut craft_db::Db, t: &mut Timer) -> Result<(), String> {
     let io = pin_of(db, "u_pad", "IO");
     let top = db.snapshot().design.top.unwrap();
     let mut x = db.begin();
-    let n = x.add_net(sc_db::ROOT_SCOPE, "n_alone", top).unwrap();
+    let n = x.add_net(craft_db::ROOT_SCOPE, "n_alone", top).unwrap();
     x.connect(io, Some(n)).unwrap();
     let _ = x.commit("move the pin");
-    t.sync_db(db, &sc_kernel::Job::new(None))
+    t.sync_db(db, &craft_kernel::Job::new(None))
         .map_err(|e| format!("{e:?}"))
 }
 
@@ -2468,17 +2480,17 @@ fn a_pad_pin_that_leaves_its_net_is_a_hit_of_the_moved_pins() {
 }
 
 /// A plain cell that drives the net of a pad (`u_i1`, with the pad on its output) is removed.
-fn remove_the_driver_of_a_pad_net(t: &mut Timer, db: &mut sc_db::Db) -> Result<(), String> {
+fn remove_the_driver_of_a_pad_net(t: &mut Timer, db: &mut craft_db::Db) -> Result<(), String> {
     let and = named_inst(db, "u_i1");
     let mut x = db.begin();
     x.delete_inst(and).unwrap();
     let _ = x.commit("remove the driver");
-    t.sync_db(db, &sc_kernel::Job::new(None))
+    t.sync_db(db, &craft_kernel::Job::new(None))
         .map_err(|e| format!("{e:?}"))
 }
 
 /// The timer of `pad_db` with an inverter in front of `u_cap/D` and the pad cell moved onto its output.
-fn pad_on_the_net_of_a_cell() -> (sc_db::Db, Timer) {
+fn pad_on_the_net_of_a_cell() -> (craft_db::Db, Timer) {
     let mut db = pad_db();
     insert_inverter(&mut db, "u_i1", "n_q1", ("u_cap", "D"), "n_i1");
     let (io, n_i1) = (pin_of(&db, "u_pad", "IO"), net_named(&db, "n_i1"));
@@ -2527,7 +2539,7 @@ fn a_pad_cell_reconnected_is_a_hit_of_all_its_pins_with_the_fault() {
     let mut t = pad_timer(&db, false, "none");
     let _on = crate::cons::fault::set(crate::cons::fault::Fault::PadNetsAllPins);
     insert_inverter(&mut db, "u_i1", "n_a", ("u_pad", "A"), "n_i1");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
 }
 
@@ -2562,7 +2574,7 @@ fn a_load_beside_the_end_of_a_port_has_the_order_of_a_fresh_build() {
         assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
         insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
         insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
-        t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+        t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
         let s = t.incr_stats();
         assert_eq!(s.rebuilds, 0, "{s:?}");
         let f = pad_timer_with(&db, false, "none", overflow);
@@ -2596,7 +2608,7 @@ fn a_net_that_becomes_the_net_of_a_pad_builds_again_with_no_split_before() {
     let mut x = db.begin();
     x.connect(io, Some(n_io)).unwrap();
     let _ = x.commit("reconnect");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 1);
     assert_ne!(t.graph().shadows.len(), 0);
     let mut f = pad_timer(&db, false, "none");
@@ -2612,16 +2624,16 @@ fn an_insertion_with_a_pad_is_undone_and_patched_again() {
     let mut t = pad_timer(&db, false, "none");
     let before = graph_order(t.graph()).1.len();
     insert_inverter(&mut db, "u_i1", "n_q1", ("u_and", "B"), "n_i1");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     assert_eq!(graph_order(t.graph()).1.len(), before + 1);
     db.undo().unwrap();
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));
     assert_eq!(t.graph().pad_nets, f.graph().pad_nets);
     assert_eq!(graph_order(t.graph()).1, graph_order(f.graph()).1);
     insert_inverter(&mut db, "u_i2", "n_y", ("u_cap", "D"), "n_i2");
-    t.sync_db(&db, &sc_kernel::Job::new(None)).unwrap();
+    t.sync_db(&db, &craft_kernel::Job::new(None)).unwrap();
     let mut f = pad_timer(&db, false, "none");
     assert_eq!(graph_order(t.graph()), graph_order(f.graph()));
     assert_eq!(pad_slacks(&mut t), pad_slacks(&mut f));

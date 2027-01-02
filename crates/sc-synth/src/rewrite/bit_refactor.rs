@@ -1,15 +1,15 @@
 //! `refactor` of ABC on the whole stored body, through the rewrite driver.
 //!
 //! [`RefactorGen`] is the generator of [`BitTarget`] that calls the read-only decision of the
-//! port, [`sc_logic::refactor::evaluate`], the same function the serial loop of the port
-//! ([`sc_logic::refactor::refactor_in`]) calls for each root. There is no second copy of the cut,
+//! port, [`craft_logic::refactor::evaluate`], the same function the serial loop of the port
+//! ([`craft_logic::refactor::refactor_in`]) calls for each root. There is no second copy of the cut,
 //! the cone function, the factoring, the gain rule or the level rule: `refactor` here only
 //! chooses the node a decision is asked for, in which wave, and what is applied. The host is the
 //! one of `rewrite` ([`super::RewriteGen`]): the same wave, claims, retries, revalidation at the
 //! splice and levels; only the decision and its footprint are new.
 //!
 //! **View.** The window of a root is the reconvergence-driven cut of the port
-//! ([`sc_logic::cut::reconv_cut`], `Abc_NodeFindCut` of `abcReconv.c`) of at most
+//! ([`craft_logic::cut::reconv_cut`], `Abc_NodeFindCut` of `abcReconv.c`) of at most
 //! `node_size_max` = 10 leaves (`Abc_CommandRefactor`, `-N 10`), stopping at a fanin with more
 //! than 2 fanouts that brings two new leaves (`Abc_NtkManCutStart(.., 2, 1000)`), and its cone;
 //! there is no other cap and no depth limit (`nConeSizeMax` = 16 of ABC bounds only the
@@ -35,7 +35,7 @@
 //! descending and then root id, a decision that meets an earlier edit of its wave is made again
 //! in a later wave, and a decision the splice refuses is dropped.
 //!
-//! **Cost.** Parallel: the decisions (`sc_kernel::try_map`). Serial: the seeds (one scan of the
+//! **Cost.** Parallel: the decisions (`craft_kernel::try_map`). Serial: the seeds (one scan of the
 //! ids), the claims and the splices, each edit-sized. Memory: the session and, per thread at work,
 //! one scratch of the cone marks and one of the MFFC, each sized by the cone of the window it
 //! works on (sparse maps, never by the body), and the replacements of one wave.
@@ -43,10 +43,10 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_logic::refactor::{self, RefactorParams};
-use sc_logic::window::{MffcScratch, mffc_cone};
-use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
+use craft_api::diag::Diagnostic;
+use craft_logic::refactor::{self, RefactorParams};
+use craft_logic::window::{MffcScratch, mffc_cone};
+use craft_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
 
 use super::bit::{BitRepl, BitTarget, BitWindow};
 
@@ -78,7 +78,7 @@ impl RefactorGen {
     ///
     /// # Errors
     /// `node_size_max` outside `2..=15`.
-    pub fn new(params: RefactorParams) -> Result<RefactorGen, sc_logic::net::NetError> {
+    pub fn new(params: RefactorParams) -> Result<RefactorGen, craft_logic::net::NetError> {
         Ok(RefactorGen {
             params: params.completed()?,
             completion_order: false,

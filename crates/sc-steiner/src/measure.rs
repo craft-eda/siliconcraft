@@ -31,9 +31,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use craft_core::geom::Point;
 use sc_bookshelf::model::{Fixed, PinDir};
 use sc_bookshelf::{Files, read};
-use sc_core::geom::Point;
 
 use super::{SteinerKnobs, Tree, steiner_counted};
 
@@ -126,8 +126,8 @@ fn place(cells: &mut Cells, nets: &[NetPins], core: (f64, f64, f64, f64)) {
     let mut s = 12345_u64;
     for i in 0..cells.w.len() {
         if !cells.fixed[i] {
-            cells.x[i] = x0 + (sc_core::rng::step(&mut s) % 1_000_000) as f64 / 1e6 * (x1 - x0);
-            cells.y[i] = y0 + (sc_core::rng::step(&mut s) % 1_000_000) as f64 / 1e6 * (y1 - y0);
+            cells.x[i] = x0 + (craft_core::rng::step(&mut s) % 1_000_000) as f64 / 1e6 * (x1 - x0);
+            cells.y[i] = y0 + (craft_core::rng::step(&mut s) % 1_000_000) as f64 / 1e6 * (y1 - y0);
         }
     }
     let n = cells.w.len();
@@ -521,8 +521,8 @@ fn measure_sparse_against_all_pairs() {
                     let mut s = (n as u64) * 1_000_003 + c;
                     let pins: Vec<(Point, u32)> = (0..n)
                         .map(|i| {
-                            let mut x = (sc_core::rng::step(&mut s) % 1_000_000) as i32;
-                            let mut y = (sc_core::rng::step(&mut s) % 1_000_000) as i32;
+                            let mut x = (craft_core::rng::step(&mut s) % 1_000_000) as i32;
+                            let mut y = (craft_core::rng::step(&mut s) % 1_000_000) as i32;
                             if rows {
                                 // sky130 hd: sites of 0.46 um, rows of 2.72 um, in nm.
                                 x -= x % 460;
@@ -545,8 +545,8 @@ fn measure_sparse_against_all_pairs() {
         let mut s = 759_006_u64;
         let pins: Vec<(Point, u32)> = (0..759_006)
             .map(|i| {
-                let x = (sc_core::rng::step(&mut s) % 4_000_000) as i32;
-                let y = (sc_core::rng::step(&mut s) % 4_000_000) as i32;
+                let x = (craft_core::rng::step(&mut s) % 4_000_000) as i32;
+                let y = (craft_core::rng::step(&mut s) % 4_000_000) as i32;
                 (Point { x, y }, i)
             })
             .collect();
@@ -649,8 +649,8 @@ fn measure_flute_against_pd_on_large_nets() {
             let mut s = (n as u64) * 7_000_003 + c;
             let pins: Vec<(Point, u32)> = (0..n)
                 .map(|i| {
-                    let x = (sc_core::rng::step(&mut s) % side) as i32;
-                    let y = (sc_core::rng::step(&mut s) % side) as i32;
+                    let x = (craft_core::rng::step(&mut s) % side) as i32;
+                    let y = (craft_core::rng::step(&mut s) % side) as i32;
                     (Point { x, y }, u32::try_from(i).unwrap())
                 })
                 .collect();

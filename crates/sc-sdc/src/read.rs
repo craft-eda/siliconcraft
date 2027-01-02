@@ -12,7 +12,7 @@ use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015, SDC0033, SDC0034};
 use crate::coverage::{Support, Tally};
 use crate::model::Constraint;
 use crate::{ReadResult, Span};
-use sc_api::diag::{Diagnostic, Location, Severity};
+use craft_api::diag::{Diagnostic, Location, Severity};
 use std::rc::Rc;
 
 /// The span of a diagnostic location.
@@ -235,7 +235,7 @@ mod tests {
     fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
         match &d.locations[..] {
             [Location::Span { start, end, .. }] => {
-                &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+                &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
             }
             other => panic!("{other:?}"),
         }
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[test]
     fn example_file_reads_clean() {
-        let src = sc_testdata::EXAMPLE_SDC;
+        let src = craft_testdata::EXAMPLE_SDC;
         let (c, d) = run(src).unwrap();
         assert!(d.is_empty(), "{d:?}");
         assert!(c.len() > 10);
@@ -1479,8 +1479,8 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0009"]);
         let (start, end) = match &d[0].locations[..] {
             [Location::Span { start, end, .. }] => (
-                sc_api::diag::text_index(*start),
-                sc_api::diag::text_index(*end),
+                craft_api::diag::text_index(*start),
+                craft_api::diag::text_index(*end),
             ),
             other => panic!("{other:?}"),
         };

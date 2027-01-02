@@ -1,9 +1,9 @@
-//! What the synthesis subjects (`WordSubject`, `BitSubject`) tell the pass runner of `sc-pass`:
+//! What the synthesis subjects (`WordSubject`, `BitSubject`) tell the pass runner of `craft-pass`:
 //! their codes and their self-check knobs.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValues, Knobs as _};
-use sc_pass::{SelfCheck, SubjectCodes};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValues, Knobs as _};
+use craft_pass::{SelfCheck, SubjectCodes};
 
 use crate::codes::{SYN0001, SYN0002, SYN0005, SYN0006};
 use crate::knobs::SynthKnobs;

@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::library::{Domain, IoRole, Polarity, Role};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::library::{Domain, IoRole, Polarity, Role};
 use sc_libbuild::{Built, FitKnobs, SourceFile, build_multi};
 
 fn file(path: &Path) -> SourceFile {
@@ -48,8 +48,8 @@ fn build(liberty: &[PathBuf], tech: &Path, lefs: &[PathBuf]) -> Built {
 fn sky130() -> &'static Built {
     static B: OnceLock<Built> = OnceLock::new();
     B.get_or_init(|| {
-        let io = sc_testdata::sky130_io();
-        let hd = sc_testdata::sky130_hd();
+        let io = craft_testdata::sky130_io();
+        let hd = craft_testdata::sky130_hd();
         build(
             &sorted(&io, "sky130_ef_io__", ".lib"),
             &hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -61,7 +61,7 @@ fn sky130() -> &'static Built {
 /// The IHP I/O library of one corner file, with the I/O LEF, the bond pad LEF and the
 /// technology LEF.
 fn ihp(corner: &str) -> Built {
-    let io = sc_testdata::ihp_io();
+    let io = craft_testdata::ihp_io();
     build(
         &[io.join(format!("sg13g2_io_{corner}.lib"))],
         &io.join("sg13g2_tech.lef"),
@@ -100,7 +100,10 @@ const IHP_CORNERS: [&str; 6] = [
     "slow_1p35V_3p0V_125C",
 ];
 
-fn cell<'a>(b: &'a Built, name: &str) -> (&'a sc_db::library::Master, sc_db::library::IoCell) {
+fn cell<'a>(
+    b: &'a Built,
+    name: &str,
+) -> (&'a craft_db::library::Master, craft_db::library::IoCell) {
     let c = b
         .library
         .io_cells()
@@ -110,7 +113,7 @@ fn cell<'a>(b: &'a Built, name: &str) -> (&'a sc_db::library::Master, sc_db::lib
     (&b.library.masters[c.master], c)
 }
 
-fn pad_of<'a>(m: &'a sc_db::library::Master, pin: &str) -> &'a sc_db::library::PinPad {
+fn pad_of<'a>(m: &'a craft_db::library::Master, pin: &str) -> &'a craft_db::library::PinPad {
     m.pins
         .iter()
         .find(|p| p.name == pin)

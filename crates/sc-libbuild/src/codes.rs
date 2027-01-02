@@ -1,6 +1,6 @@
 //! Diagnostic codes of the lib build.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A unit is missing or not supported.
 pub const LB0001: Code = Code::error("LB0001");

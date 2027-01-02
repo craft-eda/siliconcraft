@@ -3,10 +3,10 @@
 //! Counts are conservative element bounds, not heap-byte admission. Sorts, copies, allocation
 //! and kernel CSR operations remain interruptible only at their boundaries.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::InstId;
-use sc_db::{LibSet, MasterRef, Snapshot};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::id::InstId;
+use craft_db::{LibSet, MasterRef, Snapshot};
+use craft_kernel::Job;
 
 use crate::codes::BUILD_COUNT_OVERFLOW;
 
@@ -90,7 +90,7 @@ fn accumulate(slot: &mut u32, n: usize, name: &str) -> Result<(), Diagnostic> {
 /// its times and currents as value elements.
 fn wave_elements<E>(
     c: &mut BuildCensus,
-    tables: &sc_db::library::Nldm,
+    tables: &craft_db::library::Nldm,
     visit: &mut impl FnMut(&'static str) -> Result<(), E>,
     overflow: &impl Fn(&'static str) -> E,
 ) -> Result<(), E> {
@@ -290,9 +290,9 @@ impl BuildCensus {
                     }
                 }
                 let master = master.ok_or_else(|| {
-                    Diagnostic::from(sc_db::DbError::OutOfRange(sc_api::diag::ObjRef::LibCell(
-                        id,
-                    )))
+                    Diagnostic::from(craft_db::DbError::OutOfRange(
+                        craft_api::diag::ObjRef::LibCell(id),
+                    ))
                 })?;
                 accumulate(&mut c.graph_cell_arcs, master.arcs.len(), "graph_cell_arcs")?;
             }
@@ -476,7 +476,7 @@ pub(crate) mod tests {
     #[test]
     fn census_rejects_invalid_master_with_the_database_diagnostic() {
         use crate::testdb::{Fixture, leaf};
-        use sc_core::id::LibCellId;
+        use craft_core::id::LibCellId;
         let mut fx = Fixture::new();
         let top = fx.top;
         let cell = fx.cell("INV");
@@ -487,9 +487,9 @@ pub(crate) mod tests {
             .insts
             .master
             .set(inst.raw(), MasterRef::LibCell(bad));
-        let expected = Diagnostic::from(sc_db::DbError::OutOfRange(sc_api::diag::ObjRef::LibCell(
-            bad,
-        )));
+        let expected = Diagnostic::from(craft_db::DbError::OutOfRange(
+            craft_api::diag::ObjRef::LibCell(bad),
+        ));
         assert_eq!(
             BuildCensus::inspect(&snap, &Job::default()).unwrap_err(),
             expected
@@ -506,9 +506,9 @@ pub(crate) mod tests {
     fn census_includes_dead_extents_unused_masters_and_shared_tables_per_arc() {
         use crate::delay::testlib::*;
         use crate::testdb::leaf;
-        use sc_core::id::LibCellId;
-        use sc_db::PortDir;
-        use sc_db::library::{DelayKind, Sense, TableVar, Thresholds};
+        use craft_core::id::LibCellId;
+        use craft_db::PortDir;
+        use craft_db::library::{DelayKind, Sense, TableVar, Thresholds};
         let fit = fitted(fit(1.0, 2.0, 3.0, 1.0, 4.0), 0.0, 1.0);
         let a = arc(
             Sense::Positive,
@@ -536,15 +536,15 @@ pub(crate) mod tests {
                 ),
             ],
         )]);
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         {
             let mut tx = db.begin();
             tx.set_libs(libs).unwrap();
             let top = tx.add_module("top");
             tx.add_module("unused");
             tx.set_top(Some(top)).unwrap();
-            let n = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
-            let q = tx.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
+            let n = tx.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
+            let q = tx.add_net(craft_db::ROOT_SCOPE, "q", top).unwrap();
             leaf(
                 &mut tx,
                 top,

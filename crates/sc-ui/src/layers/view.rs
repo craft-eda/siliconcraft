@@ -326,7 +326,7 @@ impl Frame<'_> {
             if kl::vis_button(ui, c.vis, id.with("vis"), state, "Visible").clicked() {
                 self.acts.push(Act::HierVisible(r.node, r.hidden));
             }
-            let nested = sc_core::hier_name::has_sep(&r.path);
+            let nested = craft_core::hier_name::has_sep(&r.path);
             let indent = if nested { 14.0 } else { 0.0 };
             let swatch = Rect::from_min_max(
                 Pos2::new(c.swatch.min.x + indent, c.swatch.min.y),
@@ -337,7 +337,7 @@ impl Frame<'_> {
             let name =
                 Rect::from_min_max(Pos2::new(c.name.min.x + indent, c.name.min.y), c.name.max);
             let shown = crate::kit::table::fit_name(
-                &sc_core::hier_name::rooted(&r.path),
+                &craft_core::hier_name::rooted(&r.path),
                 name.width(),
                 |s| {
                     ui.painter()
@@ -539,7 +539,7 @@ impl Frame<'_> {
                 self.acts.push(Act::Twist(it.id.clone()));
             }
         } else if expandable(it) {
-            sc_craft_adapter::icons::paint(
+            craft_ui_adapter::icons::paint(
                 ui,
                 if forced_open {
                     "chevron-down"
@@ -1122,13 +1122,13 @@ fn colhead(ui: &mut Ui, st: &LayerState, wide: bool, acts: &mut Vec<Act>) {
         Sense::hover(),
     );
     let c = kl::cells(rect, wide, 0.0);
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         "eye",
         Rect::from_center_size(c.vis.center(), Vec2::splat(13.0)),
         t.text_dim,
     );
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         "pointer",
         Rect::from_center_size(c.pick.center(), Vec2::splat(12.0)),
@@ -1533,8 +1533,8 @@ mod hier_rows {
 
     fn texts_of(h: &Hier, width: f32) -> (Vec<Painted>, Vec<Act>) {
         let ctx = egui::Context::default();
-        sc_craft_adapter::theme::install_fonts(&ctx);
-        sc_craft_adapter::icons::install(&ctx);
+        craft_ui_adapter::theme::install_fonts(&ctx);
+        craft_ui_adapter::icons::install(&ctx);
         let st = LayerState::new(&super::super::Inputs {
             tech: Vec::new(),
             place: Vec::new(),
@@ -1800,8 +1800,8 @@ mod hier_rows {
     /// each with its clip rectangle.
     fn shapes_at(h: &Hier, density: f32, pointer: Pos2) -> (Vec<(egui::Shape, Rect)>, f32) {
         let ctx = egui::Context::default();
-        sc_craft_adapter::theme::install_fonts(&ctx);
-        sc_craft_adapter::icons::install(&ctx);
+        craft_ui_adapter::theme::install_fonts(&ctx);
+        craft_ui_adapter::icons::install(&ctx);
         ctx.set_pixels_per_point(density);
         let st = LayerState::new(&super::super::Inputs {
             tech: Vec::new(),

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_ctree::record::{Obj, Role, Stage};
 use sc_ctree::{ClockTreeRecord, Tree};
 use schemars::JsonSchema;
@@ -121,7 +121,7 @@ pub(crate) fn path_of(rec: &ClockTreeRecord, tree: u32, node: u32) -> Vec<(Obj, 
         let Some(g) = t.meta().parent_gate else {
             break;
         };
-        let Some(r) = rec.find(Obj::Pin(sc_core::id::PinId::new(g))) else {
+        let Some(r) = rec.find(Obj::Pin(craft_core::id::PinId::new(g))) else {
             break;
         };
         at = r.tree;
@@ -140,14 +140,14 @@ struct Sums {
 
 /// The cells and area of each role over the trees that carry `clock`, in parallel over units of
 /// nodes and summed in unit order (the sum does not depend on the threads).
-fn counts(d: &sc_db::Design, trees: &[Arc<Tree>], clock: &str) -> Result<Sums, Diagnostic> {
+fn counts(d: &craft_db::Design, trees: &[Arc<Tree>], clock: &str) -> Result<Sums, Diagnostic> {
     let mine: Vec<Arc<Tree>> = trees
         .iter()
         .filter(|t| t.meta().clocks.iter().any(|c| c == clock))
         .cloned()
         .collect();
     let units = node_units(&mine);
-    let parts = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
+    let parts = craft_kernel::try_map(&units, |_, &(k, lo, hi)| {
         let t = &mine[k as usize];
         let mut sums = Sums::default();
         for i in lo..hi {
@@ -189,7 +189,7 @@ pub(crate) trait AttrTimer {
     fn times_at(
         &mut self,
         pins: &[sc_timing::VertexId],
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<Vec<Option<sc_timing::skew::PinClockTimes>>, Diagnostic>;
 }
 
@@ -210,7 +210,7 @@ impl AttrTimer for sc_timing::skew::ClockNetworkTimer {
     fn times_at(
         &mut self,
         pins: &[sc_timing::VertexId],
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<Vec<Option<sc_timing::skew::PinClockTimes>>, Diagnostic> {
         self.clock_pin_times(sc_timing::Scenario(0), pins, job)
     }
@@ -233,7 +233,7 @@ impl AttrTimer for sc_timing::Timer {
     fn times_at(
         &mut self,
         pins: &[sc_timing::VertexId],
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<Vec<Option<sc_timing::skew::PinClockTimes>>, Diagnostic> {
         self.clock_pin_times(sc_timing::Scenario(0), pins, job)
     }
@@ -249,11 +249,11 @@ impl AttrTimer for sc_timing::Timer {
 /// The errors of the parallel map and of the timer.
 pub(crate) fn attribute(
     t: &mut dyn AttrTimer,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     rec: &ClockTreeRecord,
     pins: &[(u32, sc_timing::VertexId, u32)],
     sinks: &[sc_timing::skew::SinkLatency],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Vec<ClockAttrOut>, Diagnostic> {
     use sc_timing::skew::SinkKind;
     use sc_timing::{El, Rf};

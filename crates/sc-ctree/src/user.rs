@@ -1,8 +1,8 @@
 //! The user data of clock tree synthesis: skew groups, balance points and exceptions, kept
 //! in the record by flat pin name so they outlive adoption, removal and compaction.
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 
 use crate::codes::{BAD_GROUP, BAD_NUMBER, UNKNOWN_PIN};
 use crate::netlist::resolve_names;

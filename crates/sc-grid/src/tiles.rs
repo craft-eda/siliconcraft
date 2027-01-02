@@ -11,8 +11,8 @@
 //! Distances along an axis are differences of edges (the edge array is the prefix sum of the
 //! tile sizes), never a constant pitch.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point, Rect};
 
 use crate::codes::{NO_TILE_AREA, TILE_SIZE, TOO_MANY_TILES};
 

@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_core::id::NetId;
-use sc_db::{Db, LibSet, LoadedLib, Snapshot};
-use sc_kernel::Job;
+use craft_core::id::NetId;
+use craft_db::{Db, LibSet, LoadedLib, Snapshot};
+use craft_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_power::{Activities, Activity, ActivitySource, PowerKnobs, propagate};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
@@ -26,7 +26,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 /// The `sky130_fd_sc_hd` library set at the `tt_025C_1v80` corner, with the text of the Liberty
 /// file changed by `edit`.
 pub fn sky130_edited(edit: &dyn Fn(String) -> String) -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -57,7 +57,7 @@ pub fn sky130() -> &'static LibSet {
 
 /// A snapshot of the Verilog `v` (top module `top`) with the constraints `sdc`, on `libs`.
 pub fn design_on(libs: &LibSet, v: &str, sdc: &str) -> Snapshot {
-    let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "t.v").unwrap();
+    let (netlist, _) = craft_verilog::read::read(v.as_bytes(), "t.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs.clone()).unwrap();
@@ -93,7 +93,7 @@ pub fn net(snap: &Snapshot, name: &str) -> NetId {
 pub fn run(
     snap: &Snapshot,
     user: &[(&str, f64, f64)],
-) -> (Activities, Vec<sc_api::diag::Diagnostic>) {
+) -> (Activities, Vec<craft_api::diag::Diagnostic>) {
     let t = timer(snap);
     let user: BTreeMap<NetId, Activity> = user
         .iter()

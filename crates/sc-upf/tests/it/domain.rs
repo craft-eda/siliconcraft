@@ -1,7 +1,7 @@
 //! The domain commands and the logic commands (Task 4): element lists, `-update`, precedence
 //! (5.7.2, 5.7.9), atomic domains (6.20), composite domains (6.16), logic ports and nets.
 
-use sc_core::hier_name::{Form, HierPath};
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::model::{Direction, Domain, DomainCmd, PortRef, domains};
 
@@ -32,7 +32,7 @@ fn fails(text: &str, code: &str) -> String {
     let d = run.errs();
     let first = d
         .iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
         .unwrap();
     assert_eq!(first.code().as_str(), code, "{d:#?}");
     first.message.clone()

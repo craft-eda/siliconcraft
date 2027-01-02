@@ -8,12 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Orient, Rect, sideways};
+use craft_core::id::{InstId, LibCellId, ModuleId};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Orient, Rect, sideways};
-use sc_core::id::{InstId, LibCellId, ModuleId};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 use sc_pins::io::{GUIDES, SupplyRole};
 use sc_pins::{IoRules, MadeKind, MadePad};
 
@@ -469,7 +469,7 @@ pub struct RingNetConns {
     /// The net: a chip net of `io_ring_nets` or the ring net of a segment.
     pub name: String,
     /// The use of its pins.
-    pub use_: sc_db::library::PinUse,
+    pub use_: craft_db::library::PinUse,
     /// The instance name and pin name of each pin, in run order.
     pub conns: Vec<(String, String)>,
 }
@@ -595,7 +595,7 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
                     .pins
                     .iter()
                     .find(|p| p.name == seg.pin)
-                    .map_or(sc_db::library::PinUse::Signal, |p| {
+                    .map_or(craft_db::library::PinUse::Signal, |p| {
                         pin_use(record.io.as_ref(), &master.name, &p.name, p.use_)
                     });
                 let net = &seg.net;
@@ -609,7 +609,7 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
                 let supply = |u| {
                     matches!(
                         u,
-                        sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                        craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
                     )
                 };
                 if !supply(e.use_) && supply(use_) {
@@ -659,20 +659,20 @@ pub fn ring_net_conns(d: &Design) -> Result<Vec<RingNetConns>, Diagnostic> {
     for (name, power) in &supplies {
         if let Some(e) = nets.get(*name) {
             let want = if *power {
-                sc_db::library::PinUse::Power
+                craft_db::library::PinUse::Power
             } else {
-                sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Ground
             };
             let supply = matches!(
                 e.use_,
-                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
             );
             if supply && e.use_ != want {
                 return Err(Diagnostic::new(
                     codes::IO_RING_NET_POLARITY,
                     format!(
                         "the ring net {name} has {} pins and is the {} supply net of the power grid; a ring net joins the supply net of its own polarity only",
-                        if e.use_ == sc_db::library::PinUse::Power {
+                        if e.use_ == craft_db::library::PinUse::Power {
                             "power"
                         } else {
                             "ground"
@@ -692,9 +692,9 @@ fn pin_use(
     io: Option<&IoRules>,
     cell: &str,
     pin: &str,
-    lef: sc_db::library::PinUse,
-) -> sc_db::library::PinUse {
-    use sc_db::library::PinUse;
+    lef: craft_db::library::PinUse,
+) -> craft_db::library::PinUse {
+    use craft_db::library::PinUse;
     // The LEF decides a pin that has a supply use; the entry fills the rest.
     let Some(entry) = io
         .and_then(|io| io.pad_cell(cell))
@@ -720,7 +720,7 @@ fn pin_use(
 /// every pin that reaches an edge).
 fn abutting_sides(
     io: &IoRules,
-    m: &sc_db::library::Master,
+    m: &craft_db::library::Master,
     corner: bool,
 ) -> Vec<crate::pads::Side> {
     use crate::pads::Side;
@@ -745,7 +745,7 @@ fn abutting_sides(
 #[must_use]
 pub fn rails<'a>(
     io: &'a IoRules,
-    m: &'a sc_db::library::Master,
+    m: &'a craft_db::library::Master,
     corner: bool,
 ) -> Vec<(&'a str, Option<&'a str>)> {
     use crate::pads::Side;
@@ -757,7 +757,7 @@ pub fn rails<'a>(
             let listed = io.ring_net(&p.name);
             let supply = matches!(
                 pin_use(Some(io), &m.name, &p.name, p.use_),
-                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
             );
             if !supply && listed.is_none() {
                 return None;

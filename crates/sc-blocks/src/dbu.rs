@@ -2,9 +2,9 @@
 //! work on. [`convert`] makes it from the file, every length in microns checked to be a whole
 //! number of database units within the 32-bit range (`BLK0034`).
 
+use craft_core::geom::Orient;
+use craft_core::units::DbuPerMicron;
 use sc_bundle::{BlockKind, Routing};
-use sc_core::geom::Orient;
-use sc_core::units::DbuPerMicron;
 
 use crate::file::clip;
 use crate::model::{self as m, Anchor, ArrayMirror, Corner};

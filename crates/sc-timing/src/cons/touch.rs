@@ -4,7 +4,7 @@
 //! `Timer::dont_touch` turns them into design instances and nets; the timer itself does not read
 //! them.
 
-use sc_db::constraints::{Constraint, ObjSpec};
+use craft_db::constraints::{Constraint, ObjSpec};
 
 use super::query::{Obj, Want};
 use super::{Cx, Resolved};

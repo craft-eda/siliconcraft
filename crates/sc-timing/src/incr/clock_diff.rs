@@ -46,9 +46,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::IoDir;
-use sc_kernel::{Job, compact};
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::IoDir;
+use craft_kernel::{Job, compact};
 
 use super::why::FullCause;
 use super::{arr_bits, counterpart_net, net_names};

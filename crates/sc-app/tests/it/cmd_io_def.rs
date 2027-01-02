@@ -1,19 +1,19 @@
 //! The commands of `sc_cmd_io::def`, through the registry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::command::CommandKind;
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::{Fact, FactSet};
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::command::CommandKind;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::{Fact, FactSet};
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
 use sc_app::contract::check_contracts;
 use sc_app::flow::Flow;
-use sc_cmd_base::BuildId;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -38,7 +38,7 @@ fn run(
 
 /// The sclib of sky130 in `dir`, built once per call.
 fn sclib(reg: &Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -190,7 +190,7 @@ fn read_def_sky130_build() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     let r = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
     assert_eq!(r["mode"], "build");
     assert_eq!(r["components"], 20);
@@ -216,7 +216,7 @@ fn read_def_6_0_sky130_build() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s60.def", sc_testdata::SKY130_60_DEF);
+    let def = write_file(dir.path(), "s60.def", craft_testdata::SKY130_60_DEF);
     let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
     assert_eq!(r["mode"], "build");
     assert_eq!(r["components"], 3);
@@ -231,7 +231,7 @@ fn read_def_6_0_sky130_build() {
         .segs
         .kind
         .iter()
-        .filter(|k| **k == sc_db::RouteKind::Special);
+        .filter(|k| **k == craft_db::RouteKind::Special);
     assert_eq!(special.count(), 1);
     // The 6.0 pin shapes are absolute: each pin sits at the low corner of its shape.
     let at: Vec<_> = (0..d.io_pins.len())
@@ -246,7 +246,7 @@ fn read_def_6_0_sky130_build() {
     assert!(ev.iter().any(|e| e.code().as_str() == "DEF0003"), "{ev:#?}");
     assert!(
         ev.iter()
-            .all(|e| e.severity() == sc_api::diag::Severity::Note),
+            .all(|e| e.severity() == craft_api::diag::Severity::Note),
         "{ev:#?}"
     );
 }
@@ -256,7 +256,7 @@ fn read_def_orfs_pins_build_and_round_trip() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut a = session(&reg, dir.path());
-    let def = write_file(dir.path(), "orfs.def", sc_testdata::ORFS_PINS_DEF);
+    let def = write_file(dir.path(), "orfs.def", craft_testdata::ORFS_PINS_DEF);
     let r = run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
     assert_eq!(r["mode"], "build");
     assert_eq!(r["components"], 2);
@@ -264,10 +264,10 @@ fn read_def_orfs_pins_build_and_round_trip() {
     // One I/O pin per shape: three for each of VDD and VSS, one for each signal pin.
     let d = a.db.snapshot().design;
     let per_port: Vec<usize> = (0..d.ports.len())
-        .map(|p| d.io_pins_of(sc_core::id::PortId::new(p)).len())
+        .map(|p| d.io_pins_of(craft_core::id::PortId::new(p)).len())
         .collect();
     assert_eq!(per_port, [3, 3, 1, 1]);
-    let vdd = d.io_pins_of(sc_core::id::PortId::new(0));
+    let vdd = d.io_pins_of(craft_core::id::PortId::new(0));
     let ys: Vec<i32> = vdd
         .iter()
         .map(|io| d.io_pins.shape.get(io.raw()).lo.y)
@@ -300,7 +300,7 @@ fn read_placed_def_sky130_build() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
     assert_eq!(r["mode"], "build");
     assert_eq!(r["components"], 20);
@@ -390,7 +390,7 @@ fn placed_def_rejects_unplaced() {
     // Both `u4` (missing from the file) and `u5` (UNPLACED) are the unplaced ones.
     let d = ctx.db.snapshot().design;
     let mut unplaced: Vec<String> = (0..d.insts.len())
-        .filter(|&i| *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced)
+        .filter(|&i| *d.insts.status.get(i) == craft_db::PlaceStatus::Unplaced)
         .map(|i| d.inst_name(i).into_owned())
         .collect();
     unplaced.sort();
@@ -402,7 +402,7 @@ fn placed_def_in_build_mode_rejects_an_unplaced_component() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let bad = sc_testdata::SKY130_SMALL_DEF.replace(
+    let bad = craft_testdata::SKY130_SMALL_DEF.replace(
         "b3 sky130_fd_sc_hd__buf_1 + PLACED ( 5980 0 ) N",
         "b3 sky130_fd_sc_hd__buf_1 + UNPLACED",
     );
@@ -490,7 +490,7 @@ fn failed_build_read_leaves_the_library_only_design() {
     let mut ctx = session(&reg, dir.path());
     let before = ctx.db.snapshot().design;
     let epoch = ctx.db.snapshot().epoch;
-    let bad = sc_testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
+    let bad = craft_testdata::SKY130_SMALL_DEF.replace("buf_1 + PLACED", "nope_1 + PLACED");
     let def = write_file(dir.path(), "bad.def", &bad);
     let e = run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap_err();
     assert_eq!(e.severity(), Severity::Error);
@@ -500,7 +500,7 @@ fn failed_build_read_leaves_the_library_only_design() {
     assert!(ctx.db.snapshot().design.libs.is_none());
     ctx.db.redo().unwrap();
     // The design is still empty, so a good read works.
-    let good = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let good = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     run(&reg, "io.read_def", &mut ctx, json!({"def": good})).unwrap();
 }
 
@@ -509,7 +509,7 @@ fn second_read_is_def0121() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
     let before = ctx.db.snapshot().design;
     let epoch = ctx.db.snapshot().epoch;
@@ -524,7 +524,7 @@ fn write_def_round_trip_sky130() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut a = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
     let _ = events(&mut a);
     let out = dir.path().join("out.def").display().to_string();
@@ -561,7 +561,7 @@ fn write_def_6_0_reads_back() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut a = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     run(&reg, "io.read_def", &mut a, json!({"def": def})).unwrap();
     let _ = events(&mut a);
     let out = dir.path().join("out60.def").display().to_string();
@@ -594,7 +594,7 @@ fn write_def_params_and_errors() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
-    let def = write_file(dir.path(), "s.def", sc_testdata::SKY130_SMALL_DEF);
+    let def = write_file(dir.path(), "s.def", craft_testdata::SKY130_SMALL_DEF);
     run(&reg, "io.read_def", &mut ctx, json!({"def": def})).unwrap();
     let out = dir.path().join("o.def").display().to_string();
     // The version is required and only 5.8 and 6.0 exist.

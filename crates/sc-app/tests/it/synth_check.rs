@@ -7,30 +7,30 @@
     reason = "test code"
 )]
 
-use sc_api::command::CommandKind;
+use craft_api::command::CommandKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::common::StreamLog;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, SYNTH_CONTRACTS};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_cmd_base::BuildId;
+use craft_core::id::{InstId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_core::id::{InstId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
 
 const SLANG: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
 fn frontend_tests() -> String {
-    format!("{}/../sc-frontend/tests", crate::manifest_dir())
+    format!("{}/../craft-frontend/tests", crate::manifest_dir())
 }
 fn rtl() -> String {
-    format!("{}/../sc-frontend/tests/rtl", crate::manifest_dir())
+    format!("{}/../craft-frontend/tests/rtl", crate::manifest_dir())
 }
 
 pub(crate) fn registry() -> Arc<Registry> {
@@ -48,7 +48,7 @@ fn file(path: &Path) -> SourceFile {
 pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -73,7 +73,7 @@ pub(crate) fn sky130() -> &'static LibSet {
 /// The fake slang, pinned in a workers file.
 pub(crate) struct Rig {
     _dir: tempfile::TempDir,
-    workers: sc_worker::Workers,
+    workers: craft_worker::Workers,
     scratch: PathBuf,
     root: PathBuf,
 }
@@ -104,7 +104,7 @@ pub(crate) fn rig() -> Rig {
     std::fs::create_dir(&scratch).unwrap();
     let root = dir.path().to_path_buf();
     Rig {
-        workers: sc_worker::Workers::from_manifest(&manifest).unwrap(),
+        workers: craft_worker::Workers::from_manifest(&manifest).unwrap(),
         _dir: dir,
         scratch,
         root,
@@ -118,7 +118,10 @@ pub(crate) fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     // Timing-driven placement is on by default. Tests that read constraints and place expect the
     // unweighted placement.
     knobs.insert("place.timing.enabled".to_owned(), KnobValue::Bool(false));
@@ -415,7 +418,7 @@ fn a_design_without_libraries_is_syn0110() {
     let golden =
         c.db.snapshot()
             .design
-            .ext::<sc_word::WordIr>(&sc_word::WORD_GOLDEN)
+            .ext::<craft_word::WordIr>(&craft_word::WORD_GOLDEN)
             .unwrap()
             .clone();
     let mut bare = ctx(&reg, None, false);
@@ -538,7 +541,7 @@ fn local_matching_decides_without_sat() {
 
 #[test]
 fn a_golden_that_fails_the_verifier_is_syn0006() {
-    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+    use craft_word::{OpKind, OpSpec, ValueId, WordIr};
     let reg = registry();
     // A combinational loop: an `and` that reads its own result.
     let mut ir = WordIr::new();
@@ -627,7 +630,7 @@ fn synth_steps_send_their_summaries_and_phases() {
         let names = sc_cmd_synth::stage_meta(meta_id)
             .or_else(|| {
                 reg.command(meta_id)
-                    .map(sc_api::command::ErasedCommand::meta)
+                    .map(craft_api::command::ErasedCommand::meta)
             })
             .unwrap()
             .summary_metrics;

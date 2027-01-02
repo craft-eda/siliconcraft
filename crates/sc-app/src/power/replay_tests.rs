@@ -44,9 +44,9 @@ const D: [u8; 6] = [0, 1, 3, 3, 2, 3];
 
 fn replay(
     reg: &crate::registry::Registry,
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     file: &str,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     run(
         reg,
         "power.replay",
@@ -183,7 +183,7 @@ fn the_inverter_chain_has_the_toggles_of_its_input_and_power_follows() {
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_ref().unwrap();
     let inv = (0..libs.cell_count())
-        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .map(|i| libs.master(craft_core::id::LibCellId::new(i)))
         .find(|m| m.name == "sky130_fd_sc_hd__inv_1")
         .unwrap();
     // The energy of a toggle is that of charging the load, so the rising capacitance counts.

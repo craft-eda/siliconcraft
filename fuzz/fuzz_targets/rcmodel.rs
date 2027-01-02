@@ -1,7 +1,7 @@
 #![no_main]
 
-use sc_rcmodel::rule::Rule;
-use sc_rcmodel::{Kit, Limits};
+use craft_rcmodel::rule::Rule;
+use craft_rcmodel::{Kit, Limits};
 
 // Any bytes are a file or faults. A file is written and read as the same text, and each corner is made ready
 // for questions or refused.

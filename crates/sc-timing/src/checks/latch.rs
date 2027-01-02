@@ -48,7 +48,7 @@ use std::collections::BTreeMap;
 
 use super::flop::{CheckEnv, CheckLabel, captures};
 use super::{Endpoint, first_edge};
-use sc_db::library::ArcKind as LibArcKind;
+use craft_db::library::ArcKind as LibArcKind;
 
 use crate::graph::{ArcKind, Graph, NONE, Values};
 use crate::prop::tags::{ExcState, Origin, Tag};

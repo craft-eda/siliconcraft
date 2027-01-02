@@ -25,13 +25,13 @@
               loops over the two edges index several arrays"
 )]
 
-use sc_core::digest::StableHasher;
+use craft_core::digest::StableHasher;
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_steiner::Lut;
 
 use super::{BufKnobs, SlewRule, Variant};

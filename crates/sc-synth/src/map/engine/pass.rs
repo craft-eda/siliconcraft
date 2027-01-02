@@ -9,7 +9,7 @@
 //! Memory: the table (one value per node, design-sized) and the outputs of one batch (threads
 //! times one chunk). Serial: the walk over the waves and the copy of a batch into the table.
 
-use sc_kernel::{WaveStats, map_range, run_waves};
+use craft_kernel::{WaveStats, map_range, run_waves};
 
 use super::body::Body;
 

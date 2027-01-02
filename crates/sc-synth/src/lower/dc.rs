@@ -6,7 +6,7 @@
 //! free arm. [`mask_of`] is the only place that says which bits are free; `expand_shiftx` calls it
 //! to find the free bits of its operand.
 
-use sc_word::{OpId, OpKind, ValueId, WordIr};
+use craft_word::{OpId, OpKind, ValueId, WordIr};
 
 /// Whether [`mask_of`] reads the marks of the operands of an op of `kind`.
 #[must_use]

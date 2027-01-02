@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{LibCellId, PinId, PortId};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{LibCellId, PinId, PortId};
 use sc_steiner::SteinerKnobs;
 
 /// A sink of a stage: where the pin is and its input capacitance.

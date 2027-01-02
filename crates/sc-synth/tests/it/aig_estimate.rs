@@ -6,8 +6,8 @@
     reason = "tests; a, b, c are signals"
 )]
 
-use sc_bit::BitIr;
-use sc_bit::aiger::{export_job, module_job};
+use craft_bit::BitIr;
+use craft_bit::aiger::{export_job, module_job};
 use sc_synth::aig_estimate::{Prices, census};
 use sc_synth::{DontUse, MatchLib};
 

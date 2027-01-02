@@ -17,8 +17,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_core::id::LibCellId;
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::{LibSet, LoadedLib};
 use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::ceff::ceff;
@@ -55,7 +55,7 @@ fn upper_read(s: &Solved, derate: f64) -> f64 {
 #[test]
 #[ignore = "measurement: needs SC_ASAP7 and SC_ASAP7_CCS"]
 fn wave_measure_asap7_ccs() {
-    let Some(ccs_dir) = sc_testdata::asap7_ccs() else {
+    let Some(ccs_dir) = craft_testdata::asap7_ccs() else {
         eprintln!("skipped: SC_ASAP7_CCS is not set");
         return;
     };

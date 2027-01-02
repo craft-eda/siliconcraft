@@ -52,10 +52,10 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Job, try_map_costed};
-use sc_logic::window::Marks;
-use sc_sat::{BatSolver, Budget, Circuit, Ladder, Lit as SLit, SatResult, SatSolver};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Job, try_map_costed};
+use craft_logic::window::Marks;
+use craft_sat::{BatSolver, Budget, Circuit, Ladder, Lit as SLit, SatResult, SatSolver};
 
 use crate::seq_model::model::{FrameEnc, Kind, Ll, Model, encode_next, roots_of};
 
@@ -344,7 +344,7 @@ impl<'a> Enc<'a> {
     /// The values that a model gives to the leaves of the cones made so far: the keys of the
     /// free sources (a cut register has its node with `CUT_KEY`) and the registers with a free
     /// stored value.
-    pub(super) fn witness(&self, model: &sc_sat::Model) -> Witness {
+    pub(super) fn witness(&self, model: &craft_sat::Model) -> Witness {
         Witness {
             free: self
                 .free_lits
@@ -817,10 +817,10 @@ fn describe(r: Rel) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::{BitIr, DffSpec, Lit, SetReset};
+    use craft_bit::{BitIr, DffSpec, Lit, SetReset};
 
-    use sc_kernel::Job;
-    use sc_sat::Budget;
+    use craft_kernel::Job;
+    use craft_sat::Budget;
 
     use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, ladder, tasks};
     use crate::seq_model::model::Model;

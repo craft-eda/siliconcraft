@@ -10,13 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-const RULES: &str = "../sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const RULES: &str = "../craft-rcx-rules/data/sky130hd-rcx_patterns.rules";
 
 fn path(rel: &str) -> String {
     Path::new(crate::manifest_dir())
@@ -35,12 +35,12 @@ fn placed(dir: &Path) -> Ctx {
 /// The compiled library of the tests with the sky130 extraction tables stored in it.
 fn sclib_with_tables(dir: &Path) -> String {
     let (mut lib, input_hash, meta) =
-        sc_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
+        craft_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
     let bytes = std::fs::read(path(RULES)).unwrap();
-    let (rules, _) = sc_rcx_rules::read(&bytes, "rules").unwrap();
+    let (rules, _) = craft_rcx_rules::read(&bytes, "rules").unwrap();
     lib.rcx_rules = Some(std::sync::Arc::new(rules));
     let file = dir.join("with_tables.sclib");
-    let bytes = sc_db::library::encode(&lib, input_hash, &meta).unwrap();
+    let bytes = craft_db::library::encode(&lib, input_hash, &meta).unwrap();
     std::fs::write(&file, bytes).unwrap();
     file.display().to_string()
 }
@@ -64,7 +64,7 @@ fn placed_on(dir: &Path, libs: serde_json::Value) -> Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(&reg, "lib.load", &mut ctx, libs).unwrap();
     run(
@@ -402,7 +402,7 @@ fn read_spef_leaves_out_what_does_not_fit_and_keeps_the_rest() {
     let mut ctx = routed(dir.path());
     extract(&mut ctx);
     let before = ctx.db.snapshot();
-    let name_of = |d: &sc_db::Design, n: sc_core::id::NetId| d.net_name(n).to_string();
+    let name_of = |d: &craft_db::Design, n: craft_core::id::NetId| d.net_name(n).to_string();
     let had: Vec<String> = before
         .design
         .parasitics
@@ -1205,7 +1205,7 @@ fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
     let files: Vec<Vec<u8>> = [1, 4]
         .map(|n| {
             let f = dir.path().join(format!("t{n}.spef"));
-            sc_kernel::run_at(n, || write(&mut ctx, &f)).unwrap();
+            craft_kernel::run_at(n, || write(&mut ctx, &f)).unwrap();
             std::fs::read(&f).unwrap()
         })
         .into();
@@ -1215,7 +1215,7 @@ fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
         .map(|n| {
             let other = tempfile::tempdir().unwrap();
             let mut fresh = placed(other.path());
-            sc_kernel::run_at(n, || read_spef(&mut fresh, &first)).unwrap();
+            craft_kernel::run_at(n, || read_spef(&mut fresh, &first)).unwrap();
             let snap = fresh.db.snapshot();
             let p = snap
                 .design
@@ -1293,13 +1293,14 @@ fn coupled_networks_are_written_as_spef() {
     let ctx = routed(dir.path());
     let snap = ctx.db.snapshot();
     let layers = snap.design.libs.as_ref().unwrap().layers();
-    let metal_of = |l: sc_core::id::LayerId| {
-        let routing =
-            |l: &sc_db::library::model::Layer| l.kind == sc_db::library::model::LayerKind::Routing;
+    let metal_of = |l: craft_core::id::LayerId| {
+        let routing = |l: &craft_db::library::model::Layer| {
+            l.kind == craft_db::library::model::LayerKind::Routing
+        };
         let below = layers[..l.index()].iter().filter(|l| routing(l)).count();
         routing(&layers[l.index()]).then(|| u8::try_from(below + 1).unwrap())
     };
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let e = sc_extract::extract_model(
         &snap,
         &sc_extract::ModelOf::new(&Flat, 25.0),
@@ -1329,7 +1330,7 @@ fn coupled_networks_are_written_as_spef() {
     assert!(
         notes
             .iter()
-            .all(|n| n.severity() != sc_api::diag::Severity::Error),
+            .all(|n| n.severity() != craft_api::diag::Severity::Error),
         "{notes:?}"
     );
     let coupled = |s: &[sc_spef::SpefNet]| -> Vec<u64> {
@@ -1400,15 +1401,15 @@ fn route_extract_takes_a_model_file() {
         let layers = snap.design.libs.as_ref().unwrap().layers();
         layers
             .iter()
-            .filter(|l| l.kind == sc_db::library::model::LayerKind::Routing)
+            .filter(|l| l.kind == craft_db::library::model::LayerKind::Routing)
             .map(|l| l.name.clone())
             .collect()
     };
     let other: Vec<String> = names.iter().map(|n| format!("{n}_x")).collect();
     let refs: Vec<&str> = other.iter().map(String::as_str).collect();
-    let mut content = sc_rckit::testing::content(&refs, sc_rckit::testing::Second::Plates);
+    let mut content = craft_rckit::testing::content(&refs, craft_rckit::testing::Second::Plates);
     content.incomplete = Some("one layer has no ends".to_owned());
-    let bytes = sc_rckit::testing::bytes(content);
+    let bytes = craft_rckit::testing::bytes(content);
     std::fs::write(file("m.json"), bytes).unwrap();
     let map: Vec<String> = names.iter().map(|n| format!("{n}={n}_x")).collect();
 
@@ -1499,17 +1500,18 @@ fn route_extract_takes_a_model_file() {
 
 /// The library of the tests built again with the made-up model as the source of its wire data.
 fn sclib_with_model(dir: &Path, temp_c: f64) -> String {
-    let (lib, _, _) = sc_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
+    let (lib, _, _) =
+        craft_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
     let names: Vec<&str> = lib
         .layers
         .iter()
-        .filter(|l| l.kind == sc_db::library::model::LayerKind::Routing)
+        .filter(|l| l.kind == craft_db::library::model::LayerKind::Routing)
         .map(|l| l.name.as_str())
         .collect();
-    let content = sc_rckit::testing::content(&names, sc_rckit::testing::Second::Plates);
-    let bytes = sc_rckit::testing::bytes(content);
+    let content = craft_rckit::testing::content(&names, craft_rckit::testing::Second::Plates);
+    let bytes = craft_rckit::testing::bytes(content);
     std::fs::write(dir.join("kit.json"), bytes).unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1632,9 +1634,10 @@ fn every_reader_takes_the_model_of_the_library() {
     assert!(out["ground_ff"].as_f64().unwrap() > 0.0, "{out}");
     assert_eq!(out["model"]["no_cap_um"].as_f64(), Some(0.0), "{out}");
     // The same library without its model, so that the route is the same.
-    let (mut stripped, hash, meta) = sc_db::library::decode(&std::fs::read(&lib).unwrap()).unwrap();
+    let (mut stripped, hash, meta) =
+        craft_db::library::decode(&std::fs::read(&lib).unwrap()).unwrap();
     stripped.rc_model = None;
-    let bytes = sc_db::library::encode(&stripped, hash, &meta).unwrap();
+    let bytes = craft_db::library::encode(&stripped, hash, &meta).unwrap();
     std::fs::write(file("stripped.sclib"), bytes).unwrap();
     let mut plain = routed_in(placed_with(dir.path(), &file("stripped.sclib")));
     let mut p = all("file");

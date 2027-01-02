@@ -8,9 +8,9 @@
     reason = "t is a timer, f a fresh one, o an overlay, p an estimator"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlacementOverlay};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlacementOverlay};
+use craft_kernel::Job;
 
 use super::stores_tests::{fresh, knobs, stores_with, sync};
 use crate::drc::{DrcNets, DrcReport};
@@ -131,10 +131,10 @@ fn forward_ready_is_identical_at_any_thread_count() {
             .design_rules(DrcNets::All);
         (text(&t, &rep), t.incr_stats().backward)
     };
-    let one = sc_kernel::run_at(1, run).unwrap();
+    let one = craft_kernel::run_at(1, run).unwrap();
     for threads in [8, 16] {
         assert_eq!(
-            sc_kernel::run_at(threads, run).unwrap(),
+            craft_kernel::run_at(threads, run).unwrap(),
             one,
             "{threads} threads"
         );

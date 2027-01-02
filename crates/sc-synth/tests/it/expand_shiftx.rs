@@ -13,16 +13,16 @@
 
 use std::fmt::Write as _;
 
-use sc_pass::Pass as _;
+use craft_pass::Pass as _;
+use craft_word::select_form::tree_is_smaller;
+use craft_word::{
+    Anchor, Bits, Evaluator, Leaf, OpKind, OpSpec, TermBuilder, UndefValue, ValueId, WordIr,
+    refines,
+};
 use sc_synth::expand_array_get::fold_opts;
 use sc_synth::expand_shiftx::{MAX_CHAIN, MechShape, mech};
 use sc_synth::host::{Mutation, WordText, host_env, run_word};
 use sc_synth::{ExpandShiftx, ShiftxFault, WordSubject};
-use sc_word::select_form::tree_is_smaller;
-use sc_word::{
-    Anchor, Bits, Evaluator, Leaf, OpKind, OpSpec, TermBuilder, UndefValue, ValueId, WordIr,
-    refines,
-};
 
 /// The text of a module with an operand of `wa` bits, a start of `ws` bits and the extract of
 /// `n` bits, anchor 0.
@@ -46,7 +46,7 @@ fn rand(state: &mut u64) -> u64 {
 }
 
 /// The first output and the op's value of `ir` for the input values `free`, by the evaluator.
-fn value_of(ir: &WordIr, free: &[(ValueId, Bits)], v: ValueId) -> sc_word::Val {
+fn value_of(ir: &WordIr, free: &[(ValueId, Bits)], v: ValueId) -> craft_word::Val {
     let m = ir.modules()[0];
     let eval = Evaluator::new(ir, m).unwrap();
     let vals = eval.eval(free).unwrap();
@@ -378,7 +378,7 @@ fn many(count: u32) -> String {
 fn subject(t: &WordText) -> WordSubject {
     WordSubject {
         ir: t.ir.clone(),
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     }
 }
@@ -386,7 +386,7 @@ fn subject(t: &WordText) -> WordSubject {
 /// The text, records and counts of the module of `many(count)` through the pass with chunks of
 /// `chunk` cost units at `threads`.
 fn expand_at(text: &str, chunk: u64, threads: usize) -> (String, u32, u32, u32, u32) {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let t = WordText::read(text, "case").unwrap();
         let mut env = host_env("test");
         let mut cfg = ExpandShiftx::from_knobs(&env.knobs).unwrap().cfg;
@@ -394,7 +394,7 @@ fn expand_at(text: &str, chunk: u64, threads: usize) -> (String, u32, u32, u32, 
         let mut pass = ExpandShiftx::with(cfg);
         let mut s = subject(&t);
         pass.run(&mut s, &mut env).unwrap();
-        let mut out = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+        let mut out = craft_word::text::print(&s.ir, &t.db().snapshot().design);
         for r in &pass.records {
             let _ = writeln!(out, "// {} {} {:?}", r.module, r.anchor, r.value);
         }
@@ -482,7 +482,7 @@ fn a_tree_over_an_operand_with_free_bits_reads_zero_there_and_stays_a_tree() {
     // golden side cannot make, so the tree reads 0 where the operand is free (the fill of
     // `lower`). It is still the tree: selects on the bits of `j`, no shift, no read of a pad.
     let t = run(PADDED_SELECT, "word(expand_shiftx)");
-    let out = sc_word::text::print(&t.ir, &sc_db::Design::default());
+    let out = craft_word::text::print(&t.ir, &craft_db::Design::default());
     assert!(!out.contains("shru"), "{out}");
     assert!(out.contains("mux"), "{out}");
     // No leaf reads a bit of the pads (the bits 0 to 2 and 11 to 13 of the operand): every
@@ -518,7 +518,7 @@ fn a_tree_over_an_operand_with_free_bits_reads_zero_there_and_stays_a_tree() {
     // With the knob off the form is the shift.
     let shift = run(PADDED_SELECT, "word(expand_shiftx{tree=false})");
     assert!(
-        sc_word::text::print(&shift.ir, &sc_db::Design::default()).contains("shru"),
+        craft_word::text::print(&shift.ir, &craft_db::Design::default()).contains("shru"),
         "the shift is the form with the knob off"
     );
 }
@@ -535,7 +535,7 @@ fn a_search_for_the_free_bits_over_its_budget_is_the_shift_and_a_metric() {
         let mut pass = ExpandShiftx::with(cfg);
         let mut s = subject(&t);
         pass.run(&mut s, &mut env).unwrap();
-        let out = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+        let out = craft_word::text::print(&s.ir, &t.db().snapshot().design);
         let metrics = env.events.take_sorted().1;
         let seen = metrics
             .iter()
@@ -731,7 +731,7 @@ struct Timed {
     reason = "a measurement reads the wall clock"
 )]
 fn timed(text: &str, chunk: u64, threads: usize) -> Timed {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let t = WordText::read(text, "case").unwrap();
         let mut env = host_env("test");
         let mut cfg = ExpandShiftx::from_knobs(&env.knobs).unwrap().cfg;

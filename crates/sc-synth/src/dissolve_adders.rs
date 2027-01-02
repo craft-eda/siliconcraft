@@ -5,7 +5,7 @@
 //! they have it.
 //!
 //! Two things keep an arithmetic region as the lowering built it: every command of the script
-//! freezes the gates of a region with roles (class `SWEEP` of `sc_logic::frozen`,
+//! freezes the gates of a region with roles (class `SWEEP` of `craft_logic::frozen`,
 //! `mark_classes`), and the cover holds every role node as a net (`netlist::role_nodes`,
 //! `State::select_roles`). For an adder with an operand that is all constant (an incrementer, a
 //! counter, an add of a constant, a compare against a constant) that costs area: the constant
@@ -30,12 +30,12 @@
 //! on the thread count. The check is [`RewriteRefinement`](crate::rewrite::RewriteRefinement):
 //! the function does not change.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::DpRegionId;
-use sc_db::{ArithKind, Role};
-use sc_kernel::Env;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::DpRegionId;
+use craft_db::{ArithKind, Role};
+use craft_kernel::Env;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::dce::BitSubject;
 
@@ -165,12 +165,12 @@ impl DissolveAdders {
 /// Whether one of the two operands of the roles `ports` is all constant: at least one `A(i)`
 /// role and every `A(i)` literal a constant, or the same for `B`. Without `need_role` (a test
 /// fault) an operand with no role is constant.
-fn constant_operand(ports: &[(Role, sc_bit::Lit)], need_role: bool) -> bool {
+fn constant_operand(ports: &[(Role, craft_bit::Lit)], need_role: bool) -> bool {
     let all_constant = |pick: fn(&Role) -> bool| {
         let mut any = !need_role;
         for (role, lit) in ports {
             if pick(role) {
-                if lit.node() != sc_bit::Lit::FALSE.node() {
+                if lit.node() != craft_bit::Lit::FALSE.node() {
                     return false;
                 }
                 any = true;
@@ -210,14 +210,14 @@ impl Pass<BitSubject> for DissolveAdders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_bit::Lit;
+    use craft_bit::Lit;
 
     /// The clause "at least one role" of the constant-operand rule, on the ports directly (the
     /// case `a_product_keeps_its_sum_region...` shows it through a `Sum` region): with it dropped
     /// a region with no `A` role passes as an all-constant `A`.
     #[test]
     fn an_operand_with_no_role_is_not_constant() {
-        let var = Lit::new(sc_bit::NodeId::new(5), false);
+        let var = Lit::new(craft_bit::NodeId::new(5), false);
         assert!(!constant_operand(&[], true));
         assert!(constant_operand(&[], false));
         assert!(!constant_operand(

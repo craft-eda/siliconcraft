@@ -68,11 +68,11 @@
 
 use std::sync::Mutex;
 
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::progress::route_global_iter;
+use craft_kernel::{Job, try_map, try_map_costed};
 use rustc_hash::FxHashMap;
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::progress::route_global_iter;
-use sc_kernel::{Job, try_map, try_map_costed};
 
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
 use crate::connection::{Kept, split};
@@ -1034,7 +1034,7 @@ impl PatternRouter {
             all.extend(p);
             skipped += s;
         }
-        sc_kernel::sort_by_key(&mut all, |r| r.key);
+        craft_kernel::sort_by_key(&mut all, |r| r.key);
         Ok((all, skipped))
     }
 

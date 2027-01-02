@@ -1,7 +1,7 @@
 //! `create_power_switch` (6.22) and `map_power_switch` (6.35) (Task 6b).
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::expr::Expr;
 use sc_upf::model::{Direction, Grain, PowerSwitch, SwitchStateKind};

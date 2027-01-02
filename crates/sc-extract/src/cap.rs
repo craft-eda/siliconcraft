@@ -18,12 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_core::geom::{Dbu, Rect};
+use craft_core::id::NetId;
+use craft_db::{Design, RouteKind, SegsByLayer};
+use craft_rcx_rules::{Context, Rules};
 use rstar::{AABB, RTree, RTreeObject};
-use sc_core::geom::{Dbu, Rect};
-use sc_core::id::NetId;
-use sc_db::{Design, RouteKind, SegsByLayer};
 use sc_drc::extract::seg_rect_at;
-use sc_rcx_rules::{Context, Rules};
 
 use crate::diag::DiagEntry;
 use crate::network::{Graph, Wire};
@@ -62,7 +62,7 @@ pub(crate) struct Index {
 }
 
 /// A mask as a number, 0 for none.
-pub(crate) fn mask_no(mask: sc_core::mask::Mask) -> u8 {
+pub(crate) fn mask_no(mask: craft_core::mask::Mask) -> u8 {
     mask.map_or(0, std::num::NonZeroU8::get)
 }
 

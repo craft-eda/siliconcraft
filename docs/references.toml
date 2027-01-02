@@ -198,7 +198,7 @@ title = "AIGER 1.9 and Beyond"
 venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
-summary = "Defines the AIGER 1.9 series: the reset value of a latch (including the uninitialised latch), the bad-state section for safety properties, and the constraint, justice and fairness sections. The certificate files of the equivalence check (the model and its witness) and the witness trace use this format. The reader in sc-equiv-cert accepts the bad-state and reset forms and refuses the constraint, justice and fairness sections."
+summary = "Defines the AIGER 1.9 series: the reset value of a latch (including the uninitialised latch), the bad-state section for safety properties, and the constraint, justice and fairness sections. The certificate files of the equivalence check (the model and its witness) and the witness trace use this format. The reader in fc-cert accepts the bad-state and reset forms and refuses the constraint, justice and fairness sections."
 
 [blif92]
 title = "Berkeley Logic Interchange Format (BLIF)"
@@ -1319,7 +1319,7 @@ venue = "IEEE International Symposium on Circuits and Systems"
 pages = "415-419"
 year = 1990
 doi = "10.1109/ISCAS.1990.112064"
-summary = "Gives the generalised select transform: a node on a late path is cofactored on its latest input, both cofactors are built from the early inputs, and one select at the output picks between them, so the late input passes two gates whatever the depth of the cone it entered. The pass `late_cofactor` of the stage `logic_opt` (`sc_logic::cofactor`) takes it for the roots with a negative slack in a trial map. The other timing corrections of the paper are not taken."
+summary = "Gives the generalised select transform: a node on a late path is cofactored on its latest input, both cofactors are built from the early inputs, and one select at the output picks between them, so the late input passes two gates whatever the depth of the cone it entered. The pass `late_cofactor` of the stage `logic_opt` (`craft_logic::cofactor`) takes it for the roots with a negative slack in a trial map. The other timing corrections of the paper are not taken."
 
 [mishchenko10]
 authors = ["Alan Mishchenko", "Robert Brayton", "Stephen Jang"]
@@ -1328,7 +1328,7 @@ venue = "ACM/SIGDA International Symposium on Field Programmable Gate Arrays (FP
 pages = "181-184"
 year = 2010
 doi = "10.1145/1723112.1723144"
-summary = "Finds the timing-critical nodes, takes a window of each with its timing-critical leaves, cofactors the node on those leaves with constants propagated and joins the cofactors by selects, adding the result as a structural choice for the mapper. The pass `late_cofactor` (`sc_logic::cofactor`) takes the window and the cofactoring on one critical signal at a time, with a window of every path from the signal to the root, and replaces the root when its level falls instead of adding a choice."
+summary = "Finds the timing-critical nodes, takes a window of each with its timing-critical leaves, cofactors the node on those leaves with constants propagated and joins the cofactors by selects, adding the result as a structural choice for the mapper. The pass `late_cofactor` (`craft_logic::cofactor`) takes the window and the cofactoring on one critical signal at a time, with a window of every path from the signal to the root, and replaces the root when its level falls instead of adding a choice."
 
 [mishchenko11b]
 authors = ["Alan Mishchenko", "Robert Brayton", "Jie-Hong R. Jiang", "Stephen Jang"]
@@ -3751,7 +3751,7 @@ title = "VeSCMul: Verified Implementation of S-C-Rewriting for Multiplier Verifi
 venue = "TACAS 2024 (preprint of the author)"
 year = 2024
 url = "https://temelmertcan.github.io/pdfs/tacas24-vescmul-preprint-paper.pdf"
-summary = "A checker for multipliers that finds the half and full adders in a flat netlist and rewrites both sides with one symbol for the sum and one for the carry of a group of bits. The proof of words in `sc-prove` finds adders in flat logic too and keeps the majority of three bits as one symbol. Our specification is the other circuit, not an expression, so the words are found by the search."
+summary = "A checker for multipliers that finds the half and full adders in a flat netlist and rewrites both sides with one symbol for the sum and one for the carry of a group of bits. The proof of words in `craft-prove` finds adders in flat logic too and keeps the majority of three bits as one symbol. Our specification is the other circuit, not an expression, so the words are found by the search."
 
 [alpert00d2m]
 authors = ["Charles J. Alpert", "Anirudh Devgan", "Chandramouli Kashyap"]
@@ -5360,7 +5360,7 @@ note = "Crate cudd-sys 1.1.2-alpha.2 (2025-12-04), its build script fetches CUDD
 authors = ["Fabio Somenzi"]
 title = "CUDD: CU Decision Diagram Package, release 3.0.0"
 year = 2015
-note = "C source as packaged by nixpkgs (cudd-3.0.0.tar.gz); BSD-3-Clause, Regents of the University of Colorado. The BDD core is ported to crates/sc-bdd."
+note = "C source as packaged by nixpkgs (cudd-3.0.0.tar.gz); BSD-3-Clause, Regents of the University of Colorado. The BDD core is ported to crates/craft-bdd."
 
 [bitwuzla-cav23]
 authors = ["Aina Niemetz", "Mathias Preiner"]
@@ -5369,14 +5369,14 @@ venue = "Computer Aided Verification (CAV 2023), Part II, LNCS 13965"
 year = 2023
 pages = "3-17"
 doi = "10.1007/978-3-031-37703-7_1"
-summary = "Describes the SMT solver Bitwuzla for bit-vectors, floating-points and arrays: its rewriter, preprocessing passes, bit-blaster to an and-inverter graph and the local search that runs beside the SAT solver. `sc-bv` ports its word-level rewriter, its preprocessing passes and its circuits for the bit-vector operators; the sources are the files of release 0.9.1."
+summary = "Describes the SMT solver Bitwuzla for bit-vectors, floating-points and arrays: its rewriter, preprocessing passes, bit-blaster to an and-inverter graph and the local search that runs beside the SAT solver. `craft-bv` ports its word-level rewriter, its preprocessing passes and its circuits for the bit-vector operators; the sources are the files of release 0.9.1."
 
 [bitwuzla-repo]
 authors = ["Aina Niemetz", "Mathias Preiner", "et al."]
 title = "Bitwuzla: an SMT solver for bit-vectors, floating-points, arrays and uninterpreted functions"
 url = "https://github.com/bitwuzla/bitwuzla"
 edition = "MIT"
-note = "Ported files are named in the code of crates/sc-bv (release 0.9.1): rewriter.cpp, rewrites_bv.cpp, rewrites_core.cpp, rewrites_bool.cpp, normalize.cpp, abstraction_lemmas.cpp, abstraction_module.cpp, ls.cpp, bitvector_node.cpp, AigManager and the bit-blaster."
+note = "Ported files are named in the code of crates/craft-bv (release 0.9.1): rewriter.cpp, rewrites_bv.cpp, rewrites_core.cpp, rewrites_bool.cpp, normalize.cpp, abstraction_lemmas.cpp, abstraction_module.cpp, ls.cpp, bitvector_node.cpp, AigManager and the bit-blaster."
 
 [bitwuzla-abstraction24]
 authors = ["Aina Niemetz", "Mathias Preiner", "Yoni Zohar"]
@@ -5385,7 +5385,7 @@ venue = "Computer Aided Verification (CAV 2024), LNCS 14681"
 year = 2024
 pages = "178-200"
 doi = "10.1007/978-3-031-65627-9_9"
-summary = "Replaces wide multiplications, divisions and remainders by fresh bits and adds lemmas about the operator when a model of the abstraction is wrong, and at last the operator itself. `sc-bv` ports the lemmas and the refinement loop, and keeps them off by default."
+summary = "Replaces wide multiplications, divisions and remainders by fresh bits and adds lemmas about the operator when a model of the abstraction is wrong, and at last the operator itself. `craft-bv` ports the lemmas and the refinement loop, and keeps them off by default."
 
 [pbls17]
 authors = ["Aina Niemetz", "Mathias Preiner", "Armin Biere"]
@@ -5395,7 +5395,7 @@ volume = "51(3)"
 pages = "608-636"
 year = 2017
 doi = "10.1007/s10703-017-0295-6"
-summary = "Gives a local search for bit-vector formulas that moves a target value from a false assertion down to a variable through inverse and consistent values of each operator, without scores or restarts. The search of `sc-bv` that runs with a small limit before the circuits is this method."
+summary = "Gives a local search for bit-vector formulas that moves a target value from a false assertion down to a variable through inverse and consistent values of each operator, without scores or restarts. The search of `craft-bv` that runs with a small limit before the circuits is this method."
 
 [pbls-ternary20]
 authors = ["Aina Niemetz", "Mathias Preiner"]
@@ -5404,7 +5404,7 @@ venue = "Formal Methods in Computer-Aided Design (FMCAD 2020)"
 year = 2020
 pages = "214-224"
 doi = "10.34727/2020/isbn.978-3-85448-042-6_29"
-summary = "Extends the propagation-based local search to ternary values so that constant bits of the circuit are used, and adds operators. `sc-bv` follows the code of Bitwuzla 0.9.1 that descends from it, without constant bits and bounds."
+summary = "Extends the propagation-based local search to ternary values so that constant bits of the circuit are used, and adds operators. `craft-bv` follows the code of Bitwuzla 0.9.1 that descends from it, without constant bits and bounds."
 
 [simba22]
 authors = ["Benjamin Reichenwallner", "Peter Meerwald-Stadler"]
@@ -5412,7 +5412,7 @@ title = "Efficient Deobfuscation of Linear Mixed Boolean-Arithmetic Expressions"
 venue = "arXiv:2209.06335"
 year = 2022
 url = "https://arxiv.org/abs/2209.06335"
-summary = "Shows that a linear combination of bitwise expressions has one form in the basis of conjunctions, with the Moebius transform of the truth table as coefficients. The decision of equalities with bitwise operators in `sc-bv` uses this basis for trees of up to 8 variables."
+summary = "Shows that a linear combination of bitwise expressions has one form in the basis of conjunctions, with the Moebius transform of the truth table as coefficients. The decision of equalities with bitwise operators in `craft-bv` uses this basis for trees of up to 8 variables."
 
 [chobp08]
 authors = ["Minsik Cho", "Yongchan Ban", "David Z. Pan"]

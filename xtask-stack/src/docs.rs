@@ -10,16 +10,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Arg, Command, Subcommand};
-use sc_api::knob::KnobType;
-use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::SectionRegistry;
-use sc_db::checkpoint::format::{
+use craft_api::knob::KnobType;
+use craft_cmd_base::BuildId;
+use craft_db::SectionRegistry;
+use craft_db::checkpoint::format::{
     ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
     SCHEMA_VERSION, SECTION_FIELDS,
 };
-use sc_db::checkpoint::sections::{OPTIONAL_GROUPS, SECTIONS};
-use sc_format::coverage::{Construct, Item, report};
+use craft_db::checkpoint::sections::{OPTIONAL_GROUPS, SECTIONS};
+use craft_format::coverage::{Construct, Item, report};
+use sc_app::Registry;
 
 use crate::{capabilities, cite, cmd, codelinks, coverage, labels};
 
@@ -400,7 +400,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let build = docs_build_id();
     let reg =
         Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
-    let sc = sc_cli::args::command(&reg, &build);
+    let sc = craft_cli::args::command(&reg, &build);
     let pages: Vec<(&str, String)> = vec![
         ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
         ("xtask.md", commands_page(cli)),
@@ -763,10 +763,10 @@ fn labels_page(text: &str) -> Result<String> {
     Ok(out)
 }
 
-/// The checkpoint format reference, rendered from the format tables in `sc-db` and the
+/// The checkpoint format reference, rendered from the format tables in `craft-db` and the
 /// extensions of `reg`.
 fn checkpoint_page(reg: &SectionRegistry) -> String {
-    let mut out = header("Checkpoint format", "crates/sc-db/src/checkpoint");
+    let mut out = header("Checkpoint format", "crates/craft-db/src/checkpoint");
     let _ = write!(
         out,
         "Schema version: {SCHEMA_VERSION}\n\n\
@@ -1055,14 +1055,14 @@ explanation says when each applies.\n\n",
 }
 
 /// The build id that the reference pages use. It has no commit, so generating the pages
-/// does not depend on the environment and sc-cli does not rebuild.
+/// does not depend on the environment and craft-cli does not rebuild.
 fn docs_build_id() -> BuildId {
     BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false)
 }
 
 /// The `siliconcraft` command reference: the global options, then every command.
 fn sc_page(sc: &Command) -> String {
-    let mut out = header("Command reference", "sc_cli::args::command");
+    let mut out = header("Command reference", "craft_cli::args::command");
     if let Some(about) = sc.get_about() {
         let _ = writeln!(out, "{about}\n");
     }
@@ -1175,7 +1175,7 @@ list knob is replaced, never merged. A list knob is an array of strings in the o
     for k in reg.knobs() {
         let readers: Vec<String> = reg
             .commands()
-            .map(sc_api::command::ErasedCommand::meta)
+            .map(craft_api::command::ErasedCommand::meta)
             .filter(|m| {
                 m.knobs
                     .iter()
@@ -1288,7 +1288,7 @@ Knob values follow the precedence rule in the knob reference.\n\n",
 
 /// The `events.jsonl` reference.
 fn events_page() -> String {
-    let mut out = header("Events", "sc_api::event::Event");
+    let mut out = header("Events", "craft_api::event::Event");
     out.push_str(
         "`events.jsonl` has one JSON object per line: a step start, a diagnostic, a loop row or stop, \
 or a step end. It has no wall-clock time, progress or host data. The `kind` field of each \
@@ -1305,13 +1305,13 @@ empty string `\"\"`, and they are the first lines of the file. They are `APP0502
 was given but not read) and `APP0503` (the build has no `parquet` feature). The severity \
 policy (`diag.policy`) applies to them like to any other diagnostic.\n\n",
     );
-    let schema = schemars::schema_for!(sc_api::event::Event);
+    let schema = schemars::schema_for!(craft_api::event::Event);
     render_schema(&mut out, "Event", schema.as_value());
     out
 }
 
 /// The rows of the final table of a kind, in words.
-fn cadence_text(c: &sc_api::progress::Cadence) -> String {
+fn cadence_text(c: &craft_api::progress::Cadence) -> String {
     let every = match c.every {
         0 => "no fixed cadence".to_owned(),
         1 => "every iteration".to_owned(),
@@ -1323,12 +1323,12 @@ fn cadence_text(c: &sc_api::progress::Cadence) -> String {
     }
 }
 
-/// The loop row kinds: one section per entry of `sc_api::progress::KINDS`, with its fields,
+/// The loop row kinds: one section per entry of `craft_api::progress::KINDS`, with its fields,
 /// stops, cadence and detail.
 #[allow(clippy::too_many_lines, reason = "one page, one section per kind")]
 fn event_kinds_page() -> String {
-    use sc_api::progress::{Change, Detail, Good, StopClass};
-    let mut out = header("Event kinds", "sc_api::progress::KINDS");
+    use craft_api::progress::{Change, Detail, Good, StopClass};
+    let mut out = header("Event kinds", "craft_api::progress::KINDS");
     out.push_str(
         "A loop that runs many iterations sends one row per iteration and one stop when it ends. \
 The kind of the loop says what a row holds: one value per field, in the order of the table. \
@@ -1336,7 +1336,7 @@ The rows and stops go into `events.jsonl` as the `row` and `stop` events (the ki
 field `row_kind`) and into `stream.jsonl`. The terminal view draws the table, the chart and the \
 detail of a kind from this schema.\n\n",
     );
-    for k in sc_api::progress::KINDS {
+    for k in craft_api::progress::KINDS {
         let _ = writeln!(out, "## `{}`\n", k.name);
         let headline = k
             .headline
@@ -1547,22 +1547,22 @@ fn run_dir_page() -> String {
 
 /// The `.sclib` page: format prose, header table and the model types.
 fn sclib_page() -> String {
-    let prose = include_str!("../../crates/sc-db/src/library/format.md")
+    let prose = include_str!("../../crates/craft-db/src/library/format.md")
         .replace("[`model`]", "`model`")
         .replace("[`mod@format`]", "`format`")
         .replace("\n# ", "\n## ");
-    let mut out = header(".sclib format", "crates/sc-db/src/library");
+    let mut out = header(".sclib format", "crates/craft-db/src/library");
     out.push_str(&prose);
     out.push_str("\n## Header\n\n| Field | Type | Meaning |\n|---|---|---|\n");
-    for (name, ty, doc) in sc_db::library::format::HEADER_FIELDS {
+    for (name, ty, doc) in craft_db::library::format::HEADER_FIELDS {
         let _ = writeln!(out, "| `{name}` | `{}` | {} |", escape(ty), escape(doc));
     }
     let _ = writeln!(
         out,
         "\nThe format version is {}.\n",
-        sc_db::library::format::FORMAT_VERSION
+        craft_db::library::format::FORMAT_VERSION
     );
-    let schema = schemars::schema_for!(sc_db::library::Library);
+    let schema = schemars::schema_for!(craft_db::library::Library);
     render_schema(&mut out, "Library", schema.as_value());
     out
 }
@@ -1570,12 +1570,12 @@ fn sclib_page() -> String {
 /// The slang exchange page: format prose and the types of the exchange.
 fn slang_exchange_page() -> String {
     let prose =
-        include_str!("../../crates/sc-frontend/src/exchange/format.md").replace("\n# ", "\n## ");
-    let mut out = header("Slang exchange", "crates/sc-frontend/src/exchange");
+        include_str!("../../crates/craft-frontend/src/exchange/format.md").replace("\n# ", "\n## ");
+    let mut out = header("Slang exchange", "crates/craft-frontend/src/exchange");
     out.push_str(&prose);
-    let schema = schemars::schema_for!(sc_frontend::exchange::model::Exchange);
+    let schema = schemars::schema_for!(craft_frontend::exchange::model::Exchange);
     render_schema(&mut out, "Exchange", schema.as_value());
-    let limits = schemars::schema_for!(sc_frontend::exchange::bundle::SlangLimits);
+    let limits = schemars::schema_for!(craft_frontend::exchange::bundle::SlangLimits);
     render_type(&mut out, "SlangLimits", limits.as_value());
     out
 }
@@ -1773,7 +1773,7 @@ fn type_name(p: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
-    use sc_format::coverage::Support;
+    use craft_format::coverage::Support;
 
     use super::*;
 
@@ -2082,8 +2082,8 @@ mod tests {
 
     #[test]
     fn checkpoint_page_renders_a_registered_extension() {
-        use sc_db::ExtensionDef;
-        use sc_db::checkpoint::{CheckpointError, ElemKind, SectionDoc};
+        use craft_db::ExtensionDef;
+        use craft_db::checkpoint::{CheckpointError, ElemKind, SectionDoc};
         static DEF: ExtensionDef = ExtensionDef {
             name: "demo",
             about: "A demo | extension.",
@@ -2129,11 +2129,11 @@ mod tests {
                 note: "",
             },
         ];
-        let items = sc_format::coverage::parse_inventory(
+        let items = craft_format::coverage::parse_inventory(
             "cell\tlibrary\t5.7\tp1, Cell\t\ncell\tlibrary\t5.7\tdup\t\n",
         );
         assert!(items.is_err());
-        let items = sc_format::coverage::parse_inventory(
+        let items = craft_format::coverage::parse_inventory(
             "cell\tlibrary\t5.7\tp1, Cell\tcontext not in reference\nx\tlibrary\t6.0\tp2, X\t\n",
         )
         .unwrap();
@@ -2149,7 +2149,7 @@ mod tests {
         assert!(page.contains("An ignored construct gives one note with a count."));
         assert!(!page.contains("parser only"));
         let items =
-            sc_format::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n")
+            craft_format::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n")
                 .unwrap();
         let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
         assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
@@ -2159,7 +2159,7 @@ mod tests {
     fn event_kinds_page_lists_every_kind_with_its_fields_and_stops() {
         let page = event_kinds_page();
         assert!(page.starts_with("---\ntitle: Event kinds\n---\n"));
-        for k in sc_api::progress::KINDS {
+        for k in craft_api::progress::KINDS {
             assert!(page.contains(&format!("## `{}`", k.name)), "{}", k.name);
             for f in k.fields {
                 assert!(page.contains(&format!("| `{}` | ", f.name)), "{}", f.name);
@@ -2422,7 +2422,7 @@ mod tests {
     #[test]
     fn sc_page_has_hermetic() {
         let (reg, build) = standard();
-        let page = sc_page(&sc_cli::args::command(&reg, &build));
+        let page = sc_page(&craft_cli::args::command(&reg, &build));
         assert!(page.starts_with("---\ntitle: Command reference\n---\n"));
         assert!(page.contains("`--hermetic`"));
         assert!(page.contains("`--color"));
@@ -2575,7 +2575,7 @@ mod tests {
     fn reference_pages_have_no_em_dash() {
         let (reg, build) = standard();
         for page in [
-            sc_page(&sc_cli::args::command(&reg, &build)),
+            sc_page(&craft_cli::args::command(&reg, &build)),
             knobs_page(&reg),
             flow_page(),
             config_page(),
@@ -2760,7 +2760,7 @@ mod tests {
 
     #[test]
     fn the_filter_is_plain_text_toggles_with_counts() {
-        let c = sc_format::coverage::Counts {
+        let c = craft_format::coverage::Counts {
             supported: 3,
             ignored: 2,
             warned: 0,
@@ -2853,7 +2853,7 @@ mod tests {
         assert!(text.contains("| `aag` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"), "{text}");
         assert!(text.contains("| `binary AND delta` | <span class=\"cov-status cov-supported\""));
         assert!(text.contains("| `j` | <span class=\"cov-status cov-supported\""));
-        assert!(text.contains("sc_aiger::CONSTRUCTS"));
+        assert!(text.contains("craft_aiger::CONSTRUCTS"));
     }
 
     /// A design page is named by its group path (`design/<group>/<page>`). A file outside the

@@ -6,8 +6,8 @@
 
 use std::process::ExitCode;
 
-use sc_cmd_base::BuildId;
-use sc_worker::Workers;
+use craft_cmd_base::BuildId;
+use craft_worker::Workers;
 
 /// The build id of this binary: the package version with the source commit.
 ///
@@ -34,7 +34,7 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> ExitCode {
     #[cfg(feature = "tracy")]
     sc_app::trace::init_tracy();
-    let code = sc_cli::main_with(
+    let code = craft_cli::main_with(
         build_id(),
         Workers::from_env(),
         std::env::args_os().collect(),

@@ -13,12 +13,12 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, NetId, PinId};
-use sc_core::names::NameLookup as _;
-use sc_db::{Design, InstOrigin, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, NetId, PinId};
+use craft_core::names::NameLookup as _;
+use craft_db::{Design, InstOrigin, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, INV, setup_with};
@@ -104,7 +104,7 @@ fn place(reg: &sc_app::Registry, c: &mut Ctx) {
 }
 
 fn run(reg: &sc_app::Registry, c: &mut Ctx, id: &str, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || call(reg, c, id, json!({})))
+    craft_kernel::run_at(threads, || call(reg, c, id, json!({})))
         .unwrap()
         .unwrap_or_else(|e| panic!("{id}: {}: {}", e.code().as_str(), e.message))
 }
@@ -177,7 +177,7 @@ fn net_points(d: &Design, driver: Option<InstId>) -> Vec<Point> {
         let a = inst(d, "r0");
         (
             pin_net(d, a, "A").unwrap(),
-            Some(sc_core::id::PortId::new(p)),
+            Some(craft_core::id::PortId::new(p)),
         )
     };
     let mut pts: Vec<Point> = (0..d.pins.len())
@@ -320,7 +320,7 @@ fn a_partly_placed_design_is_refused_and_unchanged() {
     t.place(
         f,
         Point { x: 0, y: 0 },
-        sc_core::geom::Orient::N,
+        craft_core::geom::Orient::N,
         PlaceStatus::Unplaced,
     )
     .unwrap();
@@ -566,7 +566,7 @@ fn fan(
 }
 
 fn stage(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         call(reg, c, "buffer_trees", json!({"select": "stage"}))
     })
     .unwrap()
@@ -1095,7 +1095,7 @@ fn port_fan(n: usize) -> String {
 /// The net of the port `z` and the instance that drives it.
 fn port_net(d: &Design) -> (NetId, String) {
     let p = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == "z")
         .unwrap();
     let net = d.ports.net_of(p).unwrap();

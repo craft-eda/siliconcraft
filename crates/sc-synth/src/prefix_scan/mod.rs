@@ -24,7 +24,7 @@ pub use aig::{Aig, Home, Sig, SigExt};
 pub use chains::{Scan, ScanKind, Step};
 pub use patterns::{Pattern, PatternKind};
 
-use sc_word::{WModuleId, WordIr};
+use craft_word::{WModuleId, WordIr};
 
 /// What [`analyse`] found in one module.
 #[derive(Clone, Debug)]
@@ -45,7 +45,7 @@ pub fn analyse(
     ir: &WordIr,
     m: WModuleId,
     min_steps: u32,
-) -> Result<ModuleScans, sc_api::diag::Diagnostic> {
+) -> Result<ModuleScans, craft_api::diag::Diagnostic> {
     let aig = aig::build(ir, m)?;
     let scans = chains::find(&aig, min_steps);
     let patterns = patterns::find(ir, m);

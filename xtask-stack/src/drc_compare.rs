@@ -50,8 +50,8 @@ use std::time::Instant;
 
 use crate::drc_tiles::{Marker, die_area};
 use anyhow::{Context, Result, bail};
-use sc_db::library::{Direction, LayerKind};
-use sc_db::{Db, LibSet, LoadedLib};
+use craft_db::library::{Direction, LayerKind};
+use craft_db::{Db, LibSet, LoadedLib};
 use sc_drc::{Engine, Partition, Rule, Scope, Tech, Violation};
 use sc_io::def::{self, LoadOptions};
 use sc_libbuild::{LibInputs, SourceFile, build};
@@ -498,7 +498,7 @@ impl Supplies {
     }
 }
 
-fn supplies(d: &sc_db::Design, text: &str) -> Supplies {
+fn supplies(d: &craft_db::Design, text: &str) -> Supplies {
     let mut out = Supplies::default();
     let toks: Vec<&str> = text.split_whitespace().collect();
     let Some(start) = toks
@@ -547,7 +547,7 @@ fn run_ours(
     let snap = db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_ref().context("no library set")?;
-    sc_kernel::run_at(threads, || -> Result<Ours> {
+    craft_kernel::run_at(threads, || -> Result<Ours> {
         let run_start = Instant::now();
         let sampler = Sampler::start(run_start);
         let ((tech, _), p_rules) = timed(|| {
@@ -568,7 +568,7 @@ fn run_ours(
         let windows = windows.map_err(|e| anyhow::anyhow!("{}", e.message))?;
         let check_start = run_start.elapsed().as_secs_f64();
         let (res, p_check) =
-            timed(|| sc_drc::check_windows(&engine, &windows, &sc_kernel::Job::default()));
+            timed(|| sc_drc::check_windows(&engine, &windows, &craft_kernel::Job::default()));
         let check_end = run_start.elapsed().as_secs_f64();
         let violations = res.map_err(|e| anyhow::anyhow!("{}", e.message))?;
         let taken = sampler.finish();
@@ -1232,7 +1232,7 @@ mod gcell_tests {
 
 #[cfg(test)]
 mod compare_tests {
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
 
     use super::*;
     use crate::drc_tiles::Recheck;
@@ -1281,7 +1281,7 @@ mod compare_tests {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
 
     use super::*;
 

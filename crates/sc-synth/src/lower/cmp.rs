@@ -15,9 +15,9 @@
     reason = "literals read best as a, b, c, p"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::Lit;
-use sc_word::{OpId, Pred};
+use craft_api::diag::Diagnostic;
+use craft_bit::Lit;
+use craft_word::{OpId, Pred};
 
 use super::logic::Gate;
 use super::{Lowerer, ModState, R};

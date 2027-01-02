@@ -44,8 +44,8 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
 use sc_grid::TileGrid;
 use sc_grid::rudy::{DensityIndex, NetBox, RudyError, rudy_boxes};
 
@@ -93,9 +93,9 @@ impl WireDensity {
         dbu_per_um: f64,
     ) -> Result<WireDensity, Diagnostic> {
         // The union of the boxes, in doubled units, as a fixed tree over the nets.
-        let union = sc_kernel::tree_reduce(
+        let union = craft_kernel::tree_reduce(
             boxes,
-            sc_kernel::GRAIN,
+            craft_kernel::GRAIN,
             |c| c.iter().fold(None, |a, b| join(a, *b)),
             join,
         )

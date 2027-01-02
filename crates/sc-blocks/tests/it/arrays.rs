@@ -1,8 +1,8 @@
 //! Macro arrays: the orientation relative to the block, the own block of a macro, the fill
 //! order by name, the macros fixed at their places, and the count of the rules.
 
+use craft_core::geom::Orient;
 use sc_bundle::{Cluster, Floorplan};
-use sc_core::geom::Orient;
 
 use crate::fixture::{design, design_full, design_with, diags, file, has, nodes};
 use crate::resolve::{array, base_block, block, col};

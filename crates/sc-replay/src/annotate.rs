@@ -1,6 +1,6 @@
 //! The annotation a replay stores in the design.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_power::annotation::{
     Annotation, AnnotationSource, DesignNets, Row, SourceKind, fingerprint,
 };
@@ -36,7 +36,7 @@ impl Replay {
         // period, half of the time at 1), so that the clock nets and the data densities of the
         // activity share one time base.
         let clock_density = 2.0 * self.cycles as f64 / ns;
-        let rows: Vec<Option<Row>> = sc_kernel::map_range(nl.nets.len(), |n| {
+        let rows: Vec<Option<Row>> = craft_kernel::map_range(nl.nets.len(), |n| {
             let Some(c) = self.net(n) else {
                 return u32::try_from(n)
                     .ok()

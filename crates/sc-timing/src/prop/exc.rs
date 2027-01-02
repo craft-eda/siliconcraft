@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use super::tags::{ExcState, Tag, TagTable};
 use super::{Arr, Env, LevelOut, NAN_ARR, VOut, merge_into};

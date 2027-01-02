@@ -6,9 +6,9 @@
 //! `tristate` that feeds any other op, or nothing, is `SYN0105`. An output port with no
 //! tri-state bit is an ordinary port.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::Lit;
-use sc_word::{OpId, StrId, ValueId};
+use craft_api::diag::Diagnostic;
+use craft_bit::Lit;
+use craft_word::{OpId, StrId, ValueId};
 
 use crate::codes::{SYN0103, SYN0105};
 

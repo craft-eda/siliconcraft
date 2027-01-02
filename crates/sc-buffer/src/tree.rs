@@ -16,9 +16,9 @@
 //! Cost: one stage estimate per stage and a visit of each sink; memory: the arrays of the tree.
 //! Nothing is sized by the design.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 
 use crate::codes::BAD_STAGE_TREE;
 use crate::stage::{SinkWire, StageModel, StageSink};

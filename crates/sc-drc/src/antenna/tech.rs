@@ -5,8 +5,8 @@
 //! A missing factor is 1 and a missing modifier is 0 (the values the reference publishes for the
 //! statements). A ratio that is missing has the limit 0, which is no limit.
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_db::library::{
     AntennaRatio, AntennaRules, Layer, LayerArea, LayerKind, LayerRatio, LayerRules,
 };
 

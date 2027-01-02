@@ -18,16 +18,16 @@
 pub mod delay;
 pub mod dont_use;
 pub mod multi;
-pub use sc_logic::npn;
+pub use craft_logic::npn;
 pub mod tie;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{
     FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, Repeater, SeqKind,
     Sequential,
 };
@@ -1452,7 +1452,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use sc_db::LoadedLib;
+    use craft_db::LoadedLib;
     use sc_libbuild::{LibInputs, SourceFile, build};
 
     #[test]
@@ -1475,7 +1475,7 @@ mod tests {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
         };
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

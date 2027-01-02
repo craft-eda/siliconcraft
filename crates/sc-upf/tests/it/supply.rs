@@ -1,8 +1,8 @@
 //! The supply commands (Task 3): ports, nets, sets, states, connections, equivalences,
 //! correlations, variations, `-update` (5.10) and the legacy rewrites (Annex D).
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::model::{
     Association, Connection, Correlation, Direction, Equivalence, Function, Members, NetState,
@@ -755,7 +755,7 @@ fn add_port_state_is_rewritten_to_add_supply_state() {
         "{}",
         n[0].message
     );
-    assert_eq!(notes(&current), [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes(&current), [] as [craft_api::diag::Diagnostic; 0]);
 }
 
 #[test]

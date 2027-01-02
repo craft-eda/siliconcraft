@@ -12,8 +12,8 @@ use crate::common;
 
 use std::fmt::Write as _;
 
-use sc_db::{Db, PortDir};
-use sc_kernel::Job;
+use craft_db::{Db, PortDir};
+use craft_kernel::Job;
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 const SC: Scenario = Scenario(0);
@@ -68,11 +68,11 @@ const GOLDEN: &[(&str, [u64; 4])] = &[
     ),
 ];
 
-fn load() -> sc_db::Snapshot {
+fn load() -> craft_db::Snapshot {
     let dir = std::path::Path::new(crate::manifest_dir()).join("testdata");
     let v = std::fs::read(dir.join("small.v")).unwrap();
     let sdc = std::fs::read_to_string(dir.join("small.sdc")).unwrap();
-    let (netlist, _) = sc_verilog::read::read(&v, "small.v").unwrap();
+    let (netlist, _) = craft_verilog::read::read(&v, "small.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
@@ -135,17 +135,17 @@ fn regression_pin_small_design() {
 ///   `slack = 900 - arrival`.
 #[test]
 fn an_endpoint_slack_by_hand_from_table_values() {
-    use sc_db::library::TableVar;
+    use craft_db::library::TableVar;
     let libs = common::sky130();
     let id = libs.cell("sky130_fd_sc_hd__inv_1").unwrap();
     let arc = libs
         .master(id)
         .arcs
         .iter()
-        .find(|a| a.kind == sc_db::library::ArcKind::Combinational)
+        .find(|a| a.kind == craft_db::library::ArcKind::Combinational)
         .unwrap();
     // The value of table `t` at slew `s` and load `c`, read from its axes and values.
-    let at = |t: &sc_db::library::Table, s: f64, c: f64| {
+    let at = |t: &craft_db::library::Table, s: f64, c: f64| {
         let (axis_s, axis_c) = if t.var_1 == Some(TableVar::InputSlewPs) {
             (&t.index_1, &t.index_2)
         } else {
@@ -182,15 +182,20 @@ fn an_endpoint_slack_by_hand_from_table_values() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let (na, ny) = (
-        t.add_net(sc_db::ROOT_SCOPE, "na", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "ny", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "na", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "ny", top).unwrap(),
     );
     for (name, dir, net) in [("a", PortDir::Input, na), ("y", PortDir::Output, ny)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
     let inst = t
-        .add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::LibCell(id))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            "u",
+            top,
+            craft_db::MasterRef::LibCell(id),
+        )
         .unwrap();
     for (pin, net) in [("A", na), ("Y", ny)] {
         let p = t.add_pin(inst, pin).unwrap();
@@ -236,7 +241,7 @@ fn the_drive_cell_adds_its_delay_at_the_load_over_its_delay_at_zero_load() {
     let rec = packed
         .arcs_of(buf)
         .iter()
-        .find(|a| a.kind == sc_db::library::ArcKind::Combinational)
+        .find(|a| a.kind == craft_db::library::ArcKind::Combinational)
         .unwrap();
     let est = calc(DelayMode::Correlate);
     let (slew, load) = (50.0, 5.0);
@@ -250,7 +255,7 @@ fn the_drive_cell_adds_its_delay_at_the_load_over_its_delay_at_zero_load() {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     for (name, dir) in [("a", PortDir::Input), ("y", PortDir::Output)] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();

@@ -26,10 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::id::{LibCellId, ModuleId, NameId, NetId, PortId};
-use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::id::{LibCellId, ModuleId, NameId, NetId, PortId};
+use craft_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Name, Netlist, Sel};
 use crate::Span;
@@ -118,7 +118,7 @@ impl Budget<'_> {
 }
 
 fn error(
-    code: sc_api::diag::Code,
+    code: craft_api::diag::Code,
     m: &Module<'_>,
     span: Span,
     msg: impl Into<String>,
@@ -159,7 +159,7 @@ impl Fold {
         }
     }
 
-    fn note(&self, code: sc_api::diag::Code, m: &Module<'_>, what: &str) -> Option<Diagnostic> {
+    fn note(&self, code: craft_api::diag::Code, m: &Module<'_>, what: &str) -> Option<Diagnostic> {
         let span = self.first?;
         Some(
             Diagnostic::new(
@@ -291,8 +291,8 @@ fn expr_span(e: &Expr) -> Option<Span> {
 /// A failure that the checks should have prevented.
 struct Internal(String);
 
-impl From<sc_db::DbError> for Internal {
-    fn from(e: sc_db::DbError) -> Self {
+impl From<craft_db::DbError> for Internal {
+    fn from(e: craft_db::DbError) -> Self {
         Self(e.to_string())
     }
 }
@@ -1152,7 +1152,7 @@ pub struct Text<'t> {
     pub release: Option<&'t (dyn Fn(std::ops::Range<usize>) + Sync)>,
 }
 
-/// Reads the Verilog files `texts` and loads them, as [`sc_verilog::read()`] for each file and
+/// Reads the Verilog files `texts` and loads them, as [`craft_verilog::read()`] for each file and
 /// then [`load`] do, with the same design and the same diagnostics: the notes of the reads in
 /// file order, then those of the load.
 ///
@@ -1160,7 +1160,7 @@ pub struct Text<'t> {
 /// was used, so the parse trees of the whole netlist are never in memory at once. With
 /// `scratch` the large tables of the design are moved to a file there as they grow
 /// ([`Txn::spill`]). A text with a directive, or one that does not read in parts (an error,
-/// notes or constants past the bounds of the reader), is read whole, as [`sc_verilog::read()`]
+/// notes or constants past the bounds of the reader), is read whole, as [`craft_verilog::read()`]
 /// reads it.
 ///
 /// # Errors
@@ -1193,7 +1193,7 @@ pub fn load_texts(
     let mut netlists = Vec::new();
     let mut failed = false;
     for t in texts {
-        match sc_verilog::read_in(t.bytes, t.file, &|n, each| {
+        match craft_verilog::read_in(t.bytes, t.file, &|n, each| {
             (0..n).into_par_iter().for_each(each);
         }) {
             Ok((nl, d)) => {
@@ -1256,7 +1256,7 @@ impl<'n> Modules<'n> for InMemory<'n> {
 /// Modules read from their text when they are used, one module per part of each text.
 struct TextModules<'t> {
     texts: &'t [Text<'t>],
-    outlines: Vec<sc_verilog::Outline>,
+    outlines: Vec<craft_verilog::Outline>,
     /// The text and the part of each module.
     parts: Vec<(usize, usize)>,
 }
@@ -1268,7 +1268,7 @@ impl<'t> TextModules<'t> {
         let mut outlines = Vec::new();
         let mut parts = Vec::new();
         for (t, text) in texts.iter().enumerate() {
-            let o = sc_verilog::outline(text.bytes, text.file).ok()?;
+            let o = craft_verilog::outline(text.bytes, text.file).ok()?;
             if o.parts() == 0 {
                 return None;
             }
@@ -1284,9 +1284,9 @@ impl<'t> TextModules<'t> {
         // heads of the modules.
         let all: Vec<usize> = (0..src.count()).collect();
         let rows = AtomicU64::new(0);
-        let consts: Vec<sc_verilog::ConstBits> = texts
+        let consts: Vec<craft_verilog::ConstBits> = texts
             .iter()
-            .map(|_| sc_verilog::ConstBits::default())
+            .map(|_| craft_verilog::ConstBits::default())
             .collect();
         let read = each_bounded(&|i| src.weight(i), &all, &|i| {
             let (m, n) = src.read(i, &consts[src.parts[i].0])?;
@@ -1298,7 +1298,8 @@ impl<'t> TextModules<'t> {
             src.release_one(i);
             head
         })?;
-        let mut notes: Vec<Vec<sc_verilog::PartNotes>> = texts.iter().map(|_| Vec::new()).collect();
+        let mut notes: Vec<Vec<craft_verilog::PartNotes>> =
+            texts.iter().map(|_| Vec::new()).collect();
         let mut heads = Vec::with_capacity(read.len());
         for (&(t, _), (n, h)) in src.parts.iter().zip(read) {
             notes[t].push(n);
@@ -1306,15 +1307,15 @@ impl<'t> TextModules<'t> {
         }
         let mut diags = Diags::new();
         for ((text, o), n) in texts.iter().zip(&src.outlines).zip(notes) {
-            diags.extend(sc_verilog::finish_parts(text.bytes, text.file, o, n)?);
+            diags.extend(craft_verilog::finish_parts(text.bytes, text.file, o, n)?);
         }
         Some((src, diags, heads))
     }
 
-    fn read(&self, i: usize, consts: &sc_verilog::ConstBits) -> Option<sc_verilog::Part<'t>> {
+    fn read(&self, i: usize, consts: &craft_verilog::ConstBits) -> Option<craft_verilog::Part<'t>> {
         let (t, k) = self.parts[i];
         let text = &self.texts[t];
-        sc_verilog::read_part(text.bytes, text.file, &self.outlines[t], k, consts)
+        craft_verilog::read_part(text.bytes, text.file, &self.outlines[t], k, consts)
     }
 
     fn range(&self, i: usize) -> std::ops::Range<usize> {
@@ -1332,7 +1333,8 @@ impl<'t> TextModules<'t> {
     /// Module `i` alone.
     fn one(&self, i: usize) -> Option<Module<'t>> {
         let [m] =
-            <[Module<'t>; 1]>::try_from(self.read(i, &sc_verilog::ConstBits::default())?.0).ok()?;
+            <[Module<'t>; 1]>::try_from(self.read(i, &craft_verilog::ConstBits::default())?.0)
+                .ok()?;
         Some(m)
     }
 }
@@ -2041,7 +2043,7 @@ impl ModPlan<'_> {
         txn: &mut Txn,
         rows: &mut Rows,
         sum: &mut LoadSummary,
-        pin: sc_core::id::PinId,
+        pin: craft_core::id::PinId,
         atom: Atom,
     ) -> Result<(), Internal> {
         if let Some(net) = self.net_of_atom(txn, rows, sum, atom)? {
@@ -2098,7 +2100,7 @@ impl ModPlan<'_> {
             }
         }
         let mut net_ids = Vec::with_capacity(made.len());
-        txn.add_net_bits(sc_db::ROOT_SCOPE, rows.module, &made, &mut net_ids)
+        txn.add_net_bits(craft_db::ROOT_SCOPE, rows.module, &made, &mut net_ids)
             .map_err(|(_, e)| e)?;
         sum.nets += u32::try_from(net_ids.len()).unwrap_or(u32::MAX);
         for (r, id) in leads.into_iter().zip(net_ids) {
@@ -2118,7 +2120,7 @@ impl ModPlan<'_> {
         ids: &[Option<ModuleId>],
         mid: ModuleId,
         sum: &mut LoadSummary,
-    ) -> Result<Vec<sc_core::id::InstId>, Internal> {
+    ) -> Result<Vec<craft_core::id::InstId>, Internal> {
         let mut made = Vec::with_capacity(insts.len());
         for ip in insts {
             let master =
@@ -2131,7 +2133,7 @@ impl ModPlan<'_> {
             made.push((m.text(m.insts[ip.inst as usize].name), master));
         }
         let mut inst_ids = Vec::with_capacity(made.len());
-        txn.add_insts(sc_db::ROOT_SCOPE, mid, &made, &mut inst_ids)
+        txn.add_insts(craft_db::ROOT_SCOPE, mid, &made, &mut inst_ids)
             .map_err(|(_, e)| e)?;
         sum.insts += u32::try_from(inst_ids.len()).unwrap_or(u32::MAX);
         Ok(inst_ids)

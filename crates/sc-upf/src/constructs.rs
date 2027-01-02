@@ -8,8 +8,8 @@
 //! the task that reads it changes the row. The four commands of earlier UPF versions that the
 //! standard does not define are `extra` rows with their own code ([`crate::codes::UPF0002`]).
 
-use sc_api::construct_table;
-use sc_api::coverage::Construct;
+use craft_api::construct_table;
+use craft_api::coverage::Construct;
 
 /// The versions of the reference that inventory entries cite.
 pub const VERSIONS: &[&str] = &["ieee1801-2018"];

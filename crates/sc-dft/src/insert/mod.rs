@@ -28,10 +28,10 @@ mod segment;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_db::library::{FnVar, Function, Master};
-use sc_db::{Design, LibSet, MasterRef, PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_db::library::{FnVar, Function, Master};
+use craft_db::{Design, LibSet, MasterRef, PortDir, Txn};
 use serde_json::json;
 
 use crate::codes::{
@@ -626,7 +626,7 @@ fn analyse(
         }
     }
     let planned = run(threads, || {
-        sc_kernel::try_map_costed(
+        craft_kernel::try_map_costed(
             &segs,
             |s| s.flops.len() as u64 + 1,
             |_, s| plan_segment(&model, s, flops),
@@ -664,7 +664,7 @@ fn analyse(
     if opts.reset_fix {
         let items: Vec<(InstId, Control)> = rules.internal_async.clone();
         let made = run(threads, || {
-            sc_kernel::try_map(&items, |_, &(inst, control)| {
+            craft_kernel::try_map(&items, |_, &(inst, control)| {
                 let mi = row(inst)?;
                 let name = model.full_name(mi, inst);
                 let hold = || {
@@ -754,7 +754,7 @@ fn run<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> Result<R, Diagn
     if threads == 0 {
         Ok(f())
     } else {
-        sc_kernel::run_at(threads, f)
+        craft_kernel::run_at(threads, f)
     }
 }
 
@@ -902,7 +902,7 @@ pub fn insert(
                 Ok((*id, net))
             }
             PortPlan::Create(name) => {
-                let net = ap.txn.add_net(sc_db::ROOT_SCOPE, name, top)?;
+                let net = ap.txn.add_net(craft_db::ROOT_SCOPE, name, top)?;
                 let port = ap.txn.add_port(top, name, None, dir)?;
                 ap.txn.connect_port(port, Some(net))?;
                 created.push(name.clone());
@@ -949,7 +949,7 @@ pub fn insert(
         let name = ap.namer.inst(top)?;
         let inst = ap
             .txn
-            .add_inst(sc_db::ROOT_SCOPE, &name, top, MasterRef::LibCell(g.cell))?;
+            .add_inst(craft_db::ROOT_SCOPE, &name, top, MasterRef::LibCell(g.cell))?;
         let master = libs.master(g.cell);
         for (ix, net) in [(g.a, se_net), (g.b, tm_net), (g.out, out)] {
             let pin = ap.txn.add_pin(inst, &master.pins[usize::from(ix)].name)?;
@@ -1035,9 +1035,12 @@ pub fn insert(
             // The multiplexer of the shared scan out port: no cell to take a scope from, so it
             // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(top)?;
-            let inst =
-                ap.txn
-                    .add_inst(sc_db::ROOT_SCOPE, &name, top, MasterRef::LibCell(mux.cell))?;
+            let inst = ap.txn.add_inst(
+                craft_db::ROOT_SCOPE,
+                &name,
+                top,
+                MasterRef::LibCell(mux.cell),
+            )?;
             let pins: Vec<(u16, NetId)> = [
                 (mux.pins.hi, last),
                 (mux.pins.sel, select),
@@ -1139,9 +1142,9 @@ pub fn insert(
             // The gate of a reset net: the net has no one cell to take a scope from, so the gate
             // stays in the top scope of the hierarchy record (bare `g<k>`).
             let name = ap.namer.inst(m)?;
-            let inst = ap
-                .txn
-                .add_inst(sc_db::ROOT_SCOPE, &name, m, MasterRef::LibCell(g.cell))?;
+            let inst =
+                ap.txn
+                    .add_inst(craft_db::ROOT_SCOPE, &name, m, MasterRef::LibCell(g.cell))?;
             let master = libs.master(g.cell);
             for (ix, net) in [(g.a, r.net), (g.b, t), (g.out, out)] {
                 let pin = ap.txn.add_pin(inst, &master.pins[usize::from(ix)].name)?;

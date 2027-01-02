@@ -6,16 +6,16 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_core::id::DpRegionId;
-use sc_db::DpRegionTable;
-use sc_db::Role;
-use sc_kernel::{Env, run_at};
-use sc_logic::{LocalLit, Network};
-use sc_pass::rewrite::{Gain, Generator, Layout, Priority, RoundCfg, Seeding, run_round};
-use sc_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::id::DpRegionId;
+use craft_db::DpRegionTable;
+use craft_db::Role;
+use craft_kernel::{Env, run_at};
+use craft_logic::{LocalLit, Network};
+use craft_pass::rewrite::{Gain, Generator, Layout, Priority, RoundCfg, Seeding, run_round};
+use craft_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::rewrite::{
     BitCfg, BitRepl, BitTarget, BitWindow, FoldReport, RewriteRefinement, fold_constants,
 };
@@ -452,7 +452,7 @@ fn the_fold_scans_the_module_once_not_once_per_round() {
     let mut ir = random_ir(11, 1500);
     let m = ir.modules()[0];
     let rows = ir.nodes_of(m).len() as u64;
-    ir.set_probes(sc_bit::Probes::counting());
+    ir.set_probes(craft_bit::Probes::counting());
     let rep = fold_constants(
         &mut ir,
         &[],
@@ -578,7 +578,7 @@ fn the_loop_check_stops_at_the_levels_of_the_session() {
         g = ir.and(m, g, a, None).unwrap();
     }
     ir.add_output(m, "y", 0, g).unwrap();
-    ir.set_probes(sc_bit::Probes::counting());
+    ir.set_probes(craft_bit::Probes::counting());
     let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
     let top = t.net().num_ids() - 1;
     let [f0, f1] = t.net().gate_of(top).unwrap().fanins.map(LocalLit::raw);

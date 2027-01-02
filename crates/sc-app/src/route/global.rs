@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use sc_route::{RouteGlobalKnobs, RouteMazeKnobs, Stop};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,7 +17,7 @@ use super::estimate::{
 };
 use sc_route::groute::{Groute, GrouteCapacity};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RouteGlobalCmd));
 }
 
@@ -68,7 +68,7 @@ pub struct RouteGlobalOut {
 
 /// The metrics `route.global.iter.regions.*` and `route.global.iter.bulk.*` of each iteration:
 /// the work of the searches of each kind of phase (counts, never times).
-fn phase_work_metrics(ev: &mut sc_api::event::EventBuf, iterations: &[sc_route::IterStat]) {
+fn phase_work_metrics(ev: &mut craft_api::event::EventBuf, iterations: &[sc_route::IterStat]) {
     for s in iterations {
         let k = Some(s.iteration);
         for (kind, w) in [("regions", &s.regions), ("bulk", &s.bulk)] {

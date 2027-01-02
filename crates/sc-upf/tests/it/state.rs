@@ -1,7 +1,7 @@
 //! Power states, transitions, groups, expressions and the legacy PST commands (Task 5).
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::expr::{self, Edge, Expr, Literal, Name, Rel, TimeUnit};
 use sc_upf::model::{
     LegacyPst, LegacyPstState, Legality, PowerStateGroup, PowerStates, Real, Ref, Simstate,
@@ -812,7 +812,7 @@ fn describe_state_transition_is_rewritten_with_a_note() {
         "{}",
         n[0].message
     );
-    assert_eq!(notes_of(&hand), [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes_of(&hand), [] as [craft_api::diag::Diagnostic; 0]);
     let m = fails("describe_state_transition t -from A -to B\n", "UPF0035");
     assert!(m.contains("-object"), "{m}");
     fails(
@@ -907,7 +907,7 @@ fn a_pst_is_kept_as_a_legacy_table() {
         .cloned()
         .collect();
     assert_eq!(n.len(), 4, "a note per legacy command: {n:#?}");
-    assert_eq!(notes_of(&legacy), [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes_of(&legacy), [] as [craft_api::diag::Diagnostic; 0]);
     for (note, cmd) in n.iter().zip([
         "create_pst",
         "add_pst_state",

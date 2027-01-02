@@ -26,7 +26,7 @@
 //!   narrower leaf is that leaf read as zero extended; a `sext` of one under a `sext` is that
 //!   leaf read as sign extended. A value whose bound needs more than its own tree stays an
 //!   operand: a missed merge, never a wrong result. The interval is new code: the range facts of
-//!   `sc-word` describe the wrapped value of an op, not the integer sum of its leaves. Source:
+//!   `craft-word` describe the wrapped value of an op, not the integer sum of its leaves. Source:
 //!   interval arithmetic for bitwidth analysis, `[@stephenson-bitwise-2000]`.
 //! - Every value inside a tree has exactly one reader, which is the next node of the tree, and
 //!   the width of the root. A value with another reader ends the tree there and is lowered
@@ -46,7 +46,7 @@
 //!
 //! Parallel work. The reader counts of a module are a dense table of atomics sized by the
 //! values of the module (one count and one sum of reader IDs per value: with a count of one,
-//! the sum is the one reader). The chunks of ops are read in parallel by `sc_kernel::map_range`
+//! the sum is the one reader). The chunks of ops are read in parallel by `craft_kernel::map_range`
 //! (`CHUNK` ops each, read-only, results in chunk order, so the plans do not depend on the
 //! thread count); each chunk finds its roots and walks their trees. The rewrites are serial and
 //! edit-sized: one `rewrite_op` for each root in op order and one `kill_ops` for each module
@@ -62,13 +62,13 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, map_range};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, map_range};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Ext, MaccTerm, OpId, OpKind, OpSpec, Stage, ValueId, ValueRank, WModuleId, WordIr, check_stage,
 };
 
@@ -1006,7 +1006,7 @@ impl CsaMerge {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<CsaMerge, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<CsaMerge, Diagnostic> {
         let own = crate::knobs::CsaMergeKnobs::from_values(knobs)?;
         Ok(CsaMerge::with(CsaCfg {
             off: !own.trees,
@@ -1059,7 +1059,7 @@ impl Pass<WordSubject> for CsaMerge {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CsaRefinement;
 
-impl sc_pass::Check<WordSubject> for CsaRefinement {
+impl craft_pass::Check<WordSubject> for CsaRefinement {
     type Evidence = CsaEvidence;
 
     fn check(
@@ -1069,7 +1069,7 @@ impl sc_pass::Check<WordSubject> for CsaRefinement {
         _: &CsaEvidence,
         env: &Env,
         patterns: u32,
-    ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
+    ) -> Result<Vec<craft_pass::Mismatch>, Diagnostic> {
         crate::word::WordRefinement.check(before, after, &(), env, patterns)
     }
 }
@@ -1100,7 +1100,7 @@ pub fn check_edits(
         .into_iter()
         .filter(|m| !before.is_library(*m))
         .collect();
-    sc_kernel::try_map_costed(
+    craft_kernel::try_map_costed(
         &modules,
         |m| before.ops_of(*m).len() as u64,
         |_, m| {

@@ -21,14 +21,14 @@ fn def_text() -> String {
     format!("{}{extra}{}", &base[..at], &base[at..])
 }
 
-fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
+fn placed(dir: &std::path::Path) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     // The hand values are of the capacity with no reserve, as the kits of the flows set it.
     for k in ["route.estimate.reserve_max", "route.estimate.reserve_min"] {
         ctx.env
             .knobs
-            .insert(k.to_owned(), sc_api::knob::KnobValue::Float(1.0));
+            .insert(k.to_owned(), craft_api::knob::KnobValue::Float(1.0));
     }
     run(
         &reg,
@@ -50,7 +50,7 @@ fn placed(dir: &std::path::Path) -> sc_kernel::Ctx {
     ctx
 }
 
-fn congestion(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn congestion(ctx: &mut craft_kernel::Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "place.congestion", ctx, p)
 }
 
@@ -155,7 +155,7 @@ fn the_work_charged_counts_the_shapes_and_the_pads() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = placed(dir.path());
     let mut work = |max_layer: &str| {
-        ctx.env.job = sc_kernel::Job::new(None);
+        ctx.env.job = craft_kernel::Job::new(None);
         let p = json!({"tile_um": 15.0, "min_layer": "met2", "max_layer": max_layer});
         congestion(&mut ctx, p).unwrap();
         ctx.env.job.progress().done
@@ -211,7 +211,7 @@ fn the_map_does_not_depend_on_the_thread_count() {
         let map = dir.path().join(format!("map{threads}.tsv"));
         let p = json!({"tile_um": 1.0, "min_layer": "li1", "max_layer": "met5",
                        "map_out": map.display().to_string()});
-        let out = sc_kernel::run_at(threads, || congestion(&mut ctx, p.clone())).unwrap();
+        let out = craft_kernel::run_at(threads, || congestion(&mut ctx, p.clone())).unwrap();
         texts.push((out.unwrap(), std::fs::read_to_string(&map).unwrap()));
     }
     assert_eq!(texts[0], texts[1]);
@@ -228,7 +228,7 @@ fn the_global_placement_gives_its_peak_density_and_the_congestion_of_its_result(
     // run with a grid.
     ctx.env.knobs.insert(
         "place.routability.enabled".to_owned(),
-        sc_api::knob::KnobValue::Bool(false),
+        craft_api::knob::KnobValue::Bool(false),
     );
     let reg = standard();
     let plain = run(&reg, "place.global", &mut ctx, json!({"init": "current"})).unwrap();

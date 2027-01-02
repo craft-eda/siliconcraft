@@ -71,7 +71,7 @@
 //!   clock gate, its clock pin); a register output reads no pin, so it is not.
 //!
 //! Parallelism: the work per instance is independent. The instances are cut by cost into tasks of
-//! about `TASK_COST` units (`sc_kernel::cost_ranges`; the cost of a cell is its groups times the
+//! about `TASK_COST` units (`craft_kernel::cost_ranges`; the cost of a cell is its groups times the
 //! rows of their conditions, computed once per library cell, and each item is capped at a share
 //! of the 32 bits of the prefix sums that depends on the number of instances only), which the pool
 //! balances by stealing. A task sums its instances by group in instance order; the parts are
@@ -96,14 +96,14 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId};
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, LibCellId};
+use craft_db::library::{
     ArcKind, FnVar, Function, InternalPowerArc, Master, MasterClass, MasterPin, PinDirection,
     PinUse, Sense, TableVar,
 };
-use sc_db::{LibSet, PinRole, Snapshot};
-use sc_kernel::{Job, try_map};
+use craft_db::{LibSet, PinRole, Snapshot};
+use craft_kernel::{Job, try_map};
 use sc_timing::types::VertexId;
 use sc_timing::{El, Rf, Scenario, Timer};
 
@@ -798,7 +798,7 @@ struct Shared<'a> {
     sc: Scenario,
     libs: &'a LibSet,
     recs: &'a [Rec],
-    pins: &'a sc_db::Csr<(u16, u32, u32)>,
+    pins: &'a craft_db::Csr<(u16, u32, u32)>,
     acts: &'a Activities,
     /// The counts of a replay for the cells.
     cells: &'a CellCounts,
@@ -842,8 +842,8 @@ fn energy(
         };
         if let Some(t) = table {
             sum += t.at(|v| match v {
-                sc_db::library::TableVar::InputSlewPs => s,
-                sc_db::library::TableVar::LoadFf => load,
+                craft_db::library::TableVar::InputSlewPs => s,
+                craft_db::library::TableVar::LoadFf => load,
                 _ => f64::NAN,
             });
         }
@@ -1461,19 +1461,19 @@ pub fn analyse(
     let graph = timer.graph();
     let nv = graph.vertices();
     let n_pins = design.pins.len();
-    let recs: Vec<Rec> = sc_kernel::map_range(libs.cell_count() as usize, |i| {
+    let recs: Vec<Rec> = craft_kernel::map_range(libs.cell_count() as usize, |i| {
         rec_of(libs, LibCellId::new(id(i)))
     });
     job.check()?;
 
     // The pins of each instance of a library cell: pin of the cell, vertex and net of the
     // activities.
-    let cell_vertices = sc_kernel::compact(nv, |v| {
+    let cell_vertices = craft_kernel::compact(nv, |v| {
         graph.is_live(id(v))
             && graph.vertex_src[v].0 < n_pins
             && timer.vertex_info(VertexId(id(v))).cell.is_some()
     });
-    let pairs: Vec<(u32, (u16, u32, u32))> = sc_kernel::map_range(cell_vertices.len(), |i| {
+    let pairs: Vec<(u32, (u16, u32, u32))> = craft_kernel::map_range(cell_vertices.len(), |i| {
         let v = cell_vertices[i];
         let src = graph.vertex_src[v as usize].0;
         let pin = timer.vertex_info(VertexId(v)).pin;
@@ -1486,10 +1486,10 @@ pub fn analyse(
         (design.pins.inst.get(src).raw(), (pin, v, net))
     });
     drop(cell_vertices);
-    let pins = sc_kernel::csr_from_pairs(design.insts.len() as usize, &pairs)?;
+    let pins = craft_kernel::csr_from_pairs(design.insts.len() as usize, &pairs)?;
     drop(pairs);
     // The library cell of each instance with pins (a lookup of the timer once per instance).
-    let cell_ids: Vec<u32> = sc_kernel::map_range(design.insts.len() as usize, |i| {
+    let cell_ids: Vec<u32> = craft_kernel::map_range(design.insts.len() as usize, |i| {
         pins.row(i).first().map_or(NONE, |p| {
             id(timer
                 .vertex_info(VertexId(p.1))
@@ -1501,16 +1501,16 @@ pub fn analyse(
     // Instances of cells without Liberty (fill and tap cells) have no power data: they are
     // counted in one note and left out of the groups and of the voltage check.
     let n_all = design.insts.len() as usize;
-    let skipped = sc_kernel::compact(n_all, |i| {
+    let skipped = craft_kernel::compact(n_all, |i| {
         !pins.row(i).is_empty() && !recs[cell_of(id(i))].has_liberty
     });
-    let insts = sc_kernel::compact(n_all, |i| {
+    let insts = craft_kernel::compact(n_all, |i| {
         !pins.row(i).is_empty() && recs[cell_of(id(i))].has_liberty
     });
     job.check()?;
 
     // A library without a voltage: the lowest instance that uses it.
-    let no_volt = sc_kernel::compact(insts.len(), |i| recs[cell_of(insts[i])].volt.is_none());
+    let no_volt = craft_kernel::compact(insts.len(), |i| recs[cell_of(insts[i])].volt.is_none());
     if let Some(&i) = no_volt.first() {
         let lib = &libs.libs[recs[cell_of(insts[i as usize])].lib];
         return Err(Diagnostic::new(
@@ -1538,11 +1538,11 @@ pub fn analyse(
     // so that the sum fits 32 bits (the cap depends on the number of instances only). The cut
     // depends on the costs only, not on the thread count.
     let cap = cost_cap(insts.len());
-    let costs: Vec<u32> = sc_kernel::map_range(insts.len(), |k| {
+    let costs: Vec<u32> = craft_kernel::map_range(insts.len(), |k| {
         u32::try_from(recs[cell_of(insts[k])].cost.min(cap)).unwrap_or(u32::MAX)
     });
-    let ranges = match sc_kernel::exclusive_scan(&costs) {
-        Some(prefix) => sc_kernel::cost_ranges(&prefix),
+    let ranges = match craft_kernel::exclusive_scan(&costs) {
+        Some(prefix) => craft_kernel::cost_ranges(&prefix),
         None => (0..insts.len())
             .step_by(256)
             .map(|s| s..(s + 256).min(insts.len()))
@@ -1736,16 +1736,16 @@ mod tests {
             fanout_load: None,
             function: None,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes: Vec::new(),
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 

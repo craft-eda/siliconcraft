@@ -13,7 +13,7 @@
 //! over the patterns, on both, and the block of a tiling is that of its largest pattern, so
 //! that any pattern and any mirror of the whole tile keep every spacing.
 
-use sc_core::geom::Orient;
+use craft_core::geom::Orient;
 
 use crate::problem::{BOTTOM, LEFT, Problem, RIGHT, TOP};
 
@@ -186,8 +186,8 @@ pub fn shapes(p: &Problem, m: u32, count: u32, limit: [i64; 2]) -> Vec<Shape> {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
-    use sc_db::Csr;
+    use craft_core::geom::{Point, Rect};
+    use craft_db::Csr;
     use sc_place::{ObjTable, PlaceModel, RowModel};
 
     use super::*;

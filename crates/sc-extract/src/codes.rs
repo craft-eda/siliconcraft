@@ -1,6 +1,6 @@
 //! The diagnostic codes of the extractor (`EXT`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// No library set is loaded.
 pub const EXT0001: Code = Code::error("EXT0001");

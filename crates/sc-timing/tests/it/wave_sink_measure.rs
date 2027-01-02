@@ -17,8 +17,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_core::id::LibCellId;
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::{LibSet, LoadedLib};
 use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::ceff::{arc_resistance, ceff};
@@ -51,7 +51,7 @@ fn line(name: &str, v: &mut [f64]) {
 
 /// The packed ASAP7 RVT library with the CCS waveforms, `None` without `SC_ASAP7_CCS`.
 fn ccs_lib() -> Option<PackedLib> {
-    let ccs_dir = sc_testdata::asap7_ccs()?;
+    let ccs_dir = craft_testdata::asap7_ccs()?;
     let (c, _) = kit("ccs", &ccs_dir);
     let set = LibSet::from_libraries(
         "tt",

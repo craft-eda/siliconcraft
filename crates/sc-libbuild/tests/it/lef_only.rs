@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::library::{DelayKind, decode};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::library::{DelayKind, decode};
+use craft_rckit::testing::Second;
+use craft_rcmodel::content::{Content, ResistanceSet};
 use sc_libbuild::{Built, FitKnobs, TechRc, build_files_multi};
-use sc_rckit::testing::Second;
-use sc_rcmodel::content::{Content, ResistanceSet};
 
 const LIBERTY: &str = "library (two_mask) { delay_model : table_lookup; time_unit : \"1ps\"; \
     capacitive_load_unit (1,ff); voltage_unit : \"1V\"; \
@@ -75,7 +75,7 @@ fn a_library_from_lef_alone_has_the_geometry_and_no_delay_data() {
     for (a, b) in lib.masters.iter().zip(&with.library.masters) {
         assert_eq!((&a.name, a.size), (&b.name, b.size));
         assert_eq!(a.obstructions, b.obstructions, "{}", a.name);
-        let pins = |m: &sc_db::library::Master| -> Vec<_> {
+        let pins = |m: &craft_db::library::Master| -> Vec<_> {
             m.pins
                 .iter()
                 .map(|p| (p.name.clone(), p.direction, p.shapes.clone()))
@@ -188,7 +188,7 @@ fn tables_that_do_not_fit_the_routing_layers_are_refused_with_their_own_codes() 
 fn wires(file: Content) -> sc_libbuild::RcModelInput {
     sc_libbuild::RcModelInput {
         name: "t.json".into(),
-        bytes: sc_rckit::testing::bytes(file),
+        bytes: craft_rckit::testing::bytes(file),
         corner: "test".to_owned(),
         temp_c: 35.0,
         track_fill: 1.0,
@@ -226,14 +226,14 @@ const LAYERS: [&str; 3] = ["M1", "M2", "m3"];
 
 /// The content of its file.
 fn made_up() -> Content {
-    sc_rckit::testing::content(&LAYERS, Second::Plates)
+    craft_rckit::testing::content(&LAYERS, Second::Plates)
 }
 
 /// Breaks when a layer or a via keeps another value than that of the model, the temperature, the
 /// width or the pitch is not read, or the library does not come back with its model.
 #[test]
 fn the_model_file_gives_every_value_and_is_stored() {
-    use sc_rckit::testing::{ABOVE, BULK, GROUND, LEAST, REACH, SIDE, THICKNESS, VIA};
+    use craft_rckit::testing::{ABOVE, BULK, GROUND, LEAST, REACH, SIDE, THICKNESS, VIA};
     let input = wires(made_up());
     let built = with_model("rc_some", input.clone()).unwrap_or_else(|d| panic!("{d:#?}"));
     let lib = &built.library;
@@ -498,7 +498,7 @@ fn the_model_file_is_the_only_source_and_answers_every_layer() {
     let changed = |change: &dyn Fn(&mut ResistanceSet)| {
         let mut f = made_up();
         change(&mut f.resistance[0].1);
-        let bytes = sc_rckit::testing::bytes(f);
+        let bytes = craft_rckit::testing::bytes(f);
         of(&|m| m.bytes = bytes.clone())
     };
     let no_wire = |r: &mut ResistanceSet| r.wires[1].1.coefficients = None;
@@ -565,13 +565,13 @@ fn the_library_keeps_what_the_extraction_needs_of_the_lef() {
     let id = |i: usize| u32::try_from(i).unwrap();
     assert_eq!(
         lib.extra.wrong_way_widths,
-        [(sc_core::id::LayerId::new(id(m3)), 300)]
+        [(craft_core::id::LayerId::new(id(m3)), 300)]
     );
     // The cells are in the order of their names.
     let late = lib.masters.iter().position(|m| m.name == "late").unwrap();
     assert_eq!(late, 1);
     assert_eq!(
         lib.extra.router_only,
-        [(sc_core::id::LibCellId::new(1), vec![1, 2, 4])]
+        [(craft_core::id::LibCellId::new(1), vec![1, 2, 4])]
     );
 }

@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A FLUTE lookup table file is missing data or malformed.
 pub const LUT_DATA: Code = Code::error("STN0001");

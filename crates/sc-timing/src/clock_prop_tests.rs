@@ -8,8 +8,8 @@
     reason = "hand values and short names in numeric tests"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_db::PortDir;
+use craft_api::diag::Diagnostic;
+use craft_db::PortDir;
 
 use crate::knobs::TimingKnobs;
 use crate::timer::Timer;
@@ -55,19 +55,19 @@ const PORTS: Ports<'static> = &[
 ];
 
 /// `clk -> u_i1 -> u_i2 -> {u_ff1/CK, u_ff2/CK}`, `din -> u_ff1 -> u_ff2 -> dout`.
-fn tree() -> sc_db::Snapshot {
+fn tree() -> craft_db::Snapshot {
     design(INSTS, PORTS)
 }
 
 /// [`tree`] in a database with every port placed at the left edge (the cells are in a row,
 /// 10 um apart), for Steiner wires.
-fn placed_db() -> sc_db::Db {
-    use sc_core::geom::{Orient, Point, Rect};
+fn placed_db() -> craft_db::Db {
+    use craft_core::geom::{Orient, Point, Rect};
     let mut db = design_db(INSTS, PORTS);
     let mut x = db.begin();
     for k in 0..PORTS.len() {
         let pin = x
-            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .add_io_pin(craft_core::id::PortId::new(u32::try_from(k).unwrap()))
             .unwrap();
         x.set_io_pin_shape(
             pin,
@@ -79,14 +79,14 @@ fn placed_db() -> sc_db::Db {
             x: 0,
             y: 3_000 * i32::try_from(k).unwrap(),
         };
-        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+        x.place_io_pin(pin, at, Orient::N, craft_db::PlaceStatus::Placed)
             .unwrap();
     }
     let _ = x.commit("ports");
     db
 }
 
-fn placed() -> sc_db::Snapshot {
+fn placed() -> craft_db::Snapshot {
     placed_db().snapshot()
 }
 
@@ -320,7 +320,7 @@ fn the_clock_transition_is_per_edge_and_ignored_by_a_propagated_clock() {
 /// The clock slew `[rf]` of the timer at `name` for `el`, as the checks read it.
 fn clock_slew_at(t: &mut Timer, name: &str, el: El) -> [f64; 2] {
     let v = at(t, name);
-    t.forward_ready(&sc_kernel::Job::new(None)).unwrap();
+    t.forward_ready(&craft_kernel::Job::new(None)).unwrap();
     t.clock_slew_ready(v, SC, el).unwrap()
 }
 
@@ -461,7 +461,7 @@ fn a_propagated_pin_counts_the_delay_from_the_source() {
     close(clock_at(&mut t, "u_ff1/CK", Rf::Rise, El::Late), lat[0]);
     // The part before the pin stays ideal.
     close(clock_at(&mut t, "u_i1/Y", Rf::Fall, El::Late), 0.0);
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     assert!(sinks.iter().all(|s| s.propagated));
 }
@@ -522,7 +522,7 @@ fn the_gate_enable_reads_the_propagated_gate_arrival() {
 
 /// `clk` clocks the divider `u_div` behind two inverters; the generated clock `div` on
 /// `u_div/Q` clocks `u_ff`.
-fn divider() -> sc_db::Snapshot {
+fn divider() -> craft_db::Snapshot {
     design(
         &[
             ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
@@ -599,7 +599,7 @@ fn propagated_values_are_bit_identical_at_1_8_16_threads() {
     };
     let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
     let bits = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (mut t, _) = timer_with(&placed(), &sdc, &k).unwrap();
             let mut out = Vec::new();
             for name in ["u_ff1/CK", "u_ff2/CK", "u_ff2/D", "u_i2/Y"] {
@@ -660,7 +660,7 @@ fn clock_nets_get_a_wire_in_propagated_mode() {
 /// timer.
 #[test]
 fn a_move_in_the_clock_network_equals_a_fresh_timer() {
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = placed_db();
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
@@ -678,7 +678,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
     t.update(&job).unwrap();
@@ -686,7 +686,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     let snap = db.snapshot();
     let d = &snap.design;
     let i2 = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| d.inst_name(i) == "u_i2")
         .unwrap();
     let mut x = db.begin();
@@ -694,7 +694,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
         i2,
         Point { x: 200_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
@@ -731,7 +731,7 @@ fn a_move_in_the_clock_network_equals_a_fresh_timer() {
     let snap = db.snapshot();
     let d = &snap.design;
     let n2 = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| d.net_name(n) == "n2")
         .unwrap();
     let inv = d.libs.as_ref().unwrap().cell("INV").unwrap();
@@ -786,7 +786,7 @@ fn a_clock_used_as_data_starts_at_the_propagated_arrival() {
 
 /// `u_ff1` behind two inverters launches into `u_ff2` on the port net, and `u_ff2` into
 /// `u_ff1` through an inverter.
-fn skewed() -> sc_db::Snapshot {
+fn skewed() -> craft_db::Snapshot {
     design(
         &[
             ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
@@ -816,7 +816,7 @@ fn latency_and_skew_queries_give_the_hand_values() {
              set_propagated_clock [get_clocks clk]\n"
         ),
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     // `u_i2` drives one clock pin (1 fF).
     let s1f = inv_s(false, S0, 2.0);
     let s1r = inv_s(true, S0, 2.0);
@@ -867,7 +867,7 @@ fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
         &tree(),
         &format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n"),
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (lat, slew) = tree_lat();
     let pins = [
         at(&mut t, "u_i1/Y"),
@@ -899,7 +899,7 @@ fn the_clock_at_a_pin_of_the_network_gives_the_hand_values() {
 
 /// [`divider`] with an OR gate that joins the master clock and the divided one ahead of a
 /// second register: `u_m/Y` carries `clk` and `div`.
-fn divider_mux() -> sc_db::Snapshot {
+fn divider_mux() -> craft_db::Snapshot {
     design(
         &[
             ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
@@ -949,7 +949,7 @@ fn merged_latency(
 /// entry that is not propagated is left out.
 #[test]
 fn the_clock_at_a_pin_of_two_clocks_counts_both_from_the_master_source() {
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let div = "create_generated_clock -name div -source [get_pins u_div/CK] -divide_by 2 \
                [get_pins u_div/Q]\n";
     let (mut t, _) = timer(
@@ -1005,7 +1005,7 @@ fn the_skew_of_an_ideal_clock_reads_the_constraints() {
         &skewed(),
         &format!("{HEAD}set_clock_latency 40 [get_pins u_ff1/CK]\n"),
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let sk = t.clock_skew(crate::types::Scenario(0), &job).unwrap();
     close(sk[0].global[Rf::Rise.idx()].unwrap().skew(), 40.0);
     // Both pairs have a skew of magnitude 40; the tie goes to the pair first by key: the
@@ -1029,18 +1029,18 @@ fn notes_of(t: &mut Timer, code: &str) -> Vec<String> {
 }
 
 /// [`placed_db`] for any design: every port placed at the left edge.
-fn placed_db_of(insts: Insts<'_>, ports: Ports<'_>) -> sc_db::Db {
+fn placed_db_of(insts: Insts<'_>, ports: Ports<'_>) -> craft_db::Db {
     placed_db_with(crate::timer::tests::libs(), insts, ports)
 }
 
 /// [`placed_db_of`] with the library set `libs`.
-fn placed_db_with(libs: sc_db::LibSet, insts: Insts<'_>, ports: Ports<'_>) -> sc_db::Db {
-    use sc_core::geom::{Orient, Point, Rect};
+fn placed_db_with(libs: craft_db::LibSet, insts: Insts<'_>, ports: Ports<'_>) -> craft_db::Db {
+    use craft_core::geom::{Orient, Point, Rect};
     let mut db = crate::timer::tests::design_db_in(libs, insts, ports);
     let mut x = db.begin();
     for k in 0..ports.len() {
         let pin = x
-            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .add_io_pin(craft_core::id::PortId::new(u32::try_from(k).unwrap()))
             .unwrap();
         x.set_io_pin_shape(
             pin,
@@ -1052,7 +1052,7 @@ fn placed_db_with(libs: sc_db::LibSet, insts: Insts<'_>, ports: Ports<'_>) -> sc
             x: 0,
             y: 3_000 * i32::try_from(k).unwrap(),
         };
-        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+        x.place_io_pin(pin, at, Orient::N, craft_db::PlaceStatus::Placed)
             .unwrap();
     }
     let _ = x.commit("ports");
@@ -1151,7 +1151,7 @@ fn a_network_latency_behind_a_propagated_pin_is_tim0286() {
     close(clock_at(&mut t, "u_ffx/CK", Rf::Fall, El::Late), 40.0);
     let v = at(&mut t, "u_ffx/CK");
     close2(t.slew(v, SC).unwrap()[El::Late.idx()], [0.0, 0.0]);
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let sinks = t.clock_latency(crate::types::Scenario(0), &job).unwrap();
     let x = sinks.iter().find(|s| s.pin == v).unwrap();
     assert!(!x.propagated);
@@ -1250,7 +1250,7 @@ fn a_generated_clock_is_bit_identical_at_1_8_16_threads() {
     };
     let sdc = format!("{HEAD}{CLK_SLEW}{DIV_SDC}set_propagated_clock [get_clocks {{clk div}}]\n");
     let bits = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (mut t, _) = timer_with(&divider(), &sdc, &k).unwrap();
             let mut out = Vec::new();
             for name in ["u_div/CK", "u_ff/CK", "u_ff/Q", "u_i2/Y"] {
@@ -1274,7 +1274,7 @@ fn a_generated_clock_is_bit_identical_at_1_8_16_threads() {
 /// stale and `timing.check_full` agrees with a fresh timer.
 #[test]
 fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = placed_db_of(DIV_INSTS, DIV_PORTS);
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
@@ -1292,7 +1292,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
     t.update(&job).unwrap();
@@ -1300,7 +1300,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
     let snap = db.snapshot();
     let d = &snap.design;
     let ff = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| d.inst_name(i) == "u_ff")
         .unwrap();
     let mut x = db.begin();
@@ -1308,7 +1308,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
         ff,
         Point { x: 300_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
@@ -1327,7 +1327,7 @@ fn a_move_on_a_generated_clock_net_equals_a_fresh_timer() {
 
 /// [`libs`](crate::timer::tests::libs) with `INV2`, an `INV` with four times the input
 /// capacitance, for a resize on the clock network.
-fn libs_inv2() -> sc_db::LibSet {
+fn libs_inv2() -> craft_db::LibSet {
     crate::timer::tests::libs_edit(|l| {
         let k = l.masters.iter().position(|m| m.name == "INV").unwrap();
         let mut m = l.masters[k].clone();
@@ -1367,14 +1367,14 @@ const ALONE_PINS: [&str; 3] = ["u_i2/Y", "u_ff2/CK", "u_ff1/CK"];
 /// change of positions): the sync leaves the clock times out of date and the read of the clock
 /// alone runs the pre-pass. Without it the sync refreshes them and marks what changed: the
 /// read of the clock alone runs nothing, and no full update runs at all.
-fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut sc_db::Db)) {
-    use sc_core::geom::{Orient, Point, Rect};
+fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut craft_db::Db)) {
+    use craft_core::geom::{Orient, Point, Rect};
     let libs = libs_inv2();
     let mut db = crate::timer::tests::design_db_in(libs, INSTS, PORTS);
     let mut x = db.begin();
     for k in 0..PORTS.len() {
         let pin = x
-            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .add_io_pin(craft_core::id::PortId::new(u32::try_from(k).unwrap()))
             .unwrap();
         x.set_io_pin_shape(
             pin,
@@ -1386,7 +1386,7 @@ fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut sc_db::Db)) {
             x: 0,
             y: 3_000 * i32::try_from(k).unwrap(),
         };
-        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+        x.place_io_pin(pin, at, Orient::N, craft_db::PlaceStatus::Placed)
             .unwrap();
     }
     let _ = x.commit("ports");
@@ -1405,7 +1405,7 @@ fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut sc_db::Db)) {
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) =
         Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
     t.update(&job).unwrap();
@@ -1458,11 +1458,11 @@ fn clock_alone_after(stale: bool, edit: impl FnOnce(&mut sc_db::Db)) {
 }
 
 /// The instance of `name`.
-fn inst_named(db: &sc_db::Db, name: &str) -> sc_core::id::InstId {
+fn inst_named(db: &craft_db::Db, name: &str) -> craft_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| d.inst_name(i) == name)
         .unwrap()
 }
@@ -1475,21 +1475,21 @@ fn the_clock_alone_gives_the_times_of_a_full_update_after_a_move() {
 }
 
 /// The move of `u_i2` that the tests of the clock alone make.
-fn move_u_i2(db: &mut sc_db::Db) {
+fn move_u_i2(db: &mut craft_db::Db) {
     let i2 = inst_named(db, "u_i2");
     let mut x = db.begin();
     x.place(
         i2,
-        sc_core::geom::Point { x: 200_000, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 200_000, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
 }
 
 /// The resize of `u_i2` to `INV2` that the tests of the clock alone make.
-fn resize_u_i2(db: &mut sc_db::Db) {
+fn resize_u_i2(db: &mut craft_db::Db) {
     let i2 = inst_named(db, "u_i2");
     let inv2 = db
         .snapshot()
@@ -1500,7 +1500,8 @@ fn resize_u_i2(db: &mut sc_db::Db) {
         .cell("INV2")
         .unwrap();
     let mut x = db.begin();
-    x.set_master(i2, sc_db::MasterRef::LibCell(inv2)).unwrap();
+    x.set_master(i2, craft_db::MasterRef::LibCell(inv2))
+        .unwrap();
     let _ = x.commit("resize");
 }
 
@@ -1548,7 +1549,7 @@ fn both_latencies(
     };
     let (w, job) = (
         crate::knobs::WireKnobs::default(),
-        sc_kernel::Job::new(None),
+        craft_kernel::Job::new(None),
     );
     let (mut f, _) = Timer::from_db_committed(&db, &k, &w, &job).unwrap();
     let full = f.clock_latency(crate::types::Scenario(0), &job).unwrap();
@@ -1618,7 +1619,7 @@ fn the_clock_network_alone_gives_the_latencies_of_the_full_timer() {
         let snap = placed_db_of(insts, ports).snapshot();
         let (mut bare, _) = timer(&snap, &sdc);
         let none = bare
-            .clock_latency(crate::types::Scenario(0), &sc_kernel::Job::new(None))
+            .clock_latency(crate::types::Scenario(0), &craft_kernel::Job::new(None))
             .unwrap();
         assert_ne!(latency_bits(&none), latency_bits(&full), "{name}");
     }
@@ -1644,15 +1645,15 @@ fn the_clock_network_timer_has_no_data_wire() {
     wired.sort();
     assert_eq!(wired, ["n1", "n2", "n_clk"], "{wired:?}");
     for threads in [1, 8, 16] {
-        let got = sc_kernel::run_at(threads, || both_latencies(INSTS, PORTS, &sdc).1).unwrap();
+        let got = craft_kernel::run_at(threads, || both_latencies(INSTS, PORTS, &sdc).1).unwrap();
         assert_eq!(latency_bits(&got), latency_bits(&only), "{threads} threads");
     }
 }
 
 /// [`tree`] with Steiner wires and I/O pins on the ports named `placed` only, and its
 /// constraints.
-fn tree_with_io_pins(placed: &[&str]) -> sc_db::Db {
-    use sc_core::geom::{Orient, Point, Rect};
+fn tree_with_io_pins(placed: &[&str]) -> craft_db::Db {
+    use craft_core::geom::{Orient, Point, Rect};
     let mut db = design_db(INSTS, PORTS);
     let mut x = db.begin();
     for (k, &(name, _, _)) in PORTS.iter().enumerate() {
@@ -1660,7 +1661,7 @@ fn tree_with_io_pins(placed: &[&str]) -> sc_db::Db {
             continue;
         }
         let pin = x
-            .add_io_pin(sc_core::id::PortId::new(u32::try_from(k).unwrap()))
+            .add_io_pin(craft_core::id::PortId::new(u32::try_from(k).unwrap()))
             .unwrap();
         x.set_io_pin_shape(
             pin,
@@ -1672,7 +1673,7 @@ fn tree_with_io_pins(placed: &[&str]) -> sc_db::Db {
             x: 0,
             y: 3_000 * i32::try_from(k).unwrap(),
         };
-        x.place_io_pin(pin, at, Orient::N, sc_db::PlaceStatus::Placed)
+        x.place_io_pin(pin, at, Orient::N, craft_db::PlaceStatus::Placed)
             .unwrap();
     }
     let sdc = format!("{HEAD}{CLK_SLEW}set_propagated_clock [get_clocks clk]\n");
@@ -1693,10 +1694,10 @@ fn an_unplaced_pin_stops_the_clock_network_timer_only_on_a_clock_net() {
     };
     let (w, job) = (
         crate::knobs::WireKnobs::default(),
-        sc_kernel::Job::new(None),
+        craft_kernel::Job::new(None),
     );
     let clock_timer =
-        |db: &sc_db::Db| crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job);
+        |db: &craft_db::Db| crate::skew::ClockNetworkTimer::new(&db.snapshot(), &k, &w, &job);
     let data = tree_with_io_pins(&["clk", "dout"]);
     let e = Timer::from_db_committed(&data, &k, &w, &job)
         .map(|_| ())
@@ -1723,18 +1724,18 @@ use crate::incr::why::FullCause;
 
 /// A database and its timer, with Steiner wires and `timing.check_full`.
 struct Rig {
-    db: sc_db::Db,
+    db: craft_db::Db,
     t: Timer,
     k: TimingKnobs,
 }
 
 impl Rig {
-    fn new(libs: sc_db::LibSet, insts: Insts<'_>, ports: Ports<'_>, sdc: &str) -> Rig {
+    fn new(libs: craft_db::LibSet, insts: Insts<'_>, ports: Ports<'_>, sdc: &str) -> Rig {
         Rig::with(libs, insts, ports, sdc, true)
     }
 
     fn with(
-        libs: sc_db::LibSet,
+        libs: craft_db::LibSet,
         insts: Insts<'_>,
         ports: Ports<'_>,
         sdc: &str,
@@ -1744,7 +1745,7 @@ impl Rig {
     }
 
     fn build(
-        libs: sc_db::LibSet,
+        libs: craft_db::LibSet,
         insts: Insts<'_>,
         ports: Ports<'_>,
         sdc: &str,
@@ -1765,7 +1766,7 @@ impl Rig {
         )
         .unwrap();
         let _ = cons.commit("sdc");
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         let (mut t, _) =
             Timer::from_db_committed(&db, &k, &crate::knobs::WireKnobs::default(), &job).unwrap();
         t.update(&job).unwrap();
@@ -1778,9 +1779,9 @@ impl Rig {
         let mut tx = self.db.begin();
         tx.place(
             i,
-            sc_core::geom::Point { x, y: 0 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_core::geom::Point { x, y: 0 },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
         let _ = tx.commit("move");
@@ -1799,20 +1800,20 @@ impl Rig {
             .cell(cell)
             .unwrap();
         let mut tx = self.db.begin();
-        tx.set_master(i, sc_db::MasterRef::LibCell(c)).unwrap();
+        tx.set_master(i, craft_db::MasterRef::LibCell(c)).unwrap();
         let _ = tx.commit("resize");
     }
 
     /// The sync, with its error as `code message`.
     fn sync(&mut self) -> Result<(), String> {
         self.t
-            .sync_db(&self.db, &sc_kernel::Job::new(None))
+            .sync_db(&self.db, &craft_kernel::Job::new(None))
             .map_err(|e| format!("{} {}", e.code().as_str(), e.message))
     }
 
     /// A fresh timer of the database.
     fn fresh(&self) -> Timer {
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         let (mut f, _) =
             Timer::from_db_committed(&self.db, &self.k, &crate::knobs::WireKnobs::default(), &job)
                 .unwrap();
@@ -1942,7 +1943,7 @@ fn two_clock_edits_and_two_syncs_before_a_read_equal_a_fresh_timer() {
     assert_eq!((s.rebuilds, s.clock_refreshes), (0, 1), "{s:?}");
     assert_eq!(s.full_by_cause[FullCause::NetEdit as usize], 1, "{s:?}");
     let mut r = rig();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     r.resize("u_i2", "INV2");
     r.sync().unwrap();
     r.t.update(&job).unwrap();
@@ -2004,7 +2005,7 @@ fn a_delay_with_a_reference_pin_in_the_clock_network_follows_the_edit() {
 #[test]
 fn the_refresh_gives_the_same_values_and_counts_at_1_8_16_threads() {
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut r = inv2_rig("");
             r.resize("u_i2", "INV2");
             r.sync().unwrap();
@@ -2038,7 +2039,7 @@ fn the_refresh_gives_the_same_values_and_counts_at_1_8_16_threads() {
 /// the refreshes it has checked.
 #[test]
 fn the_check_of_a_step_covers_the_clock_refreshes() {
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let rig = || {
         let mut r = Rig::with(
             libs_inv2(),
@@ -2095,7 +2096,7 @@ fn a_clock_edit_in_the_partial_mode_ends_equal_to_a_fresh_timer() {
         false,
         "none",
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     r.t.bring_partial(&[], &[], 0, u32::MAX, &job).unwrap();
     r.resize("u_i2", "INV2");
     r.sync().unwrap();
@@ -2158,7 +2159,7 @@ fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
         let snap = r.db.snapshot();
         let d = &snap.design;
         (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.net_name(n) == "n2")
             .unwrap()
     };
@@ -2166,13 +2167,13 @@ fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
     let top = x.design().top.unwrap();
     let b = x
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u_x",
             top,
-            sc_db::MasterRef::LibCell(inv),
+            craft_db::MasterRef::LibCell(inv),
         )
         .unwrap();
-    let out = x.add_net(sc_db::ROOT_SCOPE, "n_x", top).unwrap();
+    let out = x.add_net(craft_db::ROOT_SCOPE, "n_x", top).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n2)).unwrap();
     let y = x.add_pin(b, "Y").unwrap();
@@ -2180,9 +2181,9 @@ fn a_propagated_clock_net_buffered_equals_a_fresh_build() {
     x.connect(ck2, Some(out)).unwrap();
     x.place(
         b,
-        sc_core::geom::Point { x: 20_000, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 20_000, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("buffer");
@@ -2296,9 +2297,9 @@ fn every_reader_of_the_clock_times_has_a_mark_rule() {
 /// whatever its input slew and load, so the slews of the clock network stay bit for bit the
 /// same when a resize moves only its delays; `INV2` has four times the input capacitance and a
 /// delay 30 ps longer.
-fn libs_flat_slew() -> sc_db::LibSet {
+fn libs_flat_slew() -> craft_db::LibSet {
     use crate::timer::tests::{delay_table, inv_d};
-    use sc_db::library::Nldm;
+    use craft_db::library::Nldm;
     crate::timer::tests::libs_edit(|l| {
         let flat = |extra: f64| {
             std::sync::Arc::new(Nldm {
@@ -2440,7 +2441,7 @@ fn a_latch_enable_behind_a_resized_clock_buffer_settles_again() {
 /// sinks.
 #[test]
 fn a_clock_slew_change_reaches_the_sinks_behind_the_register() {
-    use sc_db::library::{DriverWaves, WaveSource};
+    use craft_db::library::{DriverWaves, WaveSource};
     let mut libs = crate::timer::wave_model_tests::wave_libs_on(1.0, &[("INV", usize::MAX)], 0.0);
     {
         let slews = [0.0, 50.0, 200.0];
@@ -2517,7 +2518,7 @@ fn the_notes_of_the_clock_times_follow_an_edit() {
 /// borrowing must run again for it.
 #[test]
 fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
-    use sc_core::geom::{Orient, Point, Rect};
+    use craft_core::geom::{Orient, Point, Rect};
     const LATCH: Insts<'static> = &[
         ("u_i1", "INV", &[("A", "n_clk"), ("Y", "n1")]),
         ("u_i2", "INV", &[("A", "n1"), ("Y", "n2")]),
@@ -2538,9 +2539,9 @@ fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
     let db = r.db;
     let snap = db.snapshot();
     let d = &snap.design;
-    let io: Vec<sc_db::overlay::OverlayPin> = (0..PORTS.len())
-        .map(|k| sc_db::overlay::OverlayPin {
-            port: sc_core::id::PortId::new(u32::try_from(k).unwrap()),
+    let io: Vec<craft_db::overlay::OverlayPin> = (0..PORTS.len())
+        .map(|k| craft_db::overlay::OverlayPin {
+            port: craft_core::id::PortId::new(u32::try_from(k).unwrap()),
             at: Point {
                 x: 0,
                 y: 3_000 * i32::try_from(k).unwrap(),
@@ -2551,7 +2552,7 @@ fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
         })
         .collect();
     let die = Rect::new(Point { x: 0, y: 0 }, Point { x: 1, y: 1 });
-    let mut ov = sc_db::PlacementOverlay::new(
+    let mut ov = craft_db::PlacementOverlay::new(
         die,
         die,
         Vec::new(),
@@ -2561,7 +2562,7 @@ fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
     );
     for i in 0..d.insts.len() {
         ov.place(
-            sc_core::id::InstId::new(i),
+            craft_core::id::InstId::new(i),
             Point {
                 x: *d.insts.x.get(i),
                 y: *d.insts.y.get(i),
@@ -2569,7 +2570,7 @@ fn a_placement_only_sync_settles_the_latches_for_the_refresh() {
             *d.insts.orient.get(i),
         );
     }
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let mut para = crate::para::Estimator::new();
     let (mut t, _) = Timer::from_db(
         &db,
@@ -2672,7 +2673,7 @@ fn an_ideal_clock_as_data_counts_the_delay_from_its_source() {
         }
         // The clock is not propagated: no query of a propagated clock has a value.
         let sinks = t
-            .clock_latency(crate::types::Scenario(0), &sc_kernel::Job::new(None))
+            .clock_latency(crate::types::Scenario(0), &craft_kernel::Job::new(None))
             .unwrap();
         assert!(sinks.iter().all(|s| !s.propagated), "{sinks:?}");
         assert!(t.sv[0].ct.lat.is_empty() && t.sv[0].ct.prop.is_empty());
@@ -2746,7 +2747,7 @@ fn only_the_way_to_a_start_is_timed() {
         n
     };
     let (mut t, _) = timer(&design(DATA_INSTS, DATA_PORTS), HEAD);
-    t.update(&sc_kernel::Job::new(None)).unwrap();
+    t.update(&craft_kernel::Job::new(None)).unwrap();
     let way: Vec<_> = t.clock_net().to_data.iter().map(|e| e.0).collect();
     assert_eq!(names(&t, &way), ["clk", "u_i1/A", "u_i1/Y"]);
     let read: Vec<_> = (0..u32::try_from(t.graph.vertices()).unwrap())
@@ -2759,7 +2760,7 @@ fn only_the_way_to_a_start_is_timed() {
         ["clk", "mon", "u_ff2/D", "u_i1/A", "u_i1/Y"]
     );
     let (mut t, _) = timer(&tree(), HEAD);
-    t.update(&sc_kernel::Job::new(None)).unwrap();
+    t.update(&craft_kernel::Job::new(None)).unwrap();
     assert_eq!(t.clock_net().to_data, []);
     assert_eq!(t.clock_net().timed.count(), 0);
     assert!(!t.sv[0].ct.active());
@@ -2779,7 +2780,7 @@ fn an_ideal_clock_beside_a_propagated_one_leaves_it_as_it_is() {
              [get_ports clk]\n"
         ),
     );
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let lat = |t: &mut Timer| -> Vec<_> {
         t.update(&job).unwrap();
         let (clk, ct) = (t.clock_net(), &t.sv[0].ct);
@@ -2807,7 +2808,7 @@ fn an_ideal_clock_beside_a_propagated_one_leaves_it_as_it_is() {
 
 /// The libraries of the edits: `INV2`, `DFF2`, a flop with four times the pin capacitances, and
 /// `DFF3`, one with the capacitances of `DFF` and another delay.
-fn libs_data() -> sc_db::LibSet {
+fn libs_data() -> craft_db::LibSet {
     crate::timer::tests::libs_edit(|l| {
         for (of, name) in [("INV", "INV2"), ("DFF", "DFF2"), ("DFF", "DFF3")] {
             let k = l.masters.iter().position(|m| m.name == of).unwrap();
@@ -2831,10 +2832,10 @@ fn libs_data() -> sc_db::LibSet {
 }
 
 /// Gives the clock-to-output arcs of `m` a delay 11 ps longer.
-fn slower_output(m: &mut sc_db::library::Master) {
+fn slower_output(m: &mut craft_db::library::Master) {
     use crate::timer::tests::delay_table;
     for a in &mut m.arcs {
-        if a.kind != sc_db::library::ArcKind::RisingEdge {
+        if a.kind != craft_db::library::ArcKind::RisingEdge {
             continue;
         }
         let mut t = (*a.tables).clone();
@@ -2960,7 +2961,7 @@ fn a_start_of_an_ideal_clock_that_moves_alone_is_marked() {
 #[test]
 fn the_starts_of_ideal_clocks_are_bit_identical_at_1_8_16_threads() {
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut r = Rig::new(libs_data(), ROOT_INSTS, DATA_PORTS, "");
             let mut out = pin_bits(&mut r.t, "u_ff2/D");
             r.resize("u_i1", "INV2");
@@ -2982,17 +2983,17 @@ fn a_move_on_the_way_to_a_start_is_refused() {
     let mut r = Rig::new(libs_data(), DATA_INSTS, DATA_PORTS, "");
     let snap = r.db.snapshot();
     let d = &snap.design;
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     for (net, code) in [("n1", "TIM0615"), ("n3", "TIM0606")] {
         let id = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.net_name(n) == net)
             .unwrap();
         let mv = crate::incr::cone::Move::Buffer {
             net: id,
             cell: d.libs.as_ref().unwrap().cell("INV").unwrap(),
             sinks: Vec::new(),
-            at: sc_core::geom::Point { x: 0, y: 0 },
+            at: craft_core::geom::Point { x: 0, y: 0 },
         };
         let e = r.t.evaluate_here(&mv, 1000, &job).unwrap_err();
         assert_eq!(e.code().as_str(), code, "{net}: {}", e.message);
@@ -3018,7 +3019,7 @@ fn a_renumbering_keeps_the_way_to_a_start() {
         overflow_rebuild: 0.0,
         ..knobs()
     };
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     r.t = Timer::from_db_committed(&r.db, &k, &crate::knobs::WireKnobs::default(), &job)
         .unwrap()
         .0;
@@ -3029,19 +3030,24 @@ fn a_renumbering_keeps_the_way_to_a_start() {
     let snap = r.db.snapshot();
     let d = &snap.design;
     let inv = d.libs.as_ref().unwrap().cell("INV").unwrap();
-    let mut nets: std::collections::BTreeMap<&str, sc_core::id::NetId> = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+    let mut nets: std::collections::BTreeMap<&str, craft_core::id::NetId> = (0..d.nets.len())
+        .map(craft_core::id::NetId::new)
         .filter(|&n| d.net_name(n) == "n_d")
         .map(|n| ("n_d", n))
         .collect();
     let top = d.top.unwrap();
     let mut x = r.db.begin();
     for n in ["n_c1", "n_c2"] {
-        nets.insert(n, x.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
+        nets.insert(n, x.add_net(craft_db::ROOT_SCOPE, n, top).unwrap());
     }
     for (name, a, y) in [("u_c1", "n_d", "n_c1"), ("u_c2", "n_c1", "n_c2")] {
         let i = x
-            .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                name,
+                top,
+                craft_db::MasterRef::LibCell(inv),
+            )
             .unwrap();
         for (p, n) in [("A", a), ("Y", y)] {
             let pin = x.add_pin(i, p).unwrap();
@@ -3128,7 +3134,7 @@ type Changes = std::collections::BTreeMap<String, ([f64; 2], [f64; 2])>;
 /// The resize of `inst` to `cell` in `r`, evaluated and then committed: the answer, and per
 /// endpoint whose slack the cone or the commit changes the two changes (cone, commit).
 fn judged(r: &mut Rig, inst: &str, cell: &str) -> (crate::incr::cone::Delta, Changes) {
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let to = {
         let snap = r.db.snapshot();
         snap.design.libs.as_ref().unwrap().cell(cell).unwrap()
@@ -3261,7 +3267,7 @@ fn a_held_answer_is_never_a_disagreement() {
 /// pin it is data at, and the divider that drives a generated clock.
 #[test]
 fn a_cell_of_the_way_is_refused() {
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     for (insts, ports, sdc, inst, cell) in [
         (DATA_INSTS, DATA_PORTS, "", "u_i1", "INV2"),
         (DATA_INSTS, DATA_PORTS, "", "u_ff2", "DFF2"),
@@ -3325,7 +3331,7 @@ fn work_of_a_resize(r: &mut Rig) -> (crate::incr::IncrStats, (u64, u64)) {
     let p0 = r.t.para_stats();
     r.resize("f0", "DFF2");
     r.sync().unwrap();
-    r.t.update(&sc_kernel::Job::new(None)).unwrap();
+    r.t.update(&craft_kernel::Job::new(None)).unwrap();
     let p = r.t.para_stats();
     let wires = (
         p.nets_rebuilt - p0.nets_rebuilt,

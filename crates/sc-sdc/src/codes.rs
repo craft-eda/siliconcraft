@@ -1,6 +1,6 @@
 //! Diagnostic codes of the SDC reader and writer (`SDC`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::error("SDC0001");

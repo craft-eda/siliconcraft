@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
-use sc_word::{OpId, OpKind, ValueId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use craft_word::{OpId, OpKind, ValueId, WordIr};
 
 use super::cond::{self, Arena, CondId, FALSE, TRUE};
 use super::cost::{Operand, mux_cost, op_cost};
@@ -100,7 +100,7 @@ fn commutative(ir: &WordIr, op: OpId) -> bool {
         OpKind::Add | OpKind::Mul => true,
         OpKind::Icmp => matches!(
             ir.icmp_pred(op),
-            Some(sc_word::Pred::Eq | sc_word::Pred::Ne)
+            Some(craft_word::Pred::Eq | craft_word::Pred::Ne)
         ),
         _ => false,
     }
@@ -304,7 +304,7 @@ impl<'a> Planner<'a> {
                 region: if self.opts.fault == Some(ShareFault::KeyIgnoresTag) {
                     None
                 } else {
-                    ir.op_dp_region(op).map(sc_core::id::DpRegionId::raw)
+                    ir.op_dp_region(op).map(craft_core::id::DpRegionId::raw)
                 },
             };
             groups

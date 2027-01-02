@@ -44,7 +44,7 @@ use super::{
     gain_levels,
 };
 use crate::buffered::Branch;
-use sc_core::geom::manhattan;
+use craft_core::geom::manhattan;
 use sc_steiner::Tree;
 
 /// A table read at one length.
@@ -723,10 +723,10 @@ impl BufferedModel for Characterised {
         &self,
         m: &dyn crate::StageModel,
         group: u8,
-        cell: sc_core::id::LibCellId,
+        cell: craft_core::id::LibCellId,
         out_pin: u16,
-        at: sc_core::geom::Point,
-    ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+        at: craft_core::geom::Point,
+    ) -> Result<Option<u8>, craft_api::diag::Diagnostic> {
         Characterised::drive_class_of(self, m, group, cell, out_pin, at)
     }
 

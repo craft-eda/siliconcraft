@@ -1,8 +1,8 @@
 //! The sizes of a cell: the cells that can stand for it and are strictly larger or smaller.
 
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{Master, MasterClass, PinDirection};
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{Master, MasterClass, PinDirection};
 
 /// Whether `new` can stand for `old`: the same pins in the same order with the same names,
 /// directions, functions and three-state functions, and the same sequential behaviour. The

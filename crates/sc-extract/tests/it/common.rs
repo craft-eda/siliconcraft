@@ -3,18 +3,18 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterFrame,
     MasterPin, PinAntenna, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry,
     ViaDef,
 };
-use sc_db::{Db, LibSet, LoadedLib, Seg};
+use craft_db::{Db, LibSet, LoadedLib, Seg};
+use craft_kernel::Job;
+use craft_rcx_rules::Rules;
 use sc_extract::extract;
-use sc_kernel::Job;
-use sc_rcx_rules::Rules;
 
 pub const M1: LayerId = LayerId::new(0);
 pub const V1: LayerId = LayerId::new(1);
@@ -38,8 +38,8 @@ pub fn pt(x: i32, y: i32) -> Point {
 }
 
 pub fn rules() -> Rules {
-    let data = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
-    sc_rcx_rules::read(data, "sky130hd").unwrap().0
+    let data = include_bytes!("../../../craft-rcx-rules/data/sky130hd-rcx_patterns.rules");
+    craft_rcx_rules::read(data, "sky130hd").unwrap().0
 }
 
 /// [`metal_of`] with the fourth metal.
@@ -99,10 +99,10 @@ pub fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u
         antenna: PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     };
     Master {
         fixed_mask: false,
@@ -130,7 +130,7 @@ pub fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u
         frame: MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -202,16 +202,16 @@ fn library(m1_pitch: Point, dbu: u32) -> LibSet {
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
+        extra: craft_db::library::LibraryExtra::default(),
         route,
         name: "ext".into(),
         dbu_per_micron: dbu,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -318,10 +318,10 @@ impl World {
     pub fn route<const N: usize>(
         &mut self,
         names: [&str; N],
-        f: impl FnOnce(&mut sc_db::Txn<'_>, [NetId; N]),
+        f: impl FnOnce(&mut craft_db::Txn<'_>, [NetId; N]),
     ) -> [NetId; N] {
         let mut t = self.db.begin();
-        let nets = names.map(|n| t.add_net(sc_db::ROOT_SCOPE, n, self.top).unwrap());
+        let nets = names.map(|n| t.add_net(craft_db::ROOT_SCOPE, n, self.top).unwrap());
         f(&mut t, nets);
         let _ = t.commit("route");
         nets
@@ -332,21 +332,21 @@ pub fn wire(net: NetId, layer: LayerId, a: Point, b: Point, width: i32) -> Seg {
     Seg::wire(net, layer, a, b, width)
 }
 
-pub type Out = (Vec<(NetId, sc_db::RcNet)>, Vec<Diagnostic>);
+pub type Out = (Vec<(NetId, craft_db::RcNet)>, Vec<Diagnostic>);
 
 pub fn run(w: &World, rules: &Rules, metal: &dyn Fn(LayerId) -> Option<u8>) -> Out {
     extract(&w.db.snapshot(), rules, metal, &Job::new(None)).unwrap()
 }
 
-pub fn rc_of(out: &Out, net: NetId) -> &sc_db::RcNet {
+pub fn rc_of(out: &Out, net: NetId) -> &craft_db::RcNet {
     &out.0.iter().find(|(n, _)| *n == net).unwrap().1
 }
 
-pub fn total(rc: &sc_db::RcNet) -> f64 {
+pub fn total(rc: &craft_db::RcNet) -> f64 {
     rc.gnd.iter().sum()
 }
 
-pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
+pub fn node_at(rc: &craft_db::RcNet, layer: LayerId, p: Point) -> usize {
     rc.nodes
         .iter()
         .position(|n| n.layer == Some(layer) && n.at == p)
@@ -354,16 +354,16 @@ pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
 }
 
 /// A regular via of the library via (m1 to m2) at `at`.
-pub fn via_at(net: NetId, at: Point) -> sc_db::Via {
-    sc_db::Via {
-        mask: sc_core::mask::ViaMask::NONE,
+pub fn via_at(net: NetId, at: Point) -> craft_db::Via {
+    craft_db::Via {
+        mask: craft_core::mask::ViaMask::NONE,
         net,
-        via: sc_db::ViaRef::Lib(0),
+        via: craft_db::ViaRef::Lib(0),
         at,
-        orient: sc_core::geom::Orient::N,
-        kind: sc_db::RouteKind::Regular,
-        status: sc_db::RouteStatus::Routed,
-        shape: sc_db::RouteShape::None,
+        orient: craft_core::geom::Orient::N,
+        kind: craft_db::RouteKind::Regular,
+        status: craft_db::RouteStatus::Routed,
+        shape: craft_db::RouteShape::None,
     }
 }
 
@@ -376,7 +376,7 @@ fn find(p: &mut [usize], mut i: usize) -> usize {
 }
 
 /// The number of connected pieces of the nodes of a network, by its resistors.
-pub fn pieces(rc: &sc_db::RcNet) -> usize {
+pub fn pieces(rc: &craft_db::RcNet) -> usize {
     let mut parent: Vec<usize> = (0..rc.nodes.len()).collect();
     for r in &rc.res {
         let (a, b) = (
@@ -395,13 +395,13 @@ pub fn far_um(rules: &Rules) -> f64 {
     rules
         .tables
         .iter()
-        .filter(|t| t.context != sc_rcx_rules::Context::ResOver)
+        .filter(|t| t.context != craft_rcx_rules::Context::ResOver)
         .flat_map(|t| t.rows.iter().map(|r| r.dist_um))
         .fold(0.0, f64::max)
 }
 
 /// The fringe and coupling of the side of a wire with no neighbour (the last row).
-pub fn side_c(rules: &Rules, metal: u8, ctx: sc_rcx_rules::Context, width_um: f64) -> f64 {
+pub fn side_c(rules: &Rules, metal: u8, ctx: craft_rcx_rules::Context, width_um: f64) -> f64 {
     let r = rules.lookup(metal, ctx, width_um, far_um(rules)).unwrap();
     r.fringe + r.coupling
 }

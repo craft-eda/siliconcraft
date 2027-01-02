@@ -15,7 +15,7 @@ pub use codes::CODES;
 /// `markers` supplies DRC rule-check markers for `Kind::Marker`; pass `None` when no marker
 /// source is available (for example in standalone command tests).
 pub fn register(
-    reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>,
+    reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>,
     markers: Option<Arc<dyn inspect::MarkerSource>>,
 ) {
     inspect::add_all(reg, markers);

@@ -14,9 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_db::constraints::{Constraint, ObjSpec, PathSpec, RiseFall, SetupHold, StartEnd};
-use sc_db::library::ArcKind as LibArcKind;
+use craft_api::diag::{Diagnostic, Location};
+use craft_db::constraints::{Constraint, ObjSpec, PathSpec, RiseFall, SetupHold, StartEnd};
+use craft_db::library::ArcKind as LibArcKind;
 
 use super::query::{Obj, Want};
 use super::{Cx, Resolved};
@@ -949,7 +949,7 @@ pub(super) fn unclocked_ports(
             .filter(|&v| {
                 !r.io_delays
                     .iter()
-                    .any(|d| d.dir == sc_db::constraints::IoDir::Input && d.port == v)
+                    .any(|d| d.dir == craft_db::constraints::IoDir::Input && d.port == v)
             })
             .filter(|&v| !r.clock_sources.iter().any(|s| s.0 == v))
             .collect();

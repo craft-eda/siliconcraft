@@ -23,10 +23,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_core::id::{LibCellId, PinId};
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink, evaluate};
 use sc_buffer::vg::{Extra, Node, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{BufferCell, Src, Term};
-use sc_core::id::{LibCellId, PinId};
 use sc_opt::rebuffer::{Case, RECOVER_SKIP_WORK, Strip, plan_net_with};
 use sc_opt::remove::{Guard, routed_nets};
 use sc_opt::{Hier, NetInput, NetRef, SegInput, build_net};
@@ -52,7 +52,9 @@ pub fn par_map<T: Sync, R: Send + PartialEq + std::fmt::Debug>(
     items: &[T],
     f: &(impl Fn(&T) -> R + Sync),
 ) -> Vec<R> {
-    sc_kernel::pool::determinism_check(|| sc_kernel::rows::map_range(items.len(), |i| f(&items[i])))
+    craft_kernel::pool::determinism_check(|| {
+        craft_kernel::rows::map_range(items.len(), |i| f(&items[i]))
+    })
 }
 
 /// The tree of stages of a solution of the program.
@@ -387,8 +389,8 @@ pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, 
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
     for i in 0..net.terms.len() {
         inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
@@ -442,7 +444,7 @@ pub fn build_with(m: &Sky, net: &Net, bufs: &[BufferCell], drv: usize) -> (f64, 
 pub fn plan_stage_tree(
     net: &Net,
     plan: &sc_opt::BufferPlan,
-    root: sc_core::id::NetId,
+    root: craft_core::id::NetId,
     index_of: &dyn Fn(PinId) -> usize,
     bufs: &[BufferCell],
     drv: LibCellId,

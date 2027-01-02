@@ -6,7 +6,7 @@
 
 web
 
-The mockups are static HTML. The shipped workstation is a native desktop app (egui/eframe shell, craft-ui docking behind `sc-craft-adapter`, wgpu canvas) on macOS and Linux. The mockups are its visual spec.
+The mockups are static HTML. The shipped workstation is a native desktop app (egui/eframe shell, craft-ui docking behind `craft-ui-adapter`, wgpu canvas) on macOS and Linux. The mockups are its visual spec.
 
 ## Stack
 

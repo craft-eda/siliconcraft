@@ -1,6 +1,6 @@
-use sc_core::geom::{Orient, Rect};
-use sc_core::id::{NetId, PinId};
-use sc_db::{MasterRef, PlaceStatus, RouteKind, Seg, SegForm};
+use craft_core::geom::{Orient, Rect};
+use craft_core::id::{NetId, PinId};
+use craft_db::{MasterRef, PlaceStatus, RouteKind, Seg, SegForm};
 
 use crate::common::*;
 
@@ -18,14 +18,14 @@ fn codes(out: &Out) -> Vec<(&str, &str)> {
 
 /// A cell of `cell` at `at`, its pin `a` connected to `net`.
 fn pin_on(
-    t: &mut sc_db::Txn<'_>,
-    top: sc_core::id::ModuleId,
-    net: sc_core::id::NetId,
-    cell: sc_core::id::LibCellId,
-    at: sc_core::geom::Point,
+    t: &mut craft_db::Txn<'_>,
+    top: craft_core::id::ModuleId,
+    net: craft_core::id::NetId,
+    cell: craft_core::id::LibCellId,
+    at: craft_core::geom::Point,
 ) -> PinId {
     let inst = t
-        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
+        .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
         .unwrap();
     t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
     let p = t.add_pin(inst, "a").unwrap();
@@ -92,7 +92,9 @@ fn io_pins_without_a_point_or_a_wire_are_reported() {
         t.add_seg(wire(m, M1, pt(0, 9_000), pt(3_000, 9_000), 140))
             .unwrap();
         for (name, net) in [("p", n), ("q", m)] {
-            let port = t.add_port(top, name, None, sc_db::PortDir::Input).unwrap();
+            let port = t
+                .add_port(top, name, None, craft_db::PortDir::Input)
+                .unwrap();
             t.connect_port(port, Some(net)).unwrap();
             let io = t.add_io_pin(port).unwrap();
             if name == "q" {
@@ -253,7 +255,7 @@ fn a_supply_net_is_not_extracted_and_is_named() {
         t.add_seg(wire(sig, M1, pt(0, 480), pt(4_000, 480), 140))
             .unwrap();
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(TIE))
+            .add_inst(craft_db::ROOT_SCOPE, "tie", top, MasterRef::LibCell(TIE))
             .unwrap();
         t.place(inst, pt(0, 0), Orient::N, PlaceStatus::Placed)
             .unwrap();
@@ -371,7 +373,9 @@ fn an_io_pin_without_a_layer_has_its_own_message() {
     let top = w.top;
     let [n] = w.route(["n"], |t, [n]| {
         t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
-        let port = t.add_port(top, "p", None, sc_db::PortDir::Input).unwrap();
+        let port = t
+            .add_port(top, "p", None, craft_db::PortDir::Input)
+            .unwrap();
         t.connect_port(port, Some(n)).unwrap();
         let io = t.add_io_pin(port).unwrap();
         t.set_io_pin_shape(
@@ -403,7 +407,9 @@ fn port_net(w: &mut World, x: i32) -> NetId {
     let top = w.top;
     let [n] = w.route(["n"], |t, [n]| {
         t.add_seg(wire(n, M1, pt(0, 0), pt(3_000, 0), 140)).unwrap();
-        let port = t.add_port(top, "p", None, sc_db::PortDir::Input).unwrap();
+        let port = t
+            .add_port(top, "p", None, craft_db::PortDir::Input)
+            .unwrap();
         t.connect_port(port, Some(n)).unwrap();
         let io = t.add_io_pin(port).unwrap();
         t.set_io_pin_shape(

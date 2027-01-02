@@ -21,8 +21,8 @@ pub mod hypo;
 pub mod table;
 pub mod write;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 use crate::types::Rf;
@@ -66,7 +66,7 @@ pub struct NetSpec {
     pub drive: u8,
     /// The RC network stored for the net in the RC corner of the timer, if any. It is used
     /// before the estimate ([`wire_of_rc`]).
-    pub stored: Option<std::sync::Arc<sc_db::RcNet>>,
+    pub stored: Option<std::sync::Arc<craft_db::RcNet>>,
 }
 
 impl NetSpec {
@@ -346,7 +346,7 @@ pub fn signal_unit(
 /// `TIM0408` for a capacitance, and `TIM0457` or `TIM0458` for a resistance, that the layers do
 /// not give; an invariant error for a library set with no library.
 pub fn wire_ctx(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     knobs: &crate::knobs::TimingKnobs,
     wire: &crate::knobs::WireKnobs,
 ) -> Result<WireCtx, Diagnostic> {
@@ -511,7 +511,7 @@ fn only_the_model(wire: &crate::knobs::WireKnobs) -> Result<(), Diagnostic> {
 /// # Errors
 /// An invariant error for a malformed stored table.
 fn kit_clock_unit(
-    library: &sc_db::library::Library,
+    library: &craft_db::library::Library,
     signal: &UnitRc,
 ) -> Result<(UnitRc, Option<Diagnostic>), Diagnostic> {
     let Some(c) = crate::wire::c_table::clock_c_for_library(&library.name)? else {
@@ -577,7 +577,7 @@ fn signal_detour(
 /// when the kit table `table` gives the capacitance of the nets: the mean of `layers`, or,
 /// when they give none, the last row of the table with the note `TIM0451` added to `notes`.
 fn lengthless_c(
-    layers: &[&sc_db::library::Layer],
+    layers: &[&craft_db::library::Layer],
     table: Option<&CTable>,
     library: &str,
     notes: &mut Vec<Diagnostic>,
@@ -795,7 +795,7 @@ fn only_at<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
 )]
 pub fn wire_of_rc(
     spec: &NetSpec,
-    net: &sc_db::RcNet,
+    net: &craft_db::RcNet,
 ) -> Result<(NetWire, Vec<Fallback>), RcReject> {
     let n = net.nodes.len();
     let ne = net.res.len();
@@ -918,7 +918,7 @@ pub fn wire_of_rc(
 /// `pin_old[p]` is the node of pin `p` of `spec`.
 fn wire_of_loops(
     spec: &NetSpec,
-    net: &sc_db::RcNet,
+    net: &craft_db::RcNet,
     pin_old: &[u32],
 ) -> Result<(NetWire, Vec<Fallback>), RcReject> {
     let bad = |e: LoopError| match e {
@@ -980,7 +980,7 @@ pub fn stored_or(
 /// The errors of `estimate`.
 pub fn table_or(
     env: &ParaEnv<'_>,
-    key: sc_core::id::NetId,
+    key: craft_core::id::NetId,
     spec: &NetSpec,
     estimate: impl FnOnce() -> Result<(NetWire, Vec<Fallback>), Diagnostic>,
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {

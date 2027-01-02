@@ -19,9 +19,9 @@
 
 use std::collections::BTreeSet;
 
+use craft_core::id::LibCellId;
+use craft_db::Db;
 use sc_cmd_timing::testing::{Opts, Proposal, proposals};
-use sc_core::id::LibCellId;
-use sc_db::Db;
 use sc_opt::setup::{Dir, Move};
 use sc_timing::{El, Timer};
 
@@ -252,7 +252,7 @@ pub fn swaps(wire: &str) -> Vec<Sample> {
     out
 }
 
-fn pin_name(db: &Db, p: sc_core::id::PinId) -> String {
+fn pin_name(db: &Db, p: craft_core::id::PinId) -> String {
     let snap = db.snapshot();
     db.name(*snap.design.pins.port.get(p.raw())).to_owned()
 }

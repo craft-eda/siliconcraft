@@ -1,19 +1,19 @@
-//! Extraction from an interconnect model file, with the made-up one of `sc-rckit`.
+//! Extraction from an interconnect model file, with the made-up one of `craft-rckit`.
 //!
 //! The file has a layer below m1 and one above m3 that the design does not have, so a match by
 //! position would read other layers.
 
-use sc_core::geom::Rect;
-use sc_core::id::{LayerId, NetId};
-use sc_extract::{AtCut, Extraction, FileModel, Lacks, WireModel as _, extract_model};
-use sc_kernel::Job;
-use sc_rckit::Corner;
-use sc_rckit::expected::planes;
-use sc_rckit::testing::{
+use craft_core::geom::Rect;
+use craft_core::id::{LayerId, NetId};
+use craft_kernel::Job;
+use craft_rckit::Corner;
+use craft_rckit::expected::planes;
+use craft_rckit::testing::{
     self, ABOVE, BULK, CUT, CUT_ALONE, CUT_ON_PIN_ALONE, END, END_REACH, GROUND, LEAST, REACH,
     SIDE, Second, THICKNESS, VIA, corner, ready,
 };
-use sc_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
+use craft_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
+use sc_extract::{AtCut, Extraction, FileModel, Lacks, WireModel as _, extract_model};
 
 use crate::common::*;
 
@@ -175,12 +175,13 @@ fn crossing_wires_on_another_layer_have_no_answer() {
 fn a_via_has_the_resistance_of_the_file() {
     let mut w = World::new();
     w.route(["a", "b"], |t, [a, b]| {
-        let shape =
-            |l, x: i32, y: i32| sc_db::library::Shape::unmasked(l, Rect::new(pt(-x, -y), pt(x, y)));
+        let shape = |l, x: i32, y: i32| {
+            craft_db::library::Shape::unmasked(l, Rect::new(pt(-x, -y), pt(x, y)))
+        };
         let shapes = vec![shape(M1, 100, 150), shape(V1, 50, 100), shape(M2, 100, 150)];
         let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
         let mut v = via_at(a, pt(0, 0));
-        v.via = sc_db::ViaRef::Design(def);
+        v.via = craft_db::ViaRef::Design(def);
         t.add_via(v).unwrap();
         // The definition in the library has no shape.
         t.add_via(via_at(b, pt(0, 9_000))).unwrap();
@@ -193,7 +194,7 @@ fn a_via_has_the_resistance_of_the_file() {
     let warned = e
         .diags
         .iter()
-        .filter(|d| d.severity() == sc_api::diag::Severity::Warning);
+        .filter(|d| d.severity() == craft_api::diag::Severity::Warning);
     assert_eq!(warned.count(), 3);
     assert_eq!(
         e.lacks,
@@ -370,8 +371,8 @@ fn wires_two_layers_away_are_a_share_of_a_plate() {
     let around = Around {
         second: [
             // The design does not use `sub`.
-            sc_rcmodel::rule::Second::NoLayer,
-            sc_rcmodel::rule::Second::Metal(&shapes),
+            craft_rcmodel::rule::Second::NoLayer,
+            craft_rcmodel::rule::Second::Metal(&shapes),
         ],
         third: [Third::NoLayer, Third::Share(0.0)],
         ..planes(rule, wire.layer, [First::Nothing; 2])
@@ -453,11 +454,11 @@ fn the_third_layer_shows_behind_the_others() {
     assert!(both > next && both < next + seen, "{both} {next}");
 }
 
-/// The made-up file of `sc-rcmodel`, whose layers have patterns of metal ahead of an end, for a design that is not
+/// The made-up file of `craft-rcmodel`, whose layers have patterns of metal ahead of an end, for a design that is not
 /// scaled.
 fn with_front() -> Corner {
     let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let data = format!("{here}/../sc-rcmodel/tests/data/made-up.json");
+    let data = format!("{here}/../craft-rcmodel/tests/data/made-up.json");
     let text = std::fs::read_to_string(data).unwrap();
     let text = text.replace("\"drawn_scale\": 0.9", "\"drawn_scale\": 1");
     Corner::read("made-up.json", text.as_bytes(), "typical", &[]).unwrap()
@@ -499,7 +500,7 @@ fn a_neighbour_has_its_own_width() {
             mask: Some(1),
             sides: [
                 None,
-                Some(sc_rcmodel::rule::Beside {
+                Some(craft_rcmodel::rule::Beside {
                     spacing: 0.15,
                     width: width_um,
                     mask: Some(2),
@@ -568,7 +569,7 @@ fn metal_ahead_of_an_end_has_its_charge() {
     rule.prepare(&wire, &mut ready).unwrap();
     let on = planes(rule, wire.layer, [First::Nothing; 2]);
     rule.per_um(&mut ready, &on, 2.0, &mut scratch).unwrap();
-    let metal = [sc_rcmodel::rule::Shape {
+    let metal = [craft_rcmodel::rule::Shape {
         across: [-0.05, 0.05],
         along: [2.15, 2.4],
         mask: Some(1),
@@ -605,7 +606,7 @@ fn beside_a_strap(
             lo: pt(0, 0),
             hi: pt(1_000, 200),
         };
-        let mut tap = master("TAP", "b", sc_db::library::PinUse::Signal, pin, 2);
+        let mut tap = master("TAP", "b", craft_db::library::PinUse::Signal, pin, 2);
         tap.size = pt(1_000, 200);
         lib.masters.push(tap);
     });
@@ -618,12 +619,13 @@ fn beside_a_strap(
             t.add_seg(s).unwrap();
         }
         for (i, x) in pins.iter().enumerate() {
-            let cell = sc_db::MasterRef::LibCell(sc_core::id::LibCellId::new(3));
+            let cell = craft_db::MasterRef::LibCell(craft_core::id::LibCellId::new(3));
             let inst = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("tap{i}"), top, cell)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("tap{i}"), top, cell)
                 .unwrap();
-            let (at, up) = (pt(*x, 410), sc_core::geom::Orient::N);
-            t.place(inst, at, up, sc_db::PlaceStatus::Placed).unwrap();
+            let (at, up) = (pt(*x, 410), craft_core::geom::Orient::N);
+            t.place(inst, at, up, craft_db::PlaceStatus::Placed)
+                .unwrap();
             let p = t.add_pin(inst, "b").unwrap();
             t.connect(p, Some(b)).unwrap();
         }
@@ -726,7 +728,7 @@ fn an_end_without_a_length_keeps_its_charge_and_is_told() {
                 let mut s = wire(net, M1, pt(70, y), pt(1_930, y), 140);
                 s.mask = std::num::NonZeroU8::new(mask);
                 if net == c {
-                    s.kind = sc_db::RouteKind::Special;
+                    s.kind = craft_db::RouteKind::Special;
                 }
                 t.add_seg(s).unwrap();
             }
@@ -804,13 +806,13 @@ fn a_gap_that_the_process_closes_has_a_value() {
     let mut file = testing::content(&LAYERS, Second::Wires);
     for (name, metal) in file.geometry.iter_mut().flat_map(|g| &mut g.1.metals) {
         if name == "m2" {
-            metal.bias = vec![vec![sc_rcmodel::content::ByMasks {
+            metal.bias = vec![vec![craft_rcmodel::content::ByMasks {
                 pairs: None,
-                table: sc_rcmodel::content::Table::Number(0.01),
+                table: craft_rcmodel::content::Table::Number(0.01),
             }]];
         }
     }
-    let solved = sc_rcmodel::solved_for(&file, "drawn").unwrap();
+    let solved = craft_rcmodel::solved_for(&file, "drawn").unwrap();
     for set in &mut file.capacitance {
         set.1.solved_for.clone_from(&solved);
     }

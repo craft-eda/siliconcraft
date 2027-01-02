@@ -6,7 +6,7 @@
 
 import { useEffect, useId, useState } from "react";
 
-/** The `bit` column holds this value for a scalar (`NO_BIT` in `sc-db`). */
+/** The `bit` column holds this value for a scalar (`NO_BIT` in `craft-db`). */
 const NO_BIT = "i32::MIN";
 
 /** Drawn in place of the trailing space of a Verilog escaped name. */

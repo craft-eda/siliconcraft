@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Db, Extension, PortDir, SectionRegistry};
-use sc_kernel::Job;
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Db, Extension, PortDir, SectionRegistry};
+use craft_kernel::Job;
 
 use crate::annot::{ClockSinkKey, Entry, LATENCY_ANNOTATIONS, LatencyAnnotations, Writer};
 use crate::cons::fault::{Fault, set};
@@ -93,7 +93,7 @@ fn set_table(db: &mut Db, entries: Vec<Entry>) {
     let _ = x.commit("annotations");
 }
 
-fn snap_with(insts: Insts, ports: Ports, entries: Vec<Entry>) -> sc_db::Snapshot {
+fn snap_with(insts: Insts, ports: Ports, entries: Vec<Entry>) -> craft_db::Snapshot {
     let mut db = design_db(insts, ports);
     set_table(&mut db, entries);
     db.snapshot()
@@ -540,7 +540,7 @@ fn roundtrip(db: &Db) -> Db {
         db,
         CheckpointHash::root(b"annot"),
         "t",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &dir.path().join("a.sccp"),
     )
     .unwrap();
@@ -586,7 +586,7 @@ fn the_keys_survive_uniquify_and_compaction() {
     set_table(&mut db, sample());
     let before = stored(&db);
     let mut x = db.begin();
-    sc_db::uniquify::uniquify(&mut x).unwrap();
+    craft_db::uniquify::uniquify(&mut x).unwrap();
     let _ = x.commit("uniquify");
     db.compact().unwrap();
     let after = stored(&db);
@@ -611,7 +611,7 @@ fn broken(f: impl FnOnce(&mut LatencyAnnotations)) -> String {
         &db,
         CheckpointHash::root(b"annot"),
         "t",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &dir.path().join("a.sccp"),
     );
     let w = match w {
@@ -731,7 +731,7 @@ fn the_timing_is_the_same_at_one_and_many_threads() {
         e
     });
     let run = |n: usize| {
-        sc_kernel::run_at(n, || {
+        craft_kernel::run_at(n, || {
             let (mut t, notes) = timer(&snap, &format!("{HEAD}{IO}"));
             let s: Vec<_> = ["u_g/GATE", "u_ff/D", "u_en/D", "dout"]
                 .iter()
@@ -755,8 +755,8 @@ impl Rig {
     fn edit(&mut self, remove: &[&str], add: &[NewCell<'_>]) {
         let snap = self.db.snapshot();
         let d = &snap.design;
-        let gone: Vec<sc_core::id::InstId> = (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+        let gone: Vec<craft_core::id::InstId> = (0..d.insts.len())
+            .map(craft_core::id::InstId::new)
             .filter(|&i| d.insts.is_alive(i) && remove.contains(&&*d.inst_name(i)))
             .collect();
         assert_eq!(gone.len(), remove.len(), "{remove:?}");
@@ -769,24 +769,29 @@ impl Rig {
         for &(name, cell, pins) in add {
             let c = libs.cell(cell).unwrap();
             let i = x
-                .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(c))
+                .add_inst(
+                    craft_db::ROOT_SCOPE,
+                    name,
+                    top,
+                    craft_db::MasterRef::LibCell(c),
+                )
                 .unwrap();
             for &(p, n) in pins {
                 let found = {
                     let d = x.design();
                     (0..d.nets.len())
-                        .map(sc_core::id::NetId::new)
+                        .map(craft_core::id::NetId::new)
                         .find(|&k| d.nets.is_alive(k) && d.net_name(k) == n)
                 };
-                let net = found.unwrap_or_else(|| x.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
+                let net = found.unwrap_or_else(|| x.add_net(craft_db::ROOT_SCOPE, n, top).unwrap());
                 let pin = x.add_pin(i, p).unwrap();
                 x.connect(pin, Some(net)).unwrap();
             }
             x.place(
                 i,
-                sc_core::geom::Point { x: 500, y: 0 },
-                sc_core::geom::Orient::N,
-                sc_db::PlaceStatus::Placed,
+                craft_core::geom::Point { x: 500, y: 0 },
+                craft_core::geom::Orient::N,
+                craft_db::PlaceStatus::Placed,
             )
             .unwrap();
         }
@@ -1096,7 +1101,7 @@ fn rows_follow_their_clock_when_the_clock_changes_its_number() {
 fn an_annotation_at_a_propagated_pin_has_no_effect_and_one_at_another_pin_has() {
     let sdc = format!("{HEAD}{IO}set_propagated_clock [get_pins u_ff1/CK]\n");
     let pins = ["u_ff1/D", "u_ff2/D", "dout"];
-    let read = |snap: &sc_db::Snapshot, sdc: &str| {
+    let read = |snap: &craft_db::Snapshot, sdc: &str| {
         let (mut t, _) = timer(snap, sdc);
         pins.map(|p| bits(slacks(&mut t, p)))
     };

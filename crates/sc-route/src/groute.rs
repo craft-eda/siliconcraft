@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
 /// The first byte of each section: the layout of the bytes that follow. A change of the layout
@@ -327,13 +327,15 @@ impl Groute {
     pub fn route_grid(
         &self,
         cap: Option<sc_grid::capacity::CapacityMap>,
-    ) -> Result<crate::RouteGrid, sc_api::diag::Diagnostic> {
+    ) -> Result<crate::RouteGrid, craft_api::diag::Diagnostic> {
         let cap = if let Some(c) = cap {
             c
         } else {
-            let to = |v: &[i64]| -> Vec<sc_core::geom::Dbu> {
+            let to = |v: &[i64]| -> Vec<craft_core::geom::Dbu> {
                 v.iter()
-                    .map(|x| sc_core::geom::Dbu::try_from(*x).unwrap_or(sc_core::geom::Dbu::MAX))
+                    .map(|x| {
+                        craft_core::geom::Dbu::try_from(*x).unwrap_or(craft_core::geom::Dbu::MAX)
+                    })
                     .collect()
             };
             let grid = sc_grid::TileGrid::from_edges(&to(&self.grid.xs), &to(&self.grid.ys))?;
@@ -344,7 +346,7 @@ impl Groute {
                 .iter()
                 .enumerate()
                 .map(|(l, x)| sc_grid::capacity::LayerMap {
-                    id: sc_core::id::LayerId::new(u32::try_from(l).unwrap_or(u32::MAX)),
+                    id: craft_core::id::LayerId::new(u32::try_from(l).unwrap_or(u32::MAX)),
                     horizontal: x.horizontal,
                     tracks: vec![0; tiles],
                     track_count: 0,
@@ -368,11 +370,11 @@ impl Groute {
     pub fn demand(
         &self,
         grid: &crate::RouteGrid,
-    ) -> Result<crate::grid::DemandMap, sc_api::diag::Diagnostic> {
+    ) -> Result<crate::grid::DemandMap, craft_api::diag::Diagnostic> {
         let n = &self.nets;
         let map = crate::grid::DemandMap::new(grid.layers(), grid.tiles().len());
         let chunks: Vec<usize> = (0..n.nets.len().div_ceil(NET_CHUNK)).collect();
-        sc_kernel::try_map(&chunks, |_, &c| {
+        craft_kernel::try_map(&chunks, |_, &c| {
             let (lo, hi) = (c * NET_CHUNK, ((c + 1) * NET_CHUNK).min(n.nets.len()));
             for &(l, line, a, b) in &n.wires[n.wire_off[lo] as usize..n.wire_off[hi] as usize] {
                 let along = |i: u16| {
@@ -516,7 +518,7 @@ impl Extension for Groute {
         0
     }
 
-    fn remap(&self, map: &sc_db::Remap) -> Option<Arc<dyn Extension>> {
+    fn remap(&self, map: &craft_db::Remap) -> Option<Arc<dyn Extension>> {
         let mut out = Groute::new(self.grid.clone());
         let mut moved: Vec<(u32, NetRoute<'_>)> = self
             .routes()
@@ -633,7 +635,7 @@ mod tests {
         let cap = |tracks: Vec<u32>| {
             let grid = sc_grid::TileGrid::from_edges(&[0, 10, 20], &[0, 10]).unwrap();
             let layer = |id: u32, t: Vec<u32>| sc_grid::capacity::LayerMap {
-                id: sc_core::id::LayerId::new(id),
+                id: craft_core::id::LayerId::new(id),
                 horizontal: id == 0,
                 tracks: t,
                 track_count: 0,
@@ -655,9 +657,9 @@ mod tests {
     #[test]
     fn compaction_renumbers_and_drops_nets() {
         let g = sample();
-        let map = sc_db::Remap {
-            nets: vec![None, None, None, Some(sc_core::id::NetId::new(1))],
-            ..sc_db::Remap::default()
+        let map = craft_db::Remap {
+            nets: vec![None, None, None, Some(craft_core::id::NetId::new(1))],
+            ..craft_db::Remap::default()
         };
         let r = g.remap(&map).unwrap();
         let r = r.downcast_ref::<Groute>().unwrap();

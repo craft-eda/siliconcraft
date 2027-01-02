@@ -40,7 +40,7 @@ A library with a model has no fitted number in any of these. The table by net le
 
 Before the detailed route the neighbours of a wire are not known, only how full the tracks are. The rate of a wire is then the mean of the answers of the model over what can be beside and across it. The rules are those of the estimate from the pattern tables ([extraction](/design/timing/extraction/)):
 
-- Each other track of the layer is occupied with the same probability, independently. The nearest wire on a side is then `k` tracks away with the geometric law, up to ten tracks, and past that there is none. The law is written twice, in `sc_rckit::expected` and in `sc_rcx_rules::Expect`: a model and the pattern tables share no crate, the model asks both sides at once and the tables one, and each has a test against values worked out by hand.
+- Each other track of the layer is occupied with the same probability, independently. The nearest wire on a side is then `k` tracks away with the geometric law, up to ten tracks, and past that there is none. The law is written twice, in `craft_rckit::expected` and in `craft_rcx_rules::Expect`: a model and the pattern tables share no crate, the model asks both sides at once and the tables one, and each has a test against values worked out by hand.
 - The wires that cross on the next layer below and above have the default width and the spacing that gives the covered share: pitch over fill, less the width. A layer with no fill has no wires. Signal wires count only on a layer that runs across the wire, supply wires on every layer.
 - Both sides of the wire are asked at once, as in the extraction, so the coupling to one side knows the gap on the other.
 
@@ -50,7 +50,7 @@ The rate at a fill is read between nine equal steps of the fill below and above.
 
 ## Vias in the estimate
 
-A wire that ends at a via has more capacitance than its length gives, and a stack that passes a layer has a landing there. For a short net that is most of its capacitance. The estimate takes it from the same model (`sc_rckit::vias`), at the track fill of the build:
+A wire that ends at a via has more capacitance than its length gives, and a stack that passes a layer has a landing there. For a short net that is most of its capacitance. The estimate takes it from the same model (`craft_rckit::vias`), at the track fill of the build:
 
 - the **end of a wire** on a via is the capacitance of an end of the layer and half of the pad of the default via along the layer;
 - a **landing** is the whole pad and two ends;

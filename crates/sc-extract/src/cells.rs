@@ -12,13 +12,13 @@
 
 use std::collections::BTreeMap;
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, place_rect};
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::library::Master;
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
+use craft_kernel::try_map;
 use rstar::{AABB, RTree, RTreeObject};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, place_rect};
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::library::Master;
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
-use sc_kernel::try_map;
 
 use crate::cap::side_of;
 use crate::strips::{Strip, join_shapes};
@@ -137,7 +137,7 @@ impl Cell {
         let known = |slot: usize| tech.layers.get(slot).is_some_and(|l| l.metal.is_some());
         let mut shapes: BTreeMap<(usize, NetId), Vec<(Rect, u8)>> = BTreeMap::new();
         let mut left_out: BTreeMap<usize, u64> = BTreeMap::new();
-        let mut add = |s: &sc_db::library::Shape, owner: NetId| {
+        let mut add = |s: &craft_db::library::Shape, owner: NetId| {
             let slot = s.layer.index();
             if known(slot) && s.rect.lo.x < s.rect.hi.x && s.rect.lo.y < s.rect.hi.y {
                 let mask = match s.mask {

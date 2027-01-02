@@ -14,14 +14,14 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::library::model::{MasterClass, Shape};
+use craft_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use craft_format::coverage::Support;
 use proptest::prelude::*;
 use sc_bookshelf::{
     Bookshelf, CONSTRUCTS, Masters, masters, read_nets, read_nodes, read_pl, read_scl,
 };
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::model::{MasterClass, Shape};
-use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
-use sc_format::coverage::Support;
 use sc_io::bookshelf::{FileNames, WRITTEN, Written, load, site_size, write};
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
@@ -108,7 +108,7 @@ fn rich() -> Bookshelf {
     design(RICH_NODES, RICH_NETS, RICH_PL, SCL)
 }
 
-fn code(r: Result<Written, sc_api::diag::Diagnostic>) -> String {
+fn code(r: Result<Written, craft_api::diag::Diagnostic>) -> String {
     r.unwrap_err().code().as_str().to_owned()
 }
 
@@ -218,7 +218,7 @@ fn constant_net_pins_rejected() {
     load(&b, &m, l, "top", &mut t).unwrap();
     let _ = t.commit("load");
     let mut t = db.begin();
-    t.set_net_constant(sc_core::id::NetId::new(0), Some(true))
+    t.set_net_constant(craft_core::id::NetId::new(0), Some(true))
         .unwrap();
     let _ = t.commit("tie");
     let e = write(&db.snapshot().design, &files()).unwrap_err();
@@ -236,7 +236,7 @@ fn constant_net_without_pins_is_skipped() {
     load(&b, &m, l, "top", &mut t).unwrap();
     let _ = t.commit("load");
     let mut t = db.begin();
-    t.add_const_net(sc_core::id::ModuleId::new(0), false)
+    t.add_const_net(craft_core::id::ModuleId::new(0), false)
         .unwrap();
     let _ = t.commit("const");
     let w = write(&db.snapshot().design, &files()).unwrap();
@@ -244,7 +244,7 @@ fn constant_net_without_pins_is_skipped() {
 }
 
 /// A loaded tiny design, edited by `f` in a second transaction.
-fn edited(f: impl FnOnce(&mut sc_db::Txn<'_>, sc_core::id::ModuleId, &LibSet)) -> Design {
+fn edited(f: impl FnOnce(&mut craft_db::Txn<'_>, craft_core::id::ModuleId, &LibSet)) -> Design {
     let b = tiny();
     let m = masters(&b).unwrap();
     let l = libs(&b, &m, 1);
@@ -268,20 +268,20 @@ fn fails(d: &Design, want: &str, text: &str) {
 
 #[test]
 fn not_flat_branches() {
-    use sc_db::PortDir;
+    use craft_db::PortDir;
     let d = edited(|t, top, _| {
         t.add_port(top, "x", None, PortDir::Input).unwrap();
     });
     fails(&d, "BKS0204", "ports");
     let d = edited(|t, top, _| {
-        t.add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(top))
+        t.add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(top))
             .unwrap();
     });
     fails(&d, "BKS0204", "instance of a module");
     let d = edited(|t, _, set| {
         let sub = t.add_module("sub");
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u",
             sub,
             MasterRef::LibCell(set.cell("m0").unwrap()),
@@ -374,7 +374,7 @@ fn one_site_row_with_other_spacing_round_trips() {
         .filter(|d| d.code().as_str() == "BKS0119")
         .collect();
     assert_eq!(notes.len(), 1, "{diags:?}");
-    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(notes[0].severity(), craft_api::diag::Severity::Note);
     assert!(
         notes[0].message.starts_with("1 rows of one site"),
         "{}",
@@ -411,9 +411,9 @@ fn one_site_row_with_other_spacing_round_trips() {
 #[test]
 fn pin_not_on_master() {
     let d = edited(|t, _, _| {
-        let u = sc_core::id::InstId::new(0);
+        let u = craft_core::id::InstId::new(0);
         let n = t
-            .add_net(sc_db::ROOT_SCOPE, "extra", t.design().top.unwrap())
+            .add_net(craft_db::ROOT_SCOPE, "extra", t.design().top.unwrap())
             .unwrap();
         let p = t.add_pin(u, "zz").unwrap();
         t.connect(p, Some(n)).unwrap();
@@ -427,7 +427,7 @@ fn names_that_cannot_be_written() {
     for name in bad {
         let d = edited(|t, top, set| {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(set.cell("m0").unwrap()),
@@ -436,7 +436,7 @@ fn names_that_cannot_be_written() {
         });
         fails(&d, "BKS0211", &format!("instance name `{name}`"));
         let d = edited(|t, top, _| {
-            t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+            t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         });
         fails(&d, "BKS0211", &format!("net name `{name}`"));
     }
@@ -447,7 +447,7 @@ fn unplaced_instances_give_one_note() {
     let d = edited(|t, _, _| {
         for i in 0..2 {
             t.place(
-                sc_core::id::InstId::new(i),
+                craft_core::id::InstId::new(i),
                 Point { x: 1, y: 2 },
                 Orient::N,
                 PlaceStatus::Unplaced,
@@ -458,14 +458,14 @@ fn unplaced_instances_give_one_note() {
     let w = write(&d, &files()).unwrap();
     assert_eq!(w.notes.len(), 1);
     assert_eq!(w.notes[0].code().as_str(), "BKS0206");
-    assert_eq!(w.notes[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(w.notes[0].severity(), craft_api::diag::Severity::Note);
     assert!(w.notes[0].message.contains('2'), "{}", w.notes[0].message);
     // The position of an unplaced instance is (0, 0) with N, whatever the call said.
     assert!(w.pl.contains("a0\t0\t0 : N\n"), "{}", w.pl);
     // One instance reads in the singular.
     let d = edited(|t, _, _| {
         t.place(
-            sc_core::id::InstId::new(0),
+            craft_core::id::InstId::new(0),
             Point { x: 1, y: 2 },
             Orient::N,
             PlaceStatus::Unplaced,
@@ -496,7 +496,7 @@ fn rows_and_pins_without_a_bookshelf_form_give_one_note() {
     let w = write(&d, &files()).unwrap();
     assert_eq!(w.notes.len(), 1, "{:?}", w.notes);
     assert_eq!(w.notes[0].code().as_str(), "BKS0212");
-    assert_eq!(w.notes[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(w.notes[0].severity(), craft_api::diag::Severity::Note);
     assert!(
         w.notes[0]
             .message
@@ -515,7 +515,7 @@ fn rows_and_pins_without_a_bookshelf_form_give_one_note() {
     let mut src = source("b", &m, site_size(&b).unwrap().unwrap());
     for master in &mut src.masters {
         for p in &mut master.pins {
-            p.direction = sc_db::library::model::PinDirection::Internal;
+            p.direction = craft_db::library::model::PinDirection::Internal;
         }
     }
     let built = build_synthetic(&src, &[], &SyntheticKnobs::default(), "t").unwrap();
@@ -561,7 +561,7 @@ fn fixed_kinds_need_fixed_status() {
         );
         let d = edited(|t, _, _| {
             t.place(
-                sc_core::id::InstId::new(i),
+                craft_core::id::InstId::new(i),
                 Point { x: 1, y: 1 },
                 Orient::N,
                 status,
@@ -598,7 +598,7 @@ fn lef_like(shapes_a: Vec<Rect>, shapes_y: Vec<Rect>) -> Design {
     let layer = cell.pins[0]
         .shapes
         .first()
-        .map_or(sc_core::id::LayerId::new(0), |s| s.layer);
+        .map_or(craft_core::id::LayerId::new(0), |s| s.layer);
     cell.pins[0].shapes = shapes_a
         .into_iter()
         .map(|rect| Shape {
@@ -631,11 +631,11 @@ fn lef_like(shapes_a: Vec<Rect>, shapes_y: Vec<Rect>) -> Design {
     t.set_top(Some(top)).unwrap();
     let cell = set.cell("m0").unwrap();
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
+        .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
         .unwrap();
     t.place(u, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
         .unwrap();
-    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     for port in ["Y", "A"] {
         let p = t.add_pin(u, port).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -764,7 +764,7 @@ fn writer_emits_written_rows() {
     assert!(!w.aux.contains(".wts") && !w.pl.contains("/PLACED"));
     // Every row listed is Supported in the table.
     for (ctx, name) in WRITTEN {
-        let c = sc_format::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();
+        let c = craft_format::coverage::lookup(CONSTRUCTS, ctx, name).unwrap();
         assert_eq!(c.support, Support::Supported, "{ctx} {name}");
     }
 }

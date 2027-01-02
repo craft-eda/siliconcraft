@@ -7,20 +7,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId, PinId};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_db::{PlaceStatus, Snapshot, Txn};
+use craft_kernel::Ctx;
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
 use sc_cts::codes::{
     BUFFER_MOVES, BUFFER_TOO_FAR, CLOCK_CELL_TOO_FAR, CLOCK_CELLS_HELD, INTERNAL, OVER_LIMIT,
     SELF_CHECK, USER_DATA_UNUSED, WINDOW_FELL_BACK,
 };
 use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
-use sc_db::{PlaceStatus, Snapshot, Txn};
-use sc_kernel::Ctx;
 use sc_opt::NetRef;
 use sc_place::{ObjSrc, PlaceModel, Scope};
 use schemars::JsonSchema;
@@ -212,7 +212,7 @@ fn buffer_moves(model: &PlaceModel, only: &[bool], pos: &[Point]) -> Vec<(Buffer
             let (from, to) = (model.objs.at[i], pos[i]);
             (
                 BufferMove {
-                    dist: sc_core::geom::manhattan(from, to),
+                    dist: craft_core::geom::manhattan(from, to),
                     obj: i,
                     from,
                     to,
@@ -254,7 +254,7 @@ impl Placed {
 /// clock cells go to the nearest free sites with no other cell moving (`Scope::Only`), the cells
 /// of `on_site` (already on their sites and kept) with them. A job error is not caught.
 pub(super) fn place_clock_cells(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     model: &PlaceModel,
     only: &[bool],
     keep: &[bool],
@@ -339,7 +339,7 @@ fn legal_or_why(
     p.logic = Some(
         (0..only.len())
             .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
-            .map(|i| sc_core::geom::manhattan(model.objs.at[i], p.pos[i]))
+            .map(|i| craft_core::geom::manhattan(model.objs.at[i], p.pos[i]))
             .collect(),
     );
     Ok(p)
@@ -348,7 +348,7 @@ fn legal_or_why(
 /// Whether `d` is the cancel or the budget of the job.
 fn is_job_error(d: &Diagnostic) -> bool {
     let c = d.code().as_str();
-    c == sc_kernel::codes::CANCELLED.as_str() || c == sc_kernel::codes::BUDGET.as_str()
+    c == craft_kernel::codes::CANCELLED.as_str() || c == craft_kernel::codes::BUDGET.as_str()
 }
 
 /// The value at rank `q` (0 to 1) of the sorted `v`, nearest rank; 0 for none.
@@ -368,7 +368,7 @@ fn rank(v: &[i64], q: f64) -> i64 {
 /// cells went to the nearest free sites (`CTS0020`, `CTS0021`). A move of at most `snap` (a row
 /// height) is the snap of a point to its site.
 fn check_clock_moves(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     moves: &[(BufferMove, Arc<str>)],
     logic: Option<&[i64]>,
     snap: i64,
@@ -741,7 +741,7 @@ impl Command<Ctx> for BuildCmd {
             let start_planned = super::close::starts(&made, &parent, &planned, &none);
             let start_legal = super::close::starts(&made, &parent, &legal, &none);
             let stems =
-                sc_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], model));
+                craft_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], model));
             for (k, m) in made.iter().enumerate() {
                 let own: Vec<usize> = (0..m.sinks.len()).filter(|&s| !m.sinks[s].direct).collect();
                 let own = if own.is_empty() {
@@ -876,7 +876,7 @@ pub(super) fn root_slews(
     timer: &mut sc_timing::Timer,
     a: &Adopted,
     todo: &mut [super::commit::Job],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<(), Diagnostic> {
     let trees = a.record.trees();
     let none = sc_timing::VertexId(u32::MAX);
@@ -922,7 +922,7 @@ pub(super) struct Edit<'a> {
     /// The model of the build.
     pub(super) model: &'a super::model::Timed<'a>,
     /// The objects `set_dont_touch` marks.
-    pub(super) marks: sc_db::dont_touch::DontTouch,
+    pub(super) marks: craft_db::dont_touch::DontTouch,
 }
 
 /// Where the committed buffers and the sinks landed: per tree of `made`, per built node, the
@@ -965,7 +965,7 @@ fn input_pin(t: &Txn<'_>, inst: InstId, cells: &Cells, cell: usize) -> Option<Pi
 /// move of legalisation.
 #[allow(clippy::too_many_lines, reason = "the steps of the edit in order")]
 fn edit(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     t: &mut Txn<'_>,
     e: &Edit<'_>,
 ) -> Result<(f64, Landed), Diagnostic> {
@@ -1029,7 +1029,7 @@ fn edit(
         &mut names,
         &plans,
         &[],
-        sc_db::InstOrigin::Netlist,
+        craft_db::InstOrigin::Netlist,
         &e.marks,
     )?;
     // Ports, and the buffers with their nets, in plan order.

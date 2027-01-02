@@ -206,7 +206,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, selected: bool, enabled:
     } else {
         t.icon
     };
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         icon,
         Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)),
@@ -269,7 +269,7 @@ fn plain_button(
             .rect_filled(rect, CornerRadius::same(5), t.hover);
     }
     if let Some(name) = icon {
-        sc_craft_adapter::icons::paint(
+        craft_ui_adapter::icons::paint(
             ui,
             name,
             Rect::from_center_size(

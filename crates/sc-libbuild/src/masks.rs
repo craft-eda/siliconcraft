@@ -3,13 +3,13 @@
 //! LEF/DEF 5.8 of November 2024, Layer Mask Shift Rule). A shape without `MASK` stays without
 //! a mask: it is never taken as mask 1.
 
-use sc_api::diag::Location;
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_api::diag::Location;
+use craft_core::id::LayerId;
+use craft_db::library::{
     KeepOutMask, Layer, LayerMaskShift, Library, RoutingTableKind, ShiftClass, ViaDef,
 };
-use sc_format::Span;
-use sc_lef::{Lef, Macro};
+use craft_format::Span;
+use craft_lef::{Lef, Macro};
 
 use crate::codes::{LB0013, LB0170, LB0171, LB0172};
 use crate::ctx::Ctx;

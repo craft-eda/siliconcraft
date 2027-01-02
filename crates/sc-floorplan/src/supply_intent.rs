@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_pins::IoRules;
 
 use crate::codes;

@@ -6,7 +6,7 @@
 //!
 //! - `libexec/siliconcraft/sc-slang-worker`, the worker,
 //! - `libexec/siliconcraft/workers.json`, the manifest with the path relative to the manifest
-//!   and the blake3 digest of the worker (`sc_worker::Workers::locate` finds it next to the
+//!   and the blake3 digest of the worker (`craft_worker::Workers::locate` finds it next to the
 //!   executable),
 //! - `share/doc/siliconcraft/licenses/`, the licence texts of slang and of the libraries that
 //!   are linked into the worker, taken from the sources that `CMake` fetched.

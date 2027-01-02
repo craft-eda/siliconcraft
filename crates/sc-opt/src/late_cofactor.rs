@@ -17,7 +17,7 @@
 //!   cells of its gates are still in the timed design (the timing remap of the trial replaces the
 //!   cells of its regions and reuses their inner nets for other signals; with units or copies
 //!   only the cut points are read). A node without one is one unit above its latest fanin
-//!   (`sc_logic::cofactor::settle_arrivals`).
+//!   (`craft_logic::cofactor::settle_arrivals`).
 //!
 //! The margin gate (`margin_gate`): the pass acts only when the worst slack of the trial
 //! (`crate::trial_map::worst_and_period`, the reads of the gate of `relax_area`) is below minus
@@ -25,7 +25,7 @@
 //! `SYN0945` and no change, before the times of the nodes are read. With no clock period there
 //! is no share to take: the gate does not apply and the note `SYN0946` says so.
 //!
-//! The readers of a select signal are charged by the body (`sc_logic::late_cofactor`, "Select
+//! The readers of a select signal are charged by the body (`craft_logic::late_cofactor`, "Select
 //! fanout"): the pass gives it the stage gain of the step model (`timing.gain_target`) and the
 //! delay of one stage of its buffer tree (`CellLine::stage`), and the charge is
 //! `LateTimes::select_charge`, the stage count of the gain regime.
@@ -43,13 +43,13 @@
 //! body [`ScriptCommand::LateCofactor`] of `sc-synth` (one session per module, the commit and
 //! compaction of the commands of the script)
 //! with those times: the trials, the rank by gain per gate (the gain is the arrival gain capped
-//! at the negative slack), the budget and the rounds are in `sc_logic::late_cofactor`. A later
+//! at the negative slack), the budget and the rounds are in `craft_logic::late_cofactor`. A later
 //! round reads the arrivals that the replacements left by unit delay over the changed cones; no
 //! second trial map is made.
 //!
 //! No cleanup runs on the touched cones after the commit: the cofactors are built balanced
-//! already (`sc_logic::cofactor`), and a `balance` or `rewrite` limited to a region has no entry
-//! point in `sc-logic` today (both run on the whole session).
+//! already (`craft_logic::cofactor`), and a `balance` or `rewrite` limited to a region has no entry
+//! point in `craft-logic` today (both run on the whole session).
 //!
 //! The check is [`LateRefinement`]: the output comparison by simulation of the commands of the
 //! script (`CompactionRefinement`) when the body ran, and the same comparison with the nodes
@@ -60,7 +60,7 @@
 //! `cover` and `recover` one thread is busy for most of the wall time (measured on the design
 //! page, "Run time and memory"). The reads of the times are one boundary read and
 //! one slack read for each module (and each copy or unit), parallel inside the timer; the body is
-//! parallel per root (see `sc_logic::late_cofactor`).
+//! parallel per root (see `craft_logic::late_cofactor`).
 //!
 //! Memory bound: the trial is one netlist in a fork of the database and its timer, as large as
 //! the mapped design and dropped before the body runs; then the times of each module (12 bytes
@@ -69,17 +69,17 @@
 //! `logic_opt.late_cofactor_candidates` candidates, two windows each), next to the arrays of the
 //! session of the module (its levels and the arrival of each node). The serial parts of the body
 //! (the commit in rank order, the walk that settles the arrivals, the table of arrivals of a
-//! module) are stated in `sc_logic::late_cofactor` and in `sc-synth` `late_in_module`.
+//! module) are stated in `craft_logic::late_cofactor` and in `sc-synth` `late_in_module`.
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_bit::BModuleId;
-use sc_db::Db;
-use sc_kernel::{Analyses, Env, fail_in};
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_bit::BModuleId;
+use craft_db::Db;
+use craft_kernel::{Analyses, Env, fail_in};
+use craft_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
 use sc_synth::codes::{SYN0931, SYN0933, SYN0942, SYN0945, SYN0946};
 use sc_synth::rewrite::{CompactionRefinement, Renumbering};
 use sc_synth::{
@@ -265,12 +265,12 @@ impl Pass<BitSubject> for LateCofactor<'_> {
             return Ok(None);
         }
         let faults = Faults::current();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = {
             let _phase = env.live.phase("late_cofactor_trial");
             self.times(subject, env, &mut an, &knobs, faults)
         };
-        let Some(times) = sc_kernel::put_back(env, an, r)? else {
+        let Some(times) = craft_kernel::put_back(env, an, r)? else {
             return Ok(None);
         };
         let clamp = |v: i64| u32::try_from(v.max(0)).unwrap_or(u32::MAX);
@@ -461,7 +461,7 @@ fn is_root_below(min_miss: i64, unit: Fs) -> Fs {
 fn module_times(
     env: &Env,
     t: &mut Trial,
-    bit: &sc_bit::BitIr,
+    bit: &craft_bit::BitIr,
     unit: Fs,
     miss: Fs,
     met_roots: bool,

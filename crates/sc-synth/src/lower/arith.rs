@@ -18,10 +18,10 @@
     reason = "literals read best as a, b, c, g, p"
 )]
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_db::{ArithKind, ArithRecord, Role};
-use sc_word::{OpId, OpKind};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_db::{ArithKind, ArithRecord, Role};
+use craft_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
 use crate::prefix::{AdderArch, GateSink, Prefix};
@@ -30,7 +30,7 @@ use crate::prefix::{AdderArch, GateSink, Prefix};
 pub(crate) struct SumBuilt {
     pub(crate) sum: Vec<Lit>,
     pub(crate) roles: Vec<(Role, Lit)>,
-    pub(crate) addends: Vec<sc_db::Addend>,
+    pub(crate) addends: Vec<craft_db::Addend>,
 }
 
 impl SumBuilt {
@@ -81,7 +81,7 @@ struct Site<'l, 'a> {
 }
 
 impl GateSink for Site<'_, '_> {
-    type Error = sc_api::diag::Diagnostic;
+    type Error = craft_api::diag::Diagnostic;
     fn and(&mut self, a: Lit, b: Lit) -> R<Lit> {
         self.lw.and(self.m, a, b, self.dp)
     }
@@ -150,7 +150,7 @@ impl Lowerer<'_> {
         let fits = u32::try_from(self.arith_new.len().saturating_add(self.region_offset))
             .ok()
             .and_then(|n| base.checked_add(n))
-            .is_some_and(|raw| raw < sc_bit::hash::MAX_TAG);
+            .is_some_and(|raw| raw < craft_bit::hash::MAX_TAG);
         if !fits {
             return Open {
                 id: None,

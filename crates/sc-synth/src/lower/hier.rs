@@ -6,12 +6,12 @@
 //! instance is a fixed cell whose pins are named by their index in the master. A library port
 //! `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is
 //! the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the rule of the black boxes of
-//! `sc_frontend`).
+//! `craft_frontend`).
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_bit::Lit;
-use sc_db::library::Master;
-use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId};
+use craft_api::diag::{Code, Diagnostic};
+use craft_bit::Lit;
+use craft_db::library::Master;
+use craft_word::{OpId, OpKind, StrId, ValueId, WModuleId};
 
 use crate::codes::{SYN0106, SYN0108, SYN0111};
 
@@ -84,7 +84,7 @@ impl Lowerer<'_> {
         }
         (0..width)
             .map(|k| {
-                let name = sc_core::names::bus_bit_name(pname, k);
+                let name = craft_core::names::bus_bit_name(pname, k);
                 pin(&name).ok_or_else(|| (SYN0111, format!("the cell has no pin {name:?}")))
             })
             .collect()

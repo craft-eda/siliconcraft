@@ -38,9 +38,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_db::LibSet;
-use sc_db::library::{FnVar, Function, PinDirection, PinUse};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_db::LibSet;
+use craft_db::library::{FnVar, Function, PinDirection, PinUse};
 use sc_synth::map::enumerate_slot_nodes;
 use sc_synth::map::multi::find;
 use sc_synth::{Cover, MatchLib, cover, cover_groups, enumerate_priced};
@@ -59,7 +59,7 @@ struct Got {
 
 /// The cell name without the library prefix. `clkinv_1` is written `inv_1`: the two have the
 /// same area and the same function, and the cover and the search may pick either.
-fn short(libs: &LibSet, c: sc_core::id::LibCellId) -> String {
+fn short(libs: &LibSet, c: craft_core::id::LibCellId) -> String {
     let n = libs
         .master(c)
         .name
@@ -556,7 +556,7 @@ fn optimum(n: usize, targets: &[u64], cost: usize, limit: u64) -> (u64, Vec<Stri
     // One task per (subset of complements, order of outputs); the minimum is the same at any
     // thread count.
     let results: Vec<(u64, Vec<String>)> =
-        sc_kernel::map_range((1usize << n) * orders.len(), |job| {
+        craft_kernel::map_range((1usize << n) * orders.len(), |job| {
             let (subset, order) = (job / orders.len(), &orders[job % orders.len()]);
             let mut free: Vec<u8> = v.clone();
             let mut total = 0u64;

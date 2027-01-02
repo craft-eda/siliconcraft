@@ -11,9 +11,9 @@
 //! them, as after any netlist edit. Finding them is one pass over the segment and via tables
 //! (the database keeps no index from a net to its routing), in fixed blocks in parallel.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PinId, PortId, SegId, ViaId};
-use sc_db::{Design, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId, PinId, PortId, SegId, ViaId};
+use craft_db::{Design, Txn};
 
 use crate::codes::{NO_TREE, ODD_INVERTERS};
 use crate::netlist::{obj_name, pin_inst};
@@ -40,7 +40,7 @@ pub struct RemovePlan {
 fn rows_on(len: u32, on: impl Fn(u32) -> bool + Sync) -> Result<Vec<u32>, Diagnostic> {
     const BLOCK: u32 = 1 << 16;
     let blocks: Vec<u32> = (0..len.div_ceil(BLOCK)).collect();
-    let parts = sc_kernel::try_map(&blocks, |_, &b| {
+    let parts = craft_kernel::try_map(&blocks, |_, &b| {
         let lo = b * BLOCK;
         Ok((lo..lo.saturating_add(BLOCK).min(len))
             .filter(|&i| on(i))
@@ -119,7 +119,7 @@ pub fn plan(d: &Design, rec: &ClockTreeRecord) -> Result<RemovePlan, Diagnostic>
     if !rec.is_live() {
         return Err(no_tree(rec));
     }
-    let parts = sc_kernel::try_map(rec.trees(), |_, t| plan_tree(d, t))?;
+    let parts = craft_kernel::try_map(rec.trees(), |_, t| plan_tree(d, t))?;
     let mut out = RemovePlan::default();
     for p in parts {
         out.pins.extend(p.pins);

@@ -2,8 +2,8 @@
 //! `apply_power_model`, `add_parameter` and `load_upf_protected` (Task 6b), and the
 //! `-power_expr` that is valid only inside a power model (Task 5 open item).
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::model::{Direction, ParamType, PowerExpr};
 

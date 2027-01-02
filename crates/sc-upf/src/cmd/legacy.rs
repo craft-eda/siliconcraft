@@ -1,8 +1,8 @@
 //! Commands of earlier UPF versions, and (in later tasks) the legacy and deprecated commands
 //! of Annex D.
 
-use sc_core::hier_name::seg;
-use sc_tclcore::{MoltResult, Value};
+use craft_core::hier_name::seg;
+use craft_tclcore::{MoltResult, Value};
 
 use crate::cmd::{Opt, Spec, parse, state, supply};
 use crate::codes::{
@@ -85,9 +85,9 @@ pub(super) fn set_domain_supply_net(interp: &mut I, argv: &[Value]) -> MoltResul
     // name, so no other command makes it and two domains never share it.
     let set_name = format!(
         "legacy#{}#primary_nets",
-        sc_core::hier_name::respell(
-            sc_core::hier_name::Form::Flat,
-            sc_core::hier_name::Form::Sdc('#'),
+        craft_core::hier_name::respell(
+            craft_core::hier_name::Form::Flat,
+            craft_core::hier_name::Form::Sdc('#'),
             domain.path.as_flat(),
         )
     );

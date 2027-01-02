@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The SAIF reader (`read.rs`) and model (`model.rs`) for the three kinds of file of Annex I of IEEE Std 1801-2018: backward, library forward and RTL forward. Names (`names.rs`), counts (`stats.rs`), no database, no writer.
 
-- Depends on `sc-api` only; never on `sc-db`. Users convert the model to their own data.
+- Depends on `craft-api` only; never on `craft-db`. Users convert the model to their own data.
 - Codes keep the prefix `SAF` (`codes.rs`), `SAF01xx` for the reader.
 - The construct table (`constructs.rs`) and `data/saif-inventory.tsv` come from Annex I: every keyword of Table I.1, every syntax box, the lexical forms; each inventory row has clause, syntax box and printed page. One rule for the citation: every box that holds the keyword (for a keyword in a place the grammar does not allow, the box of that place). `cargo xtask coverage` checks them against each other, and `tests/it/constructs.rs` has one small file per row. A new keyword or form needs a row, an inventory line and a case.
 - There is no ignored class: every construct of the annex goes into the model. A construct the reader would skip needs its own code, a row class and a test.

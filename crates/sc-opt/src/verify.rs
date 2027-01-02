@@ -44,10 +44,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId, NameId, NetId, PinId, PortId};
-use sc_db::library::Master;
-use sc_db::{Design, MasterRef, Op, PinRole, PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId, NameId, NetId, PinId, PortId};
+use craft_db::library::Master;
+use craft_db::{Design, MasterRef, Op, PinRole, PortDir, Txn};
 
 use crate::codes::SELF_CHECK;
 use crate::edit::buffer_pins;
@@ -258,7 +258,7 @@ fn check_drops(log: &Log, after: &Design) -> Result<(), Diagnostic> {
 fn take_swaps(
     log: &mut Log,
     after: &Design,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     txn: &Txn<'_>,
 ) -> Result<usize, Diagnostic> {
     type Moved = (PinId, Option<NetId>, Option<NetId>);
@@ -371,7 +371,7 @@ impl<'a> Check<'_, 'a, '_> {
     fn pin_label(&self, pin: PinId) -> String {
         let a = self.after;
         let inst = *a.pins.inst.get(pin.raw());
-        sc_core::hier_name::object_parts(
+        craft_core::hier_name::object_parts(
             &a.inst_name(inst),
             self.txn.name(*a.pins.port.get(pin.raw())),
         )
@@ -380,7 +380,7 @@ impl<'a> Check<'_, 'a, '_> {
 
     fn net_label(&self, net: NetId) -> String {
         let a = self.after;
-        sc_core::hier_name::object_parts(
+        craft_core::hier_name::object_parts(
             self.txn
                 .name(*a.modules.name.get(a.nets.parent.get(net.raw()).raw())),
             &a.net_name(net),

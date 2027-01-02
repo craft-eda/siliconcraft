@@ -1,13 +1,13 @@
 //! The capacity reserve: pins and wire per tile, the congestion, the ratio and the derated
 //! capacity, all by hand.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
+use craft_kernel::run_at;
 use sc_grid::capacity::{RATIO_ONE, TRACK_FRAC_BITS};
 use sc_grid::congestion::PlacedView;
 use sc_grid::reserve::{
     PIN_ACCESS_UNIT, Reserve, congestion, local_use, pin_counts, reserve_capacity, reserve_uniform,
 };
-use sc_kernel::run_at;
 
 /// The nets per task of the pass over the nets (a private constant of the module).
 const NET_GRAIN: usize = 1024;

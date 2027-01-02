@@ -16,16 +16,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::library::{MasterClass, PinDirection};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::library::{MasterClass, PinDirection};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot};
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_drc::antenna::{self, AntennaTech, tech::at_or_below};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
 use sc_place::{FreeSites, ObjSrc, PlaceModel, Scope, Window, legalize_weighted};
 use sc_route::codes::{
     DIODE_AMBIGUOUS, DIODE_FILLERS, DIODE_LEFT, DIODE_NO_CELL, DIODE_NO_DIFFUSION, DIODE_NO_WIRING,
@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::RequireParam;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(DiodesCmd));
 }
 
@@ -144,7 +144,7 @@ struct Chosen {
 
 /// The diffusion of the diode pin of a master, when it has one: an input pin with no gate area
 /// and a diffusion area above zero.
-fn diode_pin(m: &sc_db::library::Master, layers: usize) -> Option<(String, f64)> {
+fn diode_pin(m: &craft_db::library::Master, layers: usize) -> Option<(String, f64)> {
     m.pins.iter().find_map(|p| {
         let gate = p
             .antenna
@@ -530,7 +530,7 @@ fn gather_check<'a>(
     ctx: &mut Ctx,
     d: &'a Design,
     libs: &'a LibSet,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<(antenna::Gathered<'a>, antenna::Checked), Diagnostic> {
     let g = {
         let _p = ctx.env.live.phase("gather");
@@ -553,7 +553,7 @@ fn plan_diodes(
     g: &antenna::Gathered<'_>,
     c: &antenna::Checked,
     diode: &Chosen,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Vec<sc_route::diodes::NetPlan>, Diagnostic> {
     let (at, notes) = AntennaTech::new(libs.layers(), libs.layer_rules(), libs.dbu_per_micron());
     for n in notes {
@@ -712,7 +712,7 @@ fn left_rows_of(
             reason,
         ));
     }
-    sc_kernel::sort_by(&mut left_rows, |a, b| {
+    craft_kernel::sort_by(&mut left_rows, |a, b| {
         (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
     });
     left_rows
@@ -742,7 +742,7 @@ fn left_message(out: &DiodesOut, left_rows: &[(String, u16, u8, String, Reason)]
 
 /// Adds the diode instances at their places, each with its pin connected to the net of its gate.
 fn add_diode_cells(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     d: &Design,
     placed: &[Placed],
     diode: &Chosen,
@@ -770,7 +770,7 @@ fn add_diode_cells(
 /// The gates left: their rows, the note `RTE0068` and, with `require = clean`, the error
 /// `RTE0069` (after the file of `left_out`).
 fn report_left(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     p: &DiodesParams,
     libs: &LibSet,
     d: &Design,
@@ -795,9 +795,9 @@ fn report_left(
 /// `no_room` and its gate keeps the violation. Gives the final places and the density after (0
 /// when no window ran).
 fn add_and_legalize(
-    env: &mut sc_kernel::Env,
-    t: &mut sc_db::Txn<'_>,
-    epoch: sc_db::Epoch,
+    env: &mut craft_kernel::Env,
+    t: &mut craft_db::Txn<'_>,
+    epoch: craft_db::Epoch,
     room: &mut Room<'_>,
     placed: &mut Vec<Placed>,
     left: &mut Vec<LeftGate>,
@@ -855,7 +855,7 @@ impl Room<'_> {
     /// diode: its place and instance, or `None`.
     fn retry(
         &mut self,
-        t: &mut sc_db::Txn<'_>,
+        t: &mut craft_db::Txn<'_>,
         pl: &Placed,
     ) -> Result<Option<(Placed, InstId)>, Diagnostic> {
         let (w, h) = (i64::from(self.diode.size.x), i64::from(self.diode.size.y));
@@ -903,9 +903,9 @@ impl Room<'_> {
 /// the bound of its gate (`Room::retry`), where it is held like the diodes that found one at
 /// the start.
 fn legalize_moved(
-    env: &mut sc_kernel::Env,
-    t: &mut sc_db::Txn<'_>,
-    epoch: sc_db::Epoch,
+    env: &mut craft_kernel::Env,
+    t: &mut craft_db::Txn<'_>,
+    epoch: craft_db::Epoch,
     room: &mut Room<'_>,
     placed: &[Placed],
     insts: &[InstId],
@@ -1098,7 +1098,7 @@ fn added_density(model: &PlaceModel, before: f64, size: (i64, i64), diodes: u64)
 }
 
 /// The metrics of the step.
-fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &DiodesOut) {
+fn record_metrics(ev: &mut craft_api::event::EventBuf, out: &DiodesOut) {
     ev.metric(None, "route.diodes.diodes", out.diodes as f64);
     ev.metric(None, "route.diodes.nets", out.nets_changed as f64);
     ev.metric(None, "route.diodes.cells_moved", out.cells_moved as f64);

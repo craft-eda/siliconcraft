@@ -8,11 +8,11 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, LibSet, MasterRef};
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, LibSet, MasterRef};
+use craft_kernel::Ctx;
 use sc_opt::{
     BufferPlan, Entry, Hier, Link, Names, NetRef, NewBuffer, PinMove, SegError, Segments,
     buffer_pins, usable_buffers, verify,
@@ -70,7 +70,7 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
             NewBuffer {
                 module: root.module,
                 cell: buf,
-                at: sc_core::geom::Point { x: 0, y: 0 },
+                at: craft_core::geom::Point { x: 0, y: 0 },
                 input: NetRef::Existing(root.net),
                 output: NetRef::New(0),
             }
@@ -90,7 +90,7 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
             NewBuffer {
                 module: root.module,
                 cell: buf,
-                at: sc_core::geom::Point { x: 0, y: 0 },
+                at: craft_core::geom::Point { x: 0, y: 0 },
                 input: NetRef::New(0),
                 output: NetRef::Existing(root.net),
             }
@@ -111,11 +111,11 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
         let m = libs.master(buf);
         let (pin_in, pin_out) = buffer_pins(m).unwrap();
         let net = t
-            .add_net(sc_db::ROOT_SCOPE, "sc_hfn0", root.module)
+            .add_net(craft_db::ROOT_SCOPE, "sc_hfn0", root.module)
             .unwrap();
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 root.module,
                 MasterRef::LibCell(buf),
@@ -141,8 +141,8 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
             &mut names,
             &[plan],
             &[],
-            sc_db::InstOrigin::Repair,
-            &sc_db::dont_touch::DontTouch::none(),
+            craft_db::InstOrigin::Repair,
+            &craft_db::dont_touch::DontTouch::none(),
         )?;
         verify(&hier, &t)?;
     }
@@ -154,7 +154,7 @@ fn edit(c: &mut Ctx, segs: &Segments, shape: Shape, name: Option<&str>) -> Resul
 fn dump(d: &Design) -> Vec<String> {
     let mut out = Vec::new();
     for i in 0..d.insts.len() {
-        let inst = sc_core::id::InstId::new(i);
+        let inst = craft_core::id::InstId::new(i);
         if !d.insts.is_alive(inst) {
             continue;
         }
@@ -282,8 +282,8 @@ const CHILD_NETLIST: &str = "module child (input a, output y);\n  \
      endmodule\n";
 
 /// The Word IR of `CHILD_NETLIST`: `y` is `!a`, every `z` is `!y`.
-fn child_golden() -> sc_word::WordIr {
-    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+fn child_golden() -> craft_word::WordIr {
+    use craft_word::{OpKind, OpSpec, ValueId, WordIr};
     let value = |ir: &WordIr, op| ValueId::new(ir.op_results(op).start);
     let not = |ir: &mut WordIr, m, v| {
         let op = ir

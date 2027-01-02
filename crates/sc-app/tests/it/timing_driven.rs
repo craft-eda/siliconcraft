@@ -17,12 +17,12 @@
 use std::cell::OnceCell;
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobType, KnobValue, Knobs};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobType, KnobValue, Knobs};
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_kernel::{Ctx, Job, run_at};
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_kernel::{Ctx, Job, run_at};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
@@ -54,8 +54,8 @@ pub(crate) fn new_ctx() -> Ctx {
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
         .chain([
-            sc_kernel::backend_knob("place"),
-            sc_kernel::backend_knob("sta"),
+            craft_kernel::backend_knob("place"),
+            craft_kernel::backend_knob("sta"),
         ])
     {
         ctx.env.knobs.insert(d.name, d.default);
@@ -82,7 +82,7 @@ pub(crate) fn sclib(reg: &Registry) -> &'static str {
     LIB.with(|l| {
         l.get_or_init(|| {
             let dir = tempfile::tempdir().unwrap();
-            let hd = sc_testdata::sky130_hd();
+            let hd = craft_testdata::sky130_hd();
             let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
@@ -107,18 +107,18 @@ pub(crate) fn sclib(reg: &Registry) -> &'static str {
 /// [`sclib`] in `dir`, with `layers` asking for 0.1 um more where a wire runs against their direction.
 pub(crate) fn wider_sclib(reg: &Registry, dir: &std::path::Path, layers: &[&str]) -> String {
     let bytes = std::fs::read(sclib(reg)).unwrap();
-    let (mut lib, hash, meta) = sc_db::library::decode(&bytes).unwrap();
+    let (mut lib, hash, meta) = craft_db::library::decode(&bytes).unwrap();
     let all = lib.layers.iter().enumerate();
     lib.extra.wrong_way_widths = all
         .filter(|(_, l)| layers.contains(&l.name.as_str()))
         .map(|(i, l)| {
-            let id = sc_core::id::LayerId::new(u32::try_from(i).unwrap());
+            let id = craft_core::id::LayerId::new(u32::try_from(i).unwrap());
             (id, l.width + 100)
         })
         .collect();
     assert_eq!(lib.extra.wrong_way_widths.len(), layers.len());
     let path = dir.join("wider.sclib");
-    std::fs::write(&path, sc_db::library::encode(&lib, hash, &meta).unwrap()).unwrap();
+    std::fs::write(&path, craft_db::library::encode(&lib, hash, &meta).unwrap()).unwrap();
     path.display().to_string()
 }
 
@@ -477,7 +477,7 @@ fn measure_convergence() {
             )
             .unwrap();
         }
-        let hp = |m: &[sc_api::event::Metric]| {
+        let hp = |m: &[craft_api::event::Metric]| {
             m.iter()
                 .rfind(|m| m.name == "place.hpwl.dbu")
                 .map_or(f64::NAN, |m| m.value)

@@ -3,22 +3,22 @@
 //! The checks are in `sc_floorplan::macro_place`; this command reads the source, turns it into
 //! corners in DBU and commits the placements in one transaction.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point};
-use sc_core::units::DbuPerMicron;
-use sc_db::library::MasterClass;
-use sc_db::{LibSet, MasterRef, PlaceStatus};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point};
+use craft_core::units::DbuPerMicron;
+use craft_db::library::MasterClass;
+use craft_db::{LibSet, MasterRef, PlaceStatus};
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_def::{self as def, DefOrient, Placement};
 use sc_floorplan::codes;
 use sc_floorplan::macro_place::{MacroAt, place_macros};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlaceMacroCmd));
 }
 
@@ -172,7 +172,7 @@ fn from_def(
         .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
     let (model, notes) = match def::read(&bytes, path) {
         Ok(r) => r,
-        Err(d) => return Err(sc_kernel::fail(ctx, d, "reading DEF")),
+        Err(d) => return Err(craft_kernel::fail(ctx, d, "reading DEF")),
     };
     drop(bytes);
     for n in notes {
@@ -292,7 +292,7 @@ floorplan.place_macro -status fixed -macros {} -label macros
         let d = &snap.design;
         let libs = d.libs.clone().ok_or_else(|| {
             Diagnostic::new(
-                sc_kernel::codes::NO_LIBRARY,
+                craft_kernel::codes::NO_LIBRARY,
                 "the design has no library set",
             )
         })?;
@@ -346,7 +346,7 @@ floorplan.place_macro -status fixed -macros {} -label macros
             for &(id, at, o) in &plan.place {
                 t.place(id, at, o, status)?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

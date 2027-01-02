@@ -15,8 +15,8 @@ pub mod scan;
 pub mod wires;
 
 // Crate-private aliases keep the `crate::` paths of the reader modules valid.
-pub(crate) use sc_format::{ReadResult, Span, Spanned, coverage, folds, lefdef};
-pub(crate) use sc_text::num;
+pub(crate) use craft_format::{ReadResult, Span, Spanned, coverage, folds, lefdef};
+pub(crate) use craft_text::num;
 
 pub use codes::{
     CODES, DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0006, DEF0007, DEF0008, DEF0009,

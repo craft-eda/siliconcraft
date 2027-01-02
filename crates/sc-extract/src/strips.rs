@@ -32,15 +32,15 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Dbu, Point, Rect, manhattan};
+use craft_core::id::{IoPinId, LayerId, NetId, ViaId};
+use craft_db::{Design, PlaceStatus, SegForm, ViaRef};
+use craft_kernel::{try_map, try_map_costed};
 use rstar::{AABB, RTree, RTreeObject};
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Dbu, Point, Rect, manhattan};
-use sc_core::id::{IoPinId, LayerId, NetId, ViaId};
-use sc_db::{Design, PlaceStatus, SegForm, ViaRef};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::extract::seg_rect_at;
-use sc_kernel::{try_map, try_map_costed};
 
 use crate::cap::{mask_no, side_of, window};
 use crate::cells::{Cells, EITHER};

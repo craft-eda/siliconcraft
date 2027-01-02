@@ -13,11 +13,11 @@
 
 use std::collections::BTreeMap;
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect, place_rect, sideways};
+use craft_db::tracks::TrackPattern;
+use craft_kernel::{for_chunks_mut, try_map};
 use rstar::{AABB, RTree, RTreeObject};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect, place_rect, sideways};
-use sc_db::tracks::TrackPattern;
-use sc_kernel::{for_chunks_mut, try_map};
 
 use super::geom::{grow, maximal_rects, meets};
 use super::model::{AccessInput, AccessInst, AccessLayer, LayerClass, Piece};

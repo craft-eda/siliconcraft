@@ -3,11 +3,11 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::NetId;
-use sc_db::PlaceStatus;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::NetId;
+use craft_db::PlaceStatus;
+use craft_kernel::Job;
 use sc_grid::SourceFactory as _;
-use sc_kernel::Job;
 use sc_place::ModelSource;
 
 use crate::common::{Parts, design, inst, nets as nets_text, nodes, pl, scl};
@@ -72,7 +72,7 @@ fn a_net_with_pins_has_its_row_for_a_number_and_another_is_unknown() {
 fn the_view_at_a_later_epoch_reads_the_new_places() {
     let mut db = design(&three());
     let opened = ModelSource::open(&db.snapshot(), &Job::new(None)).unwrap();
-    let pins = |src: &dyn sc_grid::PlacementSource, db: &sc_db::Db| {
+    let pins = |src: &dyn sc_grid::PlacementSource, db: &craft_db::Db| {
         let v = src.view(db, &Job::new(None)).unwrap();
         let mut out = Vec::new();
         let mut all = Vec::new();

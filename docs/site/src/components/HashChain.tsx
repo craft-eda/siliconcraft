@@ -1,4 +1,4 @@
-// Step hashes (`crates/sc-db/src/checkpoint/hash.rs` `CheckpointHash::step`, and
+// Step hashes (`crates/craft-db/src/checkpoint/hash.rs` `CheckpointHash::step`, and
 // `crates/sc-app/src/config.rs` `step_hashes`, `step_key_bytes`, `step_knobs`, `file_digest`).
 // The hash of a step covers the hash of its input step, the schema version, the command, the step
 // path and the canonical step key (semantic knobs, params, hooks, input digests). So a change in

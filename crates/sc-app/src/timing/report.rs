@@ -5,10 +5,10 @@ use std::io::BufWriter;
 use std::io::Write as _;
 use std::path::Path as FsPath;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_timing::codes::{INVARIANT, REPORT_DIR, REPORT_PARAM};
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::ReportOpts;
@@ -25,7 +25,7 @@ use super::{KNOBS, one_scenario_of, scenario_of, timer};
 /// The most decimals a text report takes.
 const MAX_DIGITS: u32 = 12;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReportCmd));
 }
 

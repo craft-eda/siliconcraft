@@ -7,10 +7,10 @@
     reason = "t is a timer, f a fresh one, g a graph, v a vertex"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId, PinId};
-use sc_db::{Db, MasterRef, PlaceStatus};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_db::{Db, MasterRef, PlaceStatus};
+use craft_kernel::Job;
 
 use crate::incr::tests::{chain, common};
 use crate::{El, Scenario, Timer, TimingKnobs, WireKnobs};
@@ -35,7 +35,7 @@ pub(crate) fn add_sdc_rows(db: &mut Db, text: &str, missing: &[&str]) {
 /// object of a `set_max_delay -to` or a `set_load` asks for the ports instead: the resolver
 /// takes `get_ports -of_objects` (`cons::rel`), which the SDC reader does not parse.
 pub(crate) fn add_sdc_rows_as(db: &mut Db, text: &str, missing: &[&str], ports: bool) {
-    use sc_db::constraints::{Cmd, ObjSpec, QueryKind};
+    use craft_db::constraints::{Cmd, ObjSpec, QueryKind};
     let mut x = db.begin();
     let text = format!("set_units -time ps -capacitance fF\n{text}");
     let mut cmds = common::sdc(&text, "x.sdc");
@@ -59,10 +59,10 @@ pub(crate) fn add_sdc_rows_as(db: &mut Db, text: &str, missing: &[&str], ports: 
         }
     }
     for m in missing {
-        cmds.push(sc_db::constraints::Constraint {
+        cmds.push(craft_db::constraints::Constraint {
             file: 0,
-            at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
-            cmd: sc_db::constraints::Cmd::KnownMissing {
+            at: craft_db::constraints::SrcSpan { start: 0, end: 0 },
+            cmd: craft_db::constraints::Cmd::KnownMissing {
                 pattern: (*m).to_owned(),
                 reason: "declared by the test".to_owned(),
             },
@@ -122,10 +122,10 @@ pub(crate) fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], 
     }
     let top = x.design().top.unwrap();
     let b = x
-        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
+        .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(buf))
         .unwrap();
     let out = x
-        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_x"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("{name}_x"), top)
         .unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
@@ -407,11 +407,11 @@ fn renumbered_io_delays_keep_inputs_first() {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     for (name, dir) in [
-        ("io", sc_db::PortDir::Inout),
-        ("in1", sc_db::PortDir::Input),
+        ("io", craft_db::PortDir::Inout),
+        ("in1", craft_db::PortDir::Input),
     ] {
         let n = x
-            .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("n_{name}"), top)
             .unwrap();
         let p = x.add_port(top, name, None, dir).unwrap();
         x.connect_port(p, Some(n)).unwrap();
@@ -775,11 +775,13 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
     let top = fx.top;
     fx.edit(|t| {
         let (n0, n1, n2) = (
-            t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap(),
-            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
-            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n0", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n2", top).unwrap(),
         );
-        let p = t.add_port(top, "in", None, sc_db::PortDir::Input).unwrap();
+        let p = t
+            .add_port(top, "in", None, craft_db::PortDir::Input)
+            .unwrap();
         t.connect_port(p, Some(n0)).unwrap();
         leaf(t, top, "g0", buf, &[("A", n0), ("Y", n1)]);
         // `z/IO` has a lower source ID than `s/A`, and both are at the level of `n1`.
@@ -800,9 +802,9 @@ fn an_inout_sink_behind_an_inserted_buffer_is_sorted_again() {
     let n0 = net(&fx.db, za);
     fx.edit(|t| {
         let b = t
-            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
             .unwrap();
-        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
+        let out = t.add_net(craft_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n0)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -829,14 +831,14 @@ fn undo_of_two_buffer_inserts_is_patched() {
         let n = (*x.design().pins.net.get(p.raw())).unwrap();
         let b = x
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("b{k}"),
                 top,
                 MasterRef::LibCell(buf),
             )
             .unwrap();
         let out = x
-            .add_net(sc_db::ROOT_SCOPE, &format!("b{k}_x"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("b{k}_x"), top)
             .unwrap();
         let a = x.add_pin(b, "A").unwrap();
         x.connect(a, Some(n)).unwrap();
@@ -866,14 +868,14 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     let top = fx.top;
     fx.edit(|t| {
         let (n1, n2) = (
-            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
-            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n2", top).unwrap(),
         );
         leaf(t, top, "p1", pad, &[("IO", n1)]);
         leaf(t, top, "p2", pad, &[("IO", n1)]);
         leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
         let p = t
-            .add_port(top, "out", None, sc_db::PortDir::Output)
+            .add_port(top, "out", None, craft_db::PortDir::Output)
             .unwrap();
         t.connect_port(p, Some(n2)).unwrap();
     });
@@ -889,9 +891,9 @@ fn a_net_driven_by_a_bidirectional_pin_keeps_the_lowest_as_driver() {
     let n1 = net(&fx.db, sa);
     fx.edit(|t| {
         let b = t
-            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
             .unwrap();
-        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
+        let out = t.add_net(craft_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n1)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -918,16 +920,18 @@ fn a_bidirectional_port_drives_its_net_before_a_lower_pin_in_a_patch() {
     let top = fx.top;
     fx.edit(|t| {
         let (n1, n2) = (
-            t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap(),
-            t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "n2", top).unwrap(),
         );
         leaf(t, top, "p1", pad, &[("IO", n1)]);
         leaf(t, top, "p2", pad, &[("IO", n1)]);
         leaf(t, top, "s", buf, &[("A", n1), ("Y", n2)]);
-        let io = t.add_port(top, "io", None, sc_db::PortDir::Inout).unwrap();
+        let io = t
+            .add_port(top, "io", None, craft_db::PortDir::Inout)
+            .unwrap();
         t.connect_port(io, Some(n1)).unwrap();
         let p = t
-            .add_port(top, "out", None, sc_db::PortDir::Output)
+            .add_port(top, "out", None, craft_db::PortDir::Output)
             .unwrap();
         t.connect_port(p, Some(n2)).unwrap();
     });
@@ -944,9 +948,9 @@ fn a_bidirectional_port_drives_its_net_before_a_lower_pin_in_a_patch() {
     let n1 = net(&fx.db, sa);
     fx.edit(|t| {
         let b = t
-            .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
             .unwrap();
-        let out = t.add_net(sc_db::ROOT_SCOPE, "b1_y", top).unwrap();
+        let out = t.add_net(craft_db::ROOT_SCOPE, "b1_y", top).unwrap();
         let pa = t.add_pin(b, "A").unwrap();
         t.connect(pa, Some(n1)).unwrap();
         let py = t.add_pin(b, "Y").unwrap();
@@ -1002,14 +1006,14 @@ fn rise_through_equals_a_fresh_timer_after_edits() {
 }
 
 /// The overlay of the placed `db`: every live instance at one place.
-fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
+fn overlay_of(db: &Db) -> craft_db::PlacementOverlay {
     let snap = db.snapshot();
     let d = &snap.design;
-    let die = sc_core::geom::Rect {
+    let die = craft_core::geom::Rect {
         lo: Point { x: 0, y: 0 },
         hi: Point { x: 1, y: 1 },
     };
-    let mut ov = sc_db::PlacementOverlay::new(
+    let mut ov = craft_db::PlacementOverlay::new(
         die,
         die,
         Vec::new(),
@@ -1163,9 +1167,9 @@ fn forward_partial_until_defers_overflow_renumber_until_end_partial() {
 /// `u/y` of a dissolved scope, and a constraint that makes the resolution look up pins.
 fn chain_with_boundary_buffer() -> Db {
     let (mut db, _) = chain();
-    let rec = sc_db::HierRecord::default()
+    let rec = craft_db::HierRecord::default()
         .with_rooted(true)
-        .with_buffers(&[sc_db::hierarchy::NewBuffer {
+        .with_buffers(&[craft_db::hierarchy::NewBuffer {
             scope: 1,
             port: "y",
             bit: None,
@@ -1175,13 +1179,13 @@ fn chain_with_boundary_buffer() -> Db {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     x.add_scope(
-        sc_core::id::ScopeId::ROOT,
+        craft_core::id::ScopeId::ROOT,
         top,
         "u",
-        &sc_db::ScopeInfo {
+        &craft_db::ScopeInfo {
             module: "sub",
             def: "sub",
-            state: sc_core::scope::ScopeState::Dissolved,
+            state: craft_core::scope::ScopeState::Dissolved,
             before_cells: 0,
             seq: 0,
         },
@@ -1237,17 +1241,17 @@ fn chain_flattened() -> Db {
     t.set_libs(libs).unwrap();
     let sub = t.add_module("sub");
     let (si, so) = (
-        t.add_net(sc_db::ROOT_SCOPE, "si", sub).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "so", sub).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "si", sub).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "so", sub).unwrap(),
     );
     for (name, dir, n) in [
-        ("i", sc_db::PortDir::Input, si),
-        ("o", sc_db::PortDir::Output, so),
+        ("i", craft_db::PortDir::Input, si),
+        ("o", craft_db::PortDir::Output, so),
     ] {
         let p = t.add_port(sub, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    let c = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, inv).unwrap();
+    let c = t.add_inst(craft_db::ROOT_SCOPE, "c", sub, inv).unwrap();
     for (p, n) in [("A", si), ("Y", so)] {
         let pin = t.add_pin(c, p).unwrap();
         t.connect(pin, Some(n)).unwrap();
@@ -1258,19 +1262,19 @@ fn chain_flattened() -> Db {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["n_clk", "n_in0", "n1", "n3", "n4", "n5"]
         .iter()
-        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+        .map(|n| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     for (name, dir, n) in [
-        ("clk", sc_db::PortDir::Input, 0),
-        ("in0", sc_db::PortDir::Input, 1),
-        ("out0", sc_db::PortDir::Output, 4),
-        ("out1", sc_db::PortDir::Output, 5),
+        ("clk", craft_db::PortDir::Input, 0),
+        ("in0", craft_db::PortDir::Input, 1),
+        ("out0", craft_db::PortDir::Output, 4),
+        ("out1", craft_db::PortDir::Output, 5),
     ] {
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(nets[n])).unwrap();
     }
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+        .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
         .unwrap();
     for (p, n) in [("i", 1), ("o", 2)] {
         let pin = t.add_pin(u, p).unwrap();
@@ -1281,7 +1285,7 @@ fn chain_flattened() -> Db {
         ("g3", inv, &[("A", 2), ("Y", 4)][..]),
         ("f1", dff, &[("CLK", 0), ("D", 3), ("Q", 5)][..]),
     ] {
-        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
+        let i = t.add_inst(craft_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -1300,7 +1304,7 @@ fn chain_flattened() -> Db {
         .unwrap();
     let _ = t.commit("hierarchical chain");
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
     db
 }
@@ -1361,7 +1365,7 @@ fn a_cell_added_behind_a_buffer_of_a_recorded_pin_makes_it_stale_in_the_sync() {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let gz = x
-        .add_inst(sc_db::ROOT_SCOPE, "gz", top, MasterRef::LibCell(inv))
+        .add_inst(craft_db::ROOT_SCOPE, "gz", top, MasterRef::LibCell(inv))
         .unwrap();
     let a = x.add_pin(gz, "A").unwrap();
     x.connect(a, Some(w)).unwrap();
@@ -1388,9 +1392,9 @@ fn a_supply_pin_on_a_signal_net_is_patched_as_no_load() {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let b = x
-        .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+        .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
         .unwrap();
-    let out = x.add_net(sc_db::ROOT_SCOPE, "b1_x", top).unwrap();
+    let out = x.add_net(craft_db::ROOT_SCOPE, "b1_x", top).unwrap();
     let a = x.add_pin(b, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(b, "X").unwrap();

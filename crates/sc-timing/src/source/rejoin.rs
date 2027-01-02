@@ -1,6 +1,6 @@
 //! The flat nets a topology edit splits and joins: the pins of module instances that join the
 //! nets on the two sides of a module boundary, and the classes of joined nets found again for
-//! the nets an edit touches, as `sc_db::hier::join_nets` finds them for the whole design.
+//! the nets an edit touches, as `craft_db::hier::join_nets` finds them for the whole design.
 //!
 //! [`Boundary`] holds the joins. A pin of a module instance joins the net it is on (outer) with
 //! the net of the port of the module with its name and bit (inner); the first live port of a
@@ -16,8 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::id::{NetId, PinId, PortId};
-use sc_db::{Design, MasterRef};
+use craft_core::id::{NetId, PinId, PortId};
+use craft_db::{Design, MasterRef};
 
 const NONE: u32 = u32::MAX;
 

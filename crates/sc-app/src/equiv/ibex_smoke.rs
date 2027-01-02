@@ -15,14 +15,14 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use sc_api::diag::Diagnostic;
-use sc_equiv::budget::Budget;
-use sc_equiv::codes::EQV0008;
-use sc_equiv::model::ir::{Edge, Level};
-use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{NetlistJob, run_netlist};
-use sc_equiv::runner::{Runner, Tool, ToolIdentity};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use fc_equiv::budget::Budget;
+use fc_equiv::codes::EQV0008;
+use fc_equiv::model::ir::{Edge, Level};
+use fc_equiv::model::seq::ClockSpec;
+use fc_equiv::run::{NetlistJob, run_netlist};
+use fc_equiv::runner::{Runner, Tool, ToolIdentity};
 
 use super::meter::JobMeter;
 
@@ -82,9 +82,9 @@ fn ibex_small_smoke() {
         bmc_depth: 8,
         x_rate_limit: (1, 2),
         seed: 7,
-        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        unroll_cap: fc_equiv::rtl::map::MapOptions::default().unroll_cap,
         gold_mul: env("SC_IBEX_GOLD_MUL").map_or_else(Default::default, |m| {
-            sc_equiv::model::blast::mul::MulArch::from_name(&m).expect("SC_IBEX_GOLD_MUL")
+            fc_equiv::model::blast::mul::MulArch::from_name(&m).expect("SC_IBEX_GOLD_MUL")
         }),
         record: None,
         constants: vec![],

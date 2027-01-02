@@ -14,12 +14,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_core::id::InstId;
-use sc_core::names::NameLookup;
-use sc_db::view::{ViewOpts, view};
-use sc_db::{Design, InstOrigin};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::id::InstId;
+use craft_core::names::NameLookup;
+use craft_db::view::{ViewOpts, view};
+use craft_db::{Design, InstOrigin};
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::synth_check::{call, ctx, emitted, registry};
@@ -116,7 +116,7 @@ fn hold(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> V
     if params.get("legalize_changed").is_none() {
         params["legalize_changed"] = json!(false);
     }
-    let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
+    let out = craft_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
     let out = out["phases"][0]["hold"].clone();
@@ -513,7 +513,7 @@ fn the_hold_repair_is_the_same_at_1_and_8_threads() {
 }
 
 /// The net of pin `pin` of instance `name`.
-fn net_of(d: &Design, name: &str, pin: &str) -> Option<sc_core::id::NetId> {
+fn net_of(d: &Design, name: &str, pin: &str) -> Option<craft_core::id::NetId> {
     let i = inst(d, name)?;
     d.pins_of(i)
         .into_iter()
@@ -536,7 +536,7 @@ fn the_inserted_list_pairs_each_buffer_with_its_pins() {
     for b in list {
         let name = b["name"].as_str().unwrap();
         let i = inst(d, name).unwrap();
-        let sc_db::MasterRef::LibCell(m) = *d.insts.master.get(i.raw()) else {
+        let craft_db::MasterRef::LibCell(m) = *d.insts.master.get(i.raw()) else {
             panic!("{name} is not a leaf cell");
         };
         assert_eq!(libs.master(m).name, b["cell"].as_str().unwrap(), "{out}");
@@ -640,7 +640,7 @@ fn a_negative_ripple_is_an_error() {
 /// commit and the note `DB0016` reaches the command's diagnostics.
 #[test]
 fn removing_a_buffer_on_a_role_net_dissolves_the_region_with_a_note() {
-    use sc_db::{ArithKind, ArithRecord, Role};
+    use craft_db::{ArithKind, ArithRecord, Role};
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
     let out = hold(&reg, &mut c, 1, json!({"phases": ["hold"]}));

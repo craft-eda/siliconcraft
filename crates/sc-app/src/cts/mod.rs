@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_kernel::{Backend, Ctx};
 use sc_ctree::{ClockSource, ClockTreeRecord};
-use sc_kernel::{Backend, Ctx};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ pub mod tiles;
 mod trial;
 
 /// Adds the clock tree commands to `reg`.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(cmd::CheckCmd));
     reg.add(Box::new(cmd::BuildCmd));
     reg.add(Box::new(annotate::AnnotateCmd));
@@ -102,7 +102,7 @@ fn clock_sources(ctx: &mut Ctx) -> Result<Vec<ClockSource>, Diagnostic> {
 }
 
 /// The clocks of `timer` and their sources in the design of `snap`.
-fn sources_of(snap: &sc_db::Snapshot, timer: &Timer) -> Vec<ClockSource> {
+fn sources_of(snap: &craft_db::Snapshot, timer: &Timer) -> Vec<ClockSource> {
     let mut named: Vec<(String, Vec<String>)> = Vec::new();
     for c in &timer.resolved().clocks {
         named.push((
@@ -442,7 +442,7 @@ fn node_units(trees: &[Arc<sc_ctree::Tree>]) -> Vec<(u32, u32, u32)> {
 /// The Steiner wire of the nets driven by the nodes `nodes` of `t` and the areas of the
 /// repeaters among them, in node order.
 fn tree_extra(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     t: &sc_ctree::Tree,
     nodes: impl Iterator<Item = u32>,
     knobs: &sc_steiner::SteinerKnobs,
@@ -485,13 +485,13 @@ fn tree_extra(
 /// # Errors
 /// The error of the parallel map.
 fn trees_extra(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     trees: &[Arc<sc_ctree::Tree>],
     knobs: &sc_steiner::SteinerKnobs,
     lut: &sc_steiner::Lut,
 ) -> Result<Vec<(i64, f64)>, Diagnostic> {
     let units = node_units(trees);
-    let parts = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
+    let parts = craft_kernel::try_map(&units, |_, &(k, lo, hi)| {
         Ok(tree_extra(d, &trees[k as usize], lo..hi, knobs, lut))
     })?;
     let mut out = vec![(0_i64, 0.0_f64); trees.len()];
@@ -513,14 +513,14 @@ fn trees_extra(
 /// # Errors
 /// The error of the parallel map.
 fn subtree_extra(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     t: &sc_ctree::Tree,
     ranges: &[std::ops::Range<u32>],
     knobs: &sc_steiner::SteinerKnobs,
     lut: &sc_steiner::Lut,
 ) -> Result<(i64, f64), Diagnostic> {
     let units = unit_ranges(ranges);
-    let parts = sc_kernel::try_map(&units, |_, u| Ok(tree_extra(d, t, u.clone(), knobs, lut)))?;
+    let parts = craft_kernel::try_map(&units, |_, u| Ok(tree_extra(d, t, u.clone(), knobs, lut)))?;
     let mut wire = 0;
     let mut area = 0.0;
     for (w, a) in parts {
@@ -610,7 +610,7 @@ fn scope_pins<'a>(t: &dyn ClockQuery, scope: &'a Scope<'a>) -> Result<ScopePins<
                 .map(|(_, v, node)| (n.group[i], v, node + n.offset[i])),
         );
     }
-    sc_kernel::sort_by_key(&mut pins, |&p| p);
+    craft_kernel::sort_by_key(&mut pins, |&p| p);
     pins.dedup_by_key(|p| (p.0, p.1));
     Ok((pins, &n.roots))
 }
@@ -632,7 +632,7 @@ fn tree_latency(
     attr: Option<&mut Vec<attr::ClockAttrOut>>,
 ) -> Result<Option<Latencies>, Diagnostic> {
     let snap = ctx.db.snapshot();
-    if sc_db::scenarios::timed_constraints(&snap.design)
+    if craft_db::scenarios::timed_constraints(&snap.design)
         .cmds
         .is_empty()
     {
@@ -647,7 +647,7 @@ fn tree_latency(
     if let Some(model) = crate::timing::served_model(ctx) {
         let Ok(mut t) = crate::served_timing::TimerModel::lease(model) else {
             return Err(Diagnostic::new(
-                sc_cmd_base::codes::SERVED_TIMER_BUSY,
+                craft_cmd_base::codes::SERVED_TIMER_BUSY,
                 "the timer of the served view is in use by another request; ask again",
             ));
         };
@@ -805,7 +805,7 @@ pub(crate) fn sink_pins(
             .map(|u| (0, u.start, u.end))
             .collect(),
     };
-    let found = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
+    let found = craft_kernel::try_map(&units, |_, &(k, lo, hi)| {
         let tree = &trees[k as usize];
         Ok((lo..hi)
             .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
@@ -813,7 +813,7 @@ pub(crate) fn sink_pins(
             .collect::<Vec<_>>())
     })?;
     let mut pins: Vec<(u32, sc_timing::VertexId, u32)> = found.concat();
-    sc_kernel::sort_by_key(&mut pins, |&p| p);
+    craft_kernel::sort_by_key(&mut pins, |&p| p);
     pins.dedup_by_key(|p| (p.0, p.1));
     Ok(pins)
 }
@@ -868,7 +868,7 @@ pub(crate) fn latencies_from(
     // The register sinks at each pin, as (tree, index in `sinks`) and the arrival at the pin:
     // sorted by tree, and within a tree in the order of `sinks`, which is by vertex.
     let starts: Vec<usize> = (0..pins.len()).step_by(UNIT_NODES as usize).collect();
-    let matched = sc_kernel::try_map(&starts, |_, &lo| {
+    let matched = craft_kernel::try_map(&starts, |_, &lo| {
         let hi = pins.len().min(lo + UNIT_NODES as usize);
         let mut out = Vec::new();
         let mut arrivals = Vec::new();
@@ -920,7 +920,7 @@ pub(crate) fn latencies_from(
                 continue;
             };
             let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
-            let mine: Vec<&SinkLatency> = sc_kernel::try_map(&starts, |_, &lo| {
+            let mine: Vec<&SinkLatency> = craft_kernel::try_map(&starts, |_, &lo| {
                 let hi = range.end.min(lo + UNIT_NODES as usize);
                 Ok(at[lo..hi]
                     .iter()
@@ -929,7 +929,7 @@ pub(crate) fn latencies_from(
                     .collect::<Vec<_>>())
             })?
             .concat();
-            let propagated = sc_kernel::tree_reduce(
+            let propagated = craft_kernel::tree_reduce(
                 &mine,
                 UNIT_NODES as usize,
                 |chunk| chunk.iter().all(|s| s.propagated),
@@ -955,7 +955,7 @@ pub(crate) fn latencies_from(
                     ..arrivals.partition_point(|a| a.tree <= k)];
                 // The sinks of the histogram: the propagated entries of the clocks of the tree.
                 let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
-                let all: Vec<&SinkLatency> = sc_kernel::try_map(&starts, |_, &lo| {
+                let all: Vec<&SinkLatency> = craft_kernel::try_map(&starts, |_, &lo| {
                     let hi = range.end.min(lo + UNIT_NODES as usize);
                     Ok(at[lo..hi]
                         .iter()
@@ -1026,7 +1026,7 @@ fn histogram(
             0
         }
     };
-    let counts = sc_kernel::tree_reduce(
+    let counts = craft_kernel::tree_reduce(
         arrivals,
         CHUNK,
         |chunk| {
@@ -1145,7 +1145,7 @@ impl Command<Ctx> for ReportCmd {
         .with_diagnostics(&["APP1426", "CTR0201", "CTR0303", "CTR0305", "CTR0306", "CTR0307", "CTR0308", "CTR0309", "CTR0310"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
     }
 

@@ -4,8 +4,8 @@
 //! leaf test of the `find_objects` that follows. Which attribute wins for a port is decided by
 //! [`crate::resolve()`] (5.7.7); the command only checks and records.
 
-use sc_core::hier_name::HierPath;
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::HierPath;
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::strategy::{choice, clamp, element_list, items, names, resolve, split_part};
 use crate::cmd::supply::{bad_value, parse_ref, require_set, words};
@@ -334,7 +334,7 @@ fn port_names(
     for t in list {
         let (base, part) = split_part(&t);
         if model {
-            if base.is_empty() || sc_core::hier_name::has_sep(base) {
+            if base.is_empty() || craft_core::hier_name::has_sep(base) {
                 let msg = format!(
                     "`{cmd}`: `{t}` of `{opt}` is not a simple name of a port; with `-model` only simple names are allowed (6.48)"
                 );
@@ -485,7 +485,7 @@ pub(super) fn set_port_attributes(interp: &mut I, argv: &[Value]) -> MoltResult 
         }
         if let Some(v) = ports {
             for w in words(h, cmd, "`-ports`", v)? {
-                if sc_core::hier_name::has_sep(&w) && bad.is_none() {
+                if craft_core::hier_name::has_sep(&w) && bad.is_none() {
                     bad = Some(format!("`{w}` of `-ports`"));
                 }
             }

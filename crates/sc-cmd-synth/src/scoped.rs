@@ -3,14 +3,14 @@
 //! itself is `sc_synth::rewrite::run_rounds`; this module holds what needs the timer and the
 //! commands: the timer view, the marked cells (`set_dont_touch`) and the generator of the scope.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_bit::BitIr;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_bit::BitIr;
+use craft_core::id::NetId;
+use craft_db::Snapshot;
+use craft_kernel::Ctx;
+use craft_kernel::{Analyses, Lease};
 use sc_check::CheckOpts;
-use sc_core::id::NetId;
-use sc_db::Snapshot;
-use sc_kernel::Ctx;
-use sc_kernel::{Analyses, Lease};
 use sc_opt::guard::exclude_marked;
 use sc_synth::codes::SYN0507;
 use sc_synth::net_region::design_gates;
@@ -25,9 +25,9 @@ use sc_timing::{GainView, Timing, TimingKnobs};
 /// The least finite slack of the gates of the design, in ps.
 pub(crate) fn worst_gate_slack(
     prov: &mut GainView,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     fixed: &sc_synth::net_region::FixedCells,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Option<f64>, Diagnostic> {
     let mut worst: Option<f64> = None;
     for (_, gates) in design_gates(d, fixed)? {
@@ -45,7 +45,7 @@ pub(crate) fn worst_gate_slack(
 /// leaf names of the cells the RTL instantiates stay out of regions), then the view of the
 /// timer on its netlist, then the marked cells and nets taken out of the gate lists
 /// (`set_dont_touch`), whose notes are emitted here. Give both back with
-/// [`sc_kernel::Analyses::give_back`] when the command is done.
+/// [`craft_kernel::Analyses::give_back`] when the command is done.
 ///
 /// # Errors
 /// The errors of the state and of the timer view.
@@ -91,7 +91,7 @@ pub(crate) fn prepare(
     reason = "the steps of one scoped map, in order"
 )]
 pub(crate) fn run(
-    ctx: &mut sc_kernel::Cx<'_>,
+    ctx: &mut craft_kernel::Cx<'_>,
     an: &mut Analyses,
     lib: &MatchLib,
     map: &MapKnobs,
@@ -188,9 +188,9 @@ pub(crate) fn run(
 mod tests {
     use std::collections::BTreeMap;
 
-    use sc_core::id::{InstId, ModuleId, NetId};
-    use sc_db::{Db, MasterRef};
-    use sc_kernel::Rollback;
+    use craft_core::id::{InstId, ModuleId, NetId};
+    use craft_db::{Db, MasterRef};
+    use craft_kernel::Rollback;
     use sc_synth::net_region::design_gates;
     use sc_synth::rewrite::{EngineState, ScopeReport};
 
@@ -216,7 +216,7 @@ mod tests {
         let mut t = db.begin();
         t.delete_inst(old).unwrap();
         let new = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(inv))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(inv))
             .unwrap();
         for (port, net) in &pins {
             let pin = t.add_pin(new, port).unwrap();
@@ -274,9 +274,9 @@ mod tests {
 
     #[test]
     fn a_state_the_manager_serves_equals_a_fresh_one() {
-        use sc_kernel::Analyses;
+        use craft_kernel::Analyses;
         let (mut db, g0, g1) = chain(1);
-        let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
+        let (mut env, mut an) = (craft_kernel::Env::default(), Analyses::new());
         let none = sc_synth::net_region::FixedCells::default();
         let fresh = |db: &Db| {
             let st = EngineState::new(
@@ -314,9 +314,9 @@ mod tests {
 
     #[test]
     fn a_state_whose_round_was_taken_back_is_the_state_before_it() {
-        use sc_kernel::Analyses;
+        use craft_kernel::Analyses;
         let (mut db, g0, g1) = chain(1);
-        let (mut env, mut an) = (sc_kernel::Env::default(), Analyses::new());
+        let (mut env, mut an) = (craft_kernel::Env::default(), Analyses::new());
         let mut st = an
             .lease::<EngineState>(
                 &db,

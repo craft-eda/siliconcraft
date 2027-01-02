@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, HIER, HierRecord, MasterRef};
+use craft_core::id::{InstId, ModuleId, NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, HIER, HierRecord, MasterRef};
 
 use crate::timing::ModuleNets;
 
@@ -259,7 +259,7 @@ pub fn copy_nets_by_name(
     ix: &ModIndex,
     e: &ModuleNets,
     c: ModuleId,
-) -> Vec<(sc_bit::Lit, NetId)> {
+) -> Vec<(craft_bit::Lit, NetId)> {
     let key = |n: NetId| (d.net_name(n), d.nets.bit_of(n));
     let nets_of_c: BTreeMap<_, NetId> = ix.nets(c).iter().map(|&n| (key(n), n)).collect();
     e.nets
@@ -276,13 +276,13 @@ mod tests {
     /// other logic than its definition and is no copy: it has no origin here.
     #[test]
     fn a_content_copy_has_an_origin_and_a_parameter_set_has_none() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         let leaf = t.add_module("leaf");
         let set = t.add_module("leaf_1");
         let copy = t.add_module("leaf_2");
         let set_copy = t.add_module("leaf_1_1");
-        let rec = sc_db::HierRecord::default()
+        let rec = craft_db::HierRecord::default()
             .with_origins(&[
                 ("leaf_2".to_owned(), "leaf".to_owned()),
                 ("leaf_1_1".to_owned(), "leaf_1".to_owned()),

@@ -7,12 +7,12 @@
 //! and the netlist writers do not see the supply nets as signal nets with every cell on them.
 //! The nets themselves are nets of the top module, so special wiring can name them.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use std::collections::BTreeMap;
 
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::library::PinUse;
-use sc_db::{Design, LibSet, MasterRef, Snapshot};
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::library::PinUse;
+use craft_db::{Design, LibSet, MasterRef, Snapshot};
 
 use super::data::{PdnData, Supply, SupplyUse};
 use crate::codes;
@@ -40,7 +40,7 @@ pub struct SupplyPlan {
 }
 
 /// The live scalar net of the top module named `name`.
-pub(crate) fn top_net(d: &Design, top: sc_core::id::ModuleId, name: &str) -> Option<NetId> {
+pub(crate) fn top_net(d: &Design, top: craft_core::id::ModuleId, name: &str) -> Option<NetId> {
     let n = &d.nets;
     (0..n.len())
         .find(|&i| {
@@ -55,8 +55,8 @@ pub(crate) fn top_net(d: &Design, top: sc_core::id::ModuleId, name: &str) -> Opt
 /// The live library-cell instances of the top module, in ID order.
 pub(crate) fn top_cells(
     d: &Design,
-    top: sc_core::id::ModuleId,
-) -> Vec<(InstId, sc_core::id::LibCellId)> {
+    top: craft_core::id::ModuleId,
+) -> Vec<(InstId, craft_core::id::LibCellId)> {
     let t = &d.insts;
     (0..t.len())
         .filter(|&i| *t.alive.get(i) && *t.parent.get(i) == top)
@@ -304,7 +304,9 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
                 unconnected += 1;
                 unconnected_names.insert(pin.clone());
                 if listed.len() < LISTED {
-                    listed.push(sc_core::hier_name::object_parts(&d.inst_name(inst), pin).concat());
+                    listed.push(
+                        craft_core::hier_name::object_parts(&d.inst_name(inst), pin).concat(),
+                    );
                 }
                 continue;
             };

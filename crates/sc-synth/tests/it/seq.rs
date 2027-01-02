@@ -17,18 +17,18 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Severity;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
-use sc_core::id::LibCellId;
-use sc_db::library::{FnVar, Function, GateEdge, Master, SpecialRole};
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_api::diag::Severity;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_core::id::LibCellId;
+use craft_db::library::{FnVar, Function, GateEdge, Master, SpecialRole};
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use sc_synth::{
     DFF_NODES, DontUse, GATE_NODES, LowerOpts, MatchLib, SeqBinding, SeqMap, cover_demands,
     enumerate_priced, lower, map_seq,
 };
-use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 // ---- the libraries ---------------------------------------------------------------------------
 
@@ -40,7 +40,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn sky130_inputs() -> LibInputs {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -54,7 +54,7 @@ fn sky130_inputs() -> LibInputs {
     }
 }
 
-fn libset(library: sc_db::library::Library) -> LibSet {
+fn libset(library: craft_db::library::Library) -> LibSet {
     let lib = LoadedLib {
         path: "sky130".to_owned(),
         digest: [0; 32],
@@ -125,7 +125,7 @@ fn regions() -> DpRegionTable {
 }
 
 fn assert_valid(ir: &BitIr) {
-    let report = sc_bit::verify(ir, &regions());
+    let report = craft_bit::verify(ir, &regions());
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
 }
 
@@ -1478,7 +1478,7 @@ fn a_nearly_full_ir_is_refused_before_any_edit() {
     let count = f.ir.node_count();
     let errs = sc_synth::map_seq_within(&mut f.ir, f.m, lib, count + DFF_NODES - 1).unwrap_err();
     assert_eq!(errs.len(), 1);
-    assert_eq!(*errs[0].code(), sc_bit::BIT0002);
+    assert_eq!(*errs[0].code(), craft_bit::BIT0002);
     assert!(
         errs[0]
             .message
@@ -1853,7 +1853,7 @@ fn the_cuts_count_no_reader_of_a_build_that_lost() {
         &mut f.ir,
         f.m,
         full(),
-        sc_bit::MAX_NODES,
+        craft_bit::MAX_NODES,
         6,
         8,
         &sc_synth::MinArea::new(full()),

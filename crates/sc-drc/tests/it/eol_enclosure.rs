@@ -2,14 +2,14 @@
 //! clause, with invented values. 1000 DBU per micron. The rules are those of `m2`, which is
 //! horizontal and 100 wide, with the cut layer `v1` below and `v2` above; a cut is 60 by 60.
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{
     CutClass, Direction, EnclosureSide, EolEnclosure, EolEnclosureNeed, Layer, LayerKind,
     LayerRules,
 };
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Measure, Partition, Rule, Scope, Shape, Store, Tech};
-use sc_kernel::Job;
 
 use crate::common::wire;
 

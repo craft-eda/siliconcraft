@@ -4,7 +4,7 @@ title: SAIF reader
 
 ## Decision
 
-`sc-saif` is our own reader of the Switching Activity Interchange Format. It depends on `sc-api` only, so a caller converts the model to its own data. The grammar is Annex I of IEEE Std 1801-2018 [@ieee1801-2018, Annex I]: the backward file, the library forward file and the RTL forward file. The reference page is [SAIF](/formats/saif/).
+`sc-saif` is our own reader of the Switching Activity Interchange Format. It depends on `craft-api` only, so a caller converts the model to its own data. The grammar is Annex I of IEEE Std 1801-2018 [@ieee1801-2018, Annex I]: the backward file, the library forward file and the RTL forward file. The reference page is [SAIF](/formats/saif/).
 
 ### Why an own crate
 

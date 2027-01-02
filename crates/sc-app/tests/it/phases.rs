@@ -426,7 +426,7 @@ fn detailed_route_records_its_phases() {
     let mut ctx = crate::route_detailed::placed();
     let meta = reg.command("route.detailed").unwrap().meta();
     let live = || {
-        sc_api::live::Live::for_step(
+        craft_api::live::Live::for_step(
             0,
             "droute".into(),
             "route.detailed",
@@ -447,7 +447,7 @@ fn detailed_route_records_its_phases() {
     // wrong-way steps leave some.
     ctx.env.knobs.insert(
         "route.detailed.wrong_way_factor".to_owned(),
-        sc_api::knob::KnobValue::Int(0),
+        craft_api::knob::KnobValue::Int(0),
     );
     let rec = Recorder::new(None);
     let r = record(&rec, || {
@@ -480,7 +480,7 @@ fn pin_access_records_its_phases() {
     let rec = Recorder::new(None);
     let r = record(&rec, || {
         // The handle is made under the recording subscriber: its spans belong to it.
-        ctx.env.live = sc_api::live::Live::for_step(
+        ctx.env.live = craft_api::live::Live::for_step(
             0,
             "access".into(),
             "route.pin_access",
@@ -505,7 +505,7 @@ fn pin_access_records_its_phases() {
 /// like a flow. The phases of each command, as `(path, calls)` in first-open order.
 struct Pnr {
     reg: sc_app::Registry,
-    ctx: sc_kernel::Ctx,
+    ctx: craft_kernel::Ctx,
     dir: tempfile::TempDir,
 }
 
@@ -519,7 +519,7 @@ impl Pnr {
         // The phases of `place.global` below are those without the timer, which is on by default.
         ctx.env.knobs.insert(
             "place.timing.enabled".to_owned(),
-            sc_api::knob::KnobValue::Bool(false),
+            craft_api::knob::KnobValue::Bool(false),
         );
         let dir = tempfile::tempdir().unwrap();
         let (v, c) = (dir.path().join("d.v"), dir.path().join("d.sdc"));
@@ -562,7 +562,7 @@ impl Pnr {
         let rec = Recorder::new(None);
         let r = record(&rec, || {
             // The handle is made under the recording subscriber: its spans belong to it.
-            self.ctx.env.live = sc_api::live::Live::for_step(
+            self.ctx.env.live = craft_api::live::Live::for_step(
                 0,
                 step.into(),
                 id,
@@ -591,11 +591,11 @@ fn paths(rows: &[(String, u64)]) -> Vec<&str> {
 fn nthu_phases(s: &mut Pnr) {
     s.ctx.env.knobs.insert(
         "route.global.engine".into(),
-        sc_api::knob::KnobValue::Str("nthu".into()),
+        craft_api::knob::KnobValue::Str("nthu".into()),
     );
     s.ctx.env.knobs.insert(
         "route.global.nthu_switch".into(),
-        sc_api::knob::KnobValue::Float(0.0),
+        craft_api::knob::KnobValue::Float(0.0),
     );
     let nthu = s.phases(
         "groute_nthu",
@@ -687,7 +687,7 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
 
     s.ctx.env.knobs.insert(
         "cts.cells".into(),
-        sc_api::knob::KnobValue::List(
+        craft_api::knob::KnobValue::List(
             ["clkbuf_4", "clkbuf_8", "clkbuf_16"]
                 .map(|c| format!("sky130_fd_sc_hd__{c}"))
                 .to_vec(),
@@ -695,7 +695,7 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     );
     s.ctx.env.knobs.insert(
         "cts.max_slew_ps".into(),
-        sc_api::knob::KnobValue::Float(400.0),
+        craft_api::knob::KnobValue::Float(400.0),
     );
     let cts = s.phases("cts", "cts.build", serde_json::json!({}));
     assert_eq!(

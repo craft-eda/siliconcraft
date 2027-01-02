@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::stream::{RunHandle, RunLayer, StreamListener, next_run_id};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
-use sc_api::fact::FactSet;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::live::Live;
-use sc_db::Db;
-use sc_kernel::job::Progress;
-use sc_kernel::{Ctx, Env, Job, guard};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::event::{Event, EventBody, Metric, SeqDiag, StepStatus};
+use craft_api::fact::FactSet;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_api::live::Live;
+use craft_db::Db;
+use craft_kernel::job::Progress;
+use craft_kernel::{Ctx, Env, Job, guard};
 use serde_json::Value;
 
 use crate::codes;
@@ -26,8 +26,8 @@ use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, StepStore};
-use sc_cmd_base::BuildId;
-use sc_worker::Workers;
+use craft_cmd_base::BuildId;
+use craft_worker::Workers;
 
 mod interactive;
 mod interactive_actions;
@@ -209,11 +209,11 @@ pub struct Session {
     scratch: Scratch,
     /// Counts the databases the Session has held; a key of an earlier one is stale.
     design: u64,
-    source: sc_db::DbSourceIdentity,
+    source: craft_db::DbSourceIdentity,
     accepted: Option<interactive::AcceptedSeed>,
     interactive: Option<SessionHistory>,
     recovery: interactive::RecoveryState,
-    failed_checkpoint: Option<sc_db::CommandCheckpoint>,
+    failed_checkpoint: Option<craft_db::CommandCheckpoint>,
     /// `APP0423` was raised: the stream did not see a step of this session.
     stream_unseen: bool,
     /// Which analyses stay at the end of the step that runs.
@@ -304,7 +304,7 @@ struct StepCx {
 }
 
 fn knob_error(name: &str, why: &str) -> Diagnostic {
-    Diagnostic::new(sc_api::diag::API0003, format!("knob `{name}` {why}"))
+    Diagnostic::new(craft_api::diag::API0003, format!("knob `{name}` {why}"))
 }
 
 fn int_knob(v: &KnobValues, name: &str) -> Result<i64, Diagnostic> {
@@ -318,12 +318,12 @@ impl RunCx {
     fn new(global: &KnobValues, hermetic: bool) -> Result<RunCx, Diagnostic> {
         let threads = usize::try_from(int_knob(global, "run.threads")?).map_err(|_| {
             Diagnostic::new(
-                sc_kernel::codes::POOL,
+                craft_kernel::codes::POOL,
                 "knob `run.threads` does not fit the thread count",
             )
         })?;
-        let pool = sc_kernel::pool(threads)?;
-        crate::phases::note_threads(pool.install(sc_kernel::threads));
+        let pool = craft_kernel::pool(threads)?;
+        crate::phases::note_threads(pool.install(craft_kernel::threads));
         Ok(RunCx { pool, hermetic })
     }
 }
@@ -355,7 +355,7 @@ pub(crate) fn finish_all(sinks: &mut [Box<dyn Sink>]) -> Result<(), Diagnostic> 
 }
 
 fn facts_text(f: FactSet) -> String {
-    let names: Vec<_> = f.iter().map(sc_api::fact::Fact::name).collect();
+    let names: Vec<_> = f.iter().map(craft_api::fact::Fact::name).collect();
     if names.is_empty() {
         "none".to_owned()
     } else {
@@ -380,7 +380,7 @@ pub(crate) fn hash_of(
     p: &Prepared,
     flow: &Flow,
     j: usize,
-) -> Result<sc_db::checkpoint::CheckpointHash, Diagnostic> {
+) -> Result<craft_db::checkpoint::CheckpointHash, Diagnostic> {
     p.hashes.hashes.get(j).copied().flatten().ok_or_else(|| {
         Diagnostic::new(
             codes::HASH_MISSING,
@@ -437,10 +437,10 @@ pub(crate) fn check_run_settings(p: &Prepared) -> Result<(), Diagnostic> {
 /// # Errors
 /// `PWI0014`, before the command runs.
 pub fn guard_command(
-    meta: &sc_api::command::CommandMeta,
-    design: &sc_db::Design,
+    meta: &craft_api::command::CommandMeta,
+    design: &craft_db::Design,
 ) -> Result<(), Diagnostic> {
-    if meta.kind != sc_api::command::CommandKind::Mutation || meta.keeps_power_intent {
+    if meta.kind != craft_api::command::CommandKind::Mutation || meta.keeps_power_intent {
         return Ok(());
     }
     sc_power_intent::guard(design, meta.id)
@@ -454,7 +454,7 @@ pub fn guard_command(
 /// # Errors
 /// `APP0506` for a folder that cannot be created, before the command runs.
 fn make_output_folders(
-    meta: &sc_api::command::CommandMeta,
+    meta: &craft_api::command::CommandMeta,
     params: &Value,
 ) -> Result<(), Diagnostic> {
     for spec in meta.outputs {
@@ -512,7 +512,7 @@ fn run_command(
 fn install_table_source(ctx: &mut Ctx) -> Result<(), Diagnostic> {
     let table = matches!(
         ctx.env.knobs.get("timing.wire"),
-        Some(sc_api::knob::KnobValue::Str(w)) if w == "table"
+        Some(craft_api::knob::KnobValue::Str(w)) if w == "table"
     );
     let source = if table {
         let tables = crate::route::wire_table::AppTables::new(&ctx.env.knobs)?;
@@ -629,9 +629,9 @@ fn out_of(
 
 /// The state of the database that a query step must leave as it was.
 struct Marker {
-    source: sc_db::SnapshotSource,
-    epoch: sc_db::Epoch,
-    hwm: sc_db::HighWater,
+    source: craft_db::SnapshotSource,
+    epoch: craft_db::Epoch,
+    hwm: craft_db::HighWater,
     names: usize,
     generation: u32,
 }
@@ -1109,7 +1109,7 @@ impl Session {
         let _phase = live.phase("analyses");
         let ctx = &mut self.ctx;
         let (work, notes) = cx.pool.install(|| {
-            let mut an = sc_kernel::take(&mut ctx.env);
+            let mut an = craft_kernel::take(&mut ctx.env);
             let saved = std::mem::replace(&mut ctx.env.job, job);
             let notes = an.prepare(&ctx.db, &mut ctx.env, &|n| wants.contains(&n));
             let work = ctx.env.job.analysis_work();
@@ -1129,10 +1129,10 @@ impl Session {
     /// `analysis.<name>.*` (work on the meter, builds, syncs, reused requests and the bytes of a
     /// value that stays).
     fn end_analyses(ctx: &mut Ctx, keep: Keep, failed: bool) {
-        let mut an = sc_kernel::take(&mut ctx.env);
+        let mut an = craft_kernel::take(&mut ctx.env);
         if failed {
             // The step failed: nothing derived from its design stays.
-            ctx.env.analyses = sc_kernel::Analyses::new();
+            ctx.env.analyses = craft_kernel::Analyses::new();
             return;
         }
         let end = an.end_of_step(&ctx.db, &|n| keep.names(n));
@@ -1150,7 +1150,7 @@ impl Session {
                 .unwrap_or_default();
             let units = work.iter().find(|w| w.0 == name).map_or(0, |w| w.1);
             let bytes = end.kept.iter().find(|k| k.0 == name).map(|k| k.1);
-            if units == 0 && bytes.is_none() && st == sc_kernel::Stats::default() {
+            if units == 0 && bytes.is_none() && st == craft_kernel::Stats::default() {
                 continue;
             }
             #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
@@ -1188,7 +1188,7 @@ impl Session {
         // the events.
         let fail = |what: &str, e: &std::io::Error| {
             Diagnostic::new(
-                sc_format::IO0002,
+                craft_format::IO0002,
                 format!("cannot {what} the scratch folder `{path}`: {e}"),
             )
         };
@@ -1326,7 +1326,7 @@ impl Session {
     fn record_saved_seed(
         &mut self,
         step: &Step,
-        hash: sc_db::checkpoint::CheckpointHash,
+        hash: craft_db::checkpoint::CheckpointHash,
         facts: FactSet,
     ) {
         self.accepted = Some(interactive::AcceptedSeed {
@@ -1566,7 +1566,7 @@ impl Session {
             // the step.
             let ctx = &mut self.ctx;
             let errors = cx.pool.install(|| {
-                let mut an = sc_kernel::take(&mut ctx.env);
+                let mut an = craft_kernel::take(&mut ctx.env);
                 let errors = an.finish_step(&ctx.db, &mut ctx.env);
                 ctx.env.analyses = an;
                 errors
@@ -1604,10 +1604,10 @@ impl Session {
         }
         if failed {
             // The design goes back to the input of the step: nothing derived from it stays.
-            self.ctx.env.analyses = sc_kernel::Analyses::new();
+            self.ctx.env.analyses = craft_kernel::Analyses::new();
         }
         // What the step dropped goes back to the system, not only to the allocator.
-        sc_mmap::give_back_free_memory();
+        craft_mmap::give_back_free_memory();
         CheckedExecution {
             diags,
             metrics,
@@ -1623,7 +1623,7 @@ mod tests {
     use super::*;
 
     fn diag(msg: &str) -> Diagnostic {
-        Diagnostic::new(sc_api::diag::API0001, msg)
+        Diagnostic::new(craft_api::diag::API0001, msg)
     }
 
     #[test]
@@ -1651,7 +1651,7 @@ mod tests {
         let mut diags: Vec<SeqDiag> = vec![
             (None, 2, diag("a")),
             (None, 5, diag("b")),
-            (Some(sc_api::event::TaskKey(0)), 0, diag("c")),
+            (Some(craft_api::event::TaskKey(0)), 0, diag("c")),
         ];
         push_late(&mut diags, diag("late"), "s");
         assert_eq!(diags.len(), 4);

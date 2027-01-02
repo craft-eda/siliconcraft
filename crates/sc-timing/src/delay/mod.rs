@@ -19,7 +19,7 @@ pub mod wave;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_db::library::Sense;
+use craft_db::library::Sense;
 
 pub use packed::{
     ArcRec, CellRec, LibId, LibLimit, PackedLib, PinFunc, PinLimits, PinRec, PinThr, TableRef,
@@ -82,7 +82,7 @@ pub trait DelayCalc: Sync {
     /// `load_ff` is the load in fF: the total capacitance for the lumped driver model, the
     /// effective capacitance for the Ceff model. `lib` is the library that holds `a`.
     ///
-    /// A fixed-delay library ([`DelayKind::Unit`](sc_db::library::DelayKind::Unit)) gives its
+    /// A fixed-delay library ([`DelayKind::Unit`](craft_db::library::DelayKind::Unit)) gives its
     /// delay and slew 0 in both modes.
     ///
     /// `None` when the arc has no model for `out`, for example a non-unate arc with a
@@ -216,14 +216,14 @@ pub(crate) mod testlib {
 
     use std::sync::Arc;
 
-    use sc_core::geom::Point;
-    use sc_core::id::{FootprintId, LibCellId};
-    use sc_db::library::{
+    use craft_core::geom::Point;
+    use craft_core::id::{FootprintId, LibCellId};
+    use craft_db::library::{
         ArcKind, DelayKind, Fit, FittedDelay, Footprint, Library, Master, MasterClass, MasterPin,
         Nldm, PinDirection, PinThresholds, PinUse, Sense, SlewFit, Symmetry, Table, TableVar,
         Thresholds, TimingArc,
     };
-    use sc_db::{LibSet, LoadedLib};
+    use craft_db::{LibSet, LoadedLib};
 
     /// An input or output pin. `rise` and `fall` are the edge caps.
     pub(crate) fn pin(
@@ -251,13 +251,13 @@ pub(crate) mod testlib {
             shapes: vec![],
             thresholds: PinThresholds::default(),
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 
@@ -381,10 +381,10 @@ pub(crate) mod testlib {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         }
     }
 
@@ -403,8 +403,8 @@ pub(crate) mod testlib {
             mask_shift: Vec::new(),
             rcx_rules: None,
             rc_model: None,
-            extra: sc_db::library::LibraryExtra::default(),
-            route: sc_db::library::RouteRules::default(),
+            extra: craft_db::library::LibraryExtra::default(),
+            route: craft_db::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
@@ -417,8 +417,8 @@ pub(crate) mod testlib {
             families: vec![],
             footprints: vec![Footprint { members }],
             thresholds,
-            design_rules: sc_db::library::DesignRules::default(),
-            wire_loads: sc_db::library::WireLoads::default(),
+            design_rules: craft_db::library::DesignRules::default(),
+            wire_loads: craft_db::library::WireLoads::default(),
             nom_voltage_v: None,
             operating_conditions: Vec::new(),
             default_operating_conditions: None,
@@ -472,8 +472,8 @@ pub(crate) mod testlib {
     reason = "short names in numeric tests"
 )]
 mod tests {
-    use sc_core::id::LibCellId;
-    use sc_db::library::{DelayKind, Nldm, Table, TableVar, Thresholds};
+    use craft_core::id::LibCellId;
+    use craft_db::library::{DelayKind, Nldm, Table, TableVar, Thresholds};
 
     use super::testlib::*;
     use super::*;
@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn checked_packing_preserves_values_and_diagnostics_and_prechecks_cancellation() {
         use crate::build::tests::{stopped, trace};
-        use sc_kernel::Job;
+        use craft_kernel::Job;
         let libs = inv_set();
         let job = Job::default();
         assert_eq!(
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn cancellation_stops_inside_one_large_table_validation() {
         use crate::build::tests::{stopped, trace};
-        use sc_kernel::Job;
+        use craft_kernel::Job;
         let axis: Vec<_> = (1..=128).map(f64::from).collect();
         let t = table(
             TableVar::InputSlewPs,
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn checked_packing_keeps_complete_malformed_table_diagnostics() {
-        use sc_kernel::Job;
+        use craft_kernel::Job;
         for t in [
             Table {
                 var_1: None,
@@ -565,21 +565,21 @@ mod tests {
         }
     }
 
-    fn id(set: &sc_db::LibSet, name: &str) -> LibCellId {
+    fn id(set: &craft_db::LibSet, name: &str) -> LibCellId {
         set.cell(name).unwrap()
     }
 
     /// The cell `INV` with the arc of the given sense and delay/slew constants.
-    fn const_arc(sense: Sense, when: Option<&str>, d: f64, s: f64) -> sc_db::library::TimingArc {
+    fn const_arc(sense: Sense, when: Option<&str>, d: f64, s: f64) -> craft_db::library::TimingArc {
         arc(sense, when, nldm(constant(d), constant(s)), None)
     }
 
     /// The cell `name` with one arc `A -> Y` whose edges have the given reasons.
     fn why_cell(
         name: &str,
-        rise: Option<sc_db::library::WaveAbsent>,
-        fall: Option<sc_db::library::WaveAbsent>,
-    ) -> sc_db::library::Master {
+        rise: Option<craft_db::library::WaveAbsent>,
+        fall: Option<craft_db::library::WaveAbsent>,
+    ) -> craft_db::library::Master {
         let mut n = nldm(constant(1.0), constant(1.0));
         n.rise_wave_why = rise;
         n.fall_wave_why = fall;
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn the_wave_notes_count_each_reason_and_name_the_first_three() {
-        use sc_db::library::WaveAbsent::{CcsAxes, CcsRail, CcsReference, NoCcs};
+        use craft_db::library::WaveAbsent::{CcsAxes, CcsRail, CcsReference, NoCcs};
         let set = one(vec![
             why_cell("A1", Some(NoCcs), Some(NoCcs)),
             why_cell("A2", Some(NoCcs), Some(NoCcs)),
@@ -640,14 +640,14 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .all(|d| d.severity() == sc_api::diag::Severity::Note)
+                .all(|d| d.severity() == craft_api::diag::Severity::Note)
         );
     }
 
     #[test]
     fn a_failed_fit_gives_tim0429_with_its_count_and_the_named_grid_point() {
-        use sc_db::library::WaveAbsent::FitNoSolution;
-        let with_axes = |name: &str, rise: Option<sc_db::library::WaveAbsent>| {
+        use craft_db::library::WaveAbsent::FitNoSolution;
+        let with_axes = |name: &str, rise: Option<craft_db::library::WaveAbsent>| {
             let t = table(
                 TableVar::InputSlewPs,
                 &[10.0, 20.0],
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(merge(El::Late, outs[1], outs[0]), late);
     }
 
-    fn inv_set() -> sc_db::LibSet {
+    fn inv_set() -> craft_db::LibSet {
         // Gain 0.5 to 4.25, slew 20 to 500. d = 10 + 3h + 0.2s, slew = 7 + 2h. C_in = 2 fF.
         let f = fit(10.0, 3.0, 0.2, 0.5, 4.25);
         let m = master(
@@ -1061,7 +1061,7 @@ mod tests {
     }
 
     /// The error for a cell whose `cell_rise` is `t`, on a set that skips validation.
-    fn shape_error(t: Table) -> sc_api::diag::Diagnostic {
+    fn shape_error(t: Table) -> craft_api::diag::Diagnostic {
         let m = master(
             "SH",
             a_y(1.0),
@@ -1240,19 +1240,25 @@ mod tests {
         let pins = vec![
             pin(
                 "A",
-                sc_db::library::PinDirection::Input,
+                craft_db::library::PinDirection::Input,
                 2.0,
                 None,
                 Some(3.0),
             ),
             pin(
                 "B",
-                sc_db::library::PinDirection::Input,
+                craft_db::library::PinDirection::Input,
                 2.5,
                 Some(1.5),
                 None,
             ),
-            pin("Y", sc_db::library::PinDirection::Output, 0.0, None, None),
+            pin(
+                "Y",
+                craft_db::library::PinDirection::Output,
+                0.0,
+                None,
+                None,
+            ),
         ];
         let set = one(vec![master("C", pins, vec![])]);
         let (p, _) = PackedLib::build(&set).unwrap();
@@ -1406,23 +1412,23 @@ mod tests {
         let mut a0 = arc(Sense::Positive, None, Nldm::default(), None);
         a0.tables = std::sync::Arc::clone(&shared);
         let mut a1 = const_arc(Sense::Negative, None, 9.0, 1.0);
-        a1.kind = sc_db::library::ArcKind::RisingEdge;
+        a1.kind = craft_db::library::ArcKind::RisingEdge;
         let mut a2 = a0.clone();
-        a2.kind = sc_db::library::ArcKind::HoldRising;
+        a2.kind = craft_db::library::ArcKind::HoldRising;
         let set = one(vec![master("S", a_y(1.0), vec![a0, a1, a2])]);
         let (p, _) = PackedLib::build(&set).unwrap();
         assert_eq!(
             PackedLib::build(&set),
-            PackedLib::build_with_job(&set, &sc_kernel::Job::default())
+            PackedLib::build_with_job(&set, &craft_kernel::Job::default())
         );
         let arcs = p.arcs_of(id(&set, "S"));
         let kinds: Vec<_> = arcs.iter().map(|a| a.kind).collect();
         assert_eq!(
             kinds,
             [
-                sc_db::library::ArcKind::Combinational,
-                sc_db::library::ArcKind::RisingEdge,
-                sc_db::library::ArcKind::HoldRising
+                craft_db::library::ArcKind::Combinational,
+                craft_db::library::ArcKind::RisingEdge,
+                craft_db::library::ArcKind::HoldRising
             ]
         );
         // Arcs 0 and 2 share one packed copy of the tables.
@@ -1434,7 +1440,7 @@ mod tests {
 
     #[test]
     fn untimed_kinds_give_a_folded_note_each() {
-        use sc_db::library::ArcKind;
+        use craft_db::library::ArcKind;
         let mk = |kind: ArcKind| {
             let mut a = const_arc(Sense::Non, None, 1.0, 1.0);
             a.kind = kind;
@@ -1468,7 +1474,7 @@ mod tests {
 
     #[test]
     fn check_reads_the_constraint_table_by_data_edge() {
-        use sc_db::library::{ArcKind, Nldm};
+        use craft_db::library::{ArcKind, Nldm};
         // Setup of D against CK: rows are the constrained (data) slew, columns the related
         // (clock) slew. f = 10 + 0.1 * data + 0.2 * clk, so it is exact at any point.
         let f = |d: f64, c: f64| 10.0 + 0.1 * d + 0.2 * c;

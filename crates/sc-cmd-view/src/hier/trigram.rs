@@ -4,7 +4,7 @@
 //! the nodes whose names hold it. It only narrows: the candidates of a glob or an exact name are
 //! the nodes that hold every trigram of its literal runs, those of a fuzzy pattern the nodes that
 //! hold each of its letters and digits (a fuzzy match holds every character of the pattern), and
-//! the hierarchy index matches them (`HierIndex::matched`, with the matchers of `sc_core`); this
+//! the hierarchy index matches them (`HierIndex::matched`, with the matchers of `craft_core`); this
 //! file matches nothing itself. A node with a name that is not ASCII is a candidate of every fuzzy
 //! pattern, since the case folding of the matcher is not the lower case of the index there.
 //!
@@ -82,7 +82,7 @@ impl Trigrams {
     pub fn build(names: &[[&str; 2]]) -> Trigrams {
         let n = names.len();
         let chunks = n.div_ceil(CHUNK);
-        let parts = sc_kernel::map_range(chunks, |c| {
+        let parts = craft_kernel::map_range(chunks, |c| {
             let lo = c * CHUNK;
             let mut out: Vec<(u32, u32)> = Vec::new();
             for (i, pair) in names.iter().enumerate().take(n.min(lo + CHUNK)).skip(lo) {
@@ -103,7 +103,7 @@ impl Trigrams {
         for p in parts {
             pairs.extend(p);
         }
-        sc_kernel::sort_by_key(&mut pairs, |p| *p);
+        craft_kernel::sort_by_key(&mut pairs, |p| *p);
         // Ranges cut where the pair changes, so equal pairs are in one range.
         let mut cuts = vec![0];
         let mut at = DEDUP_RANGE;
@@ -117,7 +117,8 @@ impl Trigrams {
             at += DEDUP_RANGE;
         }
         cuts.push(pairs.len());
-        let parts = sc_kernel::map_range(cuts.len() - 1, |i| dedup(&pairs[cuts[i]..cuts[i + 1]]));
+        let parts =
+            craft_kernel::map_range(cuts.len() - 1, |i| dedup(&pairs[cuts[i]..cuts[i + 1]]));
         let mut t = Trigrams::default();
         t.nodes.reserve(parts.iter().map(Vec::len).sum());
         for (k, node) in parts.into_iter().flatten() {
@@ -190,7 +191,7 @@ impl Trigrams {
 )]
 mod tests {
     use super::*;
-    use sc_core::names::glob;
+    use craft_core::names::glob;
 
     fn names() -> Vec<[&'static str; 2]> {
         vec![
@@ -271,7 +272,7 @@ mod tests {
             "exst", "exstg", "EXst", "cache", "wtc", "mlt", "sdv", "iss", "ab", "x", "ün", "Ü",
             "_", "s1", "zz",
         ] {
-            let mut f = sc_core::fuzzy::Fuzzy::new(pat).unwrap();
+            let mut f = craft_core::fuzzy::Fuzzy::new(pat).unwrap();
             let all: Vec<u32> = (0..n.len() as u32).collect();
             let c = t.fuzzy_candidates(pat).unwrap_or(all);
             for (i, pair) in n.iter().enumerate() {
@@ -296,7 +297,7 @@ mod tests {
             .iter()
             .map(|p| [p[0].as_str(), p[1].as_str()])
             .collect();
-        let one = sc_kernel::serial(|| Trigrams::build(&n));
+        let one = craft_kernel::serial(|| Trigrams::build(&n));
         let many = Trigrams::build(&n);
         assert_eq!(one.keys, many.keys);
         assert_eq!(one.start, many.start);

@@ -4,13 +4,13 @@
 //! lists six characters that may separate hierarchy levels, `/` by default. The constraint
 //! model holds neither: it keeps names as text in which `/` splits levels. The reader
 //! therefore rewrites every name it can to that form (levels joined by `/`, starting at the
-//! top) and rejects the rest. The forms and the rewrite are those of `sc_core::hier_name`
+//! top) and rejects the rest. The forms and the rewrite are those of `craft_core::hier_name`
 //! (`Form::Flat` and `Form::Sdc(sep)`); this module does not spell a separator itself.
 
-use sc_core::hier_name::{self, Form, HierPath, respell};
+use craft_core::hier_name::{self, Form, HierPath, respell};
 
 /// The default hierarchy separator of SDC (SDC 2.2, p12). It is also the separator of the
-/// model's form; `sc_core::hier_name` owns that form.
+/// model's form; `craft_core::hier_name` owns that form.
 pub const DEFAULT_SEP: char = '/';
 
 /// The hierarchy separators SDC 2.2 lists (p12).

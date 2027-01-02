@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::geom::Rect;
-use sc_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
+use craft_core::geom::Rect;
+use craft_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Violation};
-use sc_kernel::Job;
 
 use crate::common::{tech, wire};
 
@@ -118,7 +118,7 @@ fn the_tiled_check_equals_the_check_of_one_engine_at_any_thread_count() {
     let shapes = layout(6000);
     let want = whole(&shapes);
     assert!(want.len() > 200, "{}", want.len());
-    let got = sc_kernel::determinism_check(|| tiled(&shapes, 256));
+    let got = craft_kernel::determinism_check(|| tiled(&shapes, 256));
     same(&got, &want, "256 windows");
     for parts in [1, 8, 64] {
         same(&tiled(&shapes, parts), &want, &format!("parts {parts}"));
@@ -129,7 +129,7 @@ fn the_tiled_check_equals_the_check_of_one_engine_at_any_thread_count() {
 fn the_polygons_of_the_store_are_those_of_the_engine() {
     let shapes = layout(4000);
     let (e, _) = Engine::build(rules(), shapes.clone(), Scope::Routed).unwrap();
-    let s = sc_kernel::determinism_check(|| {
+    let s = craft_kernel::determinism_check(|| {
         Store::build(rules(), shapes.clone(), Scope::Routed)
             .unwrap()
             .polygon_of()
@@ -341,7 +341,7 @@ fn the_short_only_check_is_the_shorts_of_the_full_check() {
         .filter(|v| v.rule == Rule::Short)
         .collect();
     assert!(want.len() > 20, "{}", want.len());
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         sc_drc::check_tiled_shorts(rules(), shapes.clone(), Scope::Routed, &Job::default())
             .unwrap()
             .violations
@@ -384,7 +384,7 @@ fn windows_over_a_region_tile_it_and_find_a_short_outside_the_shapes() {
 /// of an edge is no work for a tile it is not near.
 #[test]
 fn a_corner_far_from_a_tile_costs_the_tile_no_second_round_of_shapes() {
-    use sc_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
+    use craft_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
     let t = tech(0, |r| {
         r[0].corner_spacing.push(CornerSpacing {
             corner: CornerKind::Convex {

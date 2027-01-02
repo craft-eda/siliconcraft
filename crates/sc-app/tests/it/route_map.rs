@@ -15,11 +15,11 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
+use craft_api::knob::KnobValue;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, LayerId};
+use craft_db::PlaceStatus;
 use sc_app::route_map::RouteMapModel;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LayerId};
-use sc_db::PlaceStatus;
 use sc_grid::TileGrid;
 use sc_grid::capacity::{CapacityMap, LayerMap};
 use sc_route::groute::{GROUTE, Groute, GrouteLayer};
@@ -36,8 +36,8 @@ fn world() -> sc_tiles::World {
     }
 }
 
-fn built(ctx: &sc_kernel::Ctx) -> Result<RouteMapModel, String> {
-    sc_app::route_map::build(&ctx.db.snapshot(), &sc_kernel::Job::default(), &|_| {})
+fn built(ctx: &craft_kernel::Ctx) -> Result<RouteMapModel, String> {
+    sc_app::route_map::build(&ctx.db.snapshot(), &craft_kernel::Job::default(), &|_| {})
         .map_err(|e| format!("{e:?}"))
 }
 
@@ -58,7 +58,7 @@ fn map_file(text: &str, layers: usize) -> Vec<(Vec<u64>, Vec<u64>)> {
 
 /// Runs `route.global` with `params` and the knobs `knobs` on the 20-cell design and returns the
 /// context and the map file of the router.
-fn routed(params: Value, knobs: &[(&str, KnobValue)]) -> (sc_kernel::Ctx, String) {
+fn routed(params: Value, knobs: &[(&str, KnobValue)]) -> (craft_kernel::Ctx, String) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("map.tsv");
     let mut ctx = placed();
@@ -73,7 +73,7 @@ fn routed(params: Value, knobs: &[(&str, KnobValue)]) -> (sc_kernel::Ctx, String
 }
 
 /// The capacity and the demand of the job against the map file, cell by cell and layer by layer.
-fn assert_the_router_saw_it(ctx: &sc_kernel::Ctx, text: &str) -> RouteMapModel {
+fn assert_the_router_saw_it(ctx: &craft_kernel::Ctx, text: &str) -> RouteMapModel {
     let m = built(ctx).unwrap();
     let cap = m.cap.as_ref().expect("route.global records its inputs");
     let rows = map_file(text, m.layers.len());
@@ -171,9 +171,9 @@ fn the_job_fails_when_a_recorded_input_differs_from_those_of_the_router() {
     assert_stale(&ctx);
 }
 
-fn assert_stale(ctx: &sc_kernel::Ctx) {
-    match sc_app::route_map::build(&ctx.db.snapshot(), &sc_kernel::Job::default(), &|_| {}) {
-        Err(sc_cmd_base::served::BuildError::Failed(d)) => {
+fn assert_stale(ctx: &craft_kernel::Ctx) {
+    match sc_app::route_map::build(&ctx.db.snapshot(), &craft_kernel::Job::default(), &|_| {}) {
+        Err(craft_cmd_base::served::BuildError::Failed(d)) => {
             assert_eq!(d.code().as_str(), "APP1466", "{}", d.message);
         }
         other => panic!("{other:?}"),
@@ -216,10 +216,10 @@ fn a_route_with_another_cell_side_is_a_stale_capacity() {
 #[test]
 fn a_route_without_inputs_has_a_demand_and_no_capacity_and_no_route_is_unavailable() {
     let mut ctx = placed();
-    let e = sc_app::route_map::build(&ctx.db.snapshot(), &sc_kernel::Job::default(), &|_| {})
+    let e = sc_app::route_map::build(&ctx.db.snapshot(), &craft_kernel::Job::default(), &|_| {})
         .unwrap_err();
     match e {
-        sc_cmd_base::served::BuildError::Unavailable(d) => {
+        craft_cmd_base::served::BuildError::Unavailable(d) => {
             assert_eq!(d.code().as_str(), "APP1465");
         }
         other => panic!("{other:?}"),
@@ -244,7 +244,7 @@ fn a_route_without_inputs_has_a_demand_and_no_capacity_and_no_route_is_unavailab
 
 #[test]
 fn the_notes_of_the_capacity_reach_the_state_of_the_job() {
-    use sc_cmd_base::served::ServedModel as _;
+    use craft_cmd_base::served::ServedModel as _;
     let (ctx, _) = routed(params(), &[]);
     let m = built(&ctx).unwrap();
     let fields = m.ready_fields();

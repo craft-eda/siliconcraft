@@ -19,7 +19,7 @@
 //! rules name: each mask is evaluated (its rules and those without `MASK`) and the largest
 //! counts.
 
-use sc_db::library::AreaRule;
+use craft_db::library::AreaRule;
 
 use crate::poly::{Edge, Geom};
 use crate::rules::LayerTech;

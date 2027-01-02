@@ -4,21 +4,21 @@
 //! not read the file back; the tests of `sc-dft` and `sc-stil` cover the writer with a parser and
 //! a shift simulation.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_dft::ScanRecord;
 use sc_dft::codes::{DEFAULT_TEST_PERIOD, NO_RECORD};
 use sc_dft::stil::{StilOpts, protocol};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::DftKnobs;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteStilCmd));
 }
 

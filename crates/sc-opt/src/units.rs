@@ -1,13 +1,13 @@
 //! The units of a design with blocks that several instances use: the top with its blocks cut
-//! and each block as a design of its own (`sc_db::block::BlockCopy`), with the times at the
+//! and each block as a design of its own (`craft_db::block::BlockCopy`), with the times at the
 //! ports exchanged between them (`sc_timing::exchange`). The stage `datapath` times its trial
 //! with them, and the stage `remap` runs on them.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::id::ModuleId;
-use sc_db::{Db, block::BlockCopy};
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::id::ModuleId;
+use craft_db::{Db, block::BlockCopy};
+use craft_kernel::Env;
 use sc_synth::UnitRefusal;
 use sc_timing::{Regime, Scenario, Seeding, Timer};
 
@@ -53,13 +53,16 @@ pub fn needs_copies_first(mut e: Diagnostic) -> Diagnostic {
 }
 
 /// The live instances that name each module as their master (per definition, not per
-/// occurrence in the instance tree: see `sc_db::occurrence::occurrence_counts`), in one pass
+/// occurrence in the instance tree: see `craft_db::occurrence::occurrence_counts`), in one pass
 /// over the instance column (not one per block).
 #[must_use]
-pub fn definition_instance_counts(d: &sc_db::Design) -> std::collections::BTreeMap<ModuleId, u32> {
+pub fn definition_instance_counts(
+    d: &craft_db::Design,
+) -> std::collections::BTreeMap<ModuleId, u32> {
     let mut counts = std::collections::BTreeMap::new();
     for i in 0..d.insts.len() {
-        if let (true, sc_db::MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i))
+        if let (true, craft_db::MasterRef::Module(c)) =
+            (*d.insts.alive.get(i), *d.insts.master.get(i))
         {
             let n: &mut u32 = counts.entry(c).or_insert(0);
             *n = n.saturating_add(1);
@@ -182,8 +185,9 @@ impl Units {
                 };
                 free_constants += c.free_constants;
                 if drop_clock {
-                    c.cmds
-                        .retain(|c| !matches!(c.cmd, sc_db::constraints::Cmd::CreateClock { .. }));
+                    c.cmds.retain(|c| {
+                        !matches!(c.cmd, craft_db::constraints::Cmd::CreateClock { .. })
+                    });
                 }
                 let mut copy = BlockCopy::new_with_constraints(db, m, &c.file, &c.mode, c.cmds)
                     .map_err(Diagnostic::from)?;
@@ -226,7 +230,7 @@ impl Units {
     ///
     /// # Errors
     /// The errors of the timers and of the readers of the ports.
-    pub fn exchange(&self, env: &Env, top: &sc_db::Snapshot) -> Result<Seeds, Diagnostic> {
+    pub fn exchange(&self, env: &Env, top: &craft_db::Snapshot) -> Result<Seeds, Diagnostic> {
         let x = self.exchanged(env, top)?;
         Ok(Seeds {
             for_blocks: x.top_seeding(),
@@ -247,7 +251,7 @@ impl Units {
     pub fn exchanged(
         &self,
         env: &Env,
-        top: &sc_db::Snapshot,
+        top: &craft_db::Snapshot,
     ) -> Result<sc_timing::Exchange, Diagnostic> {
         exchange_of(env, top, &self.copies, (&self.gk, &self.wk))
     }
@@ -256,11 +260,11 @@ impl Units {
 /// The exchange of the port times between `top` and `copies`, in the gain regime.
 fn exchange_of(
     env: &Env,
-    top: &sc_db::Snapshot,
+    top: &craft_db::Snapshot,
     copies: &[BlockCopy],
     (gk, wk): (&sc_timing::TimingKnobs, &sc_timing::WireKnobs),
 ) -> Result<sc_timing::Exchange, Diagnostic> {
-    let snaps: Vec<sc_db::Snapshot> = copies.iter().map(|c| c.db().snapshot()).collect();
-    let refs: Vec<&sc_db::Snapshot> = snaps.iter().collect();
+    let snaps: Vec<craft_db::Snapshot> = copies.iter().map(|c| c.db().snapshot()).collect();
+    let refs: Vec<&craft_db::Snapshot> = snaps.iter().collect();
     sc_timing::exchange(top, &refs, (gk, wk), Scenario(0), &env.job)
 }

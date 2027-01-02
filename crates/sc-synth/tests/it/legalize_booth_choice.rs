@@ -13,13 +13,13 @@
     reason = "tests; a, b, c are the inputs, d the addend, y the sum"
 )]
 
-use sc_db::LibSet;
-use sc_db::library::{ArcKind, FnVar, Function, Master, Nldm, PinDirection, Sense, TimingArc};
+use craft_db::LibSet;
+use craft_db::library::{ArcKind, FnVar, Function, Master, Nldm, PinDirection, Sense, TimingArc};
+use craft_word::{Ext, MaccTerm, OpSpec, WordIr};
 use sc_synth::{
     BoothCfg, BoothDelays, BoothMode, DontUse, LegalizeBooth, MatchLib,
     legalize_booth_with_evidence,
 };
-use sc_word::{Ext, MaccTerm, OpSpec, WordIr};
 
 use super::common::word_oracle::B;
 use super::delay::{comb, fit, libset, pin};
@@ -62,7 +62,7 @@ fn counter(name: &str, k: u8, (sum, carry): (u64, u64), sum_ps: f64, carry_ps: f
             sense: Sense::Non,
             when: None,
             tables: std::sync::Arc::new(Nldm::default()),
-            fit: Some(std::sync::Arc::new(sc_db::library::FittedDelay {
+            fit: Some(std::sync::Arc::new(craft_db::library::FittedDelay {
                 rise: Some(fit(carry_ps, 0.0)),
                 fall: Some(fit(carry_ps, 0.0)),
                 rise_slew: None,

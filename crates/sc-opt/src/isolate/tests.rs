@@ -9,10 +9,10 @@
 )]
 
 use super::*;
+use craft_core::id::{LibCellId, ModuleId, NetId, PinId};
 use sc_buffer::tree::{RootStage, StageTree};
 use sc_buffer::vg::Source;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, StageDetail, StageModel};
-use sc_core::id::{LibCellId, ModuleId, NetId, PinId};
 use sc_steiner::SteinerKnobs;
 
 /// Delay = `d0 + res * load`, slew = load, no wire, no slew term: the delay of a cluster buffer

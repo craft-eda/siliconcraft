@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate, and the list of all code tables.
 
-use sc_api::command::CrateCodes;
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::command::CrateCodes;
+use craft_api::diag::{Code, CodeInfo};
 
 /// The codes of the timing commands that a bad request of the viewer raises: a request the caller
 /// can change (a name that is no pin or clock, a page or a walk above the limit).
@@ -1711,68 +1711,68 @@ pub const CODES: &[CodeInfo] = &[
     },
 ];
 
-/// The code tables of the five `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
+/// The code tables of the five equivalence crates that raise codes, from `fc_equiv::ALL_CODES`.
 fn equiv_codes() -> Vec<CrateCodes> {
     vec![
         CrateCodes {
-            krate: "sc-equiv",
+            krate: "fc-equiv",
             about: "The equivalence run (`EQV0001` to `EQV0099`).",
-            codes: &sc_equiv::ALL_CODES[0..1],
+            codes: &fc_equiv::ALL_CODES[0..1],
         },
         CrateCodes {
-            krate: "sc-equiv-rtl",
+            krate: "fc-rtl",
             about: "The equivalence RTL mapping (`EQV0100` to `EQV0199`).",
-            codes: &sc_equiv::ALL_CODES[1..2],
+            codes: &fc_equiv::ALL_CODES[1..2],
         },
         CrateCodes {
-            krate: "sc-equiv-word",
+            krate: "craft-word-model",
             about: "The equivalence Word IR mapping (`EQV0200` to `EQV0299`).",
-            codes: &sc_equiv::ALL_CODES[2..3],
+            codes: &fc_equiv::ALL_CODES[2..3],
         },
         CrateCodes {
-            krate: "sc-equiv-model",
+            krate: "craft-model",
             about: "The equivalence model (`EQV0300` to `EQV0399`).",
-            codes: &sc_equiv::ALL_CODES[3..4],
+            codes: &fc_equiv::ALL_CODES[3..4],
         },
         CrateCodes {
-            krate: "sc-equiv-net",
+            krate: "fc-netlist",
             about: "The equivalence netlist mapping (`EQV0400` to `EQV0499`).",
-            codes: &sc_equiv::ALL_CODES[4..5],
+            codes: &fc_equiv::ALL_CODES[4..5],
         },
     ]
 }
 
 /// The codes of every crate that has any, in a fixed order: the platform crates from the lowest
-/// layer up, then the equivalence group (`EQV`, in the order of `sc_equiv::ALL_CODES`), then
+/// layer up, then the equivalence group (`EQV`, in the order of `fc_equiv::ALL_CODES`), then
 /// `sc-app` last. A group of crates with one prefix is registered together, as a block.
 #[must_use]
 #[allow(clippy::too_many_lines, reason = "one table entry per crate")]
 pub fn registered() -> Vec<CrateCodes> {
     let mut all = vec![
         CrateCodes {
-            krate: "sc-api",
+            krate: "craft-api",
             about: "Commands, knobs and metrics (`API`).",
-            codes: &[sc_api::diag::CODES],
+            codes: &[craft_api::diag::CODES],
         },
         CrateCodes {
-            krate: "sc-kernel",
+            krate: "craft-kernel",
             about: "Kernel building blocks, backends and budgets (`KRN`).",
-            codes: &[sc_kernel::CODES],
+            codes: &[craft_kernel::CODES],
         },
         CrateCodes {
-            krate: "sc-format",
+            krate: "craft-format",
             about: "File access (`IO`).",
-            codes: &[sc_format::CODES],
+            codes: &[craft_format::CODES],
         },
         CrateCodes {
-            krate: "sc-liberty",
+            krate: "craft-liberty",
             about: "The Liberty reader (`LIB`).",
-            codes: &[sc_liberty::CODES],
+            codes: &[craft_liberty::CODES],
         },
         CrateCodes {
-            krate: "sc-verilog",
+            krate: "craft-verilog",
             about: "The Verilog reader (`VLG0001` to `VLG0006`).",
-            codes: &[sc_verilog::CODES],
+            codes: &[craft_verilog::CODES],
         },
         CrateCodes {
             krate: "sc-bookshelf",
@@ -1795,9 +1795,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_def::CODES],
         },
         CrateCodes {
-            krate: "sc-lef",
+            krate: "craft-lef",
             about: "The LEF reader (`LEF`).",
-            codes: &[sc_lef::CODES],
+            codes: &[craft_lef::CODES],
         },
         CrateCodes {
             krate: "sc-sdc",
@@ -1835,19 +1835,19 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_replay::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-wave",
+            krate: "craft-wave",
             about: "The VCD and FST reader (`WAV`).",
-            codes: &[sc_wave::codes::CODES],
+            codes: &[craft_wave::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-rckit",
+            krate: "craft-rckit",
             about: "The reader of interconnect model files (`RCM`).",
-            codes: &[sc_rckit::CODES],
+            codes: &[craft_rckit::CODES],
         },
         CrateCodes {
-            krate: "sc-rcx-rules",
+            krate: "craft-rcx-rules",
             about: "The OpenRCX rules reader (`RCX`).",
-            codes: &[sc_rcx_rules::codes::CODES],
+            codes: &[craft_rcx_rules::codes::CODES],
         },
         CrateCodes {
             krate: "sc-extract",
@@ -1855,9 +1855,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_extract::CODES],
         },
         CrateCodes {
-            krate: "sc-db",
+            krate: "craft-db",
             about: "The database (`DB`) and the `.sclib` reader and writer (`SCL`).",
-            codes: &[sc_db::CODES, sc_db::library::format::CODES],
+            codes: &[craft_db::CODES, craft_db::library::format::CODES],
         },
         CrateCodes {
             krate: "sc-libbuild",
@@ -1870,19 +1870,19 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_tiles::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-word",
+            krate: "craft-word",
             about: "The Word IR (`WRD`).",
-            codes: &[sc_word::CODES],
+            codes: &[craft_word::CODES],
         },
         CrateCodes {
-            krate: "sc-word-lean",
+            krate: "craft-lean",
             about: "The Lean export of the Word IR (`WLN`).",
-            codes: &[sc_word_lean::codes::CODES],
+            codes: &[craft_lean::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-aiger",
+            krate: "craft-aiger",
             about: "AIGER reading and writing (`BIT`).",
-            codes: &[sc_aiger::CODES],
+            codes: &[craft_aiger::CODES],
         },
         CrateCodes {
             krate: "sc-blif",
@@ -1890,24 +1890,24 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_blif::CODES],
         },
         CrateCodes {
-            krate: "sc-bit",
+            krate: "craft-bit",
             about: "The Bit IR and the AIGER conversions (`BIT`).",
-            codes: &[sc_bit::CODES],
+            codes: &[craft_bit::CODES],
         },
         CrateCodes {
-            krate: "sc-worker",
+            krate: "craft-worker",
             about: "Worker processes (`WRK`).",
-            codes: &[sc_worker::CODES],
+            codes: &[craft_worker::CODES],
         },
         CrateCodes {
-            krate: "sc-sat",
+            krate: "craft-sat",
             about: "SAT solving (`SAT`).",
-            codes: &[sc_sat::CODES],
+            codes: &[craft_sat::CODES],
         },
         CrateCodes {
-            krate: "sc-bv",
+            krate: "craft-bv",
             about: "The bit-vector solver (`SBV`).",
-            codes: &[sc_bv::cadical::CODES, sc_bv::solve::CODES],
+            codes: &[craft_bv::cadical::CODES, craft_bv::solve::CODES],
         },
         CrateCodes {
             krate: "sc-check",
@@ -1990,9 +1990,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_power::CODES],
         },
         CrateCodes {
-            krate: "sc-frontend",
+            krate: "craft-frontend",
             about: "The RTL frontend (`RTL`).",
-            codes: &[sc_frontend::CODES],
+            codes: &[craft_frontend::CODES],
         },
         CrateCodes {
             krate: "sc-place",
@@ -2022,9 +2022,9 @@ pub fn registered() -> Vec<CrateCodes> {
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {
-        krate: "sc-cmd-base",
+        krate: "craft-cmd-base",
         about: "Shared items of the command crates (`APP`).",
-        codes: &[sc_cmd_base::CODES],
+        codes: &[craft_cmd_base::CODES],
     });
     all.push(CrateCodes {
         krate: "sc-cmd-pass",
@@ -2063,17 +2063,17 @@ mod tests {
         let names: Vec<&str> = registered().iter().map(|c| c.krate).collect();
         let first = names
             .iter()
-            .position(|n| *n == "sc-equiv")
-            .expect("sc-equiv registered");
+            .position(|n| *n == "fc-equiv")
+            .expect("fc-equiv registered");
         assert_eq!(
             names[first..],
             [
-                "sc-equiv",
-                "sc-equiv-rtl",
-                "sc-equiv-word",
-                "sc-equiv-model",
-                "sc-equiv-net",
-                "sc-cmd-base",
+                "fc-equiv",
+                "fc-rtl",
+                "craft-word-model",
+                "craft-model",
+                "fc-netlist",
+                "craft-cmd-base",
                 "sc-cmd-pass",
                 "sc-cmd-io",
                 "sc-cmd-synth",

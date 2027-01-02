@@ -15,17 +15,17 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_bit::{BitIr, name_key};
+use craft_bit::{BitIr, name_key};
+use craft_db::{Db, Design, LibSet};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{Anchor, Bits, Leaf, OpKind, UndefRecord, UndefRecords, UndefValue, WordIr};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
-use sc_db::{Db, Design, LibSet};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use sc_synth::expand_array_get::ExpandFault;
 use sc_synth::golden_word::{GoldenFaults, golden_word, golden_word_with};
 use sc_synth::host::{WordText, run_word};
 use sc_synth::memory_map::MemoryMapFault;
 use sc_synth::{LowerOpts, MatchLib, lower};
-use sc_word::{Anchor, Bits, Leaf, OpKind, UndefRecord, UndefRecords, UndefValue, WordIr};
 
 const PASSES: &str = "word(memory_map,sroa,expand_array_get,expand_shiftx,refine_undef)";
 
@@ -94,7 +94,7 @@ fn golden_bit(text: &str, rows: &[UndefRecord]) -> Result<BitIr, String> {
     }
 }
 
-fn top(bit: &BitIr) -> sc_bit::BModuleId {
+fn top(bit: &BitIr) -> craft_bit::BModuleId {
     bit.modules()
         .into_iter()
         .find(|m| bit.module_name(*m) == "top")
@@ -1006,7 +1006,10 @@ fn table_regs(
             .into_iter()
             .flat_map(|m| g.ir.ops_of(m))
             .filter(|o| g.ir.op_kind(*o) == OpKind::Reg)
-            .map(|o| g.ir.str(sc_word::StrId::new(g.ir.op_attr(o)[1])).to_owned())
+            .map(|o| {
+                g.ir.str(craft_word::StrId::new(g.ir.op_attr(o)[1]))
+                    .to_owned()
+            })
             .collect()),
         Ok(None) => Ok(Vec::new()),
         Err(d) => Err(format!("{}: {}", d[0].code().as_str(), d[0].message)),

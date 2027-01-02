@@ -11,7 +11,7 @@
 //! of a kind the activity does not count (real, string, event) is classed before the match
 //! ([`Pre`]) and never read.
 //!
-//! The name of a bit is the name of the signal in the normalised form of `sc_wave::names`
+//! The name of a bit is the name of the signal in the normalised form of `craft_wave::names`
 //! (escapes removed, `\/` and `\\` for a `/` or `\` in a name) with `[index]` of the declared
 //! range, so the key of the match is the text the design writes. The divider of the file does
 //! not matter: the trace is read in the normalised form with `/`.
@@ -19,7 +19,7 @@
 //! # Values
 //!
 //! The window is `[begin, end]` in ticks of the file, and the activity of a bit is the one of
-//! `sc_wave` (its module comment has the definitions): `T0 = zero`, `T1 = one`, `TX = x`,
+//! `craft_wave` (its module comment has the definitions): `T0 = zero`, `T1 = one`, `TX = x`,
 //! `TZ = z`, `TC = transitions`, the time with no value (before the first value, or with the dump
 //! off) is unobserved, and it is kept apart from X time. The probability `T1 / (T0 + T1)` leaves
 //! the unknown and the unobserved time out. Excursions through X or Z are a field of their own.
@@ -31,7 +31,7 @@
 //! the signals outside the scope and of the uncounted kinds in one parallel pass over the
 //! signals of the file, the entries in parallel tasks of the shared matcher. Everything else
 //! is the serial part of the shared matcher. The result is the same at any thread count. Memory
-//! is the one of the reader (`sc_wave::activity`: 64 bytes for each counted bit and the
+//! is the one of the reader (`craft_wave::activity`: 64 bytes for each counted bit and the
 //! ranges in flight), a record of the matcher for each counted bit (about 80 bytes), a few words
 //! for each instance, 17 bytes for each bit vector of the file (an alias flag and an entry of the
 //! sort that finds the signals with one identifier), one chunk result for each chunk of signals
@@ -40,11 +40,13 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
+use craft_wave::names::push_segment;
+use craft_wave::{
+    Activity as WaveActivity, ActivityOptions, Timescale, Var, VarKind, VarSpan, Wave,
+};
 use sc_saif::EntryKind;
-use sc_wave::names::push_segment;
-use sc_wave::{Activity as WaveActivity, ActivityOptions, Timescale, Var, VarKind, VarSpan, Wave};
 
 use super::{
     Body, Class, Entry, FIRST, FLAG_ALIAS, FLAG_MULTI_BIT, Input, Inst, Local, Matched, Pre,
@@ -187,9 +189,9 @@ struct Part {
 
 fn classify(wave: &Wave, selected: &[usize], want_list: bool) -> Classed {
     let n = wave.vars().len();
-    let chunk = sc_kernel::GRAIN;
+    let chunk = craft_kernel::GRAIN;
     // Per chunk: the bits and the first signals of each class, and the list lines.
-    let parts: Vec<Part> = sc_kernel::map_range(n.div_ceil(chunk), |c| {
+    let parts: Vec<Part> = craft_kernel::map_range(n.div_ceil(chunk), |c| {
         let mut p = Part {
             bits: [0; 2],
             first: [Vec::new(), Vec::new()],
@@ -358,7 +360,7 @@ pub fn annotate_wave(
         .filter(|&v| wave.vars()[v].kind() == VarKind::Bits)
         .map(|v| (wave.vars()[v].signal(), v))
         .collect();
-    sc_kernel::sort_by_key(&mut pairs, |p| p.0);
+    craft_kernel::sort_by_key(&mut pairs, |p| p.0);
     let mut alias = vec![false; wave.vars().len()];
     for w in pairs.windows(2) {
         if w[0].0 == w[1].0 {
@@ -379,9 +381,9 @@ pub fn annotate_wave(
     let scope_segments = if scope.is_empty() {
         0
     } else {
-        sc_saif::names::segments(scope, sc_core::hier_name::SEP).count()
+        sc_saif::names::segments(scope, craft_core::hier_name::SEP).count()
     };
-    let mut insts: Vec<Inst<'_>> = sc_kernel::map_range(starts.len(), |r| {
+    let mut insts: Vec<Inst<'_>> = craft_kernel::map_range(starts.len(), |r| {
         let (k0, k1) = (
             starts[r],
             starts.get(r + 1).copied().unwrap_or(counted.len()),
@@ -437,7 +439,7 @@ pub fn annotate_wave(
     let notes: Vec<Diagnostic> = wave
         .diagnostics()
         .iter()
-        .filter(|n| !sc_wave::codes::is_uncounted_kind(n.code()))
+        .filter(|n| !craft_wave::codes::is_uncounted_kind(n.code()))
         .cloned()
         .chain(act.diagnostics.iter().cloned())
         .collect();

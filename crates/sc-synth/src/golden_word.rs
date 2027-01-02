@@ -6,8 +6,8 @@
 //! apart first, through the mechanical forms that the netlist side starts from:
 //!
 //! 1. `memory_map`, `retype_array_reg`, `flatten_array_reg` and `sroa`, run through
-//!    `sc_pass::run_pass` with their evidence and their row checks (`MemoryMapRefinement`,
-//!    `RetypeRefinement`, `FlattenRefinement`, `SroaRefinement`: SAT against `sc-equiv-word`).
+//!    `craft_pass::run_pass` with their evidence and their row checks (`MemoryMapRefinement`,
+//!    `RetypeRefinement`, `FlattenRefinement`, `SroaRefinement`: SAT against `craft-word-model`).
 //!    `retype_array_reg` and `flatten_array_reg` run only if the stage `lower` ran them
 //!    (`Tops::arrays`), so the reads that the netlist side no longer has are gone here too, and
 //!    a stage that did not run them leaves no record without a free value;
@@ -16,7 +16,7 @@
 //!    constant index through the `TermBuilder` fold, the same constructor the netlist side
 //!    uses, so both sides hold the same free value for the same index), with no decoded form,
 //!    no tree and no record, through `run_pass` with [`GoldenExpandRefinement`]: each form is
-//!    compared with the op as the Word IR defines it by a miter of `sc-equiv-word`.
+//!    compared with the op as the Word IR defines it by a miter of `craft-word-model`.
 //!
 //! The checks run whatever `run.self_check` says: the golden side is the reference of the
 //! sign-off of the flow, and shared code (`mech`, the row builders) is no check of itself. They
@@ -45,12 +45,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_db::Design;
-use sc_kernel::{Job, try_map_costed};
-use sc_pass::run_pass;
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_db::Design;
+use craft_kernel::{Job, try_map_costed};
+use craft_pass::run_pass;
+use craft_word::{
     Anchor, Bits, OpId, OpKind, OpSpec, UNDEF_RECORDS, UndefRecords, ValueId, WModuleId, WordIr,
     undef::Value,
 };

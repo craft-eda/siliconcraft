@@ -1,9 +1,9 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
+pub(crate) use craft_verilog::codes::{VLG0005, VLG0006};
 pub(crate) use sc_gds::codes::{GDS0004, GDS0007, GDS0010};
-pub(crate) use sc_verilog::codes::{VLG0005, VLG0006};
 
 /// A node in a Bookshelf `.nets` or `.pl` file that `.nodes` does not list.
 pub const BKS0101: Code = Code::error("BKS0101");

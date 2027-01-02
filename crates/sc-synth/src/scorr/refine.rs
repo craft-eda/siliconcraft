@@ -12,7 +12,7 @@
 //! (no solver call of its own), a wave of tasks at a time (`Refiner::observe`). A
 //! counterexample is a state that satisfies the hypothesis of its round, so a pair of registers
 //! whose next states it tells apart is no pair of the greatest fixed point, whatever the classes
-//! were. The splitter replays the counterexamples of a wave on the kernel (`sc-sim`, one step of
+//! were. The splitter replays the counterexamples of a wave on the kernel (`craft-sim`, one step of
 //! a model that holds the cones of the members of the classes that have a refuted member,
 //! 16 counterexamples of `VARIANTS` lanes a batch, the leaves that a counterexample does not fix
 //! at fixed random words that differ from lane to lane, the registers that the hypothesis ties
@@ -30,8 +30,8 @@
 //!
 //! Search first (AGENTS.md): `clock_gating/share.rs` refines classes by SAT too, but over the
 //! Bit IR cones of enable literals, with its own signatures and a sink-driven sweep; its frame
-//! is not the register frame of `Circuit`, and the sweep of `sc_logic` (fraig) works on a
-//! combinational graph with no registers to assume. The replay is `sc_sim::Seq::step` on the
+//! is not the register frame of `Circuit`, and the sweep of `craft_logic` (fraig) works on a
+//! combinational graph with no registers to assume. The replay is `craft_sim::Seq::step` on the
 //! model that `sim.rs` already builds.
 //!
 //! Parallel: the replay is a call of the kernel (parallel by level); the serial parts are the
@@ -45,9 +45,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_logic::window::Marks;
-use sc_sim::{Seq, Values, mix};
+use craft_api::diag::Diagnostic;
+use craft_logic::window::Marks;
+use craft_sim::{Seq, Values, mix};
 
 use super::induct::{Refiner, Rel, Witness};
 use crate::codes::{SYN1123, SYN1124, SYN1125};

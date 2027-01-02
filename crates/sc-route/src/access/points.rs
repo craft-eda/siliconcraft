@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::geom::{Dbu, Rect};
+use craft_core::geom::{Dbu, Rect};
 use sc_drc::antenna::union::touches;
 use sc_drc::via_in_pin::cut_inside;
 
@@ -200,8 +200,8 @@ pub(crate) fn stub(prep: &Prep<'_>, layer: u16, x: Dbu, y: Dbu, dir: u8) -> Rect
         _ => (x - half, y - len, x + half, y),
     };
     Rect::new(
-        sc_core::geom::Point { x: lx, y: ly },
-        sc_core::geom::Point { x: hx, y: hy },
+        craft_core::geom::Point { x: lx, y: ly },
+        craft_core::geom::Point { x: hx, y: hy },
     )
 }
 
@@ -215,8 +215,8 @@ pub(crate) fn stub_len(prep: &Prep<'_>, layer: u16, x: Dbu, y: Dbu, dir: u8, len
         _ => (x - half, y - len, x + half, y),
     };
     Rect::new(
-        sc_core::geom::Point { x: lx, y: ly },
-        sc_core::geom::Point { x: hx, y: hy },
+        craft_core::geom::Point { x: lx, y: ly },
+        craft_core::geom::Point { x: hx, y: hy },
     )
 }
 

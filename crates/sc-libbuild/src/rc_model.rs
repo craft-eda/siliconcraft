@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use sc_db::library::{Layer, LayerKind, RcChoices, RcModel, RcStack, RouteRules, ViaDef};
-use sc_rckit::expected::NoMean;
+use craft_db::library::{Layer, LayerKind, RcChoices, RcModel, RcStack, RouteRules, ViaDef};
+use craft_rckit::expected::NoMean;
 
 use crate::codes::{LB0178, LB0179, LB0180, LB0181, LB0182, LB0183, LB0184, LB0185};
 use crate::ctx::Ctx;
@@ -92,7 +92,7 @@ impl RcModelInput {
 
     /// Warns of Liberty files for another temperature than that of the wires, once for each
     /// temperature. A file without one is not compared.
-    pub(crate) fn temperatures(&self, libs: &[(&str, &sc_liberty::Library)], ctx: &mut Ctx) {
+    pub(crate) fn temperatures(&self, libs: &[(&str, &craft_liberty::Library)], ctx: &mut Ctx) {
         for &(file, lib) in libs {
             let mut given = Vec::new();
             if let Some(t) = &lib.nom_temperature {
@@ -278,7 +278,7 @@ impl Values<'_> {
         let mut by_default = vec![false; layers.len()];
         for def in &mut route.vias {
             def.r_kohm = None;
-            let metal = |l: sc_core::id::LayerId| {
+            let metal = |l: craft_core::id::LayerId| {
                 self.stack.metal_of_layer.get(l.index()).copied().flatten()
             };
             let (Some(lower), Some(upper)) = (metal(def.bottom), metal(def.top)) else {

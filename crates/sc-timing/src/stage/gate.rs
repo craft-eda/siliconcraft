@@ -6,8 +6,8 @@
 //! of the cell in the delay mode of the timer. Pure functions of the packed library, so they run
 //! in parallel.
 
-use sc_core::id::LibCellId;
-use sc_db::library::{ArcKind, TableVar};
+use craft_core::id::LibCellId;
+use craft_db::library::{ArcKind, TableVar};
 
 use super::StageCalc;
 use crate::delay::{ArcRec, TableRef, calc, out_edges};
@@ -325,8 +325,8 @@ impl StageCalc<'_> {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::id::LibCellId;
-    use sc_db::library::{DelayKind, Sense, TableVar, Thresholds};
+    use craft_core::id::LibCellId;
+    use craft_db::library::{DelayKind, Sense, TableVar, Thresholds};
 
     use crate::delay::testlib::{a_y, arc, library, master, nldm, set, table};
     use crate::delay::{DelayMode, PackedLib};

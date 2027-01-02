@@ -23,9 +23,9 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Point;
-use sc_db::library::PinDirection;
-use sc_db::{LibSet, LoadedLib};
+use craft_core::geom::Point;
+use craft_db::library::PinDirection;
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_steiner::{Lut, Tree, steiner};
 use sc_timing::delay::{DelayMode, PackedLib, calc};
@@ -44,7 +44,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn set() -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

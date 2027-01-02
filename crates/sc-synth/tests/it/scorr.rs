@@ -7,12 +7,12 @@
 )]
 
 use crate::common::fixture::inline_flat;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::run_pass;
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::run_pass;
-use sc_sat::Budget;
 use sc_synth::{BitRefinement, BitSubject, Dce, GoldBase, HoldInputs, Scorr, ScorrFault};
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
@@ -157,7 +157,7 @@ fn try_run_opts(
     (steps, flat): (u32, bool),
     o: CheckOpts,
     fault: Option<ScorrFault>,
-) -> Result<Run, sc_api::diag::Diagnostic> {
+) -> Result<Run, craft_api::diag::Diagnostic> {
     let occ = flat.then(|| sc_synth::Placement::Flat(sc_synth::Occurrences::new()));
     let gold = std::sync::Arc::new(GoldBase::new(gold, &inputs(steps), &[], occ).unwrap());
     let mut s = BitSubject {
@@ -347,7 +347,7 @@ fn registers_on_different_clocks_or_controls_are_not_merged() {
 
 #[test]
 fn the_result_is_the_same_at_any_thread_count() {
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
             let n = never(ir, m, en, x);
             let q = dff(ir, m, "q", reset(clk, rst, x, Some(n), SetReset::Reset));
@@ -606,7 +606,7 @@ fn the_register_correspondence_is_on_by_default() {
         .into_iter()
         .find(|d| d.name == "synth.scorr")
         .expect("the knob is declared");
-    assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
+    assert_eq!(def.default, craft_api::knob::KnobValue::Bool(true));
 }
 
 /// A flush after the reset: `f0..f23` are set by the reset and shift a 0 in, so a lane that
@@ -852,7 +852,7 @@ fn a_refuted_constant_that_is_not_retried_loses_the_merge() {
 
 #[test]
 fn the_retry_of_refuted_constants_is_the_same_at_any_thread_count() {
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let (ir, m) = rare_loads();
         let r = run_seeded(ir.clone(), ir, m, (1, false), 3, None);
         (
@@ -1142,7 +1142,7 @@ fn many_classes(pairs: usize) -> (BitIr, BModuleId) {
 
 #[test]
 fn classes_of_more_than_one_chunk_give_the_same_result_at_any_thread_count() {
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let (ir, m) = many_classes(12);
         let r = run_seeded(ir.clone(), ir, m, (1, false), 5, None);
         let w = &r.pass.modules[0];

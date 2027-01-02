@@ -21,11 +21,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_core::dsu::Dsu;
+use craft_kernel::{Job, try_map};
 use sc_check::{CheckReport, LocalIndex, OutStatus, Pair};
-use sc_core::dsu::Dsu;
-use sc_kernel::{Job, try_map};
 
 /// The default target of a unit, in gates of the cones of both sides.
 pub const UNIT_COST: u64 = 50_000;
@@ -63,7 +63,7 @@ impl Plan {
     }
 }
 
-fn is_gate(ir: &BitIr, n: sc_bit::NodeId) -> bool {
+fn is_gate(ir: &BitIr, n: craft_bit::NodeId) -> bool {
     matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
 }
 
@@ -430,7 +430,7 @@ pub fn run_plans<R: Send>(
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use sc_bit::{BModuleId, BitIr, CutPoint, SeqId};
+    use craft_bit::{BModuleId, BitIr, CutPoint, SeqId};
     use sc_check::SeqPin;
 
     use super::*;

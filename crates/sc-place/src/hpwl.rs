@@ -12,8 +12,8 @@
 //! unit is exact and the total equals the script's for any library; for a node of orientation
 //! `N` the two points are the same.
 
-use sc_core::geom::{Orient, Point};
-use sc_kernel::for_chunks_mut;
+use craft_core::geom::{Orient, Point};
+use craft_kernel::for_chunks_mut;
 
 use crate::model::{PinRef, PlaceModel};
 

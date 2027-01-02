@@ -2,7 +2,7 @@
 //! chain of passes with a commit and a compaction after each command, the prune hook of the
 //! compaction (the notes of the roles, the lost regions), the map as evidence of the check, the
 //! roles that the commit drops (none) and the module-scoped prune. The reopen chain against one
-//! session on the recorded rows is `sc-logic` `tests/it/reopen_parity.rs`.
+//! session on the recorded rows is `craft-logic` `tests/it/reopen_parity.rs`.
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -12,14 +12,14 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_bit::aiger::module_to_aig;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_core::id::DpRegionId;
-use sc_db::{Db, DpRegionTable, Role};
-use sc_kernel::Env;
-use sc_logic::net::from_aig;
-use sc_logic::recipe::script_in;
-use sc_logic::{BitNet, Faults, KernelPar, isomorphic};
+use craft_bit::aiger::module_to_aig;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::DpRegionId;
+use craft_db::{Db, DpRegionTable, Role};
+use craft_kernel::Env;
+use craft_logic::net::from_aig;
+use craft_logic::recipe::script_in;
+use craft_logic::{BitNet, Faults, KernelPar, isomorphic};
 use sc_synth::arith::{
     lost_regions, lost_regions_in, prune_module, prune_unread_operands, prune_unread_operands_in,
     prune_unread_outputs, prune_unread_outputs_in,
@@ -106,7 +106,7 @@ pub(crate) fn random_module(
 }
 
 /// The module as an AIG in the node order of its stored rows, read as a network.
-fn network(ir: &BitIr, m: BModuleId) -> sc_logic::inc::IncAig {
+fn network(ir: &BitIr, m: BModuleId) -> craft_logic::inc::IncAig {
     from_aig(&module_to_aig(ir, m).unwrap()).unwrap()
 }
 
@@ -131,7 +131,7 @@ fn the_chain_of_passes_gives_the_network_of_one_session() {
         let mut one = ir.clone();
         {
             let (mut net, _) = BitNet::open(&mut one, m, &KernelPar).unwrap();
-            script_in(&mut net, 2, 3000, &sc_kernel::Job::default()).unwrap();
+            script_in(&mut net, 2, 3000, &craft_kernel::Job::default()).unwrap();
             net.commit().unwrap();
         }
         assert!(
@@ -381,22 +381,22 @@ fn no_role_is_dropped_by_a_whole_script_on_modules_with_roles() {
 fn xor_rows(ir: &BitIr, m: BModuleId) -> usize {
     ir.nodes_of(m)
         .into_iter()
-        .filter(|&n| ir.is_alive(n) && matches!(ir.node_kind(n), sc_bit::NodeKind::Xor))
+        .filter(|&n| ir.is_alive(n) && matches!(ir.node_kind(n), craft_bit::NodeKind::Xor))
         .count()
 }
 
 /// The value of `l` when input number `k` has bit `k` of `pattern`.
-fn value(ir: &BitIr, inputs: &[sc_bit::NodeId], l: Lit, pattern: u32) -> bool {
+fn value(ir: &BitIr, inputs: &[craft_bit::NodeId], l: Lit, pattern: u32) -> bool {
     let n = l.node();
     let v = match ir.node_kind(n) {
-        sc_bit::NodeKind::Const0 => false,
-        sc_bit::NodeKind::Input => {
+        craft_bit::NodeKind::Const0 => false,
+        craft_bit::NodeKind::Input => {
             let k = inputs.iter().position(|&i| i == n).unwrap();
             pattern >> k & 1 == 1
         }
         kind => {
             let [a, b] = ir.fanins(n).map(|f| value(ir, inputs, f, pattern));
-            if kind == sc_bit::NodeKind::Xor {
+            if kind == craft_bit::NodeKind::Xor {
                 a ^ b
             } else {
                 a & b
@@ -411,7 +411,7 @@ fn role_functions(ir: &BitIr, m: BModuleId) -> Vec<Vec<bool>> {
     let inputs: Vec<_> = ir
         .nodes_of(m)
         .into_iter()
-        .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
+        .filter(|&n| matches!(ir.node_kind(n), craft_bit::NodeKind::Input))
         .collect();
     ir.arith_ports(m, DpRegionId::new(0))
         .iter()
@@ -445,7 +445,7 @@ fn the_script_after_expand_xor_runs_on_the_expanded_form_and_keeps_function_and_
         );
         let mut s = subject(ir.clone(), 1);
         let mut pass = sc_synth::ExpandXor::default();
-        sc_pass::run_pass_at(
+        craft_pass::run_pass_at(
             &mut env_unchecked(),
             0,
             &mut pass,
@@ -489,7 +489,7 @@ fn expand_xor_names_every_region_it_leaves_lost() {
         let (ir, m) = with_roles(seed);
         let mut s = subject(ir, 1);
         let mut pass = sc_synth::ExpandXor::default();
-        sc_pass::run_pass_at(
+        craft_pass::run_pass_at(
             &mut env_unchecked(),
             0,
             &mut pass,
@@ -618,7 +618,7 @@ fn env_unchecked() -> Env {
     let mut e = env();
     e.knobs.insert(
         "run.self_check".into(),
-        sc_api::knob::KnobValue::Bool(false),
+        craft_api::knob::KnobValue::Bool(false),
     );
     e
 }
@@ -690,14 +690,14 @@ fn roles_that_the_commit_drops_are_noted_by_the_pass() {
 /// a port that refuses its options). The fault `par_sweep_never_ready` takes no pair as ready.
 #[test]
 fn a_sweep_with_pairs_pending_and_none_ready_is_syn0927() {
-    use sc_pass::Pass;
+    use craft_pass::Pass;
     let (ir, _, _) = random_module(1, 10, 160, 6);
     let mut s = subject(ir, 0);
     let mut pass = LogicCommand::new(ScriptCommand::Fraig { conflicts: 1000 });
     pass.faults = StepFaults {
-        session: sc_logic::Faults {
+        session: craft_logic::Faults {
             par_sweep_never_ready: true,
-            ..sc_logic::Faults::default()
+            ..craft_logic::Faults::default()
         },
         ..StepFaults::default()
     };
@@ -835,11 +835,11 @@ fn the_result_is_the_same_text_at_any_thread_count() {
         let (ir, _) = with_roles(seed);
         let mut s = subject(ir, 1);
         let script = ScriptCommand::script(2, 3000).unwrap();
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             run_script(&mut env(), &mut s, &script, StepFaults::default()).unwrap();
         })
         .unwrap();
-        sc_bit::text::print(&s.ir, &Db::new().snapshot().design)
+        craft_bit::text::print(&s.ir, &Db::new().snapshot().design)
     };
     for seed in [3u64, 5, 8] {
         let one = text(1, seed);
@@ -859,7 +859,7 @@ pub(crate) fn live_gates(ir: &BitIr, m: BModuleId) -> usize {
             ir.is_alive(**n)
                 && matches!(
                     ir.node_kind(**n),
-                    sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+                    craft_bit::NodeKind::And | craft_bit::NodeKind::Xor
                 )
         })
         .count()
@@ -872,7 +872,7 @@ pub(crate) fn run_one(
     faults: StepFaults,
     keep_mux: Option<std::sync::Arc<sc_synth::MatchLib>>,
 ) -> BitSubject {
-    use sc_pass::Pass;
+    use craft_pass::Pass;
     let mut s = subject(ir, 1);
     let mut pass = LogicCommand::new(command);
     pass.faults = faults;
@@ -1031,9 +1031,9 @@ fn dc2_does_not_let_a_frozen_gate_take_over_a_unit_output() {
     );
     let (ir, m) = build();
     let faults = StepFaults {
-        session: sc_logic::Faults {
+        session: craft_logic::Faults {
             dc2_ignores_take_over: true,
-            ..sc_logic::Faults::default()
+            ..craft_logic::Faults::default()
         },
         ..StepFaults::default()
     };
@@ -1084,7 +1084,7 @@ fn a_four_way_multiplexer_shape_is_frozen_when_keep_mux_gives_the_library() {
 // ---- the parallel sweep as the command `fraig` ----
 
 fn text_of(s: &BitSubject) -> String {
-    sc_bit::text::print(&s.ir, &Db::new().snapshot().design)
+    craft_bit::text::print(&s.ir, &Db::new().snapshot().design)
 }
 
 fn sweep_with(ir: BitIr, serial: bool, faults: StepFaults) -> (BitSubject, sc_synth::StepReport) {
@@ -1097,7 +1097,7 @@ fn sweep_at(
     serial: bool,
     faults: StepFaults,
 ) -> (BitSubject, sc_synth::StepReport) {
-    use sc_pass::Pass;
+    use craft_pass::Pass;
     let command = ScriptCommand::Fraig { conflicts };
     let mut s = subject(ir, 0);
     let mut pass = if serial {
@@ -1130,7 +1130,7 @@ fn the_command_gives_the_network_of_the_serial_sweep_where_every_call_is_decided
     assert!(merged > 0, "the modules have nothing to merge");
 }
 
-fn same_function(a: &sc_logic::inc::IncAig, b: &sc_logic::inc::IncAig) {
+fn same_function(a: &craft_logic::inc::IncAig, b: &craft_logic::inc::IncAig) {
     let n = a.num_inputs() as usize;
     let mut x = 0x2545_F491_4F6C_DD1Du64;
     let ins: Vec<Vec<u64>> = (0..n)
@@ -1146,7 +1146,7 @@ fn same_function(a: &sc_logic::inc::IncAig, b: &sc_logic::inc::IncAig) {
 
 #[test]
 fn the_sweep_command_is_the_same_text_at_1_8_and_16_threads() {
-    use sc_pass::Pass;
+    use craft_pass::Pass;
     for seed in [2u64, 7] {
         let text = |threads: usize| {
             let (ir, _, _) = random_module(seed, 12, 4000, 8);
@@ -1154,7 +1154,7 @@ fn the_sweep_command_is_the_same_text_at_1_8_and_16_threads() {
             // small shards: several in a round, so the threads take different ones
             let mut pass =
                 LogicCommand::with_shard_cost(ScriptCommand::Fraig { conflicts: 1000 }, 2_000);
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 pass.run(&mut s, &mut env()).unwrap();
             })
             .unwrap();

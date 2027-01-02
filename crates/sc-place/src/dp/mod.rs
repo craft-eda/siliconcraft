@@ -40,7 +40,7 @@
 //!   connected, and groups rows that share no net so that they run together (section III-C,
 //!   p. 7). Here the batch is every cell of a pass, proposed in parallel against the
 //!   placement at its start. The proposals are ordered by gain and committed with
-//!   `sc_kernel::commit_round` instead of one by one: a proposal claims the sites it leaves
+//!   `craft_kernel::commit_round` instead of one by one: a proposal claims the sites it leaves
 //!   and takes, the objects it moves and every net on them, so two committed moves never
 //!   share a net and, when no net is left out, every committed gain is exact for the run. A
 //!   proposal that loses is made again in the next pass, from the new placement. The paper
@@ -64,11 +64,11 @@ mod ism;
 mod reorder;
 mod swap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_kernel::{CommitKey, Job, commit_round, try_map};
+use craft_kernel::{CommitKey, Job, commit_round, try_map};
 
 use crate::check::check;
 use crate::codes::{DP_ILLEGAL_RESULT, DP_INPUT_NOT_LEGAL};
@@ -605,7 +605,7 @@ impl Sh<'_> {
     /// How far `mv` takes its cell from where it is, in DBU along x plus y.
     pub(crate) fn displacement(&self, mv: &Move) -> i64 {
         let at = self.pos[mv.obj as usize];
-        sc_core::geom::manhattan(at, mv.to)
+        craft_core::geom::manhattan(at, mv.to)
     }
 
     /// The nets that touch an object of `objs`, sorted, once each: those that count
@@ -1251,7 +1251,7 @@ mod tests {
             n.message,
             "3 independent sets were left unmatched because a gain was beyond the limit"
         );
-        assert_eq!(n.code().severity(), Some(sc_api::diag::Severity::Note));
+        assert_eq!(n.code().severity(), Some(craft_api::diag::Severity::Note));
     }
 
     #[test]

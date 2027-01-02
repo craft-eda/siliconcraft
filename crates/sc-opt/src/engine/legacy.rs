@@ -39,16 +39,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_api::live::Live;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_api::live::Live;
+use craft_core::id::{InstId, LibCellId};
+use craft_db::dont_touch::DontTouch;
+use craft_db::library::MasterClass;
+use craft_db::{Db, DesignPlacement, InstOrigin, MasterRef, PlacementOverlay, PlacementView};
+use craft_kernel::{Analyses, Env, Lease, Mark, Rollback};
+use craft_pass::rewrite::Fail;
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId};
-use sc_db::dont_touch::DontTouch;
-use sc_db::library::MasterClass;
-use sc_db::{Db, DesignPlacement, InstOrigin, MasterRef, PlacementOverlay, PlacementView};
-use sc_kernel::{Analyses, Env, Lease, Mark, Rollback};
-use sc_pass::rewrite::Fail;
 use sc_timing::path::{PointKind, TNS_SCALE};
 use sc_timing::types::{El, Rf, VertexId};
 use sc_timing::{HfnKnobs, Rules, Scenario, SlackFigures, Timing, TimingKey, TimingReady};
@@ -343,7 +343,7 @@ impl SearchCfg<'_> {
 /// user gave, pruned by [`super::bufsel::find_buffers`].
 pub(crate) fn pruned_buffers(
     tm: &sc_timing::Timer,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     calc: &sc_timing::stage::StageCalc<'_>,
     ids: &[LibCellId],
 ) -> Vec<LibCellId> {
@@ -354,7 +354,7 @@ pub(crate) fn pruned_buffers(
 /// [`pruned_buffers`] with what the pruning says of the families of the library.
 pub(super) fn pruned_list(
     tm: &sc_timing::Timer,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     calc: &sc_timing::stage::StageCalc<'_>,
     ids: &[LibCellId],
     faults: super::bufsel::Faults,
@@ -413,7 +413,7 @@ pub(crate) struct Ledger {
 impl Changes {
     /// Sets the changed cells, the resizes and the area of the resizes and of the inserted
     /// buffers from the ledger and the design as it is.
-    fn tally(&mut self, d: &sc_db::Design, libs: &sc_db::LibSet) {
+    fn tally(&mut self, d: &craft_db::Design, libs: &craft_db::LibSet) {
         let um2 = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
         let alive = |i: InstId| i.raw() < d.insts.len() && d.insts.is_alive(i);
         self.changed.clear();
@@ -469,11 +469,14 @@ impl Changes {
     /// another body of the step, such as the stall rebuffer, read from their operations: a cell
     /// keeps the master it had before its first change, so the counts read by the next
     /// [`Changes::then`] include them.
-    pub(crate) fn note_groups<'g>(&mut self, groups: impl IntoIterator<Item = &'g sc_db::Group>) {
+    pub(crate) fn note_groups<'g>(
+        &mut self,
+        groups: impl IntoIterator<Item = &'g craft_db::Group>,
+    ) {
         for g in groups {
             for op in &g.ops {
                 match *op {
-                    sc_db::Op::SetMaster {
+                    craft_db::Op::SetMaster {
                         inst,
                         prev: MasterRef::LibCell(c),
                         ..
@@ -482,7 +485,7 @@ impl Changes {
                             self.ledger.masters0.entry(inst).or_insert(c);
                         }
                     }
-                    sc_db::Op::AddInst { id, .. } => {
+                    craft_db::Op::AddInst { id, .. } => {
                         self.ledger.inserted.insert(id);
                     }
                     _ => {}
@@ -617,9 +620,9 @@ pub struct Search<'a> {
     /// The instances a swap, clone, split, buffer or size-up move touched, kept after a restore.
     blocked: BTreeSet<InstId>,
     /// The nets a move left whole for a terminal of no known direction (`OPT0028`).
-    whole: std::sync::Mutex<BTreeSet<sc_core::id::NetId>>,
+    whole: std::sync::Mutex<BTreeSet<craft_core::id::NetId>>,
     /// The nets a buffer plan left at a block, with the block module (`OPT0156`).
-    block_stops: std::sync::Mutex<std::collections::BTreeMap<sc_core::id::NetId, String>>,
+    block_stops: std::sync::Mutex<std::collections::BTreeMap<craft_core::id::NetId, String>>,
     margin: i64,
     /// The band of the judgement in fixed point (`SearchCfg::wns_band_pct` of the shortest
     /// clock period).
@@ -2090,7 +2093,7 @@ impl<'a> Search<'a> {
         let crate::engine::apply::ApplyCx { guard, .. } = cx;
         if let Some(o) = self.overlay.as_mut() {
             for &(inst, at) in &applied.buffers {
-                o.place(inst, at, sc_core::geom::Orient::N);
+                o.place(inst, at, craft_core::geom::Orient::N);
             }
         }
         let delta = HierDelta::of(design, txn.design(), txn.ops());
@@ -2148,7 +2151,12 @@ impl<'a> Search<'a> {
     /// Takes the area of the buffers a commit deleted off the area of the step, and notes the
     /// ones that were in the design (the others were inserted by the step and count by
     /// being gone).
-    fn note_removed(&mut self, design: &sc_db::Design, libs: &sc_db::LibSet, removed: &[InstId]) {
+    fn note_removed(
+        &mut self,
+        design: &craft_db::Design,
+        libs: &craft_db::LibSet,
+        removed: &[InstId],
+    ) {
         for &r in removed {
             let MasterRef::LibCell(c) = *design.insts.master.get(r.raw()) else {
                 continue;
@@ -2303,7 +2311,7 @@ impl<'a> Search<'a> {
         if let Some(pl) = self.placer.as_ref() {
             out.dbu_per_um = Some(pl.dbu_per_um());
             out.wire = Some(pl.finish(self.db, self.env)?);
-            let at = |i: InstId| sc_core::geom::Point {
+            let at = |i: InstId| craft_core::geom::Point {
                 x: *d.insts.x.get(i.raw()),
                 y: *d.insts.y.get(i.raw()),
             };
@@ -2388,8 +2396,8 @@ fn fit_swaps(
 struct TimerCone<'a, 'g> {
     tr: TimingReady<'a>,
     rd: &'a super::read::Reader<'a>,
-    design: &'a sc_db::Design,
-    libs: &'a sc_db::LibSet,
+    design: &'a craft_db::Design,
+    libs: &'a craft_db::LibSet,
     calc: &'a sc_timing::stage::StageCalc<'a>,
     vt: &'a VtMap,
     sizes: &'a Sizes,
@@ -2493,7 +2501,7 @@ pub(super) fn with_ready<T>(
 pub(super) fn with_ready_at<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     env: &mut Env,
     rules: Rules,
     f: impl FnOnce(&TimingReady<'_>) -> Result<T, Diagnostic>,
@@ -2509,7 +2517,7 @@ pub(super) fn with_ready_at<T>(
 fn placed_view<'t>(
     timing: &'t mut Lease<Timing>,
     db: &Db,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     env: &mut Env,
     rules: Rules,
 ) -> Result<&'t mut sc_timing::PlacedView, Diagnostic> {
@@ -2524,7 +2532,7 @@ fn placed_view<'t>(
 pub(super) fn with_drc_ready_at<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     env: &mut Env,
     rules: Rules,
     f: impl FnOnce(&sc_timing::drc::DrcReady<'_>) -> Result<T, Diagnostic>,
@@ -2539,7 +2547,7 @@ pub(super) fn with_drc_ready_at<T>(
 pub(super) fn with_drc_ready_until_at<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     env: &mut Env,
     rules: Rules,
     end_of: impl FnOnce(&sc_timing::Timer) -> u32,
@@ -2561,7 +2569,7 @@ pub(super) fn with_drc_ready_until_at<T>(
 pub(super) fn with_placed_at<T>(
     timing: &mut Lease<Timing>,
     db: &Db,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     env: &mut Env,
     rules: Rules,
     f: impl FnOnce(&mut sc_timing::Timer) -> Result<T, Diagnostic>,
@@ -2600,7 +2608,7 @@ mod tests {
         t.set_master(u2, MasterRef::LibCell(cell("inv_4"))).unwrap();
         let b = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "nb",
                 top,
                 MasterRef::LibCell(cell("buf_1")),

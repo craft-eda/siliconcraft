@@ -10,11 +10,11 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, DesignPlacement, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_buffer::buffered::{BufNetEst, BufNetIn, BufOut, BufWire, BufferedModel, SinkEst};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, DesignPlacement, PlaceStatus, PortDir};
-use sc_kernel::Job;
 
 use crate::incr::cone::Move;
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -31,8 +31,8 @@ use crate::types::{El, Rf, VertexId};
 /// The hand library with the fit `d = 10 + 3 h + 0.2 s`, slew `7 + 2 h` on every combinational
 /// arc of `INV` and `AND2`, and a buffer `BUF` (the inverter with the sense and function of a
 /// buffer), so that gain mode has its tree.
-pub(crate) fn gain_libs() -> sc_db::LibSet {
-    use sc_db::library::{ArcKind, Fit, FittedDelay, FnVar, Function, Sense, SlewFit};
+pub(crate) fn gain_libs() -> craft_db::LibSet {
+    use craft_db::library::{ArcKind, Fit, FittedDelay, FnVar, Function, Sense, SlewFit};
     let fit = Fit {
         a_ps: 10.0,
         b_ps: 3.0,
@@ -143,10 +143,12 @@ fn place_all(db: &mut Db) {
     let snap = db.snapshot();
     let d = &snap.design;
     let insts: Vec<_> = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .filter(|i| *d.insts.alive.get(i.raw()))
         .collect();
-    let ports: Vec<_> = (0..d.ports.len()).map(sc_core::id::PortId::new).collect();
+    let ports: Vec<_> = (0..d.ports.len())
+        .map(craft_core::id::PortId::new)
+        .collect();
     let mut x = db.begin();
     for (k, &i) in insts.iter().enumerate() {
         let k = i32::try_from(k).unwrap();
@@ -239,7 +241,7 @@ fn timer_of(db: &Db, k: &TimingKnobs) -> Timer {
     let src = NetlistSource::new(&snap).unwrap();
     Timer::with_source(
         Box::new(src),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}{SDC}")),
@@ -304,7 +306,7 @@ pub(crate) struct Mock {
     /// The nets evaluated.
     calls: AtomicU64,
     /// The cell of drive class 1; every other cell is class 0.
-    strong: Option<sc_core::id::LibCellId>,
+    strong: Option<craft_core::id::LibCellId>,
     /// The drive classes asked for at evaluation.
     drives: Mutex<Vec<u8>>,
 }
@@ -366,10 +368,10 @@ impl BufferedModel for Mock {
         &self,
         _m: &dyn sc_buffer::StageModel,
         _group: u8,
-        cell: sc_core::id::LibCellId,
+        cell: craft_core::id::LibCellId,
         _out_pin: u16,
         _at: Point,
-    ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+    ) -> Result<Option<u8>, craft_api::diag::Diagnostic> {
         Ok(Some(u8::from(self.strong == Some(cell))))
     }
 
@@ -433,7 +435,7 @@ const FAN_SDC: &str = "set_input_delay 100 -clock clk [get_ports din]\n\
 
 /// [`gain_libs`] with `INV2`: the inverter with twice its input capacitance and half its drive
 /// resistance, of the same shape.
-fn two_inverters() -> sc_db::LibSet {
+fn two_inverters() -> craft_db::LibSet {
     let mut s = gain_libs();
     let l = Arc::make_mut(&mut s.libs[0].library);
     let mut b = l
@@ -497,16 +499,16 @@ fn sync(t: &mut Timer, db: &Db, para: &mut Estimator) {
         .unwrap_or_else(|d| panic!("{d:?}"));
 }
 
-fn inst(db: &Db, name: &str) -> sc_core::id::InstId {
+fn inst(db: &Db, name: &str) -> craft_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&k| *d.insts.alive.get(k.raw()) && d.inst_name(k) == name)
         .unwrap()
 }
 
-fn cell(db: &Db, name: &str) -> sc_core::id::LibCellId {
+fn cell(db: &Db, name: &str) -> craft_core::id::LibCellId {
     db.snapshot()
         .design
         .libs
@@ -519,7 +521,7 @@ fn cell(db: &Db, name: &str) -> sc_core::id::LibCellId {
 fn resize(db: &mut Db, i: &str, to: &str) {
     let (id, c) = (inst(db, i), cell(db, to));
     let mut x = db.begin();
-    x.set_master(id, sc_db::MasterRef::LibCell(c)).unwrap();
+    x.set_master(id, craft_db::MasterRef::LibCell(c)).unwrap();
     let _ = x.commit("resize");
 }
 
@@ -659,7 +661,7 @@ fn an_unselected_net_on_a_wire_takes_the_effective_capacitance_of_its_pi() {
 /// network the same net is selected.
 #[test]
 fn a_stored_network_wins_over_the_buffered_net_model() {
-    use sc_db::{RcNet, RcNode};
+    use craft_db::{RcNet, RcNode};
     for wire in ["none", "steiner"] {
         let mut db = fan(3);
         let m = Arc::new(Mock::new(2, 1));
@@ -671,7 +673,7 @@ fn a_stored_network_wins_over_the_buffered_net_model() {
             let snap = db.snapshot();
             let d = &snap.design;
             let net = (0..d.nets.len())
-                .map(sc_core::id::NetId::new)
+                .map(craft_core::id::NetId::new)
                 .find(|&n| &*d.net_name(n) == "n1")
                 .unwrap();
             (
@@ -687,7 +689,7 @@ fn a_stored_network_wins_over_the_buffered_net_model() {
                 .enumerate()
                 .map(|(k, &p)| RcNode {
                     pin: Some(p),
-                    at: sc_core::geom::Point {
+                    at: craft_core::geom::Point {
                         x: i32::try_from(k).unwrap(),
                         y: 0,
                     },
@@ -737,10 +739,10 @@ fn the_bound_path_reads_the_strip_bound() {
             &self,
             _: &dyn sc_buffer::StageModel,
             _: u8,
-            _: sc_core::id::LibCellId,
+            _: craft_core::id::LibCellId,
             _: u16,
             _: Point,
-        ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+        ) -> Result<Option<u8>, craft_api::diag::Diagnostic> {
             Ok(Some(0))
         }
         fn ideal_drive_class(&self, _: u8) -> Option<u8> {
@@ -921,10 +923,10 @@ fn gain_mode_has_no_tree_on_a_selected_net() {
             &self,
             _: &dyn sc_buffer::StageModel,
             _: u8,
-            _: sc_core::id::LibCellId,
+            _: craft_core::id::LibCellId,
             _: u16,
             _: Point,
-        ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+        ) -> Result<Option<u8>, craft_api::diag::Diagnostic> {
             Ok(Some(0))
         }
         fn ideal_drive_class(&self, _: u8) -> Option<u8> {
@@ -1014,13 +1016,13 @@ fn local_updates_stay_equal_to_a_fresh_timer() {
         let mut x = db.begin();
         let b = x
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "new_i",
                 top,
-                sc_db::MasterRef::LibCell(inv),
+                craft_db::MasterRef::LibCell(inv),
             )
             .unwrap();
-        let out = x.add_net(sc_db::ROOT_SCOPE, "new_n", top).unwrap();
+        let out = x.add_net(craft_db::ROOT_SCOPE, "new_n", top).unwrap();
         let ia = x.add_pin(b, "A").unwrap();
         let iy = x.add_pin(b, "Y").unwrap();
         x.connect(ia, Some(n1)).unwrap();
@@ -1075,7 +1077,7 @@ fn a_driver_resize_to_another_class_builds_its_nets_again() {
     }
 }
 
-fn pin_named(db: &Db, i: sc_core::id::InstId, name: &str) -> sc_core::id::PinId {
+fn pin_named(db: &Db, i: craft_core::id::InstId, name: &str) -> craft_core::id::PinId {
     let snap = db.snapshot();
     let d = &snap.design;
     d.pins_of(i)
@@ -1084,11 +1086,11 @@ fn pin_named(db: &Db, i: sc_core::id::InstId, name: &str) -> sc_core::id::PinId 
         .unwrap()
 }
 
-fn net_named(db: &Db, name: &str) -> sc_core::id::NetId {
+fn net_named(db: &Db, name: &str) -> craft_core::id::NetId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| d.net_name(n) == name)
         .unwrap()
 }
@@ -1398,7 +1400,7 @@ fn evaluate_refuses_a_buffer_and_times_a_flipped_selection() {
 fn one_and_sixteen_threads_give_the_same_bits() {
     for wire in ["none", "steiner"] {
         let run = |threads: usize| {
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 // Many tasks of the split by cost, and rows in all of them.
                 let db = fan(2000);
                 let m = Arc::new(Mock::new(1, 1));
@@ -1546,7 +1548,7 @@ fn the_model_leaves_the_latencies_of_the_clock_network_timer() {
     reason = "one scenario: the plain run, the stored run and the checks"
 )]
 fn a_move_of_a_net_with_a_stored_network_is_timed_without_it_under_the_buffered_model() {
-    use sc_db::{RcNet, RcNode};
+    use craft_db::{RcNet, RcNode};
     let constrain = |db: &mut Db| {
         let mut x = db.begin();
         x.add_constraints(
@@ -1611,7 +1613,7 @@ fn a_move_of_a_net_with_a_stored_network_is_timed_without_it_under_the_buffered_
             .enumerate()
             .map(|(i, &p)| RcNode {
                 pin: Some(p),
-                at: sc_core::geom::Point {
+                at: craft_core::geom::Point {
                     x: i32::try_from(i).unwrap(),
                     y: 0,
                 },

@@ -23,18 +23,18 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
-use sc_core::mask::Mask;
-use sc_kernel::{for_chunks_mut, for_ranges_mut, map_range, sort_by_key, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
+use craft_core::mask::Mask;
+use craft_kernel::{for_chunks_mut, for_ranges_mut, map_range, sort_by_key, try_map};
 
 use crate::codes::POLYGON_TOO_LARGE;
 use crate::index::{Index, Item, ItemKind, meets};
 use crate::poly::{self, Geom, Piece};
 use crate::rules::Tech;
 use crate::shape::{Owner, Scope, Shape};
-use sc_db::library::LayerKind;
+use craft_db::library::LayerKind;
 
 /// A polygon: the touching shapes of one owner on one layer.
 #[derive(Clone, Debug, PartialEq, Eq)]

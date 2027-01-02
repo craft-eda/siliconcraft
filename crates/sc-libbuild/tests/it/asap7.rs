@@ -9,8 +9,8 @@
 
 use std::sync::OnceLock;
 
-use sc_api::diag::Severity;
-use sc_db::library::{GateEdge, GateTest, SeqKind, SpacingTable};
+use craft_api::diag::Severity;
+use craft_db::library::{GateEdge, GateTest, SeqKind, SpacingTable};
 use sc_libbuild::{
     Built, FitKnobs, LayerRc, LibInputs, SourceFile, TechRc, ViaRc, build_multi, build_multi_rc,
 };
@@ -27,7 +27,7 @@ const GROUPS: [&str; 5] = [
 ];
 
 fn file(name: &str) -> SourceFile {
-    let path = sc_testdata::asap7().join(name);
+    let path = craft_testdata::asap7().join(name);
     SourceFile {
         bytes: std::fs::read(&path).unwrap(),
         path: path.display().to_string(),
@@ -93,7 +93,7 @@ fn rc(layer: &str, r: f64, c: f64) -> LayerRc {
     }
 }
 
-fn with_rc(tech_rc: &TechRc) -> Result<Built, Vec<sc_api::diag::Diagnostic>> {
+fn with_rc(tech_rc: &TechRc) -> Result<Built, Vec<craft_api::diag::Diagnostic>> {
     let more: Vec<SourceFile> = GROUPS[1..].iter().map(|g| file(g)).collect();
     build_multi_rc(
         &inputs(GROUPS[0]),
@@ -160,13 +160,13 @@ fn the_site_comes_from_the_cell_lef() {
         .iter()
         .position(|s| s.name == "asap7sc7p5t")
         .unwrap();
-    assert_eq!(lib.sites[s].size, sc_core::geom::Point { x: 54, y: 270 });
+    assert_eq!(lib.sites[s].size, craft_core::geom::Point { x: 54, y: 270 });
     let dff = lib
         .masters
         .iter()
         .find(|m| m.name == "DFFHQNx1_ASAP7_75t_R")
         .unwrap();
-    assert_eq!(dff.site.map(sc_core::id::SiteId::index), Some(s));
+    assert_eq!(dff.site.map(craft_core::id::SiteId::index), Some(s));
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn output_related_pin_arcs_have_a_fit() {
         let smallest = m
             .pins
             .iter()
-            .filter(|p| p.direction == sc_db::library::PinDirection::Input)
+            .filter(|p| p.direction == craft_db::library::PinDirection::Input)
             .map(|p| p.cap_ff)
             .fold(f64::MAX, f64::min);
         assert_eq!(
@@ -277,7 +277,7 @@ fn the_property_rules_are_in_dbu() {
         [18, 90, 162, 234, 306, 378]
     );
     assert_eq!(at("M2").pitch.as_ref().unwrap().first_last, Some(45));
-    let sc_db::library::CutEnclosureKind::Eol { eol_width, .. } = at("V3").cut_enclosure[1].kind
+    let craft_db::library::CutEnclosureKind::Eol { eol_width, .. } = at("V3").cut_enclosure[1].kind
     else {
         panic!()
     };

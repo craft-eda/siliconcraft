@@ -37,7 +37,7 @@
 //! of the top and the port times; in step 3 the placed timer of the top, then the copies of
 //! every block with the edits so far and the analyses (timer, hierarchy index, trial
 //! placement) of the one block that runs. The analyses of one step are evicted before the next
-//! (`sc_kernel::take`). A seeded timer builds again on every sync (`sc_timing::seeded_rebuilds`
+//! (`craft_kernel::take`). A seeded timer builds again on every sync (`sc_timing::seeded_rebuilds`
 //! counts them), so a run holds at most one such timer and its build, never two.
 //! Time: one trial placement per unit, one build of a placed timer for the constraints of the
 //! blocks, two exchanges and one more repair of the top. The units run one after the other,
@@ -50,12 +50,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::id::{InstId, ModuleId};
-use sc_core::names::NameLookup as _;
-use sc_db::{BlockFrames, Db, Design, block::BlockCopy};
-use sc_kernel::{Cx, Env};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, ModuleId};
+use craft_core::names::NameLookup as _;
+use craft_db::{BlockFrames, Db, Design, block::BlockCopy};
+use craft_kernel::{Cx, Env};
 use sc_synth::WireTrialKnobs;
 use sc_synth::stats::netlist_stats;
 use sc_timing::{BlockConstraints, Scenario, Seeding, Timer, TimingKnobs, WireKnobs};
@@ -125,10 +125,11 @@ pub(super) fn keep_top(d: &Design, marked: &mut Vec<InstId>) {
     let Some(top) = d.top else {
         return;
     };
-    let cut = sc_db::hier::block_flags(d);
+    let cut = craft_db::hier::block_flags(d);
     let mut kids: BTreeMap<ModuleId, Vec<ModuleId>> = BTreeMap::new();
     for i in 0..d.insts.len() {
-        if let (true, sc_db::MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i))
+        if let (true, craft_db::MasterRef::Module(c)) =
+            (*d.insts.alive.get(i), *d.insts.master.get(i))
             && !cut.as_ref().is_some_and(|f| f[c.index()])
         {
             kids.entry(*d.insts.parent.get(i)).or_default().push(c);
@@ -164,7 +165,7 @@ fn module_name(d: &Design, m: ModuleId) -> String {
 
 fn extra(
     unit: Option<UnitRole>,
-    overlay_out: Option<&mut Option<sc_db::PlacementOverlay>>,
+    overlay_out: Option<&mut Option<craft_db::PlacementOverlay>>,
 ) -> Extra<'_> {
     Extra {
         repair: !armed(TrialFault::NoRepair),
@@ -183,7 +184,7 @@ fn block_rules(
     ctx: &Cx<'_>,
     defs: &[ModuleId],
     seed: &Seeding,
-    top_ov: &sc_db::PlacementOverlay,
+    top_ov: &craft_db::PlacementOverlay,
 ) -> Result<Vec<BlockConstraints>, Diagnostic> {
     let snap = ctx.db.snapshot();
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?.for_drc(true);
@@ -203,9 +204,9 @@ fn block_rules(
             c.cmds.retain(|c| {
                 !matches!(
                     c.cmd,
-                    sc_db::constraints::Cmd::SetMaxTransition { .. }
-                        | sc_db::constraints::Cmd::SetMaxCapacitance { .. }
-                        | sc_db::constraints::Cmd::SetMaxFanout { .. }
+                    craft_db::constraints::Cmd::SetMaxTransition { .. }
+                        | craft_db::constraints::Cmd::SetMaxCapacitance { .. }
+                        | craft_db::constraints::Cmd::SetMaxFanout { .. }
                 )
             });
         }
@@ -247,7 +248,7 @@ fn run_blocks(
             &mut extra(Some(UnitRole::Block { module }), None),
         )?;
         b.edited |= copy.db().history().len() > before;
-        drop(sc_kernel::take(ctx.env));
+        drop(craft_kernel::take(ctx.env));
         b.outs.push((m, out));
         b.copies.push(copy);
     }
@@ -279,7 +280,7 @@ fn reread_top(
     defs: &[ModuleId],
     counts: &Counts,
     before: &Seeding,
-    top_ov: sc_db::PlacementOverlay,
+    top_ov: craft_db::PlacementOverlay,
     top_out: &mut BufferOut,
 ) -> Result<(), Diagnostic> {
     let now = reread_seeds(&*ctx.env, ctx.db, defs)?;
@@ -307,7 +308,7 @@ fn reread_top(
     let area0 = crate::area::design_area(&ctx.db.snapshot())?;
     let (o, _) = repair_pass(ctx, Some(top_ov), Some((true, now)))?;
     let area1 = crate::area::design_area(&ctx.db.snapshot())?;
-    drop(sc_kernel::take(ctx.env));
+    drop(craft_kernel::take(ctx.env));
     if let Some(r) = top_out.repair.as_mut() {
         let end = DrcCounts {
             transition: o.end.slew,
@@ -362,7 +363,7 @@ fn units_body(ctx: &mut Cx<'_>, defs: &[ModuleId]) -> Result<BufferOut, Diagnost
     let Units { top_seed: seed, .. } = units;
 
     // The top, with each block instance a footprint.
-    let mut top_ov: Option<sc_db::PlacementOverlay> = None;
+    let mut top_ov: Option<craft_db::PlacementOverlay> = None;
     let mut top_out = {
         let _p = ctx.env.live.phase("unit_top");
         run_with(
@@ -379,10 +380,10 @@ fn units_body(ctx: &mut Cx<'_>, defs: &[ModuleId]) -> Result<BufferOut, Diagnost
     };
     // The analyses of the top go before the blocks run: the timer of the trees and of the
     // repair are the largest values of the command.
-    drop(sc_kernel::take(ctx.env));
+    drop(craft_kernel::take(ctx.env));
     let Some(top_ov) = top_ov else {
         return Err(Diagnostic::new(
-            sc_kernel::codes::SILENT_FAILURE,
+            craft_kernel::codes::SILENT_FAILURE,
             "the top of the stage buffer on units ended without a trial placement",
         ));
     };

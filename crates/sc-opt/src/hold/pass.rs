@@ -1,11 +1,11 @@
-//! The pass `repair_hold` on a netlist, on the contract of `sc-pass`: the body of `rounds.rs`
+//! The pass `repair_hold` on a netlist, on the contract of `craft-pass`: the body of `rounds.rs`
 //! on the database and the environment of the runner, so `pass.run` on a netlist text, the
 //! phase `hold` of `optimize` and the tests call the same code.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::{Cx, Env};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::{Cx, Env};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 
 use crate::buffering::undo_commits;
@@ -72,7 +72,7 @@ impl Pass<NetlistSubject> for RepairHold {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = RepairTimingOut::default();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let mut cx = Cx {
             db: subject.db_mut(),
             env,
@@ -85,7 +85,7 @@ impl Pass<NetlistSubject> for RepairHold {
             Ok(o) => Ok(o),
             Err(e) => Err(undo_commits(&mut cx, commits, e)),
         };
-        self.out = sc_kernel::put_back(cx.env, an, r)?;
+        self.out = craft_kernel::put_back(cx.env, an, r)?;
         Ok(())
     }
 }

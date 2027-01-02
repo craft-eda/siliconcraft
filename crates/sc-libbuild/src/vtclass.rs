@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_db::library::model::{Layer, LayerKind, Master};
+use craft_db::library::model::{Layer, LayerKind, Master};
 
 use crate::codes::{LB0158, LB0159};
 use crate::ctx::Ctx;
@@ -41,7 +41,7 @@ pub(crate) fn check_labels(labels: &[String], files: usize, ctx: &mut Ctx) -> bo
 
 /// Sets `vt_class` of the masters of the cells of one Liberty file to its `label`, when the
 /// build declares one; `masters` are sorted by name.
-pub(crate) fn apply(label: Option<&String>, lib: &sc_liberty::Library, masters: &mut [Master]) {
+pub(crate) fn apply(label: Option<&String>, lib: &craft_liberty::Library, masters: &mut [Master]) {
     let Some(label) = label else {
         return;
     };

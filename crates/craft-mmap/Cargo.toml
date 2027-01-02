@@ -1,0 +1,36 @@
+[package]
+name = "craft-mmap"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Copy of the workspace lint table, except `unsafe_code` is `deny` (not `forbid`) so
+# the one audited block can opt in. Keep in sync with the root `Cargo.toml`.
+[lints.rust]
+unsafe_code = "deny"
+# An item that is `pub` in a private module and not re-exported is `pub(crate)`. Files that still
+# have such items carry an `allow` and are listed in `xtask/ratchet.toml`.
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unused = { level = "deny", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+result_large_err = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[features]
+# The binaries that make mimalloc the global allocator turn this on, so that
+# `give_back_free_memory` returns its free pages to the system.
+mimalloc = ["dep:libmimalloc-sys"]
+
+[dependencies]
+libmimalloc-sys = { workspace = true, optional = true }
+memmap2 = "0.9.12"
+tempfile = "3.27.0"

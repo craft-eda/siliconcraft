@@ -27,7 +27,7 @@ pub(super) const DESIGN: &str = "ibex.minimal";
 pub(super) const TOP: &str = "ibex_minimal_synth";
 pub(super) const FLOW: &str = "bench/flows/timing-correlate-extracted.toml";
 pub(super) const LIMITS: &str = "bench/reference/timing.toml";
-const RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
+const RULES: &str = "crates/craft-rcx-rules/data/sky130hd-rcx_patterns.rules";
 const FOLDER: &str = "bench/reference/ibex-routed";
 
 /// How many nets the worst-net tables list.

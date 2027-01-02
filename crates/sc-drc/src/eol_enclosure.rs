@@ -18,9 +18,9 @@
 //! A rule with `MASK` is for a line end of that mask; where the masks are not read it holds for
 //! all metal. Every rule is a condition of its own.
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::mask::Mask;
-use sc_db::library::{EnclosureSide, EolEnclosure, EolEnclosureNeed, LayerKind};
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::mask::Mask;
+use craft_db::library::{EnclosureSide, EolEnclosure, EolEnclosureNeed, LayerKind};
 
 use crate::check::{axis, grow, overlaps, owns};
 use crate::engine::Engine;

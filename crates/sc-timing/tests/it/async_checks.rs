@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
@@ -135,7 +135,7 @@ fn db() -> Db {
     .into_iter()
     .enumerate()
     {
-        let net = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         nets.insert(name, net);
         let p = t.add_port(top, name, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
@@ -152,7 +152,7 @@ fn db() -> Db {
     }
     let inst = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u",
             top,
             MasterRef::LibCell(libs.cell("DFFR").unwrap()),
@@ -178,7 +178,7 @@ fn db() -> Db {
     db
 }
 
-fn timer(db: &Db) -> (Timer, Vec<sc_api::diag::Diagnostic>) {
+fn timer(db: &Db) -> (Timer, Vec<craft_api::diag::Diagnostic>) {
     let k = TimingKnobs {
         delay_calc: "correlate".to_owned(),
         wire: "none".to_owned(),

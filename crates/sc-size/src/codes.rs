@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// An input pin has no transition limit.
 pub const NO_TRANSITION_LIMIT: Code = Code::error("SIZ0003");

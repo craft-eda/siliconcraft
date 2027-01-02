@@ -1,10 +1,10 @@
 //! Database mapping layer for SDC constraints: converts between `sc-sdc`'s parse model and
-//! `sc_db::constraints`, and extracts top-level port names from a netlist for `sizeof_collection`.
+//! `craft_db::constraints`, and extracts top-level port names from a netlist for `sizeof_collection`.
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
-use sc_db::constraints as db;
-use sc_format::ReadResult;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
+use craft_db::constraints as db;
+use craft_format::ReadResult;
 use sc_sdc as sdc;
 
 /// The ports of the netlist top module of `d`, or `None` when no top is set. The port rows and
@@ -18,10 +18,10 @@ pub fn port_names_from_netlist(d: &Design) -> Option<sdc::PortNames> {
         let (bit, vector) = d.port_names(p);
         let name = sdc::PortName { bit, vector };
         let dir = *d.ports.dir.get(p);
-        if dir != sc_db::PortDir::Output {
+        if dir != craft_db::PortDir::Output {
             out.inputs.push(name.clone());
         }
-        if dir != sc_db::PortDir::Input {
+        if dir != craft_db::PortDir::Input {
             out.outputs.push(name);
         }
     }
@@ -78,7 +78,7 @@ pub fn write(c: &db::Constraints) -> Result<sdc::Written, Vec<Diagnostic>> {
     sdc::write(&from_db(c))
 }
 
-/// Maps one parsed `sc-sdc` constraint into a `sc-db` constraint.
+/// Maps one parsed `sc-sdc` constraint into a `craft-db` constraint.
 #[must_use]
 pub fn to_db(c: sdc::Constraint) -> db::Constraint {
     db::Constraint {
@@ -88,7 +88,7 @@ pub fn to_db(c: sdc::Constraint) -> db::Constraint {
     }
 }
 
-/// Maps stored `sc-db` constraints into `sc-sdc`'s model for writing.
+/// Maps stored `craft-db` constraints into `sc-sdc`'s model for writing.
 #[must_use]
 pub fn from_db(c: &db::Constraints) -> sdc::Constraints {
     sdc::Constraints {
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn example_sdc_round_trips_through_db_constraints() {
-        let (cmds, diags) = read(sc_testdata::EXAMPLE_SDC.as_bytes(), "example.sdc").unwrap();
+        let (cmds, diags) = read(craft_testdata::EXAMPLE_SDC.as_bytes(), "example.sdc").unwrap();
         assert!(diags.is_empty(), "{diags:?}");
         assert!(
             cmds.len() > 5,

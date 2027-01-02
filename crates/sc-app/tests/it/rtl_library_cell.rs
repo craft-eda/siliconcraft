@@ -2,10 +2,10 @@
 //! lowered to a library module (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Severity;
-use sc_db::{Design, LibSet};
-use sc_frontend::exchange::build::ExBuilder;
-use sc_frontend::lower::{LowerOptions, lower};
+use craft_api::diag::Severity;
+use craft_db::{Design, LibSet};
+use craft_frontend::exchange::build::ExBuilder;
+use craft_frontend::lower::{LowerOptions, lower};
 use sc_libbuild::{LibInputs, SourceFile, build};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -17,7 +17,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 
 /// The sky130 high-density library as a library set, built from the fetched files.
 fn sky130(dir: &std::path::Path) -> LibSet {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -79,7 +79,7 @@ fn library_cell_instance_lowers_to_library_module() {
     );
     // The ops of the RTL module carry their source locations; the test compares without them.
     let mut text = String::new();
-    for line in sc_word::print(&l.ir, &Design::new()).lines() {
+    for line in craft_word::print(&l.ir, &Design::new()).lines() {
         text.push_str(line.split_once(" loc \"").map_or(line, |(head, _)| head));
         text.push('\n');
     }
@@ -97,10 +97,10 @@ fn library_cell_instance_lowers_to_library_module() {
     );
     let libs_flags: Vec<bool> = l.ir.modules().iter().map(|m| l.ir.is_library(*m)).collect();
     assert_eq!(libs_flags, [true, false]);
-    let report = sc_word::verify(
+    let report = craft_word::verify(
         &l.ir,
         &Design::new().dp_regions,
-        &sc_word::VerifyOptions::structural(0),
+        &craft_word::VerifyOptions::structural(0),
     );
     assert!(report.diags.is_empty(), "{:?}", report.diags);
 
@@ -112,7 +112,7 @@ fn library_cell_instance_lowers_to_library_module() {
 
 /// Lowers `top` with one instance `u` of `cell`, and returns the codes that the verifier finds.
 fn verify_codes(
-    build: impl FnOnce(&mut sc_frontend::exchange::build::ModBuilder<'_>, u32),
+    build: impl FnOnce(&mut craft_frontend::exchange::build::ModBuilder<'_>, u32),
 ) -> Vec<String> {
     let mut b = ExBuilder::new();
     let t1 = b.bits(1, false, false);
@@ -120,10 +120,10 @@ fn verify_codes(
     build(&mut m, t1);
     m.done();
     let l = lower(&b.finish(&[0]), &opts(), Some(libs())).unwrap_or_else(|d| panic!("{d:#?}"));
-    let r = sc_word::verify(
+    let r = craft_word::verify(
         &l.ir,
         &Design::new().dp_regions,
-        &sc_word::VerifyOptions::structural(0),
+        &craft_word::VerifyOptions::structural(0),
     );
     r.diags
         .iter()
@@ -137,9 +137,9 @@ fn library_cycles_follow_the_arcs_of_the_cell() {
     let codes = verify_codes(|m, t1| {
         let clk = m.input("clk", t1);
         let q = m.output("q", t1);
-        let n = m.var("n", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let n = m.var("n", craft_frontend::exchange::model::VarKind::Wire, t1);
         let (rq, ln) = (m.refv(q), m.refv(n));
-        let inv = m.unary(sc_frontend::exchange::model::UnaryOp::Not, rq);
+        let inv = m.unary(craft_frontend::exchange::model::UnaryOp::Not, rq);
         m.assign(ln, inv);
         let (rc, rn, rq) = (m.refv(clk), m.refv(n), m.refv(q));
         m.inst_library(
@@ -153,9 +153,9 @@ fn library_cycles_follow_the_arcs_of_the_cell() {
     let codes = verify_codes(|m, t1| {
         let gate = m.input("gate", t1);
         let q = m.output("q", t1);
-        let n = m.var("n", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let n = m.var("n", craft_frontend::exchange::model::VarKind::Wire, t1);
         let (rq, ln) = (m.refv(q), m.refv(n));
-        let inv = m.unary(sc_frontend::exchange::model::UnaryOp::Not, rq);
+        let inv = m.unary(craft_frontend::exchange::model::UnaryOp::Not, rq);
         m.assign(ln, inv);
         let (rg, rn, rq) = (m.refv(gate), m.refv(n), m.refv(q));
         m.inst_library(
@@ -168,7 +168,7 @@ fn library_cycles_follow_the_arcs_of_the_cell() {
     // A combinational cell with its output on its input: a loop.
     let codes = verify_codes(|m, t1| {
         let q = m.output("q", t1);
-        let w = m.var("w", sc_frontend::exchange::model::VarKind::Wire, t1);
+        let w = m.var("w", craft_frontend::exchange::model::VarKind::Wire, t1);
         let (rw, rw2) = (m.refv(w), m.refv(w));
         m.inst_library(
             "u",

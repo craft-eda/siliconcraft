@@ -17,8 +17,8 @@
 //! the matrix, so no row is sign extended \[@bewick94\]. The rows add up to the product modulo
 //! `2^(columns of the matrix)`.
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
 
 use crate::lower::{Lowerer, Matrix, R};
 

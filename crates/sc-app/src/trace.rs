@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::{FilterExt as _, filter_fn};
@@ -429,7 +429,7 @@ pub mod tracy {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-    use sc_api::diag::Diagnostic;
+    use craft_api::diag::Diagnostic;
     use tracing::span::Attributes;
     use tracing_subscriber::Layer;
     use tracing_subscriber::fmt::MakeWriter;

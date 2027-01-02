@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A floorplan parameter is out of range.
 pub const BAD_PARAM: Code = Code::error("FLP0001");

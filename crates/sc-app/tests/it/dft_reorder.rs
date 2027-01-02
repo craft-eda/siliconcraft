@@ -9,12 +9,12 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_core::id::{InstId, PinId, PortId};
-use sc_core::names::NameLookup;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_core::id::{InstId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_kernel::Ctx;
 use sc_dft::{Chain, ChainCell, DomainKey, Edge, ModeValues, ScanEnd, ScanRecord, TestPorts};
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -57,21 +57,21 @@ fn notes(c: &mut Ctx) -> Vec<(String, String)> {
         .collect()
 }
 
-fn inst(d: &sc_db::Design, name: &str) -> InstId {
+fn inst(d: &craft_db::Design, name: &str) -> InstId {
     (0..d.insts.len())
         .map(InstId::new)
         .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == name)
         .unwrap()
 }
 
-fn pin(d: &sc_db::Design, i: InstId, name: &str) -> PinId {
+fn pin(d: &craft_db::Design, i: InstId, name: &str) -> PinId {
     d.pins_of(i)
         .into_iter()
         .find(|&p| d.name(*d.pins.port.get(p.raw())) == name)
         .unwrap()
 }
 
-fn port(d: &sc_db::Design, name: &str, bit: Option<&str>) -> PortId {
+fn port(d: &craft_db::Design, name: &str, bit: Option<&str>) -> PortId {
     let want = bit.map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"));
     PortId::new(
         (0..d.ports.len())
@@ -282,7 +282,7 @@ fn scan_def_written_from_the_record_reads_back_to_the_same_chains() {
 }
 
 /// Every component and pin that the `SCANCHAINS` of `def` name exists in the design.
-fn check_names(d: &sc_db::Design, chains: &[sc_def::DefScanChain]) {
+fn check_names(d: &craft_db::Design, chains: &[sc_def::DefScanChain]) {
     let comp_pins = |comp: &str| -> Vec<String> {
         let i = inst(d, comp);
         d.pins_of(i)
@@ -414,9 +414,9 @@ fn report_counts_the_cells_it_leaves_out_of_the_wirelength() {
         let mut t = c.db.begin();
         t.place(
             f2,
-            sc_core::geom::Point { x: 0, y: 0 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Unplaced,
+            craft_core::geom::Point { x: 0, y: 0 },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Unplaced,
         )
         .unwrap();
         let _ = t.commit("unplace");

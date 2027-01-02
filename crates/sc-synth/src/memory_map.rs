@@ -51,11 +51,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Anchor, Bits, OpId, OpKind, OpSpec, Stage, StrId, ValueId, WModuleId, WordIr, check_stage,
 };
 
@@ -567,7 +567,7 @@ impl MemoryMap {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<MemoryMap, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<MemoryMap, Diagnostic> {
         Ok(MemoryMap::with(MemoryMapCfg {
             fault: None,
             evidence: crate::knobs::self_check_on(knobs)?,
@@ -580,13 +580,16 @@ impl MemoryMap {
         "Make each memory a register of array type",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check", "sat"])
     .with_codes(&[
         "SYN1701", "SYN1702", "SYN1703", "SYN1705", "SYN1712", "WRD0140",
     ])
     .with_phases(&["memory_map", "structure", "specs", "pieces"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_input_kinds(&["memory"])
     .with_check(CheckKind::Output {
         by: OutputBy::Prove {

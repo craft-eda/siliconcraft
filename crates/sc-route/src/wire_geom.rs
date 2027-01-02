@@ -29,10 +29,10 @@
 //! Work: one task per chunk of nets, each net sorted by its own wires; the result is in net
 //! order and the same at any thread count.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::try_map;
 use sc_grid::rates::RateField;
-use sc_kernel::try_map;
 use sc_steiner::{Lut, SteinerKnobs, steiner};
 
 use crate::grid::RouteGrid;

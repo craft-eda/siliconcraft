@@ -11,10 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use craft_api::diag::Diagnostic;
+use craft_core::names::glob;
+use craft_core::units::DbuPerMicron;
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::names::glob;
-use sc_core::units::DbuPerMicron;
 use serde::Deserialize;
 
 use crate::codes;

@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
-use sc_db::LibSet;
-use sc_db::constraints::{Cmd, Constraints};
+use craft_api::diag::{Diagnostic, Location};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_db::LibSet;
+use craft_db::constraints::{Cmd, Constraints};
 use sc_timing::cons::{ClockSources, IssueKind, clock_sources};
 use sc_timing::delay::PackedLib;
 use sc_timing::source::{ObjRef, SrcPin};
@@ -181,9 +181,9 @@ fn notes_of(
     mode: &str,
     found: &ClockSources,
 ) {
-    let mut by_code: BTreeMap<String, (sc_api::diag::Code, Vec<String>)> = BTreeMap::new();
+    let mut by_code: BTreeMap<String, (craft_api::diag::Code, Vec<String>)> = BTreeMap::new();
     let mut lookup: Vec<serde_json::Value> = Vec::new();
-    let mut add = |code: sc_api::diag::Code, text: String| {
+    let mut add = |code: craft_api::diag::Code, text: String| {
         by_code
             .entry(code.as_str().to_owned())
             .or_insert_with(|| (code, Vec::new()))
@@ -284,7 +284,7 @@ pub fn roots_of_design(
     cons: &Constraints,
     libs: &LibSet,
     pin_files: Option<u32>,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     fault: Option<ClockGateFault>,
 ) -> Result<ConstraintRoots, Diagnostic> {
     if !defines_clocks(cons) {

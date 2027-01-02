@@ -6,9 +6,9 @@
 //! [`CostModel`]; the model is a type parameter, so the calls are static when the model is a
 //! concrete type.
 
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use super::cost::{CostModel, Site};
 use super::engine::objective::Objective;

@@ -12,9 +12,9 @@
 //! the resolution runs), so a boundary buffer held only by `set_case_analysis` gives `TIM0242`
 //! on the graph and not on the view.
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_db::LibSet;
-use sc_db::constraints::{Constraint, Constraints};
+use craft_api::diag::{Diagnostic, Location};
+use craft_db::LibSet;
+use craft_db::constraints::{Constraint, Constraints};
 
 use super::query::Obj;
 use super::{
@@ -42,7 +42,7 @@ pub fn lookup_budget(vertices: usize) -> u64 {
 /// no clock definition is `true`.
 #[must_use]
 pub fn clock_sources_are_ports(cons: &Constraints) -> bool {
-    use sc_db::constraints::{Cmd, ObjSpec, QueryKind};
+    use craft_db::constraints::{Cmd, ObjSpec, QueryKind};
     let port = |o: &ObjSpec| match o {
         ObjSpec::Query(q) => {
             matches!(

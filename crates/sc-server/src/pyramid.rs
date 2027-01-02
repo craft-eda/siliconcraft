@@ -5,9 +5,9 @@ use std::io::BufWriter;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 use sc_app::codes::{SERVE_PYRAMID, SERVE_PYRAMID_REBUILT};
-use sc_db::Design;
 use sc_tiles::{Archive, BuildOptions};
 
 /// The sidecar and the notes of its build.
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn a_sidecar_of_another_builder_version_is_built_again() {
         let dir = tempfile::tempdir().unwrap();
-        let design = sc_db::Db::new().snapshot().design;
+        let design = craft_db::Db::new().snapshot().design;
         let hash = [7u8; 32];
         let name = sidecar_name(&hash);
         assert!(name.ends_with(&format!("-{}.sctiles", sc_tiles::BUILDER_VERSION)));

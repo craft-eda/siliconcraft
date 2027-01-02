@@ -15,7 +15,7 @@
 //! The pass is serial: the order is inherently top-down (a callee waits for its callers) and
 //! the work is one visit per instance pin.
 
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 
 /// The reset ports of the run and the clock port.
 #[allow(
@@ -245,7 +245,7 @@ impl Facts {
 }
 
 /// The input bits of `m` in port order: the node, the bit and the port name.
-fn input_ports(ir: &BitIr, m: BModuleId) -> Vec<(NodeId, u32, sc_bit::BStrId)> {
+fn input_ports(ir: &BitIr, m: BModuleId) -> Vec<(NodeId, u32, craft_bit::BStrId)> {
     ir.ports_of(m)
         .into_iter()
         .filter_map(|p| {
@@ -265,7 +265,7 @@ fn lit_fact(list: &[(NodeId, Fact)], ir: &BitIr, l: Lit) -> Fact {
         .map_or_else(|_| Fact::default(), |i| list[i].1.flipped(l.is_compl()))
 }
 
-fn seed(ir: &BitIr, inputs: &HoldInputs, port: sc_bit::BStrId, bit: u32) -> Fact {
+fn seed(ir: &BitIr, inputs: &HoldInputs, port: craft_bit::BStrId, bit: u32) -> Fact {
     let name = ir.str(port);
     let reset = inputs
         .resets

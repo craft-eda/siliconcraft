@@ -1,4 +1,4 @@
-// Route segments in `sc-db`: one `SegTable` with the columns net, layer, a, b, width and alive.
+// Route segments in `craft-db`: one `SegTable` with the columns net, layer, a, b, width and alive.
 // `Design::segs_by_layer` derives `SegsByLayer` from the live rows: `layers`, the distinct layers
 // that have a live segment in ascending order, and a `Csr` (`offsets`, `items`) whose row `i`
 // holds the segment IDs of `layers[i]` in ID order. The server renders all segments live; a

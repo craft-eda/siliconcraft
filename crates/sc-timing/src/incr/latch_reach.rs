@@ -23,8 +23,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 
 use crate::checks::latch::Latch;
 use crate::checks::{EndKind, Endpoint};

@@ -1,6 +1,6 @@
 //! Diagnostic codes raised only by the design inspection and hierarchy view commands (`APP`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A design query would do more work than its budget.
 pub const INSPECT_BUDGET: Code = Code::error("APP1417");
@@ -45,9 +45,9 @@ mod tests {
             let s = info.code.as_str();
             assert!(s.starts_with("APP"), "{s}");
             let sev = match info.code.severity().expect("code has severity") {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             let suffix = format!("Severity: {sev}.");
             assert!(

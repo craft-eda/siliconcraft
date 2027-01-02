@@ -51,8 +51,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_core::geom::{Dbu, Rect};
-use sc_db::library::{AdjacentCuts, EnclosureSide};
+use craft_core::geom::{Dbu, Rect};
+use craft_db::library::{AdjacentCuts, EnclosureSide};
 
 use crate::check::axis;
 use crate::rules::{CutRule, NO_METAL, Overhang, Tech};

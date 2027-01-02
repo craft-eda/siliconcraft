@@ -9,9 +9,9 @@
     reason = "tests; a, b, c are circuit nodes"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::LibCellId;
 use sc_check::comb_cut;
-use sc_core::id::LibCellId;
 use sc_synth::map::multi::find;
 use sc_synth::timing::NoWire;
 use sc_synth::{
@@ -423,8 +423,8 @@ fn the_wiring_is_the_same_at_1_and_8_threads() {
         );
         format!("{:?}", c.gates)
     };
-    let one = sc_kernel::pool(1).unwrap().install(run);
-    let eight = sc_kernel::pool(8).unwrap().install(run);
+    let one = craft_kernel::pool(1).unwrap().install(run);
+    let eight = craft_kernel::pool(8).unwrap().install(run);
     assert_eq!(one, eight);
 }
 

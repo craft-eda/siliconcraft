@@ -20,7 +20,7 @@
 //!
 //! A design with a module that several instances share (every such module a block,
 //! `design.block`) is done per block, inner blocks first: each block is a copy of its own
-//! ([`sc_db::block::BlockCopy`]) and the plain pass runs on the copy, reading only the modules
+//! ([`craft_db::block::BlockCopy`]) and the plain pass runs on the copy, reading only the modules
 //! its top reaches. A block keeps its ports, but a port on a constant net may move to the net
 //! of a new tie (the write-back allows that one change, `DB0229`), which is what the plain pass
 //! does with a port load. The edits of each copy are written back, then the plain pass runs on
@@ -29,32 +29,32 @@
 //! one pass over the instance, net and port columns, one `u32` per live row), and the steps of
 //! the pass on a copy (the scan of the constants, the pins, the used names) read only the rows
 //! of the modules the copy reaches, so they cost in proportion to the copy. The bound that
-//! remains is that of `BlockCopy` (`sc-db`): making a copy and writing it back each read the
+//! remains is that of `BlockCopy` (`craft-db`): making a copy and writing it back each read the
 //! instance, net and port columns of the design once, so that part grows with blocks times
 //! design. The count of tie cells in the design weights each cell by the occurrences of its
 //! module under the top (`Index::weight`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::block::BlockCopy;
-use sc_db::library::Master;
-use sc_db::{Db, Design, LibSet, MasterRef};
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::block::BlockCopy;
+use craft_db::library::Master;
+use craft_db::{Db, Design, LibSet, MasterRef};
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
 };
 use crate::matchlib::{DontUse, best_tie, tie_cell};
 use crate::netlist::NetlistSubject;
-use sc_db::{PinRole, PortDirs, is_supply_pin, pin_role, port_dirs, port_dirs_of};
+use craft_db::{PinRole, PortDirs, is_supply_pin, pin_role, port_dirs, port_dirs_of};
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of tie insertion.
     pub struct TieKnobs in "tie" {
         /// Tie cells by name, each with the constants it is used for: `low`, `high` or `both`.
@@ -207,8 +207,8 @@ impl Pass<NetlistSubject> for InsertTies {
 fn sc_synth_blocks(d: &Design) -> Vec<ModuleId> {
     let shared = crate::shared_modules(d);
     let blocks: BTreeSet<&str> = d
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
-        .map(|rec| sc_db::blocks(rec).collect())
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
+        .map(|rec| craft_db::blocks(rec).collect())
         .unwrap_or_default();
     let is_block = |m: &ModuleId| blocks.contains(d.name(*d.modules.name.get(m.raw())));
     if shared.iter().all(is_block) {
@@ -407,7 +407,7 @@ impl InsertTies {
             Ok(n) => n,
             Err(_) => {
                 return Err(Diagnostic::new(
-                    sc_api::diag::API0004,
+                    craft_api::diag::API0004,
                     format!(
                         "knob `tie.max_fanout` expects an integer of at least 0, got {}",
                         knobs.max_fanout
@@ -611,7 +611,7 @@ type Constants = Vec<(bool, ModuleId, Load)>;
 /// The pins of each constant net.
 enum NetPins {
     /// The pin table of the whole design, by net row.
-    All(sc_db::Csr<PinId>),
+    All(craft_db::Csr<PinId>),
     /// The pins of the constant nets of some modules, ascending by pin.
     Some(BTreeMap<u32, Vec<PinId>>),
 }
@@ -689,7 +689,7 @@ fn constant_loads(
     };
     let mut out = Constants::new();
     for n in nets {
-        let id = sc_core::id::NetId::new(n);
+        let id = craft_core::id::NetId::new(n);
         let Some(value) = d.nets.constant_of(id).filter(|_| d.nets.is_alive(id)) else {
             continue;
         };
@@ -1095,12 +1095,12 @@ fn is_const_name(name: &str) -> bool {
 }
 
 fn apply(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     d: &Design,
     libs: &LibSet,
     plan: &Plan,
     scope: Option<&Index>,
-) -> Result<(), sc_db::DbError> {
+) -> Result<(), craft_db::DbError> {
     let modules: BTreeSet<u32> = plan.groups.iter().map(|g| g.module.raw()).collect();
     let mut used = used_names(d, &modules, scope);
     let mut counters: BTreeMap<(u32, &str), u32> = BTreeMap::new();
@@ -1115,11 +1115,11 @@ fn apply(
         // In a flat design with a record the cell and its nets sit in the common parent scope of
         // its loads (a port is at the top). A cell with no load stays in the top scope, as the
         // cells of the scan chains do.
-        let scope = sc_db::common_scope(
+        let scope = craft_db::common_scope(
             d,
             g.outs.iter().flat_map(|o| &o.loads).map(|l| match *l {
                 Load::Pin(p) => *d.insts.scope.get(d.pins.inst.get(p.raw()).raw()),
-                Load::Port(_) => sc_core::id::ScopeId::ROOT,
+                Load::Port(_) => craft_core::id::ScopeId::ROOT,
             }),
         );
         let above = d.scopes.path_of(scope).map_or("", |p| d.name(p));
@@ -1136,18 +1136,18 @@ fn apply(
                 })
                 .collect();
             *k += 1;
-            let flat = |n: &str| sc_core::hier_name::object(above, n);
+            let flat = |n: &str| craft_core::hier_name::object(above, n);
             if !names.contains(&flat(&inst_name))
                 && !net_names.iter().any(|n| names.contains(&flat(n)))
             {
                 break (inst_name, net_names);
             }
         };
-        names.insert(sc_core::hier_name::object(above, &inst_name));
+        names.insert(craft_core::hier_name::object(above, &inst_name));
         names.extend(
             net_names
                 .iter()
-                .map(|n| sc_core::hier_name::object(above, n)),
+                .map(|n| craft_core::hier_name::object(above, n)),
         );
         let inst = t.add_inst(scope, &inst_name, g.module, MasterRef::LibCell(g.cell))?;
         for (o, net_name) in g.outs.iter().zip(&net_names) {

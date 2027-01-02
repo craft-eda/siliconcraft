@@ -53,15 +53,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+use craft_db::dont_touch::DontTouch;
+use craft_db::library::PinDirection;
+use craft_db::{Db, DesignPlacement, InstOrigin, PlacementOverlay, PlacementView};
+use craft_kernel::{Analyses, Env, Lease, map_range, try_map_costed};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
-use sc_db::dont_touch::DontTouch;
-use sc_db::library::PinDirection;
-use sc_db::{Db, DesignPlacement, InstOrigin, PlacementOverlay, PlacementView};
-use sc_kernel::{Analyses, Env, Lease, map_range, try_map_costed};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcNets, LimitMargin};
@@ -215,7 +215,7 @@ impl RepairDesign {
     /// The errors of the knobs, of `synth.dont_use` and of the buffer list.
     pub fn from_knobs(
         db: &Db,
-        knobs: &sc_api::knob::KnobValues,
+        knobs: &craft_api::knob::KnobValues,
         legalize: bool,
     ) -> Result<Self, Diagnostic> {
         let ok = OptKnobs::from_values(knobs)?;
@@ -263,8 +263,8 @@ impl RepairDesign {
         IrKind::Netlist,
     )
     .with_parts(
-        &[sc_api::fact::Fact::Netlist, sc_api::fact::Fact::Placed],
-        &[sc_api::fact::Fact::Netlist],
+        &[craft_api::fact::Fact::Netlist, craft_api::fact::Fact::Placed],
+        &[craft_api::fact::Fact::Netlist],
     )
     .with_knobs(&["opt", "timing", "wire", "run.self_check"])
     .with_codes(&[
@@ -274,16 +274,16 @@ impl RepairDesign {
     .with_phases(&["repair", "rules", "read", "edit", "sync", "update", "clamp", "verify"])
     .with_facts(
         &[
-            sc_api::fact::Fact::Library,
-            sc_api::fact::Fact::Netlist,
-            sc_api::fact::Fact::Constraints,
-            sc_api::fact::Fact::Placed,
+            craft_api::fact::Fact::Library,
+            craft_api::fact::Fact::Netlist,
+            craft_api::fact::Fact::Constraints,
+            craft_api::fact::Fact::Placed,
         ],
         &[],
         &[
-            sc_api::fact::Fact::Legal,
-            sc_api::fact::Fact::Parasitics,
-            sc_api::fact::Fact::GlobalRouted,
+            craft_api::fact::Fact::Legal,
+            craft_api::fact::Fact::Parasitics,
+            craft_api::fact::Fact::GlobalRouted,
         ],
     )
     .with_check(CheckKind::Exempt {
@@ -351,7 +351,7 @@ struct Drv<'a> {
     new_bufs: Vec<InstId>,
     /// The nets of output ports that a repeater drives since a commit, each with the pin that
     /// drove it before and drives a new net now.
-    redriven: Vec<(NetId, sc_core::id::PinId)>,
+    redriven: Vec<(NetId, craft_core::id::PinId)>,
     bufs: Vec<Buf>,
     ladder: Vec<Rung>,
     families: Families,
@@ -371,7 +371,7 @@ struct Drv<'a> {
 
 fn wave_levels(
     tm: &sc_timing::Timer,
-    design: &sc_db::Design,
+    design: &craft_db::Design,
     base: u32,
     nets: &[NetId],
     insts: impl IntoIterator<Item = InstId>,
@@ -422,7 +422,7 @@ fn wave_levels(
 
 fn collect_start_work(
     drc: &sc_timing::drc::DrcReady<'_>,
-    design: &sc_db::Design,
+    design: &craft_db::Design,
     records: &[sc_timing::drc::DrcRecord],
     rd: &crate::engine::read::DrcReader<'_>,
     calc: &sc_timing::stage::StageCalc<'_>,
@@ -469,7 +469,7 @@ struct Families {
 /// a family, the count of the buffers.
 fn data_buffers(
     tm: &sc_timing::Timer,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     calc: &sc_timing::stage::StageCalc<'_>,
     ids: &[LibCellId],
     any_family: bool,
@@ -514,7 +514,7 @@ fn data_buffers(
 }
 
 /// The key of a graph net: the net of its driver pin, else its first net.
-fn key_of(tr: &sc_timing::Timer, design: &sc_db::Design, flat: u32) -> Option<NetId> {
+fn key_of(tr: &sc_timing::Timer, design: &craft_db::Design, flat: u32) -> Option<NetId> {
     tr.net_driver(flat)
         .and_then(|v| tr.vertex_pin(v))
         .and_then(|p| *design.pins.net.get(p.raw()))
@@ -804,7 +804,7 @@ impl<'a> Drv<'a> {
             let dbu = pl.dbu_per_um();
             let moved = std::mem::take(&mut self.moved);
             emit_moves(
-                &mut sc_kernel::Cx {
+                &mut craft_kernel::Cx {
                     db: &mut *self.db,
                     env: &mut *self.env,
                 },
@@ -1384,7 +1384,7 @@ impl<'a> Drv<'a> {
     fn place_on_overlay(&mut self, applied: &Applied) {
         if let Some(o) = self.overlay.as_mut() {
             for &(inst, at) in &applied.buffers {
-                o.place(inst, at, sc_core::geom::Orient::N);
+                o.place(inst, at, craft_core::geom::Orient::N);
             }
         }
     }
@@ -1545,7 +1545,7 @@ impl Pass<NetlistSubject> for RepairDesign {
         }
         let check = sc_synth::self_check_on(&env.knobs)?;
         let overlay = self.overlay.take();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = {
             let this: &RepairDesign = self;
             match Drv::new(subject.db_mut(), &mut an, env, this, overlay, check) {

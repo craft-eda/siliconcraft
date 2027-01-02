@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
-use sc_format::coverage::{
+use craft_format::coverage::{
     Construct, Counts, Item, Report, Support, lookup, parse_inventory, report,
 };
 
@@ -39,24 +39,24 @@ pub struct Format {
 pub const FORMATS: &[Format] = &[
     Format {
         name: "Liberty",
-        table: sc_liberty::CONSTRUCTS,
-        inventory: sc_liberty::INVENTORY,
+        table: craft_liberty::CONSTRUCTS,
+        inventory: craft_liberty::INVENTORY,
         page: "liberty.md",
         title: "Liberty coverage",
-        source: "sc_liberty::CONSTRUCTS",
-        versions: sc_liberty::VERSIONS,
+        source: "craft_liberty::CONSTRUCTS",
+        versions: craft_liberty::VERSIONS,
         writes: &[],
         reference: "Liberty User Guides and Reference Manual Suite R-2020.09. RM is the Reference Manual and UG1 is User Guide Volume 1; CCST, CCSN and CCSP are the CCS timing (3.4), noise (1.4) and power (5.0) characterization guides. Pages are the printed page numbers. A physical library file (UG2) is rejected with LIB0010 and not inventoried.",
         edition: "R-2020.09",
     },
     Format {
         name: "LEF",
-        table: sc_lef::CONSTRUCTS,
-        inventory: sc_lef::INVENTORY,
+        table: craft_lef::CONSTRUCTS,
+        inventory: craft_lef::INVENTORY,
         page: "lef.md",
         title: "LEF coverage",
-        source: "sc_lef::CONSTRUCTS",
-        versions: sc_lef::VERSIONS,
+        source: "craft_lef::CONSTRUCTS",
+        versions: craft_lef::VERSIONS,
         writes: &[],
         reference: "LEF/DEF Language Reference 6.0 (Product Version 6.0, April 2023). A construct that 6.0 removes or leaves out cites the 5.8 reference (March 2020), and the What's New documents of 6.0 and 5.8 give the version that adds or removes a construct. Pages are the printed page numbers. The reader accepts VERSION 5.7, 5.8 and 6.0.",
         edition: "6.0, reads 5.7 and 5.8",
@@ -87,26 +87,26 @@ pub const FORMATS: &[Format] = &[
     },
     Format {
         name: "OpenRCX rules",
-        table: sc_rcx_rules::CONSTRUCTS,
-        inventory: sc_rcx_rules::INVENTORY,
+        table: craft_rcx_rules::CONSTRUCTS,
+        inventory: craft_rcx_rules::INVENTORY,
         page: "openrcx-rules.md",
         title: "OpenRCX rules coverage",
-        source: "sc_rcx_rules::CONSTRUCTS",
-        versions: sc_rcx_rules::VERSIONS,
+        source: "craft_rcx_rules::CONSTRUCTS",
+        versions: craft_rcx_rules::VERSIONS,
         writes: &[],
         reference: "The rules reader of OpenRCX at the OpenROAD commit of `nix/openroad-rev.nix` (`src/rcx/src/extRCmodel.cpp`); the format has no published reference. Rows cite file and function.",
         edition: "OpenROAD 6556255d",
     },
     Format {
         name: "Interconnect model file",
-        table: sc_rckit::CONSTRUCTS,
-        inventory: sc_rckit::INVENTORY,
+        table: craft_rckit::CONSTRUCTS,
+        inventory: craft_rckit::INVENTORY,
         page: "interconnect-model.md",
         title: "Interconnect model file coverage",
-        source: "sc_rckit::CONSTRUCTS",
-        versions: sc_rckit::VERSIONS,
-        writes: sc_rckit::WRITES,
-        reference: "The format is defined by this project; the design page has the layout. Rows cite the reading function of `sc-rcmodel`.",
+        source: "craft_rckit::CONSTRUCTS",
+        versions: craft_rckit::VERSIONS,
+        writes: craft_rckit::WRITES,
+        reference: "The format is defined by this project; the design page has the layout. Rows cite the reading function of `craft-rcmodel`.",
         edition: "version 1",
     },
     Format {
@@ -183,12 +183,12 @@ pub const FORMATS: &[Format] = &[
     },
     Format {
         name: "Verilog netlist",
-        table: sc_verilog::CONSTRUCTS,
-        inventory: sc_verilog::INVENTORY,
+        table: craft_verilog::CONSTRUCTS,
+        inventory: craft_verilog::INVENTORY,
         page: "verilog.md",
         title: "Verilog netlist coverage",
-        source: "sc_verilog::CONSTRUCTS",
-        versions: sc_verilog::VERSIONS,
+        source: "craft_verilog::CONSTRUCTS",
+        versions: craft_verilog::VERSIONS,
         writes: sc_io::verilog::WRITTEN,
         reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p. Every reserved keyword of Annex B, Table B.1 and every compiler directive of clause 22 has a row.",
         edition: "IEEE 1800-2023",
@@ -207,49 +207,49 @@ pub const FORMATS: &[Format] = &[
     },
     Format {
         name: "SystemVerilog",
-        table: sc_frontend::CONSTRUCTS,
-        inventory: sc_frontend::INVENTORY,
+        table: craft_frontend::CONSTRUCTS,
+        inventory: craft_frontend::INVENTORY,
         page: "systemverilog.md",
         title: "SystemVerilog coverage",
-        source: "sc_frontend::CONSTRUCTS",
-        versions: sc_frontend::VERSIONS,
+        source: "craft_frontend::CONSTRUCTS",
+        versions: craft_frontend::VERSIONS,
         writes: &[],
         reference: "IEEE Std 1800-2023. Clauses are cited as cl. with the printed page p.",
         edition: "IEEE 1800-2023",
     },
     Format {
         name: "VHDL",
-        table: sc_frontend::VHDL_CONSTRUCTS,
-        inventory: sc_frontend::VHDL_INVENTORY,
+        table: craft_frontend::VHDL_CONSTRUCTS,
+        inventory: craft_frontend::VHDL_INVENTORY,
         page: "vhdl.md",
         title: "VHDL coverage",
-        source: "sc_frontend::VHDL_CONSTRUCTS",
-        versions: sc_frontend::VHDL_VERSIONS,
+        source: "craft_frontend::VHDL_CONSTRUCTS",
+        versions: craft_frontend::VHDL_VERSIONS,
         writes: &[],
         reference: "IEEE Std 1076-2008 (VHDL Language Reference Manual) and IEEE Std 1076.6-2004 (VHDL Register Transfer Level Synthesis).",
         edition: "IEEE 1076-2008 / 1076.6-2004",
     },
     Format {
         name: "Tcl flow scripts",
-        table: sc_tcl::CONSTRUCTS,
-        inventory: sc_tcl::INVENTORY,
+        table: craft_tcl::CONSTRUCTS,
+        inventory: craft_tcl::INVENTORY,
         page: "tcl.md",
         title: "Tcl flow scripts coverage",
-        source: "sc_tcl::CONSTRUCTS",
-        versions: sc_tcl::VERSIONS,
+        source: "craft_tcl::CONSTRUCTS",
+        versions: craft_tcl::VERSIONS,
         writes: &[],
         reference: "The Tcl 8.6 manual, Tcl commands (TclCmd): one row per command page, the commands of the library page each on their own. A supported command comes from the command table of the interpreter (molt-forked, profile `full`) or from flow scripts; an error row gives APP1318 naming the command.",
         edition: "Tcl 8.6",
     },
     Format {
         name: "AIGER",
-        table: sc_aiger::CONSTRUCTS,
-        inventory: sc_aiger::INVENTORY,
+        table: craft_aiger::CONSTRUCTS,
+        inventory: craft_aiger::INVENTORY,
         page: "aiger.md",
         title: "AIGER coverage",
-        source: "sc_aiger::CONSTRUCTS",
-        versions: sc_aiger::VERSIONS,
-        writes: sc_aiger::WRITES,
+        source: "craft_aiger::CONSTRUCTS",
+        versions: craft_aiger::VERSIONS,
+        writes: craft_aiger::WRITES,
         reference: "",
         edition: "",
     },
@@ -267,12 +267,12 @@ pub const FORMATS: &[Format] = &[
     },
     Format {
         name: "VCD",
-        table: sc_wave::CONSTRUCTS,
-        inventory: sc_wave::INVENTORY,
+        table: craft_wave::CONSTRUCTS,
+        inventory: craft_wave::INVENTORY,
         page: "vcd.md",
         title: "VCD coverage",
-        source: "sc_wave::CONSTRUCTS",
-        versions: sc_wave::VERSIONS,
+        source: "craft_wave::CONSTRUCTS",
+        versions: craft_wave::VERSIONS,
         writes: &[],
         reference: "IEEE Std 1364-2005 clause 18 (value change dump files), four state format. The repository does not hold the text, so the clause numbers are from the published structure of the clause and are not checked against it, and no pages are given. Rows with the version extra are forms the clause does not show that the reader handles. The FST reader has no inventory.",
         edition: "IEEE 1364-2005 cl. 18",
@@ -328,7 +328,7 @@ fn check(formats: &[Format]) -> Result<()> {
 fn version_problems(f: &Format, items: &[Item<'_>]) -> Vec<String> {
     items
         .iter()
-        .filter(|i| i.version != sc_format::coverage::EXTRA && !f.versions.contains(&i.version))
+        .filter(|i| i.version != craft_format::coverage::EXTRA && !f.versions.contains(&i.version))
         .map(|i| {
             format!(
                 "{}: {}: {} cites version {}",
@@ -649,7 +649,7 @@ mod tests {
         const TABLE: &[Construct] = &[Construct {
             context: "top",
             name: "A",
-            support: sc_format::coverage::Support::Supported,
+            support: craft_format::coverage::Support::Supported,
             note: "",
         }];
         let fixture = |inventory| Format {
@@ -717,7 +717,7 @@ mod tests {
         let table = [Construct {
             context: "c",
             name: "x*",
-            support: sc_format::coverage::Support::Ignored,
+            support: craft_format::coverage::Support::Ignored,
             note: "",
         }];
         let text = "x1\tc\t5.7\tp1\t\nx2\tc\t6.0\tp2\t\nx3\tc\t5.7\tp3\t\n";
@@ -736,7 +736,7 @@ mod tests {
                     .iter()
                     .find(|r| r.context == *ctx && r.name == *name);
                 assert!(
-                    row.is_some_and(|r| r.support == sc_format::coverage::Support::Supported),
+                    row.is_some_and(|r| r.support == craft_format::coverage::Support::Supported),
                     "{}: {ctx} {name} is not a Supported row",
                     f.name
                 );
@@ -750,13 +750,13 @@ mod tests {
             Construct {
                 context: "top",
                 name: "A",
-                support: sc_format::coverage::Support::Supported,
+                support: craft_format::coverage::Support::Supported,
                 note: "",
             },
             Construct {
                 context: "top",
                 name: "B",
-                support: sc_format::coverage::Support::Supported,
+                support: craft_format::coverage::Support::Supported,
                 note: "",
             },
         ];

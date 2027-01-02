@@ -25,7 +25,7 @@ fn bare(mut v: Value) -> Value {
 /// A session over the golden design with a propagated clock and its clock tree adopted: the
 /// latencies of the sinks are real delays of the network (wires of the Steiner model), not the
 /// values of the constraints.
-fn adopted(dir: &std::path::Path) -> (sc_app::Registry, sc_kernel::Ctx, Running) {
+fn adopted(dir: &std::path::Path) -> (sc_app::Registry, craft_kernel::Ctx, Running) {
     let (reg, mut ctx) = session(dir, true);
     let prop = dir.join("propagated.sdc");
     std::fs::write(&prop, "set_propagated_clock [get_clocks clk]\n").unwrap();
@@ -132,8 +132,8 @@ fn every_servable_command_answers_what_a_session_answers() {
     listed.dedup();
     let mut marked: Vec<&str> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
-        .filter(sc_api::command::CommandMeta::servable)
+        .map(craft_api::command::ErasedCommand::meta)
+        .filter(craft_api::command::CommandMeta::servable)
         .map(|m| m.id)
         .collect();
     marked.sort_unstable();
@@ -148,7 +148,7 @@ fn every_servable_command_answers_what_a_session_answers() {
         // answers at once; after, every one answers what the session answers.
         let meta = reg.command(id).unwrap().meta();
         let needs = meta.needs_timer();
-        let job = meta.serving == sc_api::command::Serving::Job;
+        let job = meta.serving == craft_api::command::Serving::Job;
         let (status, got) = post(&server, id, &params);
         if (needs && !gate_ready) || job {
             // A command on a job starts it: the first answer is its state.
@@ -241,11 +241,11 @@ fn ideal(
     dir: &std::path::Path,
     server_knobs: &[(&str, &str)],
     session_knobs: &[(&str, &str)],
-) -> (sc_app::Registry, sc_kernel::Ctx, Running) {
+) -> (sc_app::Registry, craft_kernel::Ctx, Running) {
     let (reg, mut ctx) = session(dir, true);
     run(&reg, "cts.adopt", &mut ctx, json!({}));
     let ck = checkpoint(&ctx, dir);
-    let str_knob = |v: &str| sc_api::knob::KnobValue::Str(v.to_owned());
+    let str_knob = |v: &str| craft_api::knob::KnobValue::Str(v.to_owned());
     for (k, v) in session_knobs {
         ctx.env.knobs.insert((*k).to_owned(), str_knob(v));
     }

@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
-use sc_db::Db;
-use sc_db::checkpoint::{self, CheckpointHash, Digest, OwnedCheckpoint, Reader};
-use sc_worker::Workers;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::Db;
+use craft_db::checkpoint::{self, CheckpointHash, Digest, OwnedCheckpoint, Reader};
+use craft_worker::Workers;
 
 use crate::codes::{
     CHECKPOINT_OUTSIDE_RUN, CHECKPOINT_UNRESOLVED, STORE_ALIAS, STORE_BUILD, STORE_BUILD_HERMETIC,
@@ -18,7 +18,7 @@ use crate::flow::StepPath;
 use crate::rundir::{RunDir, checkpoints_in};
 use crate::sections::section_registry;
 use crate::sink::io_error;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 /// The tool version a checkpoint records and a resume compares:
 /// `"<build> workers:<blake3 hex of the canonical JSON of Workers::identity()>"`. A set
@@ -34,7 +34,7 @@ use sc_cmd_base::BuildId;
 )]
 pub fn tool_version(build: &BuildId, workers: &Workers) -> String {
     let pins = serde_json::to_value(workers.identity()).expect("a map of strings is JSON");
-    let hash = blake3::hash(&sc_api::json::canonical_bytes(&pins));
+    let hash = blake3::hash(&craft_api::json::canonical_bytes(&pins));
     format!("{} workers:{}", build.text, hash.to_hex())
 }
 
@@ -828,8 +828,8 @@ impl StepStore for CheckpointStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::fact::Fact;
-    use sc_db::tables::MasterRef;
+    use craft_api::fact::Fact;
+    use craft_db::tables::MasterRef;
 
     fn build() -> BuildId {
         BuildId::from_parts("0.0.0", Some("abc"), false)
@@ -851,9 +851,9 @@ mod tests {
         let mut db = Db::new();
         let mut t = db.begin();
         let m = t.add_module("top");
-        t.add_inst(sc_db::ROOT_SCOPE, "u0", m, MasterRef::Module(m))
+        t.add_inst(craft_db::ROOT_SCOPE, "u0", m, MasterRef::Module(m))
             .unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "u1", m, MasterRef::Module(m))
+        t.add_inst(craft_db::ROOT_SCOPE, "u1", m, MasterRef::Module(m))
             .unwrap();
         let _ = t.commit("test");
         db
@@ -1068,11 +1068,11 @@ mod tests {
         use std::sync::Arc;
 
         let mut db = design();
-        let mut word = sc_word::WordIr::new();
+        let mut word = craft_word::WordIr::new();
         let wm = word.add_module("top").unwrap();
-        word.add_op(wm, sc_word::OpSpec::Undef { width: 3 }, None, None)
+        word.add_op(wm, craft_word::OpSpec::Undef { width: 3 }, None, None)
             .unwrap();
-        let mut bit = sc_bit::BitIr::new();
+        let mut bit = craft_bit::BitIr::new();
         let bm = bit.add_module("top");
         let a = bit.add_input(bm, "a", 0).unwrap();
         bit.add_output(bm, "y", 0, a.not()).unwrap();
@@ -1262,10 +1262,10 @@ mod tests {
         let l = load_input(Some(&input), &step(), hash("a"), &tool(), false).unwrap();
         assert_eq!(l.notes.len(), 1);
         assert_eq!(l.notes[0].code().as_str(), "APP0603");
-        assert_eq!(l.notes[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(l.notes[0].severity(), craft_api::diag::Severity::Note);
         let e = load_input(Some(&input), &step(), hash("a"), &tool(), true).unwrap_err();
         assert_eq!(e.code().as_str(), "APP0605");
-        assert_eq!(e.severity(), sc_api::diag::Severity::Error);
+        assert_eq!(e.severity(), craft_api::diag::Severity::Error);
     }
 
     #[test]

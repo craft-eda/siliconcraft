@@ -1,10 +1,10 @@
 //! The pins and obstructions of placed cells around the wires, with the closed wire model of
 //! `model.rs`.
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LibCellId, NetId};
-use sc_db::library::{Library, PinUse, Shape};
-use sc_db::{MasterRef, PlaceStatus};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{LibCellId, NetId};
+use craft_db::library::{Library, PinUse, Shape};
+use craft_db::{MasterRef, PlaceStatus};
 use sc_extract::Extraction;
 
 use crate::common::*;
@@ -13,7 +13,7 @@ use crate::model::{Closed, END, G_DOWN, G_UP, RHO, SIDE, UP, close, codes, go, g
 /// The cell `MAC`, after the others.
 const MAC: LibCellId = LibCellId::new(3);
 
-fn shape(layer: sc_core::id::LayerId, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> Shape {
+fn shape(layer: craft_core::id::LayerId, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> Shape {
     Shape {
         mask: None,
         layer,
@@ -48,7 +48,7 @@ fn placed(w: &mut World, at: Point, o: Orient, y: i32, own: bool) -> [NetId; 2] 
     let top = w.top;
     w.route(["a", "x"], |t, [a, x]| {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
             .unwrap();
         t.place(inst, at, o, PlaceStatus::Placed).unwrap();
         let p = t.add_pin(inst, "a").unwrap();
@@ -165,7 +165,7 @@ fn an_edge_beside_the_own_pin_has_its_end() {
         let top = w.top;
         let [a] = w.route(["a"], |t, [a]| {
             let inst = t
-                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
                 .unwrap();
             t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
             let p = t.add_pin(inst, "a").unwrap();
@@ -196,7 +196,7 @@ fn a_shape_without_a_mask_is_on_the_other_one() {
     let top = w.top;
     w.route(["a"], |t, [a]| {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
             .unwrap();
         t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
         let mut seg = wire(
@@ -256,7 +256,7 @@ fn a_cut_is_asked_for_with_what_is_around_it() {
             let top = w.top;
             let [a, _] = w.route(["a", "b"], |t, [a, b]| {
                 let inst = t
-                    .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                    .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
                     .unwrap();
                 t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
                 let p = t.add_pin(inst, "a").unwrap();
@@ -272,7 +272,7 @@ fn a_cut_is_asked_for_with_what_is_around_it() {
                 let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
                 let here = pt(at.x + 500, at.y + 570 + up);
                 let mut v = via_at(a, here);
-                v.via = sc_db::ViaRef::Design(def);
+                v.via = craft_db::ViaRef::Design(def);
                 t.add_via(v).unwrap();
                 t.add_seg(wire(a, M2, here, pt(here.x, at.y + 5_000), 140))
                     .unwrap();
@@ -341,7 +341,7 @@ fn metal_ahead_of_a_cut_is_straight_ahead_of_it() {
             let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
             let here = pt(20_000, 30_000);
             let mut v = via_at(a, here);
-            v.via = sc_db::ViaRef::Design(def);
+            v.via = craft_db::ViaRef::Design(def);
             t.add_via(v).unwrap();
             t.add_seg(wire(a, M2, here, pt(here.x, here.y + 5_000), 140))
                 .unwrap();
@@ -378,7 +378,7 @@ fn a_pin_that_stops_inside_a_cut_goes_no_distance_past_it() {
     let top = w.top;
     w.route(["a"], |t, [a]| {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
             .unwrap();
         t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
         let p = t.add_pin(inst, "a").unwrap();
@@ -395,7 +395,7 @@ fn a_pin_that_stops_inside_a_cut_goes_no_distance_past_it() {
         // The pin ends at 4 um, 0.03 um before the cut does.
         let here = pt(at.x + 3_980, at.y + 570);
         let mut v = via_at(a, here);
-        v.via = sc_db::ViaRef::Design(def);
+        v.via = craft_db::ViaRef::Design(def);
         t.add_via(v).unwrap();
         t.add_seg(wire(a, M2, here, pt(here.x, at.y + 5_000), 140))
             .unwrap();
@@ -422,7 +422,7 @@ fn a_pin_goes_on_from_the_end_of_its_wire() {
         let (top, at) = (w.top, pt(20_000, 30_000));
         let [a] = w.route(["a"], |t, [a]| {
             let inst = t
-                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
                 .unwrap();
             t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
             let p = t.add_pin(inst, "a").unwrap();
@@ -452,7 +452,7 @@ fn a_pin_without_a_net_has_the_supply_net_of_its_name() {
     let (at, top) = (pt(20_000, 30_000), w.top);
     let [a, vdd] = w.route(["a", "vdd"], |t, [a, _]| {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
             .unwrap();
         t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
         // 0.2 um from the pin, 0.52 um from the obstruction.
@@ -464,7 +464,7 @@ fn a_pin_without_a_net_has_the_supply_net_of_its_name() {
         let m = Closed::default();
         let supply = move |pin: &str| (pin == name).then_some(vdd);
         let keep = sc_extract::Keep::Nodes;
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         sc_extract::extract_model(
             &w.db.snapshot(),
             &sc_extract::ModelOf::new(&m, 25.0),

@@ -3,13 +3,13 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_api::diag::Diagnostic;
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::{Check, CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
+use craft_word::{Bits, OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_synth::codes::{SYN0002, SYN0003, SYN0004};
 use sc_synth::{WordRefinement, WordSubject};
-use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 const TOP: &str = "top";
 
@@ -419,7 +419,7 @@ fn the_pattern_count_decides_how_many_patterns_run() {
     let mut e = env();
     e.knobs.insert(
         "synth.self_check_patterns".into(),
-        sc_api::knob::KnobValue::Int(3),
+        craft_api::knob::KnobValue::Int(3),
     );
     let one = d.s.work();
     let r = run_pass(

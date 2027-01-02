@@ -6,8 +6,8 @@
 //! compares. A price is fixed for a whole pass: it is a function of the [`Site`] only and never
 //! of the reference counts, so `acquire`, `release` and `undo` of the cover stay exact inverses.
 
-use sc_bit::Lit;
-use sc_core::id::LibCellId;
+use craft_bit::Lit;
+use craft_core::id::LibCellId;
 
 use crate::matchlib::MatchLib;
 

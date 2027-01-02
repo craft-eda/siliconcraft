@@ -16,10 +16,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Csr, Design, LibSet, MasterRef, Op, PinRole, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Csr, Design, LibSet, MasterRef, Op, PinRole, PortDir};
 
 /// How a segment is entered, or what drives the flat net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,7 +539,7 @@ impl NetSegments {
     /// # Errors
     /// `DB0225` as [`NetSegments::build`], for a module that is no block.
     pub fn build_cut(design: &Design) -> Result<NetSegments, Diagnostic> {
-        Self::build_with(design, sc_db::hier::block_flags(design))
+        Self::build_with(design, craft_db::hier::block_flags(design))
     }
 
     fn build_with(design: &Design, cut: Option<Vec<bool>>) -> Result<NetSegments, Diagnostic> {
@@ -547,7 +547,7 @@ impl NetSegments {
         let is_cut = |m: ModuleId| cut.as_ref().is_some_and(|c| c[m.index()]);
         // One walk of the hierarchy from the top, with the blocks not entered: a module reached
         // twice outside a block is `DB0225`, as for the floorplan and the placement model.
-        let prefix = sc_db::hier::module_prefixes_cut_or_diagnostic(d, cut.as_deref())?;
+        let prefix = craft_db::hier::module_prefixes_cut_or_diagnostic(d, cut.as_deref())?;
         let mut parent_inst: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
         for i in 0..d.insts.len() {
             let id = InstId::new(i);
@@ -848,7 +848,7 @@ impl<'a> Hier<'a> {
     #[must_use]
     pub fn is_block(&self, module: ModuleId) -> bool {
         let d = self.design;
-        d.ext::<sc_db::HierRecord>(&sc_db::HIER)
+        d.ext::<craft_db::HierRecord>(&craft_db::HIER)
             .is_some_and(|r| r.is_block(d.name(*d.modules.name.get(module.raw()))))
     }
 

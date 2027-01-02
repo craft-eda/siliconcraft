@@ -1,5 +1,5 @@
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlaceStatus};
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlaceStatus};
 use sc_tiles::{Archive, BuildOptions, build};
 
 use crate::build::libset_for_tests;
@@ -11,8 +11,8 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     t.set_libs(libset_for_tests()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let cell = sc_db::MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    let placed = t.add_inst(sc_db::ROOT_SCOPE, "p", top, cell).unwrap();
+    let cell = craft_db::MasterRef::LibCell(craft_core::id::LibCellId::new(0));
+    let placed = t.add_inst(craft_db::ROOT_SCOPE, "p", top, cell).unwrap();
     t.place(
         placed,
         Point { x: 100, y: 100 },
@@ -21,7 +21,7 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     )
     .unwrap();
     for i in 0..3 {
-        t.add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
+        t.add_inst(craft_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
             .unwrap();
     }
     // A row of a site the library does not have, and an empty row.
@@ -70,6 +70,6 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     assert!(
         diags
             .iter()
-            .all(|d| d.severity() == sc_api::diag::Severity::Note)
+            .all(|d| d.severity() == craft_api::diag::Severity::Note)
     );
 }

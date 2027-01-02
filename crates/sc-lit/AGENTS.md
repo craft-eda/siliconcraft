@@ -6,7 +6,7 @@ Layer 0, see `xtask/layers.toml`. The text side of the pass tests (contributing 
 
 - `case.rs`: `Case`, `CaseError`, the parser of the header and of the `CHECK` lines.
 - `check.rs`: `Check`, `Kind` and `matches`, the matcher.
-- `driver.rs`: `run_case` (the driver of one case for every text form: `EXPECT-DIAG`, the `CHECK` lines, `SC_BLESS=1`, the function check, the recorded reference and the mutation rule), `Outcome`, `Failure` and `Run`, the function a crate writes to run its pipeline. The runners of `sc-synth` (`.sw`, `.sb`) and `sc-logic` (`.aag`) are a `Run` each.
+- `driver.rs`: `run_case` (the driver of one case for every text form: `EXPECT-DIAG`, the `CHECK` lines, `SC_BLESS=1`, the function check, the recorded reference and the mutation rule), `Outcome`, `Failure` and `Run`, the function a crate writes to run its pipeline. The runners of `sc-synth` (`.sw`, `.sb`) and `craft-logic` (`.aag`) are a `Run` each.
 - `bless.rs`: `bless`, the text of a case with the `CHECK` lines of an output.
 
 No dependencies. Test: `./dev cargo nextest run -p sc-lit`.

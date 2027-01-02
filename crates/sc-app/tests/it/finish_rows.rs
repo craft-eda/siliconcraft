@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -55,7 +55,7 @@ fn def_text(row_names: [&str; 2], comps: &[&str], blockages: &[&str]) -> String 
 }
 
 /// A context with the library loaded and the DEF read.
-fn loaded(def: &str) -> (sc_app::Registry, sc_kernel::Ctx, tempfile::TempDir) {
+fn loaded(def: &str) -> (sc_app::Registry, craft_kernel::Ctx, tempfile::TempDir) {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -79,7 +79,7 @@ fn loaded(def: &str) -> (sc_app::Registry, sc_kernel::Ctx, tempfile::TempDir) {
     (reg, ctx, dir)
 }
 
-fn diags(ctx: &mut sc_kernel::Ctx) -> Vec<(String, String)> {
+fn diags(ctx: &mut craft_kernel::Ctx) -> Vec<(String, String)> {
     let (d, _) = ctx.env.events.take_sorted();
     d.into_iter()
         .map(|(_, _, d)| (d.code().as_str().to_owned(), d.message))
@@ -88,7 +88,7 @@ fn diags(ctx: &mut sc_kernel::Ctx) -> Vec<(String, String)> {
 
 fn fill(
     reg: &sc_app::Registry,
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     masters: &[&str],
 ) -> Result<Value, Diagnostic> {
     run(
@@ -101,7 +101,7 @@ fn fill(
 
 fn check(
     reg: &sc_app::Registry,
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     extra: &Value,
 ) -> Result<Value, Diagnostic> {
     let mut p = json!({"require": "report"});
@@ -112,16 +112,16 @@ fn check(
 }
 
 /// The instances of the design as (name, master, x, y), sorted.
-fn cells(ctx: &sc_kernel::Ctx) -> Vec<(String, String, i32, i32)> {
+fn cells(ctx: &craft_kernel::Ctx) -> Vec<(String, String, i32, i32)> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
     let mut v = Vec::new();
     for i in 0..d.insts.len() {
-        if !d.insts.is_alive(sc_core::id::InstId::new(i)) {
+        if !d.insts.is_alive(craft_core::id::InstId::new(i)) {
             continue;
         }
-        let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+        let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
             continue;
         };
         v.push((
@@ -135,7 +135,7 @@ fn cells(ctx: &sc_kernel::Ctx) -> Vec<(String, String, i32, i32)> {
     v
 }
 
-fn width(ctx: &sc_kernel::Ctx, master: &str) -> i32 {
+fn width(ctx: &craft_kernel::Ctx, master: &str) -> i32 {
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     libs.master(libs.cell(master).unwrap()).size.x
@@ -256,10 +256,10 @@ fn two_rows_of_one_name_are_plc1004_with_the_name() {
     t.add_row(
         "same",
         "unithd",
-        sc_core::geom::Point { x: 0, y: 5440 },
-        sc_core::geom::Orient::N,
+        craft_core::geom::Point { x: 0, y: 5440 },
+        craft_core::geom::Orient::N,
         60,
-        sc_core::geom::Point { x: 460, y: 0 },
+        craft_core::geom::Point { x: 460, y: 0 },
     );
     let _ = t.commit("second row of the name");
     let e = fill(&reg, &mut ctx, &FILLERS).unwrap_err();
@@ -371,7 +371,7 @@ fn the_fill_and_the_checks_are_the_same_at_one_and_eight_threads() {
         &["RECT ( 9200 0 ) ( 13800 2720 )"],
     );
     let one = |threads: usize| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (reg, mut ctx, _dir) = loaded(&def);
             let out = fill(&reg, &mut ctx, &FILLERS).unwrap();
             let chk = check(
@@ -398,7 +398,7 @@ fn the_fill_and_the_checks_are_the_same_at_one_and_eight_threads() {
 /// The sky130 library with two extra `CLASS CORE` masters of the site `unithd`: `ttap`, whose
 /// pins are power and ground only, and `tsig`, which also has a signal pin.
 fn sclib_with_core_taps(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

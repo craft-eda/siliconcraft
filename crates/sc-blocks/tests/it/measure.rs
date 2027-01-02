@@ -19,11 +19,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use craft_core::geom::Orient;
 use sc_blocks::Constraints;
 use sc_bundle::{
     Block, BlockKind, Cluster, Floorplan, FloorplanHeader, FloorplanWriter, Netlist, NetlistWriter,
 };
-use sc_core::geom::Orient;
 
 #[path = "../../../sc-bundle/tests/it/sampler.rs"]
 mod sampler;

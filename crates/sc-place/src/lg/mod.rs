@@ -73,14 +73,14 @@ mod window;
 pub use free::FreeSites;
 pub use window::{MAX_ROWS, Window};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_kernel::Job;
 
 use crate::check::{check, violating_objects};
 use crate::codes::{ILLEGAL_RESULT, MULTI_ROW_NOT_LEGAL, NO_ROW_FIT, NO_SEGMENT, NO_STACKED_ROWS};
 use crate::model::{PlaceModel, Segment};
-use sc_db::row_fit::RowFit;
+use craft_db::row_fit::RowFit;
 
 use abacus::Row;
 use segments::{Blk, Layout, check_rows};
@@ -1022,7 +1022,7 @@ impl Sweep<'_> {
         if todo.is_empty() || hooks::one_direction() {
             return self.right(todo, job).map(|p| (p, false));
         }
-        let both = sc_kernel::try_map(&[false, true], |_, &left| {
+        let both = craft_kernel::try_map(&[false, true], |_, &left| {
             Ok(if left {
                 self.left(todo)
             } else {

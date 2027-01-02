@@ -16,9 +16,9 @@
 use crate::common;
 
 use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic_mixed};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_kernel::{Env, Job, run_at};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::{Env, Job, run_at};
 use sc_place::codes::{BAD_MIXED_KNOB, CGP_MAX_ITERS, MACRO_OFF_ROWS, MACROS_OVERLAP};
 use sc_place::gp::schedule::{buffered_mu, mu};
 use sc_place::gp::{GpResult, Init, global};
@@ -42,7 +42,7 @@ fn run(
 ) -> (
     Result<GpResult, Diagnostic>,
     Vec<Diagnostic>,
-    Vec<sc_api::event::Metric>,
+    Vec<craft_api::event::Metric>,
 ) {
     let mut e = env();
     let r = global(m, Init::Center, k, None, &mut e);
@@ -51,7 +51,7 @@ fn run(
 }
 
 /// The values of metric `name`, in iteration order.
-fn series(met: &[sc_api::event::Metric], name: &str) -> Vec<f64> {
+fn series(met: &[craft_api::event::Metric], name: &str) -> Vec<f64> {
     met.iter()
         .filter(|m| m.name == name)
         .map(|m| m.value)
@@ -390,7 +390,7 @@ fn mlg_temperature_schedule_hand_values() {
         assert!(((-df / t).exp() - 0.5).abs() < 1e-12, "{f}");
     }
     // The radius: the side of the core over sqrt(m), times 0.05 beta^j.
-    let core = sc_core::geom::Rect {
+    let core = craft_core::geom::Rect {
         lo: Point { x: 0, y: 0 },
         hi: Point { x: 400, y: 200 },
     };
@@ -609,11 +609,11 @@ fn a_mixed_size_run_opens_its_phases_in_order() {
     // One movable macro: density model, mGP, mLG, the fillers alone, cGP.
     let m = model(&design(&synthetic_mixed(500, 1, 3))).0;
     assert_eq!(macros(&m).len(), 1);
-    let seen = sc_api::live::testing::PhaseLog::default();
+    let seen = craft_api::live::testing::PhaseLog::default();
     let mut e = env();
     seen.record(|| {
         // The handle is made under the recording subscriber: its spans belong to it.
-        e.live = sc_api::live::Live::for_step(
+        e.live = craft_api::live::Live::for_step(
             0,
             "gp".into(),
             "place.global",
@@ -774,10 +774,13 @@ fn a_coarse_first_placement_with_macros_needs_both_stops() {
 /// The hook: a strip that is asked once the macros are legal, with their final boxes.
 fn run_with_strip(
     m: &PlaceModel,
-    strip: Option<sc_core::geom::Rect>,
-) -> (Result<GpResult, Diagnostic>, Vec<Vec<sc_core::geom::Rect>>) {
-    let mut asked: Vec<Vec<sc_core::geom::Rect>> = Vec::new();
-    let mut hook = |boxes: &[sc_core::geom::Rect]| {
+    strip: Option<craft_core::geom::Rect>,
+) -> (
+    Result<GpResult, Diagnostic>,
+    Vec<Vec<craft_core::geom::Rect>>,
+) {
+    let mut asked: Vec<Vec<craft_core::geom::Rect>> = Vec::new();
+    let mut hook = |boxes: &[craft_core::geom::Rect]| {
         asked.push(boxes.to_vec());
         Ok(strip.into_iter().collect())
     };
@@ -797,7 +800,7 @@ fn run_with_strip(
 fn blockages_added_after_the_macros_are_asked_once_with_the_legal_boxes() {
     let m = mixed_500();
     let side = m.region.hi.x - m.region.lo.x;
-    let strip = sc_core::geom::Rect {
+    let strip = craft_core::geom::Rect {
         lo: Point {
             x: side * 4 / 10,
             y: 0,
@@ -840,7 +843,7 @@ fn blockages_added_after_the_macros_are_asked_once_with_the_legal_boxes() {
 fn the_hook_changes_nothing_across_threads() {
     let m = mixed_500();
     let side = m.region.hi.x - m.region.lo.x;
-    let strip = sc_core::geom::Rect {
+    let strip = craft_core::geom::Rect {
         lo: Point { x: side / 3, y: 0 },
         hi: Point {
             x: side / 3 + side / 20,
@@ -886,7 +889,7 @@ fn segments_with_cuts_the_rows_at_the_extra_rectangles_by_hand() {
         .unwrap();
     let pitch = r0.site_w;
     // A box over the first row, from the second site to the fourth.
-    let cut = sc_core::geom::Rect {
+    let cut = craft_core::geom::Rect {
         lo: Point {
             x: r0.x_lo + pitch,
             y: r0.y,
@@ -922,7 +925,7 @@ fn segments_with_cuts_the_rows_at_the_extra_rectangles_by_hand() {
 fn run_prototype(
     m: &PlaceModel,
     k: &GlobalKnobs,
-) -> (GpResult, Vec<Diagnostic>, Vec<sc_api::event::Metric>) {
+) -> (GpResult, Vec<Diagnostic>, Vec<craft_api::event::Metric>) {
     let mut e = env();
     let r = prototype(m, Init::Center, k, &mut e).unwrap();
     let (d, met) = e.events.take_sorted();

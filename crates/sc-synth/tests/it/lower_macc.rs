@@ -19,14 +19,14 @@
     reason = "tests; a, b, c, d are operands, w a width"
 )]
 
-use sc_bit::name_key;
+use craft_bit::name_key;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{Bits, Evaluator, Ext, MaccTerm, OpKind, OpSpec, Val, ValueId, WordIr, refines};
 use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use sc_synth::lower::casts::CastFault;
 use sc_synth::lower::check::self_check;
 use sc_synth::{LowerOpts, Lowered, lower};
-use sc_word::{Bits, Evaluator, Ext, MaccTerm, OpKind, OpSpec, Val, ValueId, WordIr, refines};
 
 use crate::common::fixture::{libs, match_lib};
 use crate::common::word_oracle::B;
@@ -552,10 +552,10 @@ fn a_macc_is_a_sum_region_with_one_addend_for_each_term() {
     let (ir, ins, _) = build(mixed, w, 0);
     let l = lowered(&ir, true);
     let sums: Vec<usize> = (0..l.regions.len())
-        .filter(|&k| l.regions[k].1.kind == sc_db::ArithKind::Sum)
+        .filter(|&k| l.regions[k].1.kind == craft_db::ArithKind::Sum)
         .collect();
     let adds: Vec<usize> = (0..l.regions.len())
-        .filter(|&k| l.regions[k].1.kind == sc_db::ArithKind::Add)
+        .filter(|&k| l.regions[k].1.kind == craft_db::ArithKind::Add)
         .collect();
     assert_eq!((sums.len(), adds.len()), (1, 1), "{:?}", l.regions);
     let s = sums[0];
@@ -564,26 +564,26 @@ fn a_macc_is_a_sum_region_with_one_addend_for_each_term() {
     assert!(rec[0].product && rec[0].signed_a && rec[0].signed_b && !rec[0].neg);
     assert_eq!((rec[0].width_a, rec[0].width_b), (4, 4));
     assert!(!rec[1].product && rec[1].neg && rec[1].shift == 1);
-    assert!(!rec[2].product && rec[2].ext == sc_db::Ext::Zero && rec[2].width_a == 4);
+    assert!(!rec[2].product && rec[2].ext == craft_db::Ext::Zero && rec[2].width_a == 4);
     assert!(!rec[3].product && !rec[3].neg);
     assert_eq!(l.region_addends[adds[0]].len(), 0);
     assert_eq!(
         l.regions[adds[0]]
             .1
             .parent
-            .map(sc_core::id::DpRegionId::raw),
+            .map(craft_core::id::DpRegionId::raw),
         Some(1 + s as u32)
     );
     let roles = l.bit.arith_ports(
         l.bit.modules()[0],
-        sc_core::id::DpRegionId::new(1 + s as u32),
+        craft_core::id::DpRegionId::new(1 + s as u32),
     );
-    let find = |r: sc_db::Role| roles.iter().find(|x| x.0 == r).map(|x| x.1);
+    let find = |r: craft_db::Role| roles.iter().find(|x| x.0 == r).map(|x| x.1);
     let bits = |v: ValueId| l.map.get(v).unwrap().to_vec();
-    assert_eq!(find(sc_db::Role::FuseA(0, 0)), Some(bits(ins[0].0)[0]));
-    assert_eq!(find(sc_db::Role::FuseB(0, 0)), Some(bits(ins[1].0)[0]));
-    assert_eq!(find(sc_db::Role::FuseA(1, 0)), Some(bits(ins[2].0)[0]));
-    assert_eq!(find(sc_db::Role::FuseA(2, 0)), Some(bits(ins[3].0)[0]));
+    assert_eq!(find(craft_db::Role::FuseA(0, 0)), Some(bits(ins[0].0)[0]));
+    assert_eq!(find(craft_db::Role::FuseB(0, 0)), Some(bits(ins[1].0)[0]));
+    assert_eq!(find(craft_db::Role::FuseA(1, 0)), Some(bits(ins[2].0)[0]));
+    assert_eq!(find(craft_db::Role::FuseA(2, 0)), Some(bits(ins[3].0)[0]));
 }
 
 /// The lowering of `shape` at `w` with the fault `fault` set (no self-check, which the fault

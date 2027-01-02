@@ -47,10 +47,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::IoDir;
-use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{GRAIN, Job, for_chunks_mut, try_map};
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::IoDir;
+use craft_db::library::ArcKind as LibArcKind;
+use craft_kernel::{GRAIN, Job, for_chunks_mut, try_map};
 
 use super::fwd::{InKind, VFallbacks, eval_cell, ideal_arc, net_eval, port_start};
 use super::{Arr, Env, NAN_ARR, VOut, merge_into, out_edges};

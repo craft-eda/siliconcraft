@@ -152,14 +152,14 @@ h1 { font-size: clamp(1.875rem, 2.5vw, 2.25rem); letter-spacing: -0.028em; line-
   height: 1.125rem;
   flex: none;
   background: currentColor;
-  mask: url("../../../../crates/sc-craft-adapter/assets/icons/info.svg") center / contain no-repeat;
+  mask: url("../../../../crates/craft-ui-adapter/assets/icons/info.svg") center / contain no-repeat;
 }
 .starlight-aside--caution {
   --sl-color-asides-text-accent: #edc48c;
 }
 .starlight-aside--danger { --sl-color-asides-text-accent: #ffa9a0; }
 .starlight-aside--caution .starlight-aside__title::before {
-  mask-image: url("../../../../crates/sc-craft-adapter/assets/icons/history.svg");
+  mask-image: url("../../../../crates/craft-ui-adapter/assets/icons/history.svg");
 }
 :root[data-theme="light"] .starlight-aside--caution {
   --sl-color-asides-text-accent: #79551e;

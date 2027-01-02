@@ -19,7 +19,7 @@
 //! `3 n` with the retry of single steps), and a part whose evidence holds costs the tries of
 //! its suspects plus two. The steps of a part are never reordered.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 /// What the caller says of a part it tried.
 #[derive(Debug, Clone, PartialEq, Eq)]

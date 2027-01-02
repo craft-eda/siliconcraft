@@ -107,7 +107,7 @@ The orientation codes of `node_orient` are the on-disk encoding:
 |---|---|---|---|---|---|---|---|---|
 | Orientation | N | FN | FS | S | W | FW | E | FE |
 
-Codes 0 to 3 are the mirror set: bit 0 mirrors about the y axis and bit 1 about the x axis. `sc_bundle::orient_code` and `orient_of_code` map them to `sc_core::geom::Orient`.
+Codes 0 to 3 are the mirror set: bit 0 mirrors about the y axis and bit 1 about the x axis. `sc_bundle::orient_code` and `orient_of_code` map them to `craft_core::geom::Orient`.
 
 ### Result part
 

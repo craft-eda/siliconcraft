@@ -60,9 +60,9 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft_api::diag::Diagnostic;
+use craft_kernel::try_map;
 use rustc_hash::FxHashMap;
-use sc_api::diag::Diagnostic;
-use sc_kernel::try_map;
 
 use crate::connection::Kept;
 use crate::cost::CostModel;

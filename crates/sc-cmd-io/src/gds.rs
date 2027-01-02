@@ -13,19 +13,19 @@
 
 use std::io::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_format::IO0002;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_gds::{CellFile, CellLib};
 use sc_io::gds::{ChunkStats, Stream, used_masters, used_vias};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteGdsCmd));
 }
 
@@ -129,7 +129,7 @@ io.write_gds -out out/help/flat.gds.gz \
         let top = p.top.clone().unwrap_or_else(|| {
             d.top
                 .map(|m| {
-                    sc_core::names::NameLookup::name(d, *d.modules.name.get(m.raw())).to_owned()
+                    craft_core::names::NameLookup::name(d, *d.modules.name.get(m.raw())).to_owned()
                 })
                 .unwrap_or_default()
         });
@@ -142,7 +142,7 @@ io.write_gds -out out/help/flat.gds.gz \
         for n in notes {
             ctx.env.emit(n);
         }
-        let files = sc_kernel::try_map(&p.cells, |_, path| {
+        let files = craft_kernel::try_map(&p.cells, |_, path| {
             let bytes = std::fs::read(path)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
             CellFile::scan(path, bytes)
@@ -152,7 +152,7 @@ io.write_gds -out out/help/flat.gds.gz \
             Err(ds) => return Err(fail(ctx, ds, "indexing the cell stream files")),
         };
         let chunks = (d.insts.len().div_ceil(SCAN_ROWS)) as usize;
-        let lists = sc_kernel::map_range(chunks, |c| {
+        let lists = craft_kernel::map_range(chunks, |c| {
             let lo = u32::try_from(c).unwrap_or(u32::MAX) * SCAN_ROWS;
             used_masters(d, lo..(lo + SCAN_ROWS).min(d.insts.len()))
         });
@@ -160,14 +160,14 @@ io.write_gds -out out/help/flat.gds.gz \
         used.sort_unstable();
         used.dedup();
         let via_chunks = (d.vias.len().div_ceil(SCAN_ROWS)) as usize;
-        let via_lists = sc_kernel::map_range(via_chunks, |c| {
+        let via_lists = craft_kernel::map_range(via_chunks, |c| {
             let lo = u32::try_from(c).unwrap_or(u32::MAX) * SCAN_ROWS;
             used_vias(d, lo..(lo + SCAN_ROWS).min(d.vias.len()))
         });
         let mut used_via: Vec<sc_io::gds::ViaUse> = via_lists.into_iter().flatten().collect();
         used_via.sort_unstable();
         used_via.dedup();
-        let supply: Vec<sc_core::id::NetId> = sc_floorplan::pdn::supply::supply_pins(d)?
+        let supply: Vec<craft_core::id::NetId> = sc_floorplan::pdn::supply::supply_pins(d)?
             .into_iter()
             .map(|s| s.net)
             .collect();
@@ -239,13 +239,13 @@ pub fn write_stream(s: &Stream, gz: bool, path: &str) -> Result<(ChunkStats, u64
         bytes += b.len() as u64;
         w.write_all(b).map_err(io)
     };
-    let batch = sc_kernel::threads() * BATCH_PER_THREAD;
+    let batch = craft_kernel::threads() * BATCH_PER_THREAD;
     // The prefix, in fixed pieces.
     let prefix = s.prefix();
     let pieces = prefix.len().div_ceil(PIECE);
     for first in (0..pieces).step_by(batch) {
         let n = batch.min(pieces - first);
-        let parts = sc_kernel::map_range(n, |k| {
+        let parts = craft_kernel::map_range(n, |k| {
             let at = (first + k) * PIECE;
             let piece = &prefix[at..(at + PIECE).min(prefix.len())];
             if gz {
@@ -263,7 +263,7 @@ pub fn write_stream(s: &Stream, gz: bool, path: &str) -> Result<(ChunkStats, u64
     let total = s.chunks();
     for first in (0..total).step_by(batch) {
         let n = batch.min(total - first);
-        let parts = sc_kernel::map_range(n, |k| {
+        let parts = craft_kernel::map_range(n, |k| {
             let mut buf = Vec::new();
             let st = s.encode(first + k, &mut buf)?;
             let out = if gz {

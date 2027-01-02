@@ -5,11 +5,11 @@ description: UPF as the one source of power intent, the sandboxed reader, the ca
 
 ## Overview
 
-Power intent says which parts of a design run on which supply, how supplies switch, and what protects the signals between them. We read it from UPF, IEEE Std 1801-2018 [@ieee1801-2018], and keep it as one record that every multi-voltage step reads. This page records the decisions behind the reader (`sc-upf`), the interpreter it runs on (`sc-tclcore`) and the checks around them. The file formats are on the [UPF reference](/formats/upf/). [How power intent works](/design/power-intent/how-power-intent-works/) explains the ideas from the first one up.
+Power intent says which parts of a design run on which supply, how supplies switch, and what protects the signals between them. We read it from UPF, IEEE Std 1801-2018 [@ieee1801-2018], and keep it as one record that every multi-voltage step reads. This page records the decisions behind the reader (`sc-upf`), the interpreter it runs on (`craft-tclcore`) and the checks around them. The file formats are on the [UPF reference](/formats/upf/). [How power intent works](/design/power-intent/how-power-intent-works/) explains the ideas from the first one up.
 
 ```mermaid
 flowchart TD
-  files["UPF files"] --> tcl["Sandboxed Tcl (sc-tclcore)"]
+  files["UPF files"] --> tcl["Sandboxed Tcl (craft-tclcore)"]
   tcl --> model["Model of commands: file, line, scope (sc-upf)"]
   view["Design view: scopes, objects, supply pins"] --> tcl
   lib["Compiled library: supply pins"] --> view
@@ -31,7 +31,7 @@ flowchart TD
 
 ## UPF runs as Tcl in a sandbox
 
-**Decision.** A UPF file is a Tcl script. The reader runs it in the interpreter that flow scripts use, with every UPF command registered as a Tcl command that records into a model. The interpreter setup lives in the crate `sc-tclcore` (layer 1: the interpreter, its limits, typed errors and the table of Tcl commands), so `sc-upf` can use it without the application layers. `sc-tcl` keeps the binding to flow scripts. The SDC reader keeps its own subset evaluator.
+**Decision.** A UPF file is a Tcl script. The reader runs it in the interpreter that flow scripts use, with every UPF command registered as a Tcl command that records into a model. The interpreter setup lives in the crate `craft-tclcore` (layer 1: the interpreter, its limits, typed errors and the table of Tcl commands), so `sc-upf` can use it without the application layers. `craft-tcl` keeps the binding to flow scripts. The SDC reader keeps its own subset evaluator.
 
 - **No host services.** Files, processes, the clock, the environment, the event loop, channels and `source` are refused by name. `env` starts empty and the sandbox has no `info script`. A UPF file loads another file only with `load_upf`, through a resolver that the caller gives, relative to the loading file and under the folders the caller allows.
 - **Limits.** Nesting of commands, the size of values, the stack of the interpreter thread and the nesting of `load_upf` (32 files) are bounded. A limit is a typed error with its own code.
@@ -43,7 +43,7 @@ flowchart TD
 
 Gaps of the interpreter are fail-safe: a missing command is an error with its code, never a wrong result. The commands `format`, `lsearch`, `lsort`, `regexp`, `regsub`, `scan`, `lset`, `namespace` and `variable` are not in it. `load_upf -hide_globals` needs a namespace that hides the variables and the procedures of the caller, so it is an error (`UPF0073`): hiding the variables only would be a wrong result [@ieee1801-2018, p. 145].
 
-**Revisit when.** Real UPF files need a missing command (it is added to the interpreter with a row and a test), or the SDC reader moves onto `sc-tclcore`.
+**Revisit when.** Real UPF files need a missing command (it is added to the interpreter with a row and a test), or the SDC reader moves onto `craft-tclcore`.
 
 ## The file model and the resolution
 
@@ -160,7 +160,7 @@ The power state table is the main exception. `create_pst` [@ieee1801-2018, p. 12
 
 ## Crates
 
-**Decision.** `sc-tclcore` is layer 1 and `sc-upf` is layer 2. `sc-upf` has no database types: the design comes in through `DesignView` and the files through `Files`, both owned by the caller. A narrow crate for the record (`sc-power-intent`, layer 3, codes `PWI`) depends on `sc-db` and `sc-upf` and holds the extension, the view on the design, the hook for the hierarchy steps and the guard. The record is the database extension `power_intent`: the section `power_intent.record` holds a format byte and the canonical encoding of the resolved intent, and a load that finds another byte, trailing data, a name that is not a path or an encoding that does not give the same bytes is `DB0106`. The view of the design is owning, shares the module tables per module and reads a flattened design through the hierarchy record. The read bounds its input: a file must be a regular file of at most 256 MiB and all files of one read at most 1 GiB. `sc-app` only registers `io.read_upf` and `io.write_upf`; the conversion of the record into the supply names for the grid check is in `sc-app` and the check itself in `sc-floorplan`, which has no dependency on the power intent crates.
+**Decision.** `craft-tclcore` is layer 1 and `sc-upf` is layer 2. `sc-upf` has no database types: the design comes in through `DesignView` and the files through `Files`, both owned by the caller. A narrow crate for the record (`sc-power-intent`, layer 3, codes `PWI`) depends on `craft-db` and `sc-upf` and holds the extension, the view on the design, the hook for the hierarchy steps and the guard. The record is the database extension `power_intent`: the section `power_intent.record` holds a format byte and the canonical encoding of the resolved intent, and a load that finds another byte, trailing data, a name that is not a path or an encoding that does not give the same bytes is `DB0106`. The view of the design is owning, shares the module tables per module and reads a flattened design through the hierarchy record. The read bounds its input: a file must be a regular file of at most 256 MiB and all files of one read at most 1 GiB. `sc-app` only registers `io.read_upf` and `io.write_upf`; the conversion of the record into the supply names for the grid check is in `sc-app` and the check itself in `sc-floorplan`, which has no dependency on the power intent crates.
 
 **Evidence.** The same split as the scan record and the clock tree record: command types in the format crate without a copy in the database. Rule: [crate layering](/design/platform/crate-layering/).
 

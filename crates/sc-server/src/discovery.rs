@@ -9,7 +9,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 use sc_app::codes::{SERVE_BUSY, SERVE_IO, SERVE_RUN_DIR, SERVE_SESSION_FILE};
 use serde::{Deserialize, Serialize};
 

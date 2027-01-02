@@ -3,16 +3,16 @@
 //! `m3`; the table is on `v2` with `LAYER v1`. Both cut layers have the classes `sq` (60 by 60)
 //! and `bar` (60 by 140).
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::{
     CutClass, CutClassRef, CutEdge, CutExceptEnclosure, CutSameKind, CutSpacingTable,
     CutTableEntry, CutTableLayer, CutTablePrl, Direction, EnclosureSide, Layer, LayerKind,
     LayerRules,
 };
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Scope, Shape, Store, Tech};
-use sc_kernel::Job;
 
 use crate::common::wire;
 

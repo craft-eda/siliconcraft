@@ -9,8 +9,8 @@
 //! Memory is one node per op and one edge per operand, so the graph of a module is the size of
 //! the module and nothing in it depends on the design.
 
-use sc_core::dsu::Dsu;
-use sc_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
+use craft_core::dsu::Dsu;
+use craft_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
 
 /// One module as a dense graph.
 pub(super) struct ModGraph {
@@ -94,7 +94,7 @@ impl ModGraph {
     /// cycle of words or reads one. A cycle of words is rare and the nodes near one are left alone.
     fn order_nodes(&mut self) {
         let n = self.len();
-        let queue = sc_core::topo::kahn(
+        let queue = craft_core::topo::kahn(
             n,
             |p, visit| {
                 for (u, _) in &self.users[p] {
@@ -103,7 +103,7 @@ impl ModGraph {
                     }
                 }
             },
-            sc_core::topo::Ties::First,
+            craft_core::topo::Ties::First,
         );
         let mut cyclic = vec![true; n];
         for &p in &queue {

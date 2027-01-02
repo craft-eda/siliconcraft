@@ -5,7 +5,7 @@
 
 use crate::codes::{SDC0001, SDC0009};
 use crate::{MAX_DEPTH, Span};
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 /// How a word is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ fn is_blank(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r')
 }
 
-fn fail(file: &str, code: sc_api::diag::Code, msg: &str, start: usize, end: usize) -> Bad {
+fn fail(file: &str, code: craft_api::diag::Code, msg: &str, start: usize, end: usize) -> Bad {
     Bad {
         diag: Diagnostic::new(code, msg).at(Span::from_range(start, end).loc(file)),
         at: start,

@@ -1,7 +1,7 @@
 //! The transaction hook: `design.flatten` moves the chain cells.
 
-use sc_core::names::NameLookup;
-use sc_db::{MasterRef, PortDir};
+use craft_core::names::NameLookup;
+use craft_db::{MasterRef, PortDir};
 
 use crate::common::{World, add_cell, pin_of, record, set_record};
 
@@ -14,9 +14,9 @@ fn retag_follows_flatten() {
     {
         let mut t = w.db.begin();
         sub = t.add_module("sub");
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", sub).unwrap();
-        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", sub).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", sub).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", sub).unwrap();
+        let dd = t.add_net(craft_db::ROOT_SCOPE, "dd", sub).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", sub).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -38,7 +38,7 @@ fn retag_follows_flatten() {
         let (clk, d, x) = (w.net("clk"), w.net("d"), w.net("x"));
         let mut t = w.db.begin();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, "u0", w.top, MasterRef::Module(sub))
+            .add_inst(craft_db::ROOT_SCOPE, "u0", w.top, MasterRef::Module(sub))
             .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q", x)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -60,7 +60,7 @@ fn retag_follows_flatten() {
     set_record(&mut w, rec);
     {
         let mut t = w.db.begin();
-        sc_db::flatten(&mut t).unwrap();
+        craft_db::flatten(&mut t).unwrap();
         let _ = t.commit("flatten");
     }
     let snap = w.db.snapshot();
@@ -91,9 +91,9 @@ fn retag_follows_flatten_into_an_inside_scope() {
     {
         let mut t = w.db.begin();
         sub = t.add_module("sub");
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", sub).unwrap();
-        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", sub).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", sub).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", sub).unwrap();
+        let dd = t.add_net(craft_db::ROOT_SCOPE, "dd", sub).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", sub).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -104,13 +104,13 @@ fn retag_follows_flatten_into_an_inside_scope() {
         }
         let a = t
             .add_scope(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 sub,
                 "a",
-                &sc_db::ScopeInfo {
+                &craft_db::ScopeInfo {
                     module: "sub",
                     def: "sub",
-                    state: sc_core::scope::ScopeState::Dissolved,
+                    state: craft_core::scope::ScopeState::Dissolved,
                     before_cells: 0,
                     seq: 0,
                 },
@@ -129,7 +129,7 @@ fn retag_follows_flatten_into_an_inside_scope() {
         let (clk, d, x) = (w.net("clk"), w.net("d"), w.net("x"));
         let mut t = w.db.begin();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, "u0", w.top, MasterRef::Module(sub))
+            .add_inst(craft_db::ROOT_SCOPE, "u0", w.top, MasterRef::Module(sub))
             .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q", x)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -145,7 +145,7 @@ fn retag_follows_flatten_into_an_inside_scope() {
     set_record(&mut w, rec);
     {
         let mut t = w.db.begin();
-        sc_db::flatten(&mut t).unwrap();
+        craft_db::flatten(&mut t).unwrap();
         let _ = t.commit("flatten");
     }
     let snap = w.db.snapshot();
@@ -168,9 +168,9 @@ fn retag_leaves_the_cell_of_a_module_with_two_instances() {
     {
         let mut t = w.db.begin();
         sub = t.add_module("sub");
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", sub).unwrap();
-        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", sub).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", sub).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", sub).unwrap();
+        let dd = t.add_net(craft_db::ROOT_SCOPE, "dd", sub).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", sub).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -194,7 +194,7 @@ fn retag_leaves_the_cell_of_a_module_with_two_instances() {
         let mut t = w.db.begin();
         for (name, out) in ["u0", "u1"].into_iter().zip(outs) {
             let i = t
-                .add_inst(sc_db::ROOT_SCOPE, name, w.top, MasterRef::Module(sub))
+                .add_inst(craft_db::ROOT_SCOPE, name, w.top, MasterRef::Module(sub))
                 .unwrap();
             for (p, n) in [("c", clk), ("dd", d), ("q", out)] {
                 let pin = t.add_pin(i, p).unwrap();
@@ -211,7 +211,7 @@ fn retag_leaves_the_cell_of_a_module_with_two_instances() {
     set_record(&mut w, rec);
     {
         let mut t = w.db.begin();
-        sc_db::flatten(&mut t).unwrap();
+        craft_db::flatten(&mut t).unwrap();
         let _ = t.commit("flatten");
     }
     let snap = w.db.snapshot();

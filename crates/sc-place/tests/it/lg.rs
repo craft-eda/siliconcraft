@@ -15,11 +15,11 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl};
+use craft_core::geom::{Orient, Point};
+use craft_db::Db;
+use craft_kernel::Job;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-use sc_core::geom::{Orient, Point};
-use sc_db::Db;
-use sc_kernel::Job;
 use sc_place::{LG_CHARGE_BATCH, PlaceModel, Scope, check, legalize, legalize_weighted};
 
 /// A net through every node, so the design is a design.
@@ -187,7 +187,7 @@ fn turned_with(p: &Parts, ys: &[i32], orients: &[Orient], count: u32, pitch: i32
 fn turn_rows(mut db: Db, ys: &[i32], orients: &[Orient], count: u32, pitch: i32, x0: i32) -> Db {
     let mut t = db.begin();
     for (i, &o) in orients.iter().enumerate() {
-        t.delete_row(sc_core::id::RowId::new(u32::try_from(i).unwrap()))
+        t.delete_row(craft_core::id::RowId::new(u32::try_from(i).unwrap()))
             .unwrap();
         t.add_row(
             &format!("r{i}"),
@@ -690,7 +690,7 @@ fn height_is_decided_from_the_row_orientation() {
             w,
             Point { x: 0, y: 0 },
             Orient::E,
-            sc_db::PlaceStatus::Placed,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
         let _ = t.commit("turn");
@@ -828,7 +828,7 @@ fn result_passes_checker() {
             let mut t = db2.begin();
             for i in 0..m.objs.len() {
                 if let (sc_place::ObjSrc::Inst(id), true) = (m.objs.src[i], m.objs.movable[i]) {
-                    t.place(id, legal[i], lorient[i], sc_db::PlaceStatus::Placed)
+                    t.place(id, legal[i], lorient[i], craft_db::PlaceStatus::Placed)
                         .map_err(|e| TestCaseError::fail(format!("{e:?}")))?;
                 }
             }
@@ -1204,7 +1204,7 @@ fn window_scope_result_is_legal_and_the_same_at_1_8_and_16_threads() {
     }
     let w = win(12, 1, 4, 24);
     let go = |threads: usize| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             legalize(
                 &m,
                 &start,
@@ -1419,7 +1419,8 @@ fn disturbed(db: &Db, step: usize, shift: i32) -> (PlaceModel, Vec<Point>, Vec<b
 
 fn same_at_threads(m: &PlaceModel, start: &[Point], changed: &[bool], w: sc_place::Window) {
     let held = none(m);
-    let go = |t: usize| sc_kernel::run_at(t, || window_run(m, start, changed, &held, w)).unwrap();
+    let go =
+        |t: usize| craft_kernel::run_at(t, || window_run(m, start, changed, &held, w)).unwrap();
     let one = go(1);
     assert_legal(m, &one.0, &one.1);
     for t in [8, 16] {
@@ -1430,7 +1431,7 @@ fn same_at_threads(m: &PlaceModel, start: &[Point], changed: &[bool], w: sc_plac
 
 #[test]
 fn window_scope_fixed_blocks_blockages_and_a_tall_obstacle_over_a_tile_edge() {
-    use sc_db::BlockageKind;
+    use craft_db::BlockageKind;
     // Four rows of 300 sites with a fixed block, a legal movable tall cell and a blockage, all
     // at x 96, 144 and 192, which are tile edges (48 wide) at the window below; many cells, every second
     // one changed. The result is legal, the tall cell stays and the result is the same at any
@@ -1460,7 +1461,7 @@ fn window_scope_fixed_blocks_blockages_and_a_tall_obstacle_over_a_tile_edge() {
     let mut t = db.begin();
     t.add_blockage(
         BlockageKind::Placement,
-        sc_core::geom::Rect {
+        craft_core::geom::Rect {
             lo: Point { x: 192, y: 0 },
             hi: Point { x: 198, y: 8 },
         },
@@ -1545,7 +1546,7 @@ fn mixed_with(
     cells: &[(&str, i32, i32, i32, i32)],
     rows: i32,
     sites: u32,
-    tweak: impl FnOnce(&mut sc_db::library::model::Library),
+    tweak: impl FnOnce(&mut craft_db::library::model::Library),
 ) -> Db {
     let n: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.1, c.2, false)).collect();
     let p: Vec<(&str, i32, i32, bool)> = cells.iter().map(|c| (c.0, c.3, c.4, false)).collect();
@@ -1571,7 +1572,7 @@ fn committed(mut db: Db, m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> Db
     let mut t = db.begin();
     for i in 0..m.objs.len() {
         if let (sc_place::ObjSrc::Inst(id), true) = (m.objs.src[i], m.objs.movable[i]) {
-            t.place(id, pos[i], orient[i], sc_db::PlaceStatus::Placed)
+            t.place(id, pos[i], orient[i], craft_db::PlaceStatus::Placed)
                 .unwrap();
         }
     }
@@ -1616,7 +1617,7 @@ fn the_rows_of_a_cell_of_several_rows_come_from_its_supply_rails() {
         30,
     );
     let (m, _) = model(&db);
-    assert_eq!(m.rows.rail, Some(sc_db::library::model::PinUse::Ground));
+    assert_eq!(m.rows.rail, Some(craft_db::library::model::PinUse::Ground));
     assert_eq!(m.objs.fit[obj(&m, "s")], RowFit::Any);
     assert_eq!(m.objs.fit[obj(&m, "d")], RowFit::Plain);
     assert_eq!(m.objs.fit[obj(&m, "e")], RowFit::Flipped);
@@ -1629,7 +1630,7 @@ fn the_rows_of_a_cell_of_several_rows_come_from_its_supply_rails() {
     assert!(RowFit::Flipped.allows(Orient::FS) && !RowFit::Flipped.allows(Orient::N));
     // Power and ground on one edge: a cell of the rows whose rows cannot be read, never a
     // block (a block would stay where it is without a word).
-    let both = |lib: &mut sc_db::library::model::Library| {
+    let both = |lib: &mut craft_db::library::model::Library| {
         common::rails(lib, 4, &|w| w == 6);
         for m in lib.masters.iter_mut().filter(|m| m.size.y == 8) {
             let ground = m.pins.iter().find(|p| p.name == "p2").unwrap().shapes[0];
@@ -1842,11 +1843,11 @@ fn cells_of_several_rows_without_room_are_plc0611() {
 fn rails_that_do_not_give_the_rows_are_plc0610_and_a_master_without_rails_stays_plc0602() {
     // Every master has supply rails but the cells of one row, so the rail of the rows is not
     // known and the rows of the cell of two rows cannot be derived.
-    let strip = |lib: &mut sc_db::library::model::Library| {
+    let strip = |lib: &mut craft_db::library::model::Library| {
         common::rails(lib, 4, &|_| false);
         for m in lib.masters.iter_mut().filter(|m| m.size.y == 4) {
             for p in &mut m.pins {
-                p.use_ = sc_db::library::model::PinUse::Signal;
+                p.use_ = craft_db::library::model::PinUse::Signal;
             }
         }
     };
@@ -1886,7 +1887,7 @@ fn rails_that_do_not_give_the_rows_are_plc0610_and_a_master_without_rails_stays_
 /// `common::rails`, then the master of one row and width `width` gets the supply pin shapes
 /// `power` and `ground` (y ranges over the whole width).
 fn one_row_rails(
-    lib: &mut sc_db::library::model::Library,
+    lib: &mut craft_db::library::model::Library,
     width: i32,
     power: (i32, i32),
     ground: (i32, i32),
@@ -1903,7 +1904,7 @@ fn one_row_rails(
             let pin = m.pins.iter_mut().find(|p| p.name == name).unwrap();
             let mut shape = pin.shapes[0];
             shape.rect =
-                sc_core::geom::Rect::new(Point { x: 0, y: y.0 }, Point { x: width, y: y.1 });
+                craft_core::geom::Rect::new(Point { x: 0, y: y.0 }, Point { x: width, y: y.1 });
             pin.shapes = vec![shape];
         }
     }
@@ -1912,7 +1913,7 @@ fn one_row_rails(
 
 #[test]
 fn a_cell_of_one_row_with_one_supply_on_both_edges_gives_no_vote_for_the_rail_of_the_rows() {
-    use sc_db::library::model::PinUse;
+    use craft_db::library::model::PinUse;
     let cells = [
         ("s", 4, 4, 9, 0),
         ("b", 2, 4, 0, 0),
@@ -2000,7 +2001,7 @@ fn mixed_heights_are_legal_in_every_scope_and_the_same_on_a_second_run() {
                 let (w, h) = [(4, 8), (6, 8), (4, 12)][kind];
                 cells.push((names[singles.len() + k].as_str(), w, h, x, y));
             }
-            let fail = |e: sc_api::diag::Diagnostic| TestCaseError::fail(format!("{e:?}"));
+            let fail = |e: craft_api::diag::Diagnostic| TestCaseError::fail(format!("{e:?}"));
             let (m, _) = model(&mixed(&cells, 8, 70));
             walls.set(walls.get() + talls.len());
             let (pos, orient, stats) =
@@ -2303,7 +2304,7 @@ fn an_over_full_block_is_emptied_towards_the_free_room() {
         assert!(tall == 0 || two.0 < 27.0, "{two:?}");
         // The same at 1, 8 and 16 threads.
         for t in [1, 8, 16] {
-            let r = sc_kernel::run_at(t, || run(&m, Scope::All)).unwrap();
+            let r = craft_kernel::run_at(t, || run(&m, Scope::All)).unwrap();
             assert!(r.0 == pos && r.1 == orient && r.2 == stats, "{t} threads");
         }
 

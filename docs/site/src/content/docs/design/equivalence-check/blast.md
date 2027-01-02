@@ -3,7 +3,7 @@ title: Bit-blaster
 description: The formally proved step from operators on words to clauses, its theorems, what stays trusted and what the proof costs.
 ---
 
-[sc-blast](/crates/sc-blast/) turns operators on words into gates and gates into clauses [@tseitin68]. **Its module `proved` is formally proved.** Lean checks this theorem about the Rust code that we compile:
+[craft-blast](/crates/craft-blast/) turns operators on words into gates and gates into clauses [@tseitin68]. **Its module `proved` is formally proved.** Lean checks this theorem about the Rust code that we compile:
 
 ```lean
 theorem blast_sound {I W P g} (h : Run I W P g) (value : I32 → Bool) :
@@ -16,14 +16,14 @@ The [LRAT checker](/design/equivalence-check/lrat/) says that clauses have no mo
 
 ```mermaid
 flowchart LR
-  caller["caller"] -->|"words, operators"| gates["sc-blast, proved"]
-  gates -->|"clauses"| checker["sc-lrat, proved"]
+  caller["caller"] -->|"words, operators"| gates["craft-blast, proved"]
+  gates -->|"clauses"| checker["craft-lrat, proved"]
   gates -->|"clauses"| solver["SAT solver"]
   solver -->|"LRAT proof"| checker
   checker -->|"refuted"| caller
 ```
 
-[sc-bv](/design/platform/bit-vector-solving/) uses it as an option: `Encoding::Proved` makes the clauses of the simplified formula with one store, and the proof checker gets them from the store, so an `unsat` is checked from the simplified formula on.
+[craft-bv](/design/platform/bit-vector-solving/) uses it as an option: `Encoding::Proved` makes the clauses of the simplified formula with one store, and the proof checker gets them from the store, so an `unsat` is checked from the simplified formula on.
 
 ## What is proved
 
@@ -32,7 +32,7 @@ flowchart LR
 | `blast_sound` | See above. For words of every width, each operator on words is the operation on `BitVec` of Lean (the table of the operators below). |
 | `inputs_distinct` | The literals of `input` are different from each other, so each input can have any value. |
 | `write_sound` | `write` returns when the sink does, and gives it clauses of the gates only. |
-| `write_problem` | The same with the checker of `sc-lrat` as the sink. |
+| `write_problem` | The same with the checker of `craft-lrat` as the sink. |
 | `refuted_roots` | When that checker says refuted, and each clause of its problem is one of the gates or the unit clause of a root, the roots are never true together, for any value of the inputs. |
 | `calls_return`, `wires_return`, `new_returns` | Each call returns, whatever its arguments are. |
 
@@ -58,7 +58,7 @@ Not proved, but tested for all operand values at widths 0 to 4 and random ones a
 
 - Lean, Charon, Aeneas with its models of the Rust library [@aeneas22], and `rustc`, as for the LRAT checker.
 - The definitions in `ScBlast/Spec.lean` and `ScLrat/Spec.lean`.
-- The caller: that its formula is the sequence of calls it made, that the roots are its assertions, and its implementation of `Sink`. The theorems model the sink of `sc-lrat` as `add_problem` with `is_ok`.
+- The caller: that its formula is the sequence of calls it made, that the roots are its assertions, and its implementation of `Sink`. The theorems model the sink of `craft-lrat` as `add_problem` with `is_ok`.
 
 ## How it works
 

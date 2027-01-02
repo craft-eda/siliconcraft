@@ -2,7 +2,7 @@
 //!
 //! [`check_golden`] lowers the frozen copy of the Word IR (`word.golden`) with the lowering of
 //! The stage `lower`, reads the netlist back as a Bit IR ([`crate::import()`]) and compares the two
-//! with `sc_check::check_comb`, paired by `sc_bit::name_key`, registers as cut points. A
+//! with `sc_check::check_comb`, paired by `craft_bit::name_key`, registers as cut points. A
 //! register that only one side has is `SYN0530`, except a register of the Word IR side that
 //! nothing reads, which the stage `dce` may have removed: it is proved unobservable on the
 //! lowered Word IR and left out of the comparison (`Checked::unread` counts them).
@@ -13,12 +13,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_db::{Design, LibSet};
+use craft_kernel::Job;
+use craft_word::WordIr;
 use sc_check::{CheckOpts, HintCounts, LocalIndex, comb_cut};
-use sc_db::{Design, LibSet};
-use sc_kernel::Job;
-use sc_word::WordIr;
 
 use crate::codes::SYN1117;
 use crate::lower::prove::{chain_unproved, prove_lowered};
@@ -28,17 +28,17 @@ use crate::seq_constprop::{HoldCheck, HoldInputs};
 /// `check`, the conflict budget of `sat`, and a seed from the run seed of `env`.
 #[must_use]
 pub fn check_opts(
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     check: &sc_check::CheckKnobs,
-    sat: &sc_sat::SatKnobs,
+    sat: &craft_sat::SatKnobs,
 ) -> CheckOpts {
     CheckOpts {
         sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
-        budget: sc_sat::Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        budget: craft_sat::Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
         escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
         members: sc_check::MEMBER_TRIES,
         local: check.local_match,
-        seed: env.rng(sc_kernel::TaskKey(0)).next_u64(),
+        seed: env.rng(craft_kernel::TaskKey(0)).next_u64(),
     }
 }
 
@@ -453,7 +453,7 @@ pub struct GoldenBit {
 /// tree that is not proved.
 ///
 /// A second round (the pass and the lowering again) runs only after a miss, once per round of
-/// misses. The roots of one round are proved in parallel (`sc_kernel::map_range`, in root order),
+/// misses. The roots of one round are proved in parallel (`craft_kernel::map_range`, in root order),
 /// as are the counter trees, so the verdicts and the diagnostics are the same at any thread
 /// count. Memory: the merged copy of the Word IR (shared columns), the logs of all trees of one
 /// lowering and, per thread, one solver over the final adder of one tree.
@@ -471,14 +471,16 @@ fn lower_proved(
     let mut opts = opts.clone();
     opts.tree_proof = Some(budget);
     let mut notes = Vec::new();
-    let mut exclude: std::collections::BTreeSet<sc_word::OpId> = std::collections::BTreeSet::new();
-    let mut chained: std::collections::BTreeSet<sc_word::OpId> = std::collections::BTreeSet::new();
+    let mut exclude: std::collections::BTreeSet<craft_word::OpId> =
+        std::collections::BTreeSet::new();
+    let mut chained: std::collections::BTreeSet<craft_word::OpId> =
+        std::collections::BTreeSet::new();
     // The products of `legalize_booth` this side leaves alone: those in a root whose counter
     // tree was not proved (the products the proof does not prove are found again each round).
-    let mut booth_out: std::collections::BTreeSet<(sc_word::OpId, u32)> =
+    let mut booth_out: std::collections::BTreeSet<(craft_word::OpId, u32)> =
         std::collections::BTreeSet::new();
     // The plans whose trees were built and not proved, in any round.
-    let mut plans_unproved: std::collections::BTreeSet<sc_core::id::DpRegionId> =
+    let mut plans_unproved: std::collections::BTreeSet<craft_core::id::DpRegionId> =
         std::collections::BTreeSet::new();
     loop {
         let cfg = crate::csa_merge::CsaCfg {
@@ -562,12 +564,12 @@ fn lower_proved(
 fn plan_notes(
     table: Option<&crate::lower::replay::PlanTable>,
     lowered: &Lowered,
-    unproved: &std::collections::BTreeSet<sc_core::id::DpRegionId>,
+    unproved: &std::collections::BTreeSet<craft_core::id::DpRegionId>,
 ) -> Vec<Diagnostic> {
     let Some(table) = table else {
         return Vec::new();
     };
-    let mut out: Vec<(sc_core::id::DpRegionId, String)> = table.refused.clone();
+    let mut out: Vec<(craft_core::id::DpRegionId, String)> = table.refused.clone();
     out.extend(lowered.replay.refused.iter().cloned());
     out.extend(
         lowered
@@ -643,8 +645,8 @@ fn lower_golden(
 /// What the propagation on the golden side used: the tops, the boundaries, the port bits that a
 /// constraint names.
 struct GoldenFacts {
-    tops: Vec<sc_bit::BModuleId>,
-    kept: Vec<sc_bit::BModuleId>,
+    tops: Vec<craft_bit::BModuleId>,
+    kept: Vec<craft_bit::BModuleId>,
     pins: crate::specialise::PinKeep,
 }
 
@@ -755,7 +757,7 @@ pub fn golden_bit_with(
         // The occurrences each plan puts into its parent, by the rule that names the copy.
         let mut copies = crate::scorr::check::Copies::new();
         let source = &lowered.bit;
-        let regions = |plan: &sc_bit::flat::FlatPlan<'_>| {
+        let regions = |plan: &craft_bit::flat::FlatPlan<'_>| {
             crate::scorr::check::add_copies(plan, source, &mut copies);
             Ok((None, 0))
         };
@@ -922,7 +924,7 @@ fn check_golden_mode(
 /// nets of the node of `subject` that it matches by structure.
 ///
 /// Modules pair by name. The cut inputs (ports, register outputs, cell and instance outputs)
-/// match by `sc_bit::name_key`; then a gate matches the gate of `subject` of the same kind on
+/// match by `craft_bit::name_key`; then a gate matches the gate of `subject` of the same kind on
 /// the matched fanins (structural hashing; an XOR up to the complements of its fanins). Logic
 /// that the stage `logic_opt` replaced has no match and no entry. The table is a guess: a node of
 /// `lowered` with another function than its match would only make a wrong hint.
@@ -1012,7 +1014,10 @@ fn match_module(
         state[k] = State::Match(Lit::FALSE);
     }
     // The cut inputs by name.
-    let (kl, ks) = (sc_bit::name_key(lowered, m), sc_bit::name_key(subject, sm));
+    let (kl, ks) = (
+        craft_bit::name_key(lowered, m),
+        craft_bit::name_key(subject, sm),
+    );
     let inputs: HashMap<String, Lit> = comb_cut(subject, sm)
         .inputs
         .iter()

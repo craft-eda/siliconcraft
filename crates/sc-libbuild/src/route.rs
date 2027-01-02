@@ -6,15 +6,15 @@
 //! when it is not rectilinear). A generated via keeps its parameters and the rectangles they
 //! give (`LB0068` when they give none).
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::LayerId;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::LayerId;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{
     Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, ViaDef, ViaParams, ViaRule,
     ViaRuleLayer,
 };
-use sc_format::Span;
-use sc_lef::{Lef, Via, ViaGen};
+use craft_format::Span;
+use craft_lef::{Lef, Via, ViaGen};
 
 use crate::codes::{
     LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068, LB0070, LB0071,
@@ -66,8 +66,8 @@ fn threshold(dbu: DbuPerMicron, v: f64) -> f64 {
 /// `SPACINGTOMINSPAN`) as its ceiling. The values compared for equality (the exact spacings
 /// and the two span lengths of `EXACTSPANLENGTHSPACING`) have no such form and are left to the
 /// rounding of the other property lengths.
-fn routing_bounds(dbu: DbuPerMicron, table: &mut sc_lef::RoutingSpacingTable) {
-    use sc_lef::{RoutingTableKind, SpanAllowance, SpanRowEol};
+fn routing_bounds(dbu: DbuPerMicron, table: &mut craft_lef::RoutingSpacingTable) {
+    use craft_lef::{RoutingTableKind, SpanAllowance, SpanRowEol};
     let floor = |v: &mut f64| *v = threshold(dbu, *v);
     let ceil = |v: &mut f64| *v = on_grid(dbu, *v, f64::ceil);
     table.except_eol.iter_mut().for_each(ceil);
@@ -247,9 +247,9 @@ pub(crate) fn route(
 /// and its `MINCUTS` cut layers (LEF/DEF 6.0 p76); another kind is `LB0085`.
 fn non_default(
     t: &Tech<'_>,
-    n: &sc_lef::NonDefault,
+    n: &craft_lef::NonDefault,
     ctx: &mut Ctx,
-) -> sc_db::library::NonDefaultRule {
+) -> craft_db::library::NonDefaultRule {
     let owner = format!("non-default rule {}", n.rule.name);
     let wants = n
         .rule
@@ -305,7 +305,7 @@ fn round58(
     d
 }
 
-fn layer_rules(t: &Tech<'_>, l: &sc_lef::Layer, ctx: &mut Ctx) -> LayerRules {
+fn layer_rules(t: &Tech<'_>, l: &craft_lef::Layer, ctx: &mut Ctx) -> LayerRules {
     let owner = format!("layer {}", l.name);
     for name in l.rules.layer_refs() {
         t.need_layer(name, &owner, l.span, ctx);
@@ -313,7 +313,7 @@ fn layer_rules(t: &Tech<'_>, l: &sc_lef::Layer, ctx: &mut Ctx) -> LayerRules {
     let what = format!("{owner} rule");
     let mut src = l.rules.clone();
     for table in &mut src.spacing_tables {
-        if let sc_lef::SpacingTable::ParallelRunLength {
+        if let craft_lef::SpacingTable::ParallelRunLength {
             lengths, widths, ..
         } = table
         {
@@ -655,7 +655,12 @@ fn generated(
     })
 }
 
-fn via_rule(t: &Tech<'_>, r: &sc_lef::ViaRule, vias: &[ViaDef], ctx: &mut Ctx) -> Option<ViaRule> {
+fn via_rule(
+    t: &Tech<'_>,
+    r: &craft_lef::ViaRule,
+    vias: &[ViaDef],
+    ctx: &mut Ctx,
+) -> Option<ViaRule> {
     let owner = format!("via rule {}", r.name);
     let mut layers = Vec::with_capacity(r.layers.len());
     for l in &r.layers {
@@ -842,15 +847,15 @@ END list
 END LIBRARY
 ";
 
-    fn run(src: &str) -> (RouteRules, Vec<sc_api::diag::Diagnostic>) {
-        let (lef, _) = sc_lef::read(src.as_bytes(), "t.tlef").unwrap();
+    fn run(src: &str) -> (RouteRules, Vec<craft_api::diag::Diagnostic>) {
+        let (lef, _) = craft_lef::read(src.as_bytes(), "t.tlef").unwrap();
         let mut ctx = Ctx::new();
         let (dbu, _, layers, _) = crate::physical::tech(&lef, "t.tlef", &mut ctx).unwrap();
         let r = route(&lef, "t.tlef", dbu, &layers, &mut ctx);
         (r, ctx.finish())
     }
 
-    fn has(d: &[sc_api::diag::Diagnostic], code: &str, msg: &str) -> bool {
+    fn has(d: &[craft_api::diag::Diagnostic], code: &str, msg: &str) -> bool {
         d.iter()
             .any(|d| d.code().as_str() == code && d.message.contains(msg))
     }
@@ -860,7 +865,7 @@ END LIBRARY
         let (rr, d) = run(TECH);
         assert!(
             d.iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{d:?}"
         );
         let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
@@ -909,7 +914,7 @@ END LIBRARY
         let (rr, d) = run(&src);
         assert!(!has(&d, "LB0002", ""), "{d:?}");
         let [
-            sc_db::library::SpacingTable::ParallelRunLength {
+            craft_db::library::SpacingTable::ParallelRunLength {
                 lengths,
                 widths,
                 spacing,
@@ -1115,7 +1120,7 @@ END LIBRARY
         );
         assert_eq!(
             a[2].except_edge_length,
-            Some(sc_db::library::AreaEdgeLength {
+            Some(craft_db::library::AreaEdgeLength {
                 min: Some(40),
                 max: 90
             })
@@ -1156,7 +1161,7 @@ END LIBRARY
         // The rule with a class of the layer above waits for it and comes after the other.
         assert_eq!(
             e[0].need,
-            sc_db::library::EolEnclosureNeed::ExceptSpacing {
+            craft_db::library::EolEnclosureNeed::ExceptSpacing {
                 enclosure: 20,
                 spacing: 120
             }
@@ -1179,7 +1184,7 @@ END LIBRARY
     /// three rules gives another number.
     #[test]
     fn routing_spacing_tables_are_stored_in_dbu() {
-        use sc_db::library::{
+        use craft_db::library::{
             RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanRowEol,
             TwoWidthsRow,
         };
@@ -1268,7 +1273,7 @@ END LIBRARY
     /// Every clause of a keep-out rule and the line end gaps reach the library, in DBU.
     #[test]
     fn keep_out_clauses_and_line_end_gaps_are_in_dbu() {
-        use sc_db::library::{
+        use craft_db::library::{
             EnclosureSide, KeepOutClauses, KeepOutCut, KeepOutEdge, KeepOutLineEnd,
             KeepOutOtherEol, KeepOutWay,
         };
@@ -1349,7 +1354,7 @@ END LIBRARY
         let except = t.layer.as_ref().unwrap().except_enclosure.unwrap();
         assert_eq!(
             (except.enclosure, except.side),
-            (13, Some(sc_db::library::EnclosureSide::Below))
+            (13, Some(craft_db::library::EnclosureSide::Below))
         );
         let adjacent = &rr.layers[1].adjacent_cuts[0];
         let enclosed = adjacent.enclosure.unwrap();
@@ -1370,7 +1375,7 @@ END LIBRARY
                 adjacent.prl.map(|p| p.prl)
             ),
             (
-                Some(sc_db::library::EnclosureSide::Below),
+                Some(craft_db::library::EnclosureSide::Below),
                 13,
                 Some(50),
                 Some(-2)

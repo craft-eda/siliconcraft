@@ -7,17 +7,17 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_core::geom::Point;
-use sc_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_core::id::{LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_db::{Design, MasterRef, Snapshot};
 use sc_ctree::{Adopted, NodeData, Obj, Role, Tree};
 use sc_cts::tune::SLEWS;
 use sc_cts::{
     BuildLimits, Built, DelayModel, Evaluation, GreedyDme, LevelCluster, NodeKind, Sink,
     TreeBuilder, TreeInput, evaluate,
 };
-use sc_db::{Design, MasterRef, Snapshot};
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove};
 use sc_timing::Timer;
 
@@ -69,7 +69,7 @@ pub(super) fn jobs(
     timer: &Timer,
 ) -> (Vec<Job>, Vec<usize>) {
     let trees = a.record.trees();
-    let placement = sc_db::DesignPlacement::of(db_id, snap);
+    let placement = craft_db::DesignPlacement::of(db_id, snap);
     let mut out = Vec::with_capacity(trees.len());
     for (i, t) in trees.iter().enumerate() {
         let mut sinks = Vec::new();
@@ -193,7 +193,7 @@ pub(super) fn without_root_buffer(b: &Built) -> Option<Built> {
     reason = "the gate, its tree and the limits"
 )]
 fn drive_without_buffer(
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
     d: &Design,
     input: PinId,
     root: Obj,
@@ -289,8 +289,8 @@ pub(super) fn build_all(
     model: &dyn DelayModel,
     roots: &Roots,
     lim: &BuildLimits,
-    marks: &sc_db::dont_touch::DontTouch,
-    job: &sc_kernel::Job,
+    marks: &craft_db::dont_touch::DontTouch,
+    job: &craft_kernel::Job,
     level_builder: bool,
     live: &Live,
     sites: Option<&dyn sc_cts::tune::Sites>,
@@ -330,7 +330,7 @@ pub(super) fn build_all(
             .collect();
         // Per gate input, in parallel: the tree below as the gate drives it, the offset and the
         // latency below at the other input slews.
-        let read = sc_kernel::try_map(&inputs, |_, &(i, k, c, p)| {
+        let read = craft_kernel::try_map(&inputs, |_, &(i, k, c, p)| {
             let Some(m) = made[c].as_ref() else {
                 return Err(Diagnostic::new(
                     sc_cts::codes::INTERNAL,
@@ -415,7 +415,7 @@ pub(super) fn build_all(
         } else {
             &GreedyDme
         };
-        let built = sc_kernel::try_map(&level_jobs, |_, j| {
+        let built = craft_kernel::try_map(&level_jobs, |_, j| {
             let mut b = builder.build(
                 &TreeInput {
                     root: j.root,
@@ -563,7 +563,7 @@ pub(super) fn record_nodes(
         let par = anchor[p];
         let pp = point[p];
         let detour = |q: Point| {
-            i32::try_from((wire - sc_core::geom::manhattan(pp, q)).max(0)).unwrap_or(i32::MAX)
+            i32::try_from((wire - craft_core::geom::manhattan(pp, q)).max(0)).unwrap_or(i32::MAX)
         };
         net[i] = net[p];
         match v.kind {

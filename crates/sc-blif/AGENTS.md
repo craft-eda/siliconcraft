@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Layer 1, see `xtask/layers.toml`. Reads the Berkeley Logic Interchange Format (BLIF, July 28, 1992): the model (`model.rs`: `Blif`, `Model`, `Node`, `Latch`), the reader (`read.rs`), the conversion of a combinational model to an `sc_aiger::Aig` (`aig.rs`, `to_aig`: balanced OR of balanced ANDs per cover, structural hashing, nodes in dependency order found without recursion) and the construct table (`constructs.rs`). It knows no Bit IR and no database: `sc-bit` turns the AIG into a module (`aig_to_module`).
+Layer 1, see `xtask/layers.toml`. Reads the Berkeley Logic Interchange Format (BLIF, July 28, 1992): the model (`model.rs`: `Blif`, `Model`, `Node`, `Latch`), the reader (`read.rs`), the conversion of a combinational model to an `craft_aiger::Aig` (`aig.rs`, `to_aig`: balanced OR of balanced ANDs per cover, structural hashing, nodes in dependency order found without recursion) and the construct table (`constructs.rs`). It knows no Bit IR and no database: `craft-bit` turns the AIG into a module (`aig_to_module`).
 
-- Depends on `sc-api` and `sc-aiger`; `proptest` is a dev-dependency.
+- Depends on `craft-api` and `craft-aiger`; `proptest` is a dev-dependency.
 - Codes use the prefix `BLF` (`BLF0001` to `BLF0015` errors, `BLF0101` and `BLF0102` notes), in `CODES` (`src/codes.rs`).
 - The BLIF inventory is `data/blif-inventory.tsv`; `cargo xtask coverage` checks it against `src/constructs.rs`. Rows of version `extra` are commands that files of lsils/benchmarks have and the reference does not show; the file that has them is named in the row.
 - Test: `./dev cargo nextest run -p sc-blif`.

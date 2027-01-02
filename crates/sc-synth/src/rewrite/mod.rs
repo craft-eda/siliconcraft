@@ -14,7 +14,7 @@
 //! - [`RemapGenerator`] is the timing remap (the critical region, the area recovery): where a
 //!   round starts, how far its regions grow and how one is covered;
 //! - [`run_rounds`] is the round loop of the netlist target on the generic driver of
-//!   `sc_pass::rewrite` (`drive` for the loop, `run_round` for the waves; `NetTarget` and `NetGen`
+//!   `craft_pass::rewrite` (`drive` for the loop, `run_round` for the waves; `NetTarget` and `NetGen`
 //!   are the target and the generator): the loop over `rewrite_round` with a mark per round,
 //!   the commit and sync of the splices, and the [`RoundHooks`] of the caller (`after_splice`,
 //!   `judge`, `replan`);
@@ -48,6 +48,7 @@ pub use bit_check::{CompactionRefinement, Renumbering, RewriteRefinement};
 pub use bit_refactor::RefactorGen;
 pub use bit_resub::ResubGen;
 pub use bit_rwr::RewriteGen;
+pub use craft_pass::rewrite::{Layout, Seeding};
 pub use driver::{
     Contest, Ended, Flow, Next, RoundEdit, RoundError, RoundHooks, RoundScore, Rounds, Verdict,
     area_delta, run_rounds,
@@ -57,7 +58,6 @@ pub use generator::{GroupRange, RemapGenerator, Selector};
 pub use hooks::Armed;
 pub use hooks::Hooks;
 pub use report::{NoopWhy, Planned, ScopeReport, SplicedRegion};
-pub use sc_pass::rewrite::{Layout, Seeding};
 pub use state::{EngineState, fixed_names};
 pub use word::{
     ExpandCost, ExpandGen, ExpandOut, ExpandRule, ExpandTarget, ExpandWindow, RuleGen, read_item,

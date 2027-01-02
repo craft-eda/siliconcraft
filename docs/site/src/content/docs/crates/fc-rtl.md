@@ -1,0 +1,12 @@
+---
+title: fc-rtl
+description: The RTL side of the equivalence checker, with the slang AST reader and the own mapping.
+---
+
+Layer 3, in the isolated group of the equivalence crates. It uses `craft-model`.
+
+`fc-rtl` holds the slang AST JSON reader, the mapping rules (one module per area under `map/`) and the construct table. Every mapping module exports `SUPPORTED`; `constructs()` and `support()` read their union. The codes use EQV 0100 to EQV 0199.
+
+It depends on `craft-model` and `craft-api`.
+
+Design page: [Equivalence](/design/equivalence-check/).

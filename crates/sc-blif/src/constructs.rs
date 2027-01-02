@@ -3,8 +3,8 @@
 //! The inventory (`data/blif-inventory.tsv`) lists every construct of the reference with its
 //! section; `cargo xtask coverage` checks the table against it.
 
-use sc_api::construct_table;
-use sc_api::coverage::Construct;
+use craft_api::construct_table;
+use craft_api::coverage::Construct;
 
 /// The versions of the reference that inventory entries cite.
 pub const VERSIONS: &[&str] = &["1992-07-28"];

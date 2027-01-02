@@ -20,8 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{map_range, sort_by_key};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{map_range, sort_by_key};
 
 use crate::path::TNS_SCALE;
 use crate::timer::{Timer, invariant};

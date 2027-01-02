@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft_core::geom::Rect;
+use craft_db::Design;
 use rayon::prelude::*;
-use sc_core::geom::Rect;
-use sc_db::Design;
 
 use crate::build::{MAX_ZMAX, content_id, meta_notes, size_level, span};
 use crate::container::Meta;
@@ -150,13 +150,13 @@ impl Stats {
     /// The statistics of `leaves`. They are cut into at most one slice per worker thread, which
     /// bounds the histograms that are alive.
     pub(crate) fn of_leaves(leaves: &[Leaf]) -> Stats {
-        let workers = sc_kernel::pool::threads().max(1);
+        let workers = craft_kernel::pool::threads().max(1);
         let part = |slice: &[Leaf]| {
             let mut s = Stats::new();
             s.add(slice);
             s
         };
-        sc_kernel::reduce::tree_reduce(
+        craft_kernel::reduce::tree_reduce(
             leaves,
             leaves.len().div_ceil(workers).max(1),
             part,
@@ -168,7 +168,7 @@ impl Stats {
     /// The statistics and the notes of the shapes of `d`, with no rectangle kept.
     fn of_design(d: &Design) -> (Stats, Notes) {
         let shapes = Shapes::of(d);
-        let (stats, notes) = sc_kernel::reduce::tree_reduce(
+        let (stats, notes) = craft_kernel::reduce::tree_reduce(
             &shapes.jobs,
             shapes.jobs.len().div_ceil(PARTS).max(1),
             |jobs| {
@@ -328,7 +328,7 @@ impl Survey {
             dbu_per_micron: design
                 .libs
                 .as_deref()
-                .map_or(0, sc_db::LibSet::dbu_per_micron),
+                .map_or(0, craft_db::LibSet::dbu_per_micron),
             groups,
             layers,
             layer_sizes: stats.sizes(),

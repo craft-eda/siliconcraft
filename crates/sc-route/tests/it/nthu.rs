@@ -1,7 +1,7 @@
 //! The 2D stage of `route.global.engine = nthu`: the plane on hand cases, one test per rule with
 //! a fault switch that turns the rule off, and the engine on random cases.
 
-use sc_kernel::{Job, run_at};
+use craft_kernel::{Job, run_at};
 use sc_route::maze::for_wire_demand;
 use sc_route::nthu::plane::{Faults, Net, Plane, Tp, edge_between};
 use sc_route::router::{PatternRouter, RouterParts, WINDOW};
@@ -1127,7 +1127,7 @@ fn a_first_refinement_iteration_that_does_not_lower_the_overflow_is_idle() {
     // Every track is blocked, so every wire overflows and no route lowers the overflow: the
     // refinement stage finds nothing to gain and, with a patience of 1, ends after its first
     // iteration, which is already no lower than the overflow the main stage left.
-    use sc_core::geom::Rect;
+    use craft_core::geom::Rect;
     let all: Vec<Vec<Rect>> = vec![
         vec![Rect::new(
             crate::common::pt(0, 0),

@@ -24,12 +24,12 @@
 mod refine;
 mod roles;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
-use sc_core::id::{NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, Mark};
-use sc_pass::{SelfCheck, Subject, SubjectCodes};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues, Knobs as _};
+use craft_core::id::{NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, Mark};
+use craft_pass::{SelfCheck, Subject, SubjectCodes};
 
 use crate::codes::{SYN1601, SYN1602, SYN1603, SYN1604, SYN1605, SYN1607};
 use crate::knobs::RunSelfCheck;
@@ -135,7 +135,7 @@ pub fn self_check(knobs: &KnobValues) -> Result<SelfCheck, Diagnostic> {
         Some(KnobValue::Int(n)) if *n >= 2 => u32::try_from(*n).unwrap_or(u32::MAX),
         _ => {
             return Err(Diagnostic::new(
-                sc_api::diag::API0003,
+                craft_api::diag::API0003,
                 "knob `synth.self_check_patterns` is missing or is not an integer of at least 2",
             ));
         }
@@ -279,7 +279,7 @@ pub fn verify_design(d: &Design) -> Vec<Diagnostic> {
 }
 
 /// Why `net` cannot be on a pin or port of `module`, if it cannot.
-fn bad_net(d: &Design, net: NetId, module: sc_core::id::ModuleId) -> Option<&'static str> {
+fn bad_net(d: &Design, net: NetId, module: craft_core::id::ModuleId) -> Option<&'static str> {
     if !d.nets.is_alive(net) {
         Some("which is dead")
     } else if *d.nets.parent.get(net.raw()) != module {

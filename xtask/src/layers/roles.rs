@@ -4,13 +4,13 @@
 //! on an entry that neither `modules` nor `pending` names, and on a listed name that does not
 //! exist. The role scan parses the Rust files of every workspace crate that has a layer (outside
 //! `tests/`, `benches/`, `examples/` and `#[cfg(test)]` code) and finds the impls of the traits
-//! that give a type a role: a command (`sc_api::command::Command`, `ErasedCommand`) and a pass
-//! (`sc_pass::Pass`, `Subject`, `Check`). A command may be implemented in a crate of the command
-//! layer, in `sc-api` (the blanket impl of `ErasedCommand`) and in the files of `sc-app` that
+//! that give a type a role: a command (`craft_api::command::Command`, `ErasedCommand`) and a pass
+//! (`craft_pass::Pass`, `Subject`, `Check`). A command may be implemented in a crate of the command
+//! layer, in `craft-api` (the blanket impl of `ErasedCommand`) and in the files of `sc-app` that
 //! `commands` and `pending` name; a pass family trait only in the crates of `pass-layers`.
 //!
 //! The trait of an `impl` is resolved through the `use` items in scope (renames, groups, `self`,
-//! globs, `extern crate`) and through full paths, so `use sc_pass::Pass as P; impl P<..> for` is
+//! globs, `extern crate`) and through full paths, so `use craft_pass::Pass as P; impl P<..> for` is
 //! found. A path that a crate re-exports under another crate's name is not followed: the traits
 //! have no re-export, and a re-export would be a change of this table.
 //!
@@ -65,8 +65,8 @@ enum Role {
 fn role_of(path: &[String]) -> Option<(Role, &str)> {
     let (first, last) = (path.first()?, path.last()?);
     match (first.as_str(), last.as_str()) {
-        ("sc_api", "Command" | "ErasedCommand") => Some((Role::Command, last)),
-        ("sc_pass", "Pass" | "Subject" | "Check") => Some((Role::Pass, last)),
+        ("craft_api", "Command" | "ErasedCommand") => Some((Role::Command, last)),
+        ("craft_pass", "Pass" | "Subject" | "Check") => Some((Role::Pass, last)),
         _ => None,
     }
 }
@@ -133,7 +133,7 @@ impl FileCtx<'_> {
 
     /// Whether this file may hold commands.
     fn may_hold_commands(&self) -> bool {
-        if self.layer == self.app.command_layer || self.krate == "sc-api" {
+        if self.layer == self.app.command_layer || self.krate == "craft-api" {
             return true;
         }
         self.krate == self.app.krate
@@ -308,7 +308,7 @@ impl Roles<'_, '_> {
             ),
             Role::Pass => (
                 ctx.may_hold_passes(),
-                "a pass, subject or check lives in a domain crate (layers 2 and 3) on the `sc-pass` contract",
+                "a pass, subject or check lives in a domain crate (layers 2 and 3) on the `craft-pass` contract",
             ),
         };
         if !ok {
@@ -642,8 +642,8 @@ mod tests {
         scan_source(&ctx, text)
     }
 
-    const CMD: &str = "use sc_api::command::Command;\nstruct C;\nimpl Command<Ctx> for C {}\n";
-    const PASS: &str = "use sc_pass::Pass;\nstruct P;\nimpl Pass<S> for P {}\n";
+    const CMD: &str = "use craft_api::command::Command;\nstruct C;\nimpl Command<Ctx> for C {}\n";
+    const PASS: &str = "use craft_pass::Pass;\nstruct P;\nimpl Pass<S> for P {}\n";
 
     #[test]
     fn a_pass_in_sc_app_fails() {
@@ -669,7 +669,7 @@ mod tests {
             scan("sc-synth", 3, "scorr/mod.rs", PASS),
             Vec::<String>::new()
         );
-        assert_eq!(scan("sc-pass", 2, "run.rs", PASS), Vec::<String>::new());
+        assert_eq!(scan("craft-pass", 2, "run.rs", PASS), Vec::<String>::new());
     }
 
     #[test]
@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn a_command_in_a_domain_crate_fails() {
-        for (krate, layer) in [("sc-timing", 3), ("sc-io", 2), ("sc-cli", 6)] {
+        for (krate, layer) in [("sc-timing", 3), ("sc-io", 2), ("craft-cli", 6)] {
             let v = scan(krate, layer, "query.rs", CMD);
             assert_eq!(v.len(), 1, "{krate}: {v:?}");
             assert!(v[0].contains("impl Command"), "{v:?}");
@@ -729,47 +729,50 @@ mod tests {
     fn sc_api_may_implement_its_own_blanket_command() {
         let text =
             "impl<C, T: crate::command::Command<C>> crate::command::ErasedCommand<C> for T {}\n";
-        assert_eq!(scan("sc-api", 0, "command.rs", text), Vec::<String>::new());
+        assert_eq!(
+            scan("craft-api", 0, "command.rs", text),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn a_renamed_import_is_found() {
-        let text = "use sc_pass::Pass as P;\nimpl P<S> for X {}\n";
+        let text = "use craft_pass::Pass as P;\nimpl P<S> for X {}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 1);
-        let text = "use sc_pass as sp;\nimpl sp::Check<S> for X {}\n";
+        let text = "use craft_pass as sp;\nimpl sp::Check<S> for X {}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 1);
-        let text =
-            "use sc_pass::{self as sp, Pass};\nimpl sp::Subject for X {}\nimpl Pass<S> for Y {}\n";
+        let text = "use craft_pass::{self as sp, Pass};\nimpl sp::Subject for X {}\nimpl Pass<S> for Y {}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 2);
-        let text = "extern crate sc_pass as sp;\nimpl sp::Pass<S> for X {}\n";
+        let text = "extern crate craft_pass as sp;\nimpl sp::Pass<S> for X {}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 1);
-        let text = "use sc_api::command::Command as Cmd;\nimpl Cmd<Ctx> for X {}\n";
+        let text = "use craft_api::command::Command as Cmd;\nimpl Cmd<Ctx> for X {}\n";
         assert_eq!(scan("sc-timing", 3, "a.rs", text).len(), 1);
     }
 
     #[test]
     fn a_glob_and_a_full_path_are_found() {
-        let text = "use sc_pass::*;\nimpl Pass<S> for X {}\n";
+        let text = "use craft_pass::*;\nimpl Pass<S> for X {}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 1);
-        let text = "impl sc_pass::Pass<S> for X {}\nimpl ::sc_api::command::Command<C> for Y {}\n";
+        let text =
+            "impl craft_pass::Pass<S> for X {}\nimpl ::craft_api::command::Command<C> for Y {}\n";
         assert_eq!(scan("sc-timing", 3, "a.rs", text).len(), 1);
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 2);
     }
 
     #[test]
     fn an_impl_in_a_function_body_is_found() {
-        let text = "fn f() { use sc_pass::Pass; impl Pass<S> for X {} }\n";
+        let text = "fn f() { use craft_pass::Pass; impl Pass<S> for X {} }\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text).len(), 1);
     }
 
     #[test]
     fn test_code_and_other_traits_are_not_findings() {
-        let text = "#[cfg(test)]\nmod tests {\n use sc_pass::Pass;\n impl Pass<S> for X {}\n}\n";
+        let text = "#[cfg(test)]\nmod tests {\n use craft_pass::Pass;\n impl Pass<S> for X {}\n}\n";
         assert_eq!(scan("sc-app", 5, "a.rs", text), Vec::<String>::new());
         let text = "use crossterm::Command;\nimpl Command for SetScrollRegion {}\n";
-        assert_eq!(scan("sc-cli", 6, "a.rs", text), Vec::<String>::new());
-        let text = "use sc_api::command::Command;\nimpl Command<C> for X {}\nmod m { use crossterm::Command; impl Command for Y {} }\n";
-        assert_eq!(scan("sc-cli", 6, "a.rs", text).len(), 1);
+        assert_eq!(scan("craft-cli", 6, "a.rs", text), Vec::<String>::new());
+        let text = "use craft_api::command::Command;\nimpl Command<C> for X {}\nmod m { use crossterm::Command; impl Command for Y {} }\n";
+        assert_eq!(scan("craft-cli", 6, "a.rs", text).len(), 1);
         assert_eq!(
             scan("sc-timing", 3, "a.rs", "impl Drop for X {}\n"),
             Vec::<String>::new()

@@ -4,8 +4,8 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_db::LibSet;
-use sc_db::library::{
+use craft_db::LibSet;
+use craft_db::library::{
     ArcKind, FnVar, Function, Master, MasterClass, PinDirection, PinUse, Repeater, Sense,
 };
 
@@ -58,7 +58,7 @@ fn timer_rule(m: &Master) -> bool {
 
 fn names(libs: &LibSet, f: impl Fn(&Master) -> bool) -> Vec<String> {
     let mut v: Vec<String> = (0..libs.cell_count())
-        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .map(|i| libs.master(craft_core::id::LibCellId::new(i)))
         .filter(|m| f(m))
         .map(|m| m.name.clone())
         .collect();

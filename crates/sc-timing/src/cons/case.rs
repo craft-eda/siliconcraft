@@ -4,7 +4,7 @@
 //! [`resolve`](super::resolve); `constants::propagate` then applies the values to the
 //! graph.
 
-use sc_db::constraints::{Constraint, ObjSpec};
+use craft_db::constraints::{Constraint, ObjSpec};
 
 use super::query::Want;
 use super::{Cx, Obj};

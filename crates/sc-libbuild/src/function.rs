@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use sc_db::library::{Aig, FnVar, Function};
-use sc_liberty::expr::Expr;
+use craft_db::library::{Aig, FnVar, Function};
+use craft_liberty::expr::Expr;
 
 /// The most variables a truth table holds.
 pub(crate) const TT_MAX_VARS: usize = 6;
@@ -219,8 +219,8 @@ pub(crate) fn unateness(f: &Function, var: FnVar) -> Option<Unate> {
 
 #[cfg(test)]
 mod tests {
-    use sc_format::Span;
-    use sc_liberty::expr::parse;
+    use craft_format::Span;
+    use craft_liberty::expr::parse;
 
     use super::*;
 

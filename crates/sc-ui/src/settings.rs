@@ -1,4 +1,4 @@
-use sc_craft_adapter::{docking::Workspace, theme::Brightness};
+use craft_ui_adapter::{docking::Workspace, theme::Brightness};
 use serde::{Deserialize, Serialize};
 
 pub const KEY: &str = "siliconcraft.ui.v1";

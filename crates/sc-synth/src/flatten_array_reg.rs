@@ -15,7 +15,7 @@
 //!
 //! - the register of `N` rows of `S * W` bits becomes the register of `N * S` elements of `W`
 //!   bits (the data and the reset value are the same bits in the new type). Its name is
-//!   `sc_word::slot_array_name`: element `r * S + s` has the name that slot `s` of row `r` had as
+//!   `craft_word::slot_array_name`: element `r * S + s` has the name that slot `s` of row `r` had as
 //!   part of the name of its row, so a flop keeps the name of the RTL index that writes it. The
 //!   names of a row list its slots in the order of the RTL and its bits from the most significant,
 //!   so the name of the old register cannot be used for the new one;
@@ -58,10 +58,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Bits, OpId, OpKind, OpSpec, Reset, ResetKind, Ty, ValueId, WModuleId, WordIr,
     array_element_name, element_name, slot_array_name,
 };
@@ -865,7 +865,9 @@ fn plan_reg(ir: &WordIr, c: &Cand, fault: Option<FlattenFault>) -> Option<Plan> 
     if shape.reset.is_some() {
         dead.push(op_of(ir, rargs[2 + usize::from(shape.enable) + 1]));
     }
-    let name = ir.str(sc_word::StrId::new(ir.op_attr(c.reg)[1])).to_owned();
+    let name = ir
+        .str(craft_word::StrId::new(ir.op_attr(c.reg)[1]))
+        .to_owned();
     let new_name = slot_array_name(&name, rows, slots, elem)?;
     Some(Plan {
         module: c.module,
@@ -1150,10 +1152,10 @@ impl FlattenArrayReg {
         "Make a register of rows of slots one register of slots, so a write takes no read of its row",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(&[craft_api::fact::Fact::Word], &[craft_api::fact::Fact::Word])
     .with_knobs(&["synth", "run.self_check"])
     .with_phases(&["flatten_array_reg"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["retype_array_reg"])
     .with_input_kinds(&["reg"])
     .with_check(CheckKind::Output {
@@ -1292,7 +1294,7 @@ impl FlattenRefinement {
             .ops_of(reg.module)
             .into_iter()
             .filter(|o| a.op_kind(*o) == OpKind::Reg)
-            .find(|o| a.str(sc_word::StrId::new(a.op_attr(*o)[1])) == reg.new_name)
+            .find(|o| a.str(craft_word::StrId::new(a.op_attr(*o)[1])) == reg.new_name)
             .map(|o| a.value_ty(result(a, o)));
         let want = Ty::array(reg.rows.checked_mul(reg.slots)?, reg.w);
         if ty != want {
@@ -1324,7 +1326,7 @@ impl FlattenRefinement {
     }
 }
 
-impl sc_pass::Check<WordSubject> for FlattenRefinement {
+impl craft_pass::Check<WordSubject> for FlattenRefinement {
     type Evidence = FlattenEvidence;
 
     fn check(
@@ -1334,12 +1336,12 @@ impl sc_pass::Check<WordSubject> for FlattenRefinement {
         evidence: &FlattenEvidence,
         env: &Env,
         patterns: u32,
-    ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
-        let mut found: Vec<sc_pass::Mismatch> = evidence
+    ) -> Result<Vec<craft_pass::Mismatch>, Diagnostic> {
+        let mut found: Vec<craft_pass::Mismatch> = evidence
             .regs
             .iter()
             .filter_map(|r| Self::names_wrong(after, r).map(|what| (r, what)))
-            .map(|(r, what)| sc_pass::Mismatch {
+            .map(|(r, what)| craft_pass::Mismatch {
                 unit: r.module_name.clone(),
                 what,
                 pattern: 0,
@@ -1402,7 +1404,7 @@ fn add_bit_node(
             m,
             *like,
             OpSpec::Icmp {
-                pred: sc_word::Pred::Eq,
+                pred: craft_word::Pred::Eq,
                 a: value(*a),
                 b: value(*b),
             },

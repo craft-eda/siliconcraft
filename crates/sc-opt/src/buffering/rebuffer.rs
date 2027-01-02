@@ -53,18 +53,18 @@ use crate::rebuffer::{
 };
 use crate::remove::{self, Guard, RemovePlan, Scope};
 use crate::{Entry, Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, site_widths, usable_buffers};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_db::{DesignPlacement, LibSet, PlacementView, PortDir, Snapshot};
+use craft_kernel::{Cx, try_map_costed};
 use sc_buffer::Sizes;
 use sc_buffer::choose::{fast_buffers, target_slew};
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink};
 use sc_buffer::vg::Source as VgSource;
 use sc_buffer::vg::critical_len;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Q_FREE, Src, StageModel, StageSink, Term};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
-use sc_db::{DesignPlacement, LibSet, PlacementView, PortDir, Snapshot};
-use sc_kernel::{Cx, try_map_costed};
 use sc_synth::DontUse;
 use sc_timing::drc::{DrcIndex, GenericLimits};
 use sc_timing::stage::StageWire;
@@ -582,7 +582,7 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
             .master(lp.cell)
             .seq
             .as_ref()
-            .is_some_and(|s| s.kind == sc_db::library::SeqKind::Latch);
+            .is_some_and(|s| s.kind == craft_db::library::SeqKind::Latch);
         leaves.push(LeafData {
             src: Src::Pin(p),
             at,
@@ -632,7 +632,7 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
     let keep_port = match root.id {
         RootId::Pin(driver) => {
             // The port of the same name and bit as the net: the text writes that net as the port.
-            use sc_core::names::NameLookup as _;
+            use craft_core::names::NameLookup as _;
             let (net, bit) = (d.net_name(root_net), d.nets.bit_of(root_net));
             out_ports
                 .iter()
@@ -657,7 +657,7 @@ fn prepare(env: &Env<'_>, flat: u32, inner: bool) -> Result<Prepared, Why> {
 
 /// The capacitance of the pin `name` of `m` in fF, the larger edge as the timer reads it; NaN
 /// for a cell with no such pin.
-fn pin_cap(m: &sc_db::library::Master, name: &str) -> f64 {
+fn pin_cap(m: &craft_db::library::Master, name: &str) -> f64 {
     m.pins
         .iter()
         .find(|p| p.name == name)
@@ -670,7 +670,7 @@ fn pin_cap(m: &sc_db::library::Master, name: &str) -> f64 {
 
 /// The inputs of the driver `inst` of cell `cur` that have a net with a vertex of the timer, each
 /// with what the stage in front of it is.
-fn input_pins(env: &Env<'_>, inst: InstId, cur: &sc_db::library::Master) -> Option<Vec<InPin>> {
+fn input_pins(env: &Env<'_>, inst: InstId, cur: &craft_db::library::Master) -> Option<Vec<InPin>> {
     let d = env.source.design;
     let mut inputs: Vec<InPin> = Vec::new();
     for p in d.pins_of(inst) {
@@ -729,7 +729,8 @@ fn size_in(
     if env.source.dont_touch.inst(inst) && !env.faults.marked_resized {
         return None;
     }
-    if !matches!(*d.insts.master.get(inst.raw()), sc_db::MasterRef::LibCell(c) if c == root.cell) {
+    if !matches!(*d.insts.master.get(inst.raw()), craft_db::MasterRef::LibCell(c) if c == root.cell)
+    {
         return None;
     }
     // A cell that drives two nets is a root twice, with two plans for one resize: it keeps its
@@ -1095,7 +1096,7 @@ fn run_with(
     failing_only: bool,
     area_bound: Option<f64>,
 ) -> Result<RebufferOut, Diagnostic> {
-    let mut an = sc_kernel::take(ctx.env);
+    let mut an = craft_kernel::take(ctx.env);
     let mut commits = 0_u32;
     let r = match body(
         ctx,
@@ -1109,14 +1110,14 @@ fn run_with(
         Ok(o) => Ok(o),
         Err(e) => Err(crate::buffering::undo_commits(&mut *ctx, commits, e)),
     };
-    sc_kernel::put_back(ctx.env, an, r)
+    craft_kernel::put_back(ctx.env, an, r)
 }
 
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn body(
     ctx: &mut Cx<'_>,
     name: &str,
-    an: &mut sc_kernel::Analyses,
+    an: &mut craft_kernel::Analyses,
     commits: &mut u32,
     fail_after: Option<u32>,
     failing_only: bool,
@@ -1142,7 +1143,7 @@ fn body(
     let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
         Ok(d) => d,
         Err(diags) => {
-            return Err(sc_kernel::ctx::fail_in(
+            return Err(craft_kernel::ctx::fail_in(
                 ctx.env,
                 diags,
                 "reading synth.dont_use",
@@ -1152,7 +1153,7 @@ fn body(
     let ids = match usable_buffers(libs, &ok.buffers, &dont_use) {
         Ok(ids) => ids,
         Err(diags) => {
-            return Err(sc_kernel::ctx::fail_in(
+            return Err(craft_kernel::ctx::fail_in(
                 ctx.env,
                 diags,
                 "choosing the buffers",
@@ -1188,7 +1189,7 @@ fn body(
             wk: wk.clone(),
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: false,
-            self_check: sc_kernel::self_check_requested(&ctx.env.knobs)?,
+            self_check: craft_kernel::self_check_requested(&ctx.env.knobs)?,
             unit: None,
         },
     )?;
@@ -1778,7 +1779,7 @@ fn body(
                     let sites = match *snap.design.insts.master.get(i.raw()) {
                         // The roots were prepared with whole widths only (`OPT0107`), so a
                         // buffer of the strip with none is a disagreement of the two rule sets.
-                        sc_db::MasterRef::LibCell(c) => sites_of(libs, c).ok_or_else(|| {
+                        craft_db::MasterRef::LibCell(c) => sites_of(libs, c).ok_or_else(|| {
                             Diagnostic::new(
                                 REBUFFER_DISAGREE,
                                 format!(
@@ -1788,10 +1789,11 @@ fn body(
                                 ),
                             )
                         })?,
-                        sc_db::MasterRef::Module(_) => 0,
+                        craft_db::MasterRef::Module(_) => 0,
                     };
                     out.area_delta_sites -= i64::from(sites);
-                    if let sc_db::MasterRef::LibCell(c) = *snap.design.insts.master.get(i.raw()) {
+                    if let craft_db::MasterRef::LibCell(c) = *snap.design.insts.master.get(i.raw())
+                    {
                         out.area_delta_um2 -= libs.master(c).area_um2.unwrap_or(0.0);
                     }
                 }
@@ -1982,7 +1984,7 @@ fn hier_of<'a>(
     hs.get(snap.epoch, &snap.design, libs)
 }
 
-fn net_name(d: &sc_db::Design, n: NetId) -> String {
+fn net_name(d: &craft_db::Design, n: NetId) -> String {
     d.net_name(n).into_owned()
 }
 
@@ -2035,7 +2037,7 @@ fn skip_or_fail(
     out: &mut RebufferOut,
     first: &mut BTreeMap<&'static str, String>,
     blocked: &mut crate::Blocked,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     w: Why,
 ) -> Result<(), Diagnostic> {
     if let Why::Fail(e) = w {
@@ -2050,10 +2052,10 @@ fn count_skip(
     out: &mut RebufferOut,
     first: &mut BTreeMap<&'static str, String>,
     blocked: &mut crate::Blocked,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     w: &Why,
 ) {
-    use sc_core::names::NameLookup as _;
+    use craft_core::names::NameLookup as _;
     let s = &mut out.skipped;
     match w {
         Why::Skip(Skip::Clock) => s.clock += 1,
@@ -2300,7 +2302,7 @@ mod tests {
             BTreeMap::new(),
             crate::Blocked::default(),
         );
-        let d = sc_db::Design::default();
+        let d = craft_db::Design::default();
         let fail = fail_why(Diagnostic::new(
             sc_timing::codes::PIN_UNPLACED,
             "the driver pin of a net has no place on the committed placement",

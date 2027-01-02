@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::library::{IoRole, MasterClass, PinDirection, Role};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::library::{IoRole, MasterClass, PinDirection, Role};
 use sc_libbuild::{Built, FitKnobs, LibInputs, SourceFile, TechRc, build_multi_vt};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -18,7 +18,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn build_kit() -> Option<Result<Built, Vec<Diagnostic>>> {
-    let (Some(ics), Some(sram)) = (sc_testdata::ics55(), sc_testdata::ics55_sram()) else {
+    let (Some(ics), Some(sram)) = (craft_testdata::ics55(), craft_testdata::ics55_sram()) else {
         println!("skipped: SC_ICS55 or SC_ICS55_SRAM is not set");
         return None;
     };
@@ -36,7 +36,7 @@ fn build_kit() -> Option<Result<Built, Vec<Diagnostic>>> {
         .collect();
     lefs.push(ics.join("io/IC055L_GPIO3P3V_CDG_6M.lef"));
     lefs.push(ics.join("io/IC055L_PAD_1P6M_5IM_T4M2.lef"));
-    for m in sc_testdata::ICS55_SRAM_MACROS {
+    for m in craft_testdata::ICS55_SRAM_MACROS {
         liberty.push(sram.join(format!("{m}_tt1p2v25cctyp.lib")));
         labels.push(format!("SRAM_{m}"));
         lefs.push(sram.join(format!("{m}.lef")));
@@ -137,7 +137,7 @@ fn the_io_cells_have_roles(b: &Built) {
 }
 
 fn the_sram_macros_have_their_pins(b: &Built) {
-    for name in sc_testdata::ICS55_SRAM_MACROS {
+    for name in craft_testdata::ICS55_SRAM_MACROS {
         let m = b.library.masters.iter().find(|m| m.name == name).unwrap();
         assert!(m.has_liberty, "{name}");
         assert_eq!(m.class, MasterClass::Block, "{name}");

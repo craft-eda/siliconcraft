@@ -1,7 +1,7 @@
 //! A DEF text of more than 4 GiB: byte offsets do not fit 32 bits.
 #![cfg(target_pointer_width = "64")]
 
-use sc_api::diag::Location;
+use craft_api::diag::Location;
 
 /// Where the content after the filler starts.
 const FAR: usize = 1 << 32;

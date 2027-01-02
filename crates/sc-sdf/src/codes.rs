@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. They are raised by the writer, which checks the whole
 //! model before it writes a byte, or each cell before it writes it when it writes cell by cell.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A value that is not a finite number.
 pub const SDF0001: Code = Code::error("SDF0001");

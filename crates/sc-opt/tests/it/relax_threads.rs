@@ -26,7 +26,7 @@ fn printed_at(threads: usize, case: &str) -> String {
         input.push('\n');
     }
     let sdc = std::fs::read_to_string(dir.join("loose.sdc")).unwrap();
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let word = WordText::read(&input, case).unwrap();
         run_relax(&word, &run, Some((&sdc, "loose.sdc")), lib_set())
             .unwrap()

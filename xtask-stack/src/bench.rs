@@ -8,11 +8,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use serde::Deserialize;
 use serde_json::json;
@@ -479,7 +479,7 @@ pub enum Suite {
         /// the endpoint slack against `OpenSTA` reading that SPEF; one corner, `tt`).
         #[arg(long, value_enum, default_value = "estimated")]
         parasitics: ParasiticsKind,
-        /// The stage bench: generated nets (`sc_testdata::stage_nets`, sky130, 288 nets of a
+        /// The stage bench: generated nets (`craft_testdata::stage_nets`, sky130, 288 nets of a
         /// fixed seed) timed by `OpenROAD` (its own parasitic estimate, and our SPEF), the timer
         /// and each caller's stage model (`StageCalc`, the one-stage tree), compared per edge
         /// and term against the limits of `[stages]` in `bench/reference/timing.toml`. Needs

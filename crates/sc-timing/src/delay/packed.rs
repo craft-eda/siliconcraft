@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{
     ArcKind, ClockPass, DelayKind, DriverWaves, FittedDelay, Library, Line, Master, Nldm,
     PinThresholds, Sense, SeqKind, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
 };
-use sc_kernel::Job;
+use craft_kernel::Job;
 
 use super::packed_build::{
     Allocation, BuildFailure, Counts, PackedBuildBounds, PackedPlanError, formatted_len,
@@ -157,8 +157,8 @@ pub struct PinLimits {
 }
 
 impl PinLimits {
-    fn of(pin: &sc_db::library::MasterPin, rules: &sc_db::library::DesignRules) -> PinLimits {
-        use sc_db::library::PinDirection;
+    fn of(pin: &craft_db::library::MasterPin, rules: &craft_db::library::DesignRules) -> PinLimits {
+        use craft_db::library::PinDirection;
         let pick = |own: Option<f64>, default: Option<f64>| match (own, default) {
             (Some(value), _) => Some(LibLimit {
                 value,
@@ -434,8 +434,8 @@ fn aligned<'a>(a: &Master, b: &'a Master) -> Result<std::borrow::Cow<'a, Master>
         .iter()
         .map(|&j| b.pins[usize::from(j)].clone())
         .collect();
-    let remap = |f: &mut Option<sc_db::library::Function>| {
-        use sc_db::library::{FnVar, Function};
+    let remap = |f: &mut Option<craft_db::library::Function>| {
+        use craft_db::library::{FnVar, Function};
         let fix = |vars: &mut Vec<FnVar>| {
             for v in vars {
                 if let FnVar::Pin(p) = v {
@@ -480,8 +480,8 @@ pub(super) const UNTIMED: [ArcKind; 3] = [
 
 /// Whether `pin` is the output of a tie cell: an output pin whose function has no variable (a
 /// constant 0 or 1) and that has no three-state condition.
-fn is_tie(pin: &sc_db::library::MasterPin) -> bool {
-    use sc_db::library::{Function, PinDirection};
+fn is_tie(pin: &craft_db::library::MasterPin) -> bool {
+    use craft_db::library::{Function, PinDirection};
     pin.direction == PinDirection::Output
         && pin.three_state.is_none()
         && match &pin.function {
@@ -493,8 +493,8 @@ fn is_tie(pin: &sc_db::library::MasterPin) -> bool {
 
 /// The function of an output pin as a truth table over pins of its cell, when it has no state
 /// variable, no three-state condition and at most 6 variables.
-fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
-    use sc_db::library::{FnVar, PinDirection};
+fn pin_func(pin: &craft_db::library::MasterPin) -> Option<PinFunc> {
+    use craft_db::library::{FnVar, PinDirection};
     if pin.direction != PinDirection::Output || pin.three_state.is_some() {
         return None;
     }
@@ -546,7 +546,7 @@ impl PackedLib {
     /// the corner than in `base`.
     pub fn build_corner(
         base: &LibSet,
-        corner: &sc_db::Corner,
+        corner: &craft_db::Corner,
         job: &Job,
     ) -> Result<(PackedLib, Vec<Diagnostic>), Diagnostic> {
         use std::borrow::Cow;

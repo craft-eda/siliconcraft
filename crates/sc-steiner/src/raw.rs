@@ -5,7 +5,7 @@
 //! both sub-nets until they are joined. Builders return a [`Raw`]; [`Raw::coalesce`] and
 //! [`Raw::prune`] bring it to the form that `root` numbers.
 
-use sc_core::dsu::Dsu;
+use craft_core::dsu::Dsu;
 use std::collections::BTreeMap;
 
 /// The `id` of a Steiner point.

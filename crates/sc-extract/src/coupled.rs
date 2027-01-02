@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{LayerId, NetId};
-use sc_db::{Csr, Design, RcNet, RcNode};
-use sc_kernel::{csr_from_pairs, try_map, try_map_costed};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{LayerId, NetId};
+use craft_db::{Csr, Design, RcNet, RcNode};
+use craft_kernel::{csr_from_pairs, try_map, try_map_costed};
 
 use crate::codes::EXT0132;
 use crate::{Issue, IssueKind};
@@ -522,7 +522,7 @@ fn nearest(from: &[RcNode], node: u32, to: &[RcNode]) -> u32 {
     let at = from[node as usize].at;
     to.iter()
         .enumerate()
-        .min_by_key(|(_, n)| sc_core::geom::manhattan(n.at, at))
+        .min_by_key(|(_, n)| craft_core::geom::manhattan(n.at, at))
         .and_then(|(i, _)| u32::try_from(i).ok())
         .unwrap_or(0)
 }

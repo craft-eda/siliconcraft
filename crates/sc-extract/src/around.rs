@@ -67,11 +67,11 @@
 
 use std::collections::BTreeMap;
 
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::NetId;
+use craft_kernel::try_map;
 use rstar::{AABB, Envelope as _, RTreeObject as _};
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::NetId;
 use sc_drc::antenna::union::pairs_within;
-use sc_kernel::try_map;
 
 use crate::cap::{Sweep, side_of, window};
 use crate::cells::{Cells, EITHER, GROUND};

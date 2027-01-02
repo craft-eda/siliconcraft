@@ -4,16 +4,16 @@
 //! synthetic library gives it one routing layer without R or C, one core site and a unit delay
 //! on every input to output pair. One Bookshelf unit is treated as one micron.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use std::sync::Arc;
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::SiteId;
-use sc_core::id::{FootprintId, LayerId};
-use sc_core::units::DbuPerMicron;
-use sc_core::work::Probe;
-use sc_db::library::format::{self, Meta};
-use sc_db::library::model::{
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::SiteId;
+use craft_core::id::{FootprintId, LayerId};
+use craft_core::units::DbuPerMicron;
+use craft_core::work::Probe;
+use craft_db::library::format::{self, Meta};
+use craft_db::library::model::{
     ArcKind, DelayKind, Direction, Fit, FittedDelay, InputDigest, InputRole, Layer, LayerKind,
     Library, Master, MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense, Shape, Site,
     SiteClass, SlewFit, Symmetry, TimingArc,
@@ -201,20 +201,20 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             fanout_load: None,
             function: None,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes: vec![Shape {
                 layer: LayerId::new(0),
                 rect: Rect::new(at, at),
                 mask: None,
             }],
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
@@ -272,10 +272,10 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
         fixed_mask: false,
         mask_shift: Vec::new(),
     }
@@ -366,7 +366,7 @@ pub fn build_synthetic(
     }
     let (families, footprints, _skipped) = family::assign(&mut masters);
     let library = Library {
-        route: sc_db::library::RouteRules::default(),
+        route: craft_db::library::RouteRules::default(),
         name: src.name.clone(),
         dbu_per_micron: knobs.scale,
         manufacturing_grid: 1,
@@ -374,9 +374,9 @@ pub fn build_synthetic(
             delay_ps: knobs.unit_delay_ps,
         },
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -413,7 +413,7 @@ pub fn build_synthetic(
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
+        extra: craft_db::library::LibraryExtra::default(),
     };
     let meta = Meta {
         tool_version: tool_version.to_owned(),
@@ -521,7 +521,10 @@ mod tests {
             vec![pin("a", (0.0, 0.0), PinDirection::Input)],
         )]);
         let b = build_synthetic(&src, &[file(b"x")], &SyntheticKnobs::default(), "t").unwrap();
-        assert_eq!(b.library.thresholds, sc_db::library::Thresholds::default());
+        assert_eq!(
+            b.library.thresholds,
+            craft_db::library::Thresholds::default()
+        );
         assert_eq!(b.library.source_units, None);
         assert!(
             b.diags.iter().all(|d| d.code().as_str() != "LB0050"),
@@ -530,7 +533,7 @@ mod tests {
         );
         for m in &b.library.masters {
             for p in &m.pins {
-                assert_eq!(p.thresholds, sc_db::library::PinThresholds::default());
+                assert_eq!(p.thresholds, craft_db::library::PinThresholds::default());
             }
         }
     }

@@ -7,10 +7,10 @@
     reason = "t is a timer, d a delta, g a graph, v a vertex"
 )]
 
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
-use sc_db::{Db, MasterRef};
-use sc_kernel::Job;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
+use craft_db::{Db, MasterRef};
+use craft_kernel::Job;
 
 use crate::incr::cone::{ConeStats, Delta, Move};
 use crate::incr::edit::tests::{insert_buffer, inst, knobs, net, pin, timer};
@@ -55,21 +55,21 @@ pub(super) fn placed_chain() -> Db {
 /// [`placed_chain`], and with `port` an output port `out2` on the net `n1`, which the cell pins
 /// `g2/A` and `g3/A` read: a sink that is a port beside the cell pins.
 fn placed_chain_with(port: bool) -> Db {
-    use sc_core::geom::{Orient, Rect};
-    use sc_db::PlaceStatus;
+    use craft_core::geom::{Orient, Rect};
+    use craft_db::PlaceStatus;
     let (mut db, _) = chain();
     if port {
         let net = {
             let snap = db.snapshot();
             (0..snap.design.nets.len())
-                .map(sc_core::id::NetId::new)
+                .map(craft_core::id::NetId::new)
                 .find(|&n| snap.design.net_name(n) == "n1")
                 .unwrap()
         };
         let mut x = db.begin();
         let top = x.design().top.unwrap();
         let p = x
-            .add_port(top, "out2", None, sc_db::PortDir::Output)
+            .add_port(top, "out2", None, craft_db::PortDir::Output)
             .unwrap();
         x.connect_port(p, Some(net)).unwrap();
         let _ = x.commit("port");
@@ -78,7 +78,7 @@ fn placed_chain_with(port: bool) -> Db {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
+            .map(craft_core::id::PortId::new)
             .map(|p| (p, db.name(*d.ports.name.get(p.raw())).to_owned()))
             .collect()
     };
@@ -87,7 +87,7 @@ fn placed_chain_with(port: bool) -> Db {
         let inst = {
             let snap = x.design();
             (0..snap.insts.len())
-                .map(sc_core::id::InstId::new)
+                .map(craft_core::id::InstId::new)
                 .find(|&k| snap.inst_name(k) == *n)
                 .unwrap()
         };
@@ -506,7 +506,7 @@ fn swap_candidate_is_tim0604() {
     let (db, _) = chain();
     let mut t = timer(&db, &crate::timer::tests::knobs());
     let mv = Move::SwapCandidate {
-        region: sc_core::id::DpRegionId::new(0),
+        region: craft_core::id::DpRegionId::new(0),
         candidate: 3,
     };
     let e = t.evaluate_here(&mv, BIG, &NOJOB()).unwrap_err();
@@ -532,7 +532,7 @@ fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
         sinks: vec![pin(&db, "f1", "D")],
         at: Point { x: 0, y: 0 },
     };
-    let with = |f: &dyn Fn(&mut Vec<sc_core::id::PinId>, &mut LibCellId)| {
+    let with = |f: &dyn Fn(&mut Vec<craft_core::id::PinId>, &mut LibCellId)| {
         let Move::Buffer {
             net,
             mut cell,
@@ -567,7 +567,7 @@ fn moves_that_do_not_apply_are_tim0605_and_tim0606() {
 
 /// The sky130 set with the cell `name` stripped of its delay tables (and fits) on every arc:
 /// same pins and arcs, no edge with a delay.
-fn without_delay_tables(name: &str) -> sc_db::LibSet {
+fn without_delay_tables(name: &str) -> craft_db::LibSet {
     let mut set = common::sky130().clone();
     let full = format!("sky130_fd_sc_hd__{name}");
     for l in &mut set.libs {
@@ -972,8 +972,8 @@ fn cone_stats_skip_a_commit_that_touches_other_objects() {
     x.place(
         g3,
         Point { x: 460, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("resize and move");

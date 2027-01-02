@@ -48,4 +48,4 @@ pub use session::{LocalSpec, RemoteSpec, RemoteStart};
 
 #[cfg(test)]
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();

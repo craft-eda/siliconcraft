@@ -5,9 +5,9 @@
 
 use std::path::Path;
 
-use sc_core::geom::{Orient, Point};
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_core::geom::{Orient, Point};
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::finish_io::{
@@ -65,7 +65,7 @@ fn io_codes(v: &[(String, u64)]) -> Vec<&str> {
 fn delete(ctx: &mut Ctx, name: &str) {
     let i = find(ctx, name).unwrap();
     let mut tx = ctx.db.begin();
-    tx.delete_inst(sc_core::id::InstId::new(i)).unwrap();
+    tx.delete_inst(craft_core::id::InstId::new(i)).unwrap();
     let _ = tx.commit("test delete");
 }
 
@@ -236,7 +236,7 @@ fn flp0098_and_flp0122_a_pad_not_placed_and_a_supply_pad_not_made() {
         let i = find(&ctx, "pa1").unwrap();
         let mut tx = ctx.db.begin();
         tx.place(
-            sc_core::id::InstId::new(i),
+            craft_core::id::InstId::new(i),
             Point { x: 0, y: 0 },
             Orient::N,
             PlaceStatus::Unplaced,
@@ -571,7 +571,7 @@ fn flp0115_a_terminal_not_on_its_pad() {
             .into_iter()
             .find(|&p| d.port_names(p).0 == "a[0]")
             .unwrap();
-        let pin = d.io_pins_of(sc_core::id::PortId::new(port))[0];
+        let pin = d.io_pins_of(craft_core::id::PortId::new(port))[0];
         drop(snap);
         let mut tx = ctx.db.begin();
         tx.place_io_pin(pin, Point { x: 0, y: 5_000 }, Orient::N, PlaceStatus::Fixed)
@@ -599,10 +599,10 @@ fn flp0116_a_signal_pad_with_no_port() {
     };
     let mut tx = ctx.db.begin();
     tx.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "stray",
         top,
-        sc_db::MasterRef::LibCell(cell),
+        craft_db::MasterRef::LibCell(cell),
     )
     .unwrap();
     let _ = tx.commit("test stray");
@@ -721,7 +721,7 @@ fn write_pin_rules_writes_the_pins_as_regions_and_reads_back() {
             .into_iter()
             .find(|&p| d.port_names(p).0 == "y")
             .unwrap();
-        let pin = d.io_pins_of(sc_core::id::PortId::new(port))[0];
+        let pin = d.io_pins_of(craft_core::id::PortId::new(port))[0];
         let at = *d.io_pins.at.get(pin.raw());
         let layer = d.libs.as_deref().unwrap().layers()[d.io_pins.layer_of(pin).unwrap().index()]
             .name

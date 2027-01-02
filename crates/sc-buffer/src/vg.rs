@@ -105,9 +105,9 @@
 //! required time is set again; the count stays one unit per buffer tried. Memory: the solutions of one
 //! node and the decision arena of the net, by the candidates and solutions of the net only.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, manhattan};
-use sc_core::id::LibCellId;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, manhattan};
+use craft_core::id::LibCellId;
 use sc_steiner::{Lut, steiner};
 
 use crate::codes::BAD_DP_STAGE;
@@ -1193,7 +1193,7 @@ impl Vg<'_> {
             max_sites,
         };
         let expanded: Vec<Expanded> = if run.rec.is_none() {
-            sc_kernel::try_map(&all[..base], |_, s| {
+            craft_kernel::try_map(&all[..base], |_, s| {
                 self.expand(s, &ctx, &mut |_: f64, _: usize| Ok(false))
             })?
         } else {

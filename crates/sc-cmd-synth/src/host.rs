@@ -1,22 +1,22 @@
 //! The passes of this crate that the pass tests run on IR text.
 //!
 //! [`run_netlist`] runs the netlist passes of this crate (`uniquify`) on a database that holds a
-//! netlist, through the runner of `sc-pass` on a [`sc_synth::NetlistSubject`], as
+//! netlist, through the runner of `craft-pass` on a [`sc_synth::NetlistSubject`], as
 //! `sc_synth::host::run_netlist` does for the passes of `sc-synth`: the same environment
 //! ([`sc_synth::host::host_env`], self-checks on), the database lent for the call and back in
 //! place on every exit. The text of a netlist is read by `sc_libbuild::netlist_text`, because
 //! this crate takes no file reader; the cases of `tests/passes/` are read and printed there.
 
-use sc_api::diag::Diagnostic;
-use sc_db::Db;
-use sc_pass::{IrKind, Item, Pipeline, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_db::Db;
+use craft_pass::{IrKind, Item, Pipeline, run_pass};
 use sc_synth::codes::{SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::host::Mutation;
 use sc_synth::netlist::with_subject;
 use sc_synth::{Uniquify, UniquifyRefinement};
 
 /// The netlist passes of this crate that can run on a text.
-pub const NETLIST_PASSES: &[sc_pass::PassMeta] = &[Uniquify::META];
+pub const NETLIST_PASSES: &[craft_pass::PassMeta] = &[Uniquify::META];
 
 /// Runs the netlist pipeline `pipeline` (`netlist(uniquify)`) on `db`, with the fault `mutation`
 /// of the pass when given. Each pass runs through the runner with its self-check; a failed pass takes its commit back.

@@ -63,8 +63,8 @@
 //! - A reference slew that is not finite and positive is `LB0032`.
 //! - An arc whose `from` pin index is out of range is `LB0025`.
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_db::library::{
     ArcKind, Fit, FittedDelay, FnVar, Function, Library, Master, PinDirection, PinUse, RefSlew,
     RefSlewSource, SlewFit, Table, TableVar, TimingArc,
 };
@@ -1319,8 +1319,8 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSu
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Diagnostic, Severity};
-    use sc_db::library::{ArcKind, Nldm, Sense};
+    use craft_api::diag::{Diagnostic, Severity};
+    use craft_db::library::{ArcKind, Nldm, Sense};
 
     use super::*;
 
@@ -1417,16 +1417,16 @@ mod tests {
             mask_shift: Vec::new(),
             rcx_rules: None,
             rc_model: None,
-            extra: sc_db::library::LibraryExtra::default(),
-            route: sc_db::library::RouteRules::default(),
+            extra: craft_db::library::LibraryExtra::default(),
+            route: craft_db::library::RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,
             manufacturing_grid: 1,
-            delay: sc_db::library::DelayKind::Liberty,
+            delay: craft_db::library::DelayKind::Liberty,
             ref_slew: None,
-            thresholds: sc_db::library::Thresholds::default(),
-            design_rules: sc_db::library::DesignRules::default(),
-            wire_loads: sc_db::library::WireLoads::default(),
+            thresholds: craft_db::library::Thresholds::default(),
+            design_rules: craft_db::library::DesignRules::default(),
+            wire_loads: craft_db::library::WireLoads::default(),
             nom_voltage_v: None,
             operating_conditions: Vec::new(),
             default_operating_conditions: None,

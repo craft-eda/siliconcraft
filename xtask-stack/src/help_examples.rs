@@ -34,9 +34,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use sc_api::command::{ExampleKind, ExampleNeeds};
+use craft_api::command::{ExampleKind, ExampleNeeds};
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 
 use crate::{cmd, examples};
 
@@ -300,10 +300,10 @@ fn setup(root: &Path, repo: &Path) -> Result<()> {
     )
     .context("copying the sky130 Liberty file to out/help/hd.lib")?;
     // The cell stream of the `io.write_gds` example: one stand-in structure for each master.
-    let libs = sc_db::LibSet::load("tt", &[dir.join("hd.sclib").to_string_lossy().into_owned()])
+    let libs = craft_db::LibSet::load("tt", &[dir.join("hd.sclib").to_string_lossy().into_owned()])
         .map_err(|e| anyhow!("loading out/help/hd.sclib: {e:?}"))?;
     let cells: Vec<(String, i32, i32)> = (0..libs.cell_count())
-        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .map(|i| libs.master(craft_core::id::LibCellId::new(i)))
         .map(|m| (m.name.clone(), m.size.x, m.size.y))
         .collect();
     std::fs::write(
@@ -327,7 +327,7 @@ fn setup(root: &Path, repo: &Path) -> Result<()> {
 fn blocks_setup(dir: &Path) -> Result<()> {
     use sc_bundle::{Cluster, FloorplanHeader, FloorplanWriter, NetlistWriter};
     let b = dir.join("blocks");
-    let fail = |e: sc_api::diag::Diagnostic| anyhow!("{}: {}", e.code().as_str(), e.message);
+    let fail = |e: craft_api::diag::Diagnostic| anyhow!("{}: {}", e.code().as_str(), e.message);
     let w = NetlistWriter::create(&b.join("netlist"), 1000).map_err(fail)?;
     w.column_all("node_w", &[10, 10, 10, 10, 10, 10, 200])
         .map_err(fail)?;
@@ -387,7 +387,7 @@ fn offload_engine(repo: &Path) -> Result<std::path::PathBuf> {
     let args = [
         "build",
         "-p",
-        "sc-worker",
+        "craft-worker",
         "--bin",
         "sc-test-engine",
         "--locked",
@@ -692,9 +692,9 @@ mod tests {
                 assert!(!calls.is_empty(), "{}: {}", meta.id, e.title);
                 for id in &calls {
                     let known = reg.command(id).is_some()
-                        || sc_tcl::SCRIPT_COMMANDS.contains(&id.as_str())
-                        || sc_tcl::row(id)
-                            .is_some_and(|r| r.support == sc_api::coverage::Support::Supported);
+                        || craft_tcl::SCRIPT_COMMANDS.contains(&id.as_str())
+                        || craft_tcl::row(id)
+                            .is_some_and(|r| r.support == craft_api::coverage::Support::Supported);
                     assert!(known, "{}: unknown `{id}`", meta.id);
                 }
                 assert_eq!(

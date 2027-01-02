@@ -8,10 +8,10 @@
 #[path = "../../tests/it/common/mod.rs"]
 pub(crate) mod common;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 
 use crate::codes::{CACHE_MISMATCH, INCR_MISMATCH};
 use crate::{Timer, TimingKnobs, WireKnobs};
@@ -41,7 +41,7 @@ pub(crate) fn chain_with(floating: bool) -> ((Db, InstId), Option<InstId>) {
 }
 
 /// [`chain_with`] on the library set `libs`, which must have the sky130 cells it names.
-pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Option<InstId>) {
+pub(crate) fn chain_in(libs: craft_db::LibSet, floating: bool) -> ((Db, InstId), Option<InstId>) {
     let cell = |n: &str| MasterRef::LibCell(libs.cell(n).unwrap());
     let (inv, buf, dff) = (
         cell("sky130_fd_sc_hd__inv_1"),
@@ -53,7 +53,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = |t: &mut sc_db::Txn<'_>, n: &str| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+    let net = |t: &mut craft_db::Txn<'_>, n: &str| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
     let nets: Vec<_> = ["n_clk", "n_in0", "n1", "n2", "n3", "n4"]
         .iter()
         .map(|n| net(&mut t, n))
@@ -74,7 +74,7 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
         ("g3", inv, &[("A", 2), ("Y", 4)][..]),
         ("f1", dff, &[("CLK", 0), ("D", 3), ("Q", 5)][..]),
     ] {
-        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
+        let i = t.add_inst(craft_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -85,9 +85,9 @@ pub(crate) fn chain_in(libs: sc_db::LibSet, floating: bool) -> ((Db, InstId), Op
     }
     let mut g4 = None;
     if floating {
-        let i = t.add_inst(sc_db::ROOT_SCOPE, "g4", top, inv).unwrap();
+        let i = t.add_inst(craft_db::ROOT_SCOPE, "g4", top, inv).unwrap();
         for (p, n) in [("A", "n_float"), ("Y", "n5")] {
-            let n = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+            let n = t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(n)).unwrap();
         }

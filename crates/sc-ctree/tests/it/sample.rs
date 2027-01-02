@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NetId, PortId};
+use craft_core::id::{InstId, NetId, PortId};
+use craft_db::{Db, PortDir};
 use sc_ctree::{ClockSource, ClockTreeRecord, Obj, UserData};
-use sc_db::{Db, PortDir};
 
 use crate::common::{World, cell};
 
@@ -34,12 +34,12 @@ pub fn build() -> Sample {
     let top = w.top;
     let mut t = w.db.begin();
     // A net before the clock nets, so a compaction that drops it renumbers them.
-    let spare = t.add_net(sc_db::ROOT_SCOPE, "spare", top).unwrap();
-    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
-    let gclk = t.add_net(sc_db::ROOT_SCOPE, "gclk", top).unwrap();
-    let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
-    let en = t.add_net(sc_db::ROOT_SCOPE, "en", top).unwrap();
+    let spare = t.add_net(craft_db::ROOT_SCOPE, "spare", top).unwrap();
+    let n0 = t.add_net(craft_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
+    let gclk = t.add_net(craft_db::ROOT_SCOPE, "gclk", top).unwrap();
+    let d = t.add_net(craft_db::ROOT_SCOPE, "d", top).unwrap();
+    let en = t.add_net(craft_db::ROOT_SCOPE, "en", top).unwrap();
     let clk = w.clk;
     let b0 = cell(
         &mut t,

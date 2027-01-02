@@ -9,20 +9,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-cmd-io = { path = "../sc-cmd-io" }
-sc-core = { path = "../sc-core" }
+craft-core = { path = "../craft-core" }
 sc-ctree = { path = "../sc-ctree" }
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }
 sc-def = { path = "../sc-def" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-io = { path = "../sc-io" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 sc-opt = { path = "../sc-opt" }
-sc-pass = { path = "../sc-pass" }
-sc-sat = { path = "../sc-sat" }
+craft-pass = { path = "../craft-pass" }
+craft-sat = { path = "../craft-sat" }
 sc-size = { path = "../sc-size" }
 sc-synth = { path = "../sc-synth" }
 sc-timing = { path = "../sc-timing" }
@@ -37,7 +37,7 @@ testing = []
 sc-cmd-timing = { path = ".", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 sc-lit = { path = "../sc-lit" }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
 datatest-stable = "0.3.3"

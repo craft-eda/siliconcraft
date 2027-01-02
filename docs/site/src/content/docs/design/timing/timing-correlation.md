@@ -88,7 +88,7 @@ What the numbers show:
 
 ## Stage bench
 
-`cargo xtask bench timing-correlate --stages` times independent generated nets, one driver with its wire and loads each, on every side at once, so a term of a stage is compared in isolation and not through a design. The nets come from one seeded generator (`sc_testdata::stage_nets`): 288 nets of sky130 cells, six kinds of driver (a buffer, an inverter, a NAND2 with its second input tied high, a flop from its clock pin, an input port with an input transition, and an input port with a driving cell), four spreads of the sinks (a cluster near the driver, a cluster far away, a line and points over a box, from 5 um to 2 mm), 1 to 64 sinks that are input pins of gates of several sizes, and an input transition of 20, 80, 200 or 400 ps at the driver input. The nets are written as a DEF and an SDC and nothing generated is stored.
+`cargo xtask bench timing-correlate --stages` times independent generated nets, one driver with its wire and loads each, on every side at once, so a term of a stage is compared in isolation and not through a design. The nets come from one seeded generator (`craft_testdata::stage_nets`): 288 nets of sky130 cells, six kinds of driver (a buffer, an inverter, a NAND2 with its second input tied high, a flop from its clock pin, an input port with an input transition, and an input port with a driving cell), four spreads of the sinks (a cluster near the driver, a cluster far away, a line and points over a box, from 5 um to 2 mm), 1 to 64 sinks that are input pins of gates of several sizes, and an input transition of 20, 80, 200 or 400 ps at the driver input. The nets are written as a DEF and an SDC and nothing generated is stored.
 
 The sides are:
 

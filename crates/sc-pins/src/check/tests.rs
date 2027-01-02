@@ -207,8 +207,8 @@ fn two_pins_of_one_layer_too_close_are_pin0026() {
 fn the_spacing_is_in_tracks_of_the_layer() {
     let mut req = request();
     req.min_spacing_tracks = Some(2);
-    let tracks = |_: LayerId, _: sc_db::TrackDir| {
-        vec![sc_db::tracks::TrackPattern {
+    let tracks = |_: LayerId, _: craft_db::TrackDir| {
+        vec![craft_db::tracks::TrackPattern {
             start: 0,
             count: 11,
             step: 10,
@@ -230,8 +230,8 @@ fn the_spacing_is_in_tracks_of_the_layer() {
 fn a_pin_inside_the_corner_keep_out_is_pin0027() {
     let mut req = request();
     req.corner_keepout_um = Some(0.015);
-    let tracks = |_: LayerId, _: sc_db::TrackDir| {
-        vec![sc_db::tracks::TrackPattern {
+    let tracks = |_: LayerId, _: craft_db::TrackDir| {
+        vec![craft_db::tracks::TrackPattern {
             start: 0,
             count: 11,
             step: 10,

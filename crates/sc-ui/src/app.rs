@@ -1,6 +1,6 @@
 use crate::toolbar;
 use crate::{model::Model, panels::Panels, settings};
-use sc_craft_adapter::{
+use craft_ui_adapter::{
     docking::{self, DockEvent, DockView, Panel, Workspace},
     icons, menu,
     theme::{self, Brightness},
@@ -30,7 +30,7 @@ struct TitlebarIcon {
 
 impl TitlebarIcon {
     fn paint(&self, ui: &mut egui::Ui, diagnostics: &mut Vec<String>) -> egui::Rect {
-        self.paint_bytes(ui, diagnostics, sc_craft_adapter::brand::TITLEBAR_ICON_PNG)
+        self.paint_bytes(ui, diagnostics, craft_ui_adapter::brand::TITLEBAR_ICON_PNG)
     }
 
     fn paint_bytes(
@@ -76,8 +76,8 @@ pub(crate) enum Tool {
 
 impl Tool {
     /// The tool a canvas key takes.
-    pub(super) const fn of_key(tool: sc_craft_adapter::menu::CanvasTool) -> Self {
-        use sc_craft_adapter::menu::CanvasTool;
+    pub(super) const fn of_key(tool: craft_ui_adapter::menu::CanvasTool) -> Self {
+        use craft_ui_adapter::menu::CanvasTool;
         match tool {
             CanvasTool::Select => Self::Select,
             CanvasTool::SelectHierarchy => Self::SelectHierarchy,
@@ -89,8 +89,8 @@ impl Tool {
 
     /// The name and the key of the tool, for its tooltip: `Select (V)`.
     pub(super) fn tooltip(self) -> String {
-        use sc_craft_adapter::menu::{Action, CanvasTool};
-        let key = |t| sc_craft_adapter::menu::keys_text(Action::Tool(t));
+        use craft_ui_adapter::menu::{Action, CanvasTool};
+        let key = |t| craft_ui_adapter::menu::keys_text(Action::Tool(t));
         match self {
             Self::Select => format!("Select ({})", key(CanvasTool::Select)),
             Self::Pan => format!("Pan ({}, hold Space)", key(CanvasTool::Pan)),
@@ -170,12 +170,12 @@ fn decode_icon(bytes: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
 /// Returns the PNG decode error if the committed application icon is invalid.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_options() -> Result<eframe::NativeOptions, Box<dyn std::error::Error>> {
-    let icon = eframe::icon_data::from_png_bytes(sc_craft_adapter::brand::APP_ICON_PNG)?;
+    let icon = eframe::icon_data::from_png_bytes(craft_ui_adapter::brand::APP_ICON_PNG)?;
     Ok(eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: window::decorate(
             egui::ViewportBuilder::default()
-                .with_title(sc_craft_adapter::brand::APP_NAME)
+                .with_title(craft_ui_adapter::brand::APP_NAME)
                 .with_icon(icon)
                 .with_inner_size([1512.0, 982.0])
                 .with_min_inner_size([900.0, 600.0])
@@ -966,14 +966,14 @@ mod tests {
         assert!(Tool::SelectHierarchy.picks_hierarchy());
         assert_eq!(tool_hint(Tool::SelectHierarchy), crate::hier::PICK_HINT);
         assert_eq!(
-            Tool::of_key(sc_craft_adapter::menu::CanvasTool::SelectHierarchy),
+            Tool::of_key(craft_ui_adapter::menu::CanvasTool::SelectHierarchy),
             Tool::SelectHierarchy
         );
         assert_eq!(Tool::SelectHierarchy.tooltip(), "Select hierarchy (A)");
         assert_eq!(Tool::Select.tooltip(), "Select (V)");
     }
+    use craft_ui_adapter::docking::Panel;
     use egui::{Event, Key, Modifiers};
-    use sc_craft_adapter::docking::Panel;
 
     #[test]
     fn titlebar_icon_paints_original_png_and_reuses_texture() {
@@ -1054,7 +1054,7 @@ mod tests {
         let mut diagnostics = Vec::new();
         for bytes in [
             b"invalid PNG".as_slice(),
-            sc_craft_adapter::brand::TITLEBAR_ICON_PNG,
+            craft_ui_adapter::brand::TITLEBAR_ICON_PNG,
         ] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert_eq!(

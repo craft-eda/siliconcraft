@@ -1,7 +1,7 @@
 //! The wire model of a net that is not in the graph. No cache: safe to call in parallel.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use sc_steiner::steiner;
 
 use super::{NetSpec, NetWire, ParaEnv, RcState, wire_of_rc, wire_of_tree};
@@ -75,7 +75,7 @@ pub fn hypothetical_net_len(
 /// As [`hypothetical_net_len`].
 pub fn hypothetical_net_from(
     env: &ParaEnv<'_>,
-    origin: Option<sc_core::id::NetId>,
+    origin: Option<craft_core::id::NetId>,
     clock: bool,
     name: &str,
     drv: &HypoPin,

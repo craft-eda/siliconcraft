@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Diagnostic, Location};
+use craft_api::diag::{Diagnostic, Location};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -239,7 +239,7 @@ pub struct Flow {
     pub steps: Vec<Step>,
 }
 
-fn step_error(code: sc_api::diag::Code, step: &str, message: String) -> Diagnostic {
+fn step_error(code: craft_api::diag::Code, step: &str, message: String) -> Diagnostic {
     Diagnostic::new(code, message).with_step(Some(step.to_owned()))
 }
 
@@ -578,7 +578,7 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn reg() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

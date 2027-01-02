@@ -15,8 +15,8 @@
 //! (`rstar`) above [`BRUTE`], so a net with thousands of shapes on a layer costs
 //! `O(r log r + pairs)`.
 
+use craft_core::geom::Rect;
 use rstar::{AABB, RTree, RTreeObject};
-use sc_core::geom::Rect;
 
 /// Up to this many rectangles the pairs are tested one against the other.
 pub const BRUTE: usize = 32;

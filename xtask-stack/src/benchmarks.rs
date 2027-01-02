@@ -64,7 +64,7 @@ const PHASE_MEDIAN_RUNS: usize = 7;
 /// ... and the fewest of them with the phase that give a median.
 const PHASE_MIN_RUNS: usize = 2;
 
-/// The status of a passing `verdict.json` (`RunStatus::Equivalent` of `sc-equiv`).
+/// The status of a passing `verdict.json` (`RunStatus::Equivalent` of `fc-equiv`).
 const EQUIV_OK: &str = "equivalent";
 
 const MARK_DIRTY: &str = "dirty";

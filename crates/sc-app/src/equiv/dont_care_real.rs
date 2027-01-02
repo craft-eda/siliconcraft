@@ -20,16 +20,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sc_api::knob::KnobValues;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_equiv::aig::read_trace;
-use sc_equiv::budget::Budget;
-use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{NetlistJob, Report, run_netlist_with_rules};
-use sc_equiv::verdict::{BitStatus, RunStatus};
-use sc_equiv_model::rules::{Mutation, Rules};
-use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
-use sc_kernel::{Ctx, Job};
+use craft_api::knob::KnobValues;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
+use craft_kernel::{Ctx, Job};
+use craft_model::rules::{Mutation, Rules};
+use fc_equiv::aig::read_trace;
+use fc_equiv::budget::Budget;
+use fc_equiv::model::seq::ClockSpec;
+use fc_equiv::run::{NetlistJob, Report, run_netlist_with_rules};
+use fc_equiv::verdict::{BitStatus, RunStatus};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::json;
 
@@ -37,7 +37,7 @@ use super::meter::JobMeter;
 use super::runner::ProcessRunner;
 use super::slang;
 use crate::registry::Registry;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 /// The codes of the refusals that the don't-care rule made unnecessary.
 const RETIRED: [&str; 4] = ["EQV0024", "EQV0114", "EQV0151", "EQV0194"];
@@ -50,7 +50,7 @@ fn file(path: &Path) -> SourceFile {
 }
 
 fn libs() -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -103,7 +103,7 @@ fn synth(source: &str, top: &str) -> Synth {
     c.env.knobs = knobs;
     let manifest = std::env::var("SC_WORKERS").expect("SC_WORKERS (nix develop .#synth)");
     c.env.provided.put(Arc::new(
-        sc_worker::Workers::from_manifest(Path::new(&manifest)).unwrap(),
+        craft_worker::Workers::from_manifest(Path::new(&manifest)).unwrap(),
     ));
     c.env.scratch = Some(scratch);
     let mut t = c.db.begin();
@@ -153,15 +153,15 @@ fn synth(source: &str, top: &str) -> Synth {
 /// The run of `net` against the gold of `gold` under `rules`; the run directory stays in `out`.
 fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
     let manifest = std::env::var("SC_WORKERS").unwrap();
-    let workers = sc_worker::Workers::from_manifest(Path::new(&manifest)).unwrap();
+    let workers = craft_worker::Workers::from_manifest(Path::new(&manifest)).unwrap();
     let job = Job::default();
     let scratch = out.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
-    let env = sc_worker::WorkerEnv {
+    let env = craft_worker::WorkerEnv {
         workers: &workers,
         job: &job,
         scratch: &scratch,
-        limits: sc_worker::Limits {
+        limits: craft_worker::Limits {
             hang_guard: Duration::from_secs(120),
         },
     };
@@ -190,8 +190,8 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
         bmc_depth: 8,
         x_rate_limit: (1, 2),
         seed: 7,
-        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
+        unroll_cap: fc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        gold_mul: fc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
@@ -219,7 +219,7 @@ fn differing(r: &Report) -> Vec<String> {
         .bits()
         .iter()
         .filter(|b| b.status == BitStatus::Different)
-        .map(sc_equiv::verdict::OutputBit::name)
+        .map(fc_equiv::verdict::OutputBit::name)
         .collect()
 }
 

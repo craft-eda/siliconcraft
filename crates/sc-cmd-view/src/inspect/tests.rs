@@ -4,16 +4,16 @@
     reason = "test code"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, Design, MasterRef, PlaceStatus};
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, Design, MasterRef, PlaceStatus};
 
 use super::*;
 
 /// A library of one cell, `BUF`, 460 x 2720.
-fn one_cell_libs() -> sc_db::LibSet {
+fn one_cell_libs() -> craft_db::LibSet {
     // a one-cell library through the public library model
-    use sc_core::id::{FootprintId, LibCellId};
-    use sc_db::library::*;
+    use craft_core::id::{FootprintId, LibCellId};
+    use craft_db::library::*;
     let master = Master {
         fixed_mask: false,
         mask_shift: Vec::new(),
@@ -37,17 +37,17 @@ fn one_cell_libs() -> sc_db::LibSet {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     };
     let library = Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
         rc_model: None,
-        extra: sc_db::library::LibraryExtra::default(),
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -56,7 +56,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -70,9 +70,9 @@ fn one_cell_libs() -> sc_db::LibSet {
             members: vec![LibCellId::new(0)],
         }],
     };
-    sc_db::LibSet::from_libraries(
+    craft_db::LibSet::from_libraries(
         "tt",
-        vec![sc_db::LoadedLib {
+        vec![craft_db::LoadedLib {
             path: "t.sclib".into(),
             digest: [0; 32],
             library: std::sync::Arc::new(library),
@@ -91,15 +91,17 @@ fn design() -> Design {
     let top = t.add_module("top");
     let sub = t.add_module("sub");
     t.set_top(Some(top)).unwrap();
-    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
-    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    let u0 = t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
-    let u1 = t.add_inst(sc_db::ROOT_SCOPE, "u1", top, cell).unwrap();
+    let n0 = t.add_net(craft_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
+    let cell = MasterRef::LibCell(craft_core::id::LibCellId::new(0));
+    let u0 = t.add_inst(craft_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    let u1 = t.add_inst(craft_db::ROOT_SCOPE, "u1", top, cell).unwrap();
     let _s = t
-        .add_inst(sc_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
+        .add_inst(craft_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
         .unwrap();
-    let _leaf = t.add_inst(sc_db::ROOT_SCOPE, "leaf0", sub, cell).unwrap();
+    let _leaf = t
+        .add_inst(craft_db::ROOT_SCOPE, "leaf0", sub, cell)
+        .unwrap();
     for (inst, pin, net) in [(u0, "a", n0), (u1, "a", n0), (u1, "b", n1)] {
         let p = t.add_pin(inst, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -259,17 +261,17 @@ fn hierarchical(conflict: bool) -> Design {
     let sub_a = t.add_module("subA");
     let sub_b = t.add_module("subB");
     t.set_top(Some(top)).unwrap();
-    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    t.add_inst(sc_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
+    let cell = MasterRef::LibCell(craft_core::id::LibCellId::new(0));
+    t.add_inst(craft_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "instB", top, MasterRef::Module(sub_b))
+    t.add_inst(craft_db::ROOT_SCOPE, "instB", top, MasterRef::Module(sub_b))
         .unwrap();
     for m in [sub_a, sub_b] {
-        t.add_inst(sc_db::ROOT_SCOPE, "leaf", m, cell).unwrap();
-        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
+        t.add_inst(craft_db::ROOT_SCOPE, "leaf", m, cell).unwrap();
+        t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap();
     }
     if conflict {
-        t.add_inst(sc_db::ROOT_SCOPE, "instA/leaf", top, cell)
+        t.add_inst(craft_db::ROOT_SCOPE, "instA/leaf", top, cell)
             .unwrap();
     }
     let _ = t.commit("h");
@@ -371,9 +373,9 @@ fn named(names: &[&str]) -> Design {
     t.set_libs(one_cell_libs()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
+    let cell = MasterRef::LibCell(craft_core::id::LibCellId::new(0));
     for n in names {
-        t.add_inst(sc_db::ROOT_SCOPE, n, top, cell).unwrap();
+        t.add_inst(craft_db::ROOT_SCOPE, n, top, cell).unwrap();
     }
     let _ = t.commit("n");
     db.snapshot().design
@@ -633,21 +635,21 @@ fn shared() -> Design {
     let u = t.add_module("U");
     let m = t.add_module("M");
     t.set_top(Some(top)).unwrap();
-    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
-    t.add_inst(sc_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
+    let cell = MasterRef::LibCell(craft_core::id::LibCellId::new(0));
+    t.add_inst(craft_db::ROOT_SCOPE, "instA", top, MasterRef::Module(sub_a))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "c", sub_a, MasterRef::Module(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "c", sub_a, MasterRef::Module(c))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "x", c, MasterRef::Module(dm))
+    t.add_inst(craft_db::ROOT_SCOPE, "x", c, MasterRef::Module(dm))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "y", dm, cell).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "c2", u, MasterRef::Module(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "y", dm, cell).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "c2", u, MasterRef::Module(c))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "i1", top, MasterRef::Module(m))
+    t.add_inst(craft_db::ROOT_SCOPE, "i1", top, MasterRef::Module(m))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "i2", top, MasterRef::Module(m))
+    t.add_inst(craft_db::ROOT_SCOPE, "i2", top, MasterRef::Module(m))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "l", m, cell).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "l", m, cell).unwrap();
     let _ = t.commit("s");
     db.snapshot().design
 }
@@ -742,7 +744,7 @@ fn deep_db() -> Db {
     for i in 0..21 {
         for k in 0..2 {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("i{k}"),
                 mods[i],
                 MasterRef::Module(mods[i + 1]),
@@ -765,8 +767,8 @@ fn an_instance_tree_that_expands_beyond_the_bound_is_an_index_error() {
 #[test]
 fn the_commands_answer_an_index_that_cannot_be_built_with_its_code_and_cause() {
     use commands::{FindCmd, ObjectCmd};
-    use sc_api::command::Command as _;
-    let mut ctx = sc_kernel::Ctx::new(deep_db());
+    use craft_api::command::Command as _;
+    let mut ctx = craft_kernel::Ctx::new(deep_db());
     for params in [
         serde_json::json!({}),
         serde_json::json!({"kind": "module", "id": 0, "include": "children"}),
@@ -805,10 +807,10 @@ fn a_session_keeps_the_indexes_of_its_snapshot() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     t.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "u0",
         top,
-        MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+        MasterRef::LibCell(craft_core::id::LibCellId::new(0)),
     )
     .unwrap();
     let _ = t.commit("a");
@@ -824,10 +826,10 @@ fn a_session_keeps_the_indexes_of_its_snapshot() {
     // A change of the design is a new epoch: a new index, which sees the change.
     let mut t = db.begin();
     t.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "u1",
         top,
-        MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+        MasterRef::LibCell(craft_core::id::LibCellId::new(0)),
     )
     .unwrap();
     let _ = t.commit("b");

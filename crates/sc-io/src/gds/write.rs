@@ -16,12 +16,12 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, oriented2, turn_rect};
-use sc_core::id::{IoPinId, LibCellId, NetId, SegId};
-use sc_db::library::MasterFrame;
-use sc_db::library::ViaParams;
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, SegForm, ViaRef, seg_rect};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, oriented2, turn_rect};
+use craft_core::id::{IoPinId, LibCellId, NetId, SegId};
+use craft_db::library::MasterFrame;
+use craft_db::library::ViaParams;
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, SegForm, ViaRef, seg_rect};
 
 use super::cells::CellLib;
 use super::layermap::{LayerMap, LayerType, MAX_LAYER, Purpose};
@@ -629,7 +629,7 @@ impl<'a> Stream<'a> {
     ) -> Result<(), Diagnostic> {
         let d = self.d;
         for i in rows.filter(|&i| *d.vias.alive.get(i)) {
-            let v = d.vias.row(sc_core::id::ViaId::new(i));
+            let v = d.vias.row(craft_core::id::ViaId::new(i));
             let (plain, special) = match v.via {
                 ViaRef::Lib(k) => (
                     self.lib_vias.get(k as usize),
@@ -716,7 +716,7 @@ impl<'a> Stream<'a> {
 }
 
 /// The structure name of a master: its `FOREIGN` name, else its own.
-fn structure_name(m: &sc_db::library::Master) -> &str {
+fn structure_name(m: &craft_db::library::Master) -> &str {
     m.frame
         .foreign
         .as_ref()
@@ -784,7 +784,7 @@ fn check_inputs<'a>(
             GDS0008,
             format!(
                 "the design has the module `{}` besides the top module; flatten it first",
-                sc_core::names::NameLookup::name(d, *d.modules.name.get(i))
+                craft_core::names::NameLookup::name(d, *d.modules.name.get(i))
             ),
         ));
     }
@@ -849,7 +849,7 @@ fn via_info(
 /// The via definition `i` of the design.
 fn design_via(d: &Design, i: u32, map: &[Result<LayerType, Diagnostic>]) -> ViaInfo {
     let t = &d.via_defs;
-    let name = sc_core::names::NameLookup::name(d, *t.name.get(i)).to_owned();
+    let name = craft_core::names::NameLookup::name(d, *t.name.get(i)).to_owned();
     if !*t.alive.get(i) {
         return ViaInfo {
             name,
@@ -947,7 +947,7 @@ pub fn structure_names(prefix: &[u8]) -> Vec<String> {
 )]
 mod tests {
     use super::*;
-    use sc_db::library::Foreign;
+    use craft_db::library::Foreign;
 
     const ALL: [Orient; 8] = [
         Orient::N,
@@ -996,7 +996,7 @@ mod tests {
                 pts.iter().map(|q| q.1).max().unwrap(),
             );
             assert_eq!(lo, at, "{o:?}");
-            let (bw, bh) = if sc_core::geom::sideways(o) {
+            let (bw, bh) = if craft_core::geom::sideways(o) {
                 (h, w)
             } else {
                 (w, h)

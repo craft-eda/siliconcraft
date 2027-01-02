@@ -28,9 +28,9 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use sc_bit::{Lit, NodeId};
-use sc_core::id::LibCellId;
-use sc_kernel::{
+use craft_bit::{Lit, NodeId};
+use craft_core::id::LibCellId;
+use craft_kernel::{
     BATCH_CHUNKS_PER_THREAD, cost_ranges_by, for_ranges_mut, map_range, row_offsets, threads,
 };
 

@@ -1,4 +1,4 @@
-//! The Word IR as a target of the generic rewrite driver (`sc_pass::rewrite`), for the expand
+//! The Word IR as a target of the generic rewrite driver (`craft_pass::rewrite`), for the expand
 //! passes.
 //!
 //! [`ExpandTarget`] expands the ops of one kind (`array_get` or `shiftx`) into terms over the values they
@@ -20,10 +20,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::try_map_costed;
-use sc_pass::rewrite::{Fail, Gain, Generator, Layout, Phases, Priority, Seeding, Target};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_kernel::try_map_costed;
+use craft_pass::rewrite::{Fail, Gain, Generator, Layout, Phases, Priority, Seeding, Target};
+use craft_word::{
     Leaf, ModuleTable, OpId, OpKind, Ty, UndefRecord, UndefValue, ValueId, ValueRank, WModuleId,
     WordIr, is_numbered,
 };

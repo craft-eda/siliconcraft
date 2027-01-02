@@ -10,8 +10,8 @@
 //! takes the resistance per micron of one routing layer, and a path pays the via stack between
 //! two layers where it changes layer or lands on a pin ([`Vias`]).
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{Direction, Layer, LayerKind};
+use craft_api::diag::Diagnostic;
+use craft_db::library::{Direction, Layer, LayerKind};
 
 use crate::codes::{
     LAYER_NO_RC, LAYER_RANGE_COUNT, LAYER_RANGE_ORDER, LAYER_RANGE_UNKNOWN, NO_CUT_LAYER,
@@ -141,7 +141,7 @@ pub fn segment_r(
 /// # Errors
 /// As [`segment_r`] for the layers.
 pub(crate) fn stack_c(
-    lib: &sc_db::library::Library,
+    lib: &craft_db::library::Library,
     (range, knob): (Option<(&str, &str)>, &str),
     via: &mut Vias,
 ) -> Result<Option<Diagnostic>, Diagnostic> {
@@ -578,7 +578,7 @@ impl UnitRc {
     reason = "hand values in numeric tests"
 )]
 mod tests {
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     use super::*;
 
@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         let w = warnings.remove(0);
         assert_eq!(*w.code(), VIA_NO_R);
-        assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(w.severity(), craft_api::diag::Severity::Warning);
         assert_eq!(
             w.message,
             "the via stacks of the signal wires, from the pin layer `l0` to `l1` (horizontal) \
@@ -849,7 +849,7 @@ mod tests {
         assert_eq!((r.via.pin, r.via.bend), ([0.009, 0.009], 0.0));
         assert_eq!(warnings.len(), 1);
         assert_eq!(*warnings[0].code(), NO_CUT_LAYER);
-        assert_eq!(warnings[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(warnings[0].severity(), craft_api::diag::Severity::Warning);
         assert_eq!(
             warnings[0].message,
             "the library has no cut layer between routing layers of the signal wires, so the \

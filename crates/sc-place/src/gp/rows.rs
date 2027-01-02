@@ -12,9 +12,9 @@
 
 use std::cell::Cell;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::progress::{Kind, place_global_iter};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::progress::{Kind, place_global_iter};
 
 use crate::codes::NON_FINITE_STATE;
 

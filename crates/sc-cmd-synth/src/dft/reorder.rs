@@ -6,20 +6,20 @@
 //! are removed and the record is written. With `dft.reorder` off it changes nothing and reports
 //! the scan wirelength of the chains as they are.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_kernel::Ctx;
 use sc_dft::ScanRecord;
 use sc_dft::codes::{NO_LIBRARY, NO_RECORD, REORDER_OFF};
 use sc_dft::reorder::{ReorderOpts, apply, measure, plan};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::DftKnobs;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReorderCmd));
 }
 

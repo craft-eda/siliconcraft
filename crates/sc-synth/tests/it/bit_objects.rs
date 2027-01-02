@@ -3,10 +3,10 @@
 //! netlist source on a mapped design are in `sc-app` (`tests/it/bit_objects.rs`).
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
-use sc_core::id::LibCellId;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_core::id::LibCellId;
+use craft_text::glob::Pattern;
 use sc_synth::bit_objects::{BitObjects, IndexTestSwitch};
-use sc_text::glob::Pattern;
 use sc_timing::source::{HierDir, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin};
 
 use super::map::libs;
@@ -314,18 +314,18 @@ fn wide() -> (BitIr, BModuleId) {
 fn the_index_is_the_same_at_any_thread_count() {
     let (ir, top) = wide();
     let build = || BitObjects::new(&ir, top, libs(), None).unwrap();
-    let one = sc_kernel::run_at(1, build).unwrap();
+    let one = craft_kernel::run_at(1, build).unwrap();
     assert!(one.len() > 1500, "{}", one.len());
     let want = format!("{one:?}");
     for threads in [2, 8, 16] {
-        let n = sc_kernel::run_at(threads, build).unwrap();
+        let n = craft_kernel::run_at(threads, build).unwrap();
         assert!(want == format!("{n:?}"), "{threads} threads");
     }
 }
 
 // ---- through the lookup of the timer ----------------------------------------------------------
 
-use sc_db::constraints::Constraints;
+use craft_db::constraints::Constraints;
 use sc_timing::cons::{ClockSources, IssueKind, clock_sources, lookup_budget};
 use sc_timing::delay::PackedLib;
 
@@ -497,13 +497,13 @@ fn roots_of(
     f: &Fix,
     files: &[&str],
     fault: Option<ClockGateFault>,
-) -> Result<sc_synth::ConstraintRoots, sc_api::diag::Diagnostic> {
+) -> Result<sc_synth::ConstraintRoots, craft_api::diag::Diagnostic> {
     roots_of_design(
         &f.ir,
         &cons_of(files),
         libs(),
         Some(1),
-        &sc_kernel::Job::default(),
+        &craft_kernel::Job::default(),
         fault,
     )
 }
@@ -571,7 +571,7 @@ fn the_roots_are_the_same_at_one_eight_and_sixteen_threads() {
          create_clock -name z -period 4 [get_pins nope/Y]\n"
     )[..]];
     let run = |n: usize| {
-        sc_kernel::run_at(n, || {
+        craft_kernel::run_at(n, || {
             let r = roots_of(&f, &files, None).unwrap();
             let notes: Vec<String> = r.notes.iter().map(|d| d.message.clone()).collect();
             (r.roots, notes)
@@ -720,7 +720,15 @@ fn a_file_of_another_mode_is_late_by_its_stored_index() {
         "create_clock -name b -period 4 [get_pins u0/nope]\n",
     ]);
     c.file_modes[1] = "m2".to_owned();
-    let r = roots_of_design(&f.ir, &c, libs(), Some(1), &sc_kernel::Job::default(), None).unwrap();
+    let r = roots_of_design(
+        &f.ir,
+        &c,
+        libs(),
+        Some(1),
+        &craft_kernel::Job::default(),
+        None,
+    )
+    .unwrap();
     let codes: Vec<(String, bool)> = r
         .notes
         .iter()

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::state::parse_expr;
 use crate::cmd::strategy::{cell_names, choice, expr, items, names, pairs, real, trigger};

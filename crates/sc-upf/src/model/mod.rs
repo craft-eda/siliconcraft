@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 mod attr;
 mod domain;

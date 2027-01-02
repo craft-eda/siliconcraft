@@ -14,6 +14,6 @@ Layer 3. It may use any crate of a lower layer.
 - the checks of a region, and the windows of a full check, sized by cost,
 - the violations with one code per rule kind (prefix `DRC`).
 
-It depends on `sc-api`, `sc-core`, `sc-db` and `sc-kernel`. The command `route.check` is in `sc-app`.
+It depends on `craft-api`, `craft-core`, `craft-db` and `craft-kernel`. The command `route.check` is in `sc-app`.
 
 Design page: [Rule checker](/design/routing/rule-checker/).

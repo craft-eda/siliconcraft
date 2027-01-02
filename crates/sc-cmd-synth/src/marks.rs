@@ -1,9 +1,9 @@
 //! The arithmetic mark across the Bit IR steps: a region whose boundary signal a step removed
 //! is dissolved with its note, never silently.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_db::Txn;
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_db::Txn;
 use sc_synth::arith::{lost_regions, prune_notes_of, prune_unread_operands, prune_unread_outputs};
 
 /// Takes the roles of unread outputs, and then of the operand bits that only those needed, out
@@ -34,10 +34,10 @@ pub(super) fn dissolve_lost(t: &mut Txn<'_>, bit: &BitIr) -> Result<Vec<Diagnost
 /// The error of the dissolve, which cannot happen for a live region.
 pub(super) fn dissolve_regions(
     t: &mut Txn<'_>,
-    lost: &[sc_core::id::DpRegionId],
+    lost: &[craft_core::id::DpRegionId],
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let mut seen = std::collections::BTreeSet::new();
-    let live: Vec<sc_core::id::DpRegionId> = lost
+    let live: Vec<craft_core::id::DpRegionId> = lost
         .iter()
         .copied()
         .filter(|&r| {
@@ -57,9 +57,9 @@ pub(super) fn dissolve_regions(
 mod tests {
     use std::sync::Arc;
 
-    use sc_bit::{BIT, BitIr};
-    use sc_core::id::DpRegionId;
-    use sc_db::{ArithKind, ArithRecord, Db, Role};
+    use craft_bit::{BIT, BitIr};
+    use craft_core::id::DpRegionId;
+    use craft_db::{ArithKind, ArithRecord, Db, Role};
 
     use super::dissolve_lost;
 
@@ -89,10 +89,10 @@ mod tests {
         );
         // Both close a counter tree: a record of two addends.
         let tree = vec![
-            sc_db::Addend {
+            craft_db::Addend {
                 neg: false,
                 product: false,
-                ext: sc_db::Ext::None,
+                ext: craft_db::Ext::None,
                 width_a: 1,
                 width_b: 0,
                 signed_a: false,
@@ -146,10 +146,10 @@ mod tests {
         );
         t.set_dp_addends(
             s,
-            vec![sc_db::Addend {
+            vec![craft_db::Addend {
                 neg: false,
                 product: false,
-                ext: sc_db::Ext::None,
+                ext: craft_db::Ext::None,
                 width_a: 1,
                 width_b: 0,
                 signed_a: false,
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(codes, ["SYN0918", "SYN0918"]);
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         let notes = dissolve_lost(&mut t, &bit).unwrap();
         let _ = t.commit("step");
@@ -232,7 +232,7 @@ mod tests {
         );
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
         let _ = t.commit("step");
@@ -258,7 +258,7 @@ mod tests {
         );
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         let notes = dissolve_lost(&mut t, &bit).unwrap();
         let _ = t.commit("step");
@@ -283,7 +283,7 @@ mod tests {
     /// An array region over two data bits: the rows 0 and 1 (the second a gate that nothing
     /// reads, so a test can remove it) and the data bits `o0` and `o1`. Returns the nodes
     /// `(sel1, o1)`.
-    fn array_fixture() -> (Db, BitIr, sc_bit::Lit, sc_bit::Lit) {
+    fn array_fixture() -> (Db, BitIr, craft_bit::Lit, craft_bit::Lit) {
         let mut ir = BitIr::new();
         let m = ir.add_module("m");
         let s0 = ir.add_input(m, "s0", 0).unwrap();
@@ -335,7 +335,7 @@ mod tests {
         // The read is still a read with one data bit: nothing is dissolved.
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
         let _ = t.commit("step");
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(pruned[0].code().as_str(), "SYN0921");
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         assert_eq!(dissolve_lost(&mut t, &bit).unwrap().len(), 0);
         let _ = t.commit("step");
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(super::prune_notes(&mut ir).len(), 1);
         let bit = Arc::new(ir);
         let mut t = db.begin();
-        t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
             .unwrap();
         let notes = dissolve_lost(&mut t, &bit).unwrap();
         let _ = t.commit("step");
@@ -405,7 +405,7 @@ mod tests {
         use sc_synth::{BitSubject, ScriptCommand, StepFaults, run_script};
         let (mut db, ir) = fixture();
         let snap = db.snapshot();
-        let mut env = sc_kernel::Env::default();
+        let mut env = craft_kernel::Env::default();
         for d in sc_synth::dev_knob_defs() {
             env.knobs.insert(d.name, d.default);
         }
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(subject.ir.arith_ports(m, DpRegionId::new(0)).len(), 2);
         // the stage sets the Bit IR and dissolves the lost regions in one transaction
         let mut t = db.begin();
-        t.set_extension(Arc::new(subject.ir) as Arc<dyn sc_db::Extension>)
+        t.set_extension(Arc::new(subject.ir) as Arc<dyn craft_db::Extension>)
             .unwrap();
         let notes = super::dissolve_regions(&mut t, &rep.lost).unwrap();
         let _ = t.commit("synth.logic_opt");

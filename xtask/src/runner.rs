@@ -320,9 +320,9 @@ mod tests {
         );
         std::fs::create_dir_all(&tree).unwrap();
         let target = home.path().join(".cache/ci/target");
-        std::fs::create_dir_all(target.join("debug/.fingerprint/sc-core-0123456789abcdef"))
+        std::fs::create_dir_all(target.join("debug/.fingerprint/craft-core-0123456789abcdef"))
             .unwrap();
         name_checkout(&p, home.path(), "%h/.cache/ci/target", "owner/siliconcraft").unwrap();
-        crate::claim::claim(&tree, &target, &["sc-core".to_owned()]).unwrap();
+        crate::claim::claim(&tree, &target, &["craft-core".to_owned()]).unwrap();
     }
 }

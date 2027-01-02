@@ -43,8 +43,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{compact, for_chunks_mut, map_range, sort_by_key};
+use craft_db::library::ArcKind as LibArcKind;
+use craft_kernel::{compact, for_chunks_mut, map_range, sort_by_key};
 
 use super::fwd::{eval_cell, ideal_arc, net_eval, port_start};
 use super::{Env, VOut, merge_into, out_edges};

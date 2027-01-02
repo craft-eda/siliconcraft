@@ -1061,7 +1061,7 @@ fn mutation_config_violations(table: &Table, meta: &Metadata) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const MUTATION_CRATE: &str = "sc-equiv-model";
+    const MUTATION_CRATE: &str = "craft-model";
     const MUTATION_FEATURE: &str = "mutation-controls";
 
     fn mutation_table() -> Mutation {
@@ -1112,18 +1112,19 @@ mod tests {
 
     #[test]
     fn upward_dependency_is_a_violation() {
-        let t = table("[layers]\nsc-core = 0\nsc-db = 1\n");
-        let m = meta(&[("sc-core", &["sc-db"]), ("sc-db", &[])]);
+        let t = table("[layers]\ncraft-core = 0\ncraft-db = 1\n");
+        let m = meta(&[("craft-core", &["craft-db"]), ("craft-db", &[])]);
         assert_eq!(violations(&t, &m).len(), 1);
     }
 
     #[test]
     fn same_layer_needs_an_entry() {
-        let t = table("[layers]\nsc-io = 2\nsc-kernel = 2\n");
-        let m = meta(&[("sc-io", &["sc-kernel"]), ("sc-kernel", &[])]);
+        let t = table("[layers]\nsc-io = 2\ncraft-kernel = 2\n");
+        let m = meta(&[("sc-io", &["craft-kernel"]), ("craft-kernel", &[])]);
         assert_eq!(violations(&t, &m).len(), 1);
-        let t =
-            table("[layers]\nsc-io = 2\nsc-kernel = 2\n[same-layer]\nsc-io = [\"sc-kernel\"]\n");
+        let t = table(
+            "[layers]\nsc-io = 2\ncraft-kernel = 2\n[same-layer]\nsc-io = [\"craft-kernel\"]\n",
+        );
         assert_eq!(violations(&t, &m), Vec::<String>::new());
     }
 
@@ -1143,7 +1144,7 @@ mod tests {
     #[test]
     fn unlisted_platform_crate_is_a_violation() {
         let t = table("[no-layer]\nxtask = \"tooling\"\n");
-        let m = meta(&[("sc-core", &[]), ("xtask", &[])]);
+        let m = meta(&[("craft-core", &[]), ("xtask", &[])]);
         assert_eq!(violations(&t, &m).len(), 1);
     }
 
@@ -1233,11 +1234,11 @@ mod tests {
     #[test]
     fn sc_equiv_model_may_read_liberty_but_not_use_sc_io() {
         let t = real();
-        let v = found_one(&t, "sc-equiv-model", &["sc-liberty", "sc-format"]);
+        let v = found_one(&t, "craft-model", &["craft-liberty", "craft-format"]);
         assert_eq!(v, Vec::<String>::new());
-        let v = found_one(&t, "sc-equiv-model", &["sc-io"]);
+        let v = found_one(&t, "craft-model", &["sc-io"]);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-model -> sc-io"), "{v:?}");
+        assert!(v[0].contains("craft-model -> sc-io"), "{v:?}");
     }
 
     #[test]
@@ -1305,12 +1306,12 @@ mod tests {
     #[test]
     fn forbidden_crates_name_the_group_in_the_message() {
         let t = real();
-        let v = found_one(&t, "sc-equiv-rtl", &["sc-frontend"]);
+        let v = found_one(&t, "fc-rtl", &["craft-frontend"]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("forbidden to the group"), "{v:?}");
-        assert!(v[0].contains("sc-equiv-rtl -> sc-frontend"), "{v:?}");
+        assert!(v[0].contains("fc-rtl -> craft-frontend"), "{v:?}");
         // A crate that no list names says so.
-        let v = found_one(&t, "sc-equiv-rtl", &["sc-timing"]);
+        let v = found_one(&t, "fc-rtl", &["sc-timing"]);
         assert!(v[0].contains("not on its allow list"), "{v:?}");
     }
 
@@ -1318,18 +1319,18 @@ mod tests {
     fn sc_word_only_for_the_word_mapping() {
         let t = real();
         for krate in open_crates(&t) {
-            let v = found_one(&t, &krate, &["sc-word"]);
-            if krate == "sc-equiv-word" {
+            let v = found_one(&t, &krate, &["craft-word"]);
+            if krate == "craft-word-model" {
                 assert_eq!(v, Vec::<String>::new(), "{v:?}");
             } else {
                 assert!(
                     v.iter()
-                        .any(|s| s.contains(&format!("{krate} reaches sc-word"))),
+                        .any(|s| s.contains(&format!("{krate} reaches craft-word"))),
                     "{krate}: {v:?}"
                 );
             }
-            let v = found_one(&t, &krate, &["dev:sc-word"]);
-            assert_eq!(v.is_empty(), krate == "sc-equiv-word", "{krate}: {v:?}");
+            let v = found_one(&t, &krate, &["dev:craft-word"]);
+            assert_eq!(v.is_empty(), krate == "craft-word-model", "{krate}: {v:?}");
         }
     }
 
@@ -1337,13 +1338,13 @@ mod tests {
     fn the_solver_only_for_the_search_and_no_combinational_check() {
         let t = real();
         for krate in open_crates(&t) {
-            let v = found_one(&t, &krate, &["sc-sat"]);
+            let v = found_one(&t, &krate, &["craft-sat"]);
             assert_eq!(
                 v.is_empty(),
-                krate == "sc-equiv-search",
-                "{krate} -> sc-sat: {v:?}"
+                krate == "fc-search",
+                "{krate} -> craft-sat: {v:?}"
             );
-            for dep in ["sc-check", "sc-bit"] {
+            for dep in ["sc-check", "craft-bit"] {
                 let v = found_one(&t, &krate, &[dep]);
                 assert!(
                     v.iter()
@@ -1357,16 +1358,20 @@ mod tests {
     #[test]
     fn sc_equiv_reaches_the_solver_through_the_search_only() {
         let t = real();
-        let v = found_one(&t, "sc-equiv", &["sc-sat"]);
+        let v = found_one(&t, "fc-equiv", &["craft-sat"]);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv reaches sc-sat"), "{v:?}");
+        assert!(v[0].contains("fc-equiv reaches craft-sat"), "{v:?}");
         // The same through the search passes.
-        let m = found_one(&t, "sc-equiv", &["sc-equiv-search"]);
+        let m = found_one(&t, "fc-equiv", &["fc-search"]);
         assert_eq!(m, Vec::<String>::new());
-        let v = found_one(&t, "sc-equiv-search", &["sc-sat", "sc-kernel", "sc-sim"]);
+        let v = found_one(&t, "fc-search", &["craft-sat", "craft-kernel", "craft-sim"]);
         assert_eq!(v, Vec::<String>::new());
         // The runner and the kernel are the checker's own.
-        let v = found_one(&t, "sc-equiv", &["sc-worker", "sc-kernel", "sc-api"]);
+        let v = found_one(
+            &t,
+            "fc-equiv",
+            &["craft-worker", "craft-kernel", "craft-api"],
+        );
         assert_eq!(v, Vec::<String>::new());
     }
 
@@ -1374,15 +1379,15 @@ mod tests {
     fn slang_and_worker_only_for_the_rtl_reader_and_the_runner() {
         let t = real();
         for (krate, ok) in [
-            ("sc-equiv-rtl", true),
-            ("sc-equiv-model", false),
-            ("sc-equiv-word", false),
-            ("sc-equiv-search", false),
+            ("fc-rtl", true),
+            ("craft-model", false),
+            ("craft-word-model", false),
+            ("fc-search", false),
         ] {
-            let v = found_one(&t, krate, &["sc-slang", "sc-worker"]);
+            let v = found_one(&t, krate, &["craft-slang", "craft-worker"]);
             assert_eq!(v.is_empty(), ok, "{krate}: {v:?}");
         }
-        let v = found_one(&t, "sc-equiv", &["sc-slang"]);
+        let v = found_one(&t, "fc-equiv", &["craft-slang"]);
         assert_eq!(v.len(), 1, "{v:?}");
     }
 
@@ -1391,13 +1396,13 @@ mod tests {
         let t = real();
         // The edge that each shared crate must not have, and a group crate that uses it.
         for (shared, bad, krate) in [
-            ("sc-worker", "sc-frontend", "sc-equiv-rtl"),
-            ("sc-liberty", "sc-libbuild", "sc-equiv-model"),
-            ("sc-slang", "sc-frontend", "sc-equiv-rtl"),
-            ("sc-prove", "sc-synth", "sc-equiv"),
-            ("sc-kernel", "sc-timing", "sc-equiv"),
-            ("sc-aiger", "sc-db", "sc-equiv-aig"),
-            ("sc-sat", "sc-check", "sc-equiv-search"),
+            ("craft-worker", "craft-frontend", "fc-rtl"),
+            ("craft-liberty", "sc-libbuild", "craft-model"),
+            ("craft-slang", "craft-frontend", "fc-rtl"),
+            ("craft-prove", "sc-synth", "fc-equiv"),
+            ("craft-kernel", "sc-timing", "fc-equiv"),
+            ("craft-aiger", "craft-db", "craft-model-aig"),
+            ("craft-sat", "sc-check", "fc-search"),
         ] {
             let mut grown: Vec<&str> = equiv(&t).shared[shared]
                 .iter()
@@ -1421,15 +1426,15 @@ mod tests {
     #[test]
     fn shared_edge_message_names_the_chain() {
         let t = real();
-        let io: Vec<&str> = vec!["sc-api", "sc-format", "sc-text", "sc-libbuild"];
+        let io: Vec<&str> = vec!["craft-api", "craft-format", "craft-text", "sc-libbuild"];
         let extra = [
-            one("sc-liberty", &io),
-            one("sc-equiv-model", &["sc-liberty"]),
+            one("craft-liberty", &io),
+            one("craft-model", &["craft-liberty"]),
         ];
         let v = found(&t, &extra);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-equiv-model -> sc-liberty -> sc-libbuild"),
+            v[0].contains("craft-model -> craft-liberty -> sc-libbuild"),
             "{v:?}"
         );
         assert!(v[0].contains("forbidden to the group"), "{v:?}");
@@ -1437,16 +1442,19 @@ mod tests {
 
     #[test]
     fn shared_edge_that_is_not_forbidden_but_unlisted_fails() {
-        // `sc-liberty` -> `sc-word` is an edge that no table names.
+        // `craft-liberty` -> `craft-word` is an edge that no table names.
         let t = real();
         let extra = [
-            one("sc-liberty", &["sc-api", "sc-format", "sc-text", "sc-word"]),
-            one("sc-equiv-model", &["sc-liberty"]),
+            one(
+                "craft-liberty",
+                &["craft-api", "craft-format", "craft-text", "craft-word"],
+            ),
+            one("craft-model", &["craft-liberty"]),
         ];
         let v = found(&t, &extra);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("through sc-liberty, which may not depend on it"),
+            v[0].contains("through craft-liberty, which may not depend on it"),
             "{v:?}"
         );
     }
@@ -1472,7 +1480,7 @@ mod tests {
             ..Default::default()
         });
         for p in &mut m.packages {
-            if p.name == "sc-equiv-model" {
+            if p.name == "craft-model" {
                 p.dependencies.push(Dependency {
                     name: "sc-synth".to_owned(),
                     kind: None,
@@ -1484,19 +1492,19 @@ mod tests {
         // the one under test.
         let v = reaches(&t, &m);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-model reaches sc-synth"), "{v:?}");
+        assert!(v[0].contains("craft-model reaches sc-synth"), "{v:?}");
         assert!(v[0].contains("not a workspace member"), "{v:?}");
         // Through a crate that the group reaches, too.
         for p in &mut m.packages {
-            if p.name == "sc-equiv-model" {
+            if p.name == "craft-model" {
                 p.dependencies.pop();
                 p.dependencies.push(Dependency {
-                    name: "sc-liberty".to_owned(),
+                    name: "craft-liberty".to_owned(),
                     kind: None,
                     ..Default::default()
                 });
             }
-            if p.name == "sc-liberty" {
+            if p.name == "craft-liberty" {
                 p.dependencies.push(Dependency {
                     name: "sc-synth".to_owned(),
                     kind: None,
@@ -1507,7 +1515,7 @@ mod tests {
         let v = reaches(&t, &m);
         assert!(
             v.iter()
-                .any(|s| s.contains("sc-liberty -> sc-synth")
+                .any(|s| s.contains("craft-liberty -> sc-synth")
                     && s.contains("not a workspace member")),
             "{v:?}"
         );
@@ -1516,8 +1524,8 @@ mod tests {
     fn mutation_world(kind: Option<&str>, features: &[&str]) -> Metadata {
         Metadata {
             packages: vec![Package {
-                id: "sc-equiv-x".to_owned(),
-                name: "sc-equiv-x".to_owned(),
+                id: "fc-equiv-x".to_owned(),
+                name: "fc-equiv-x".to_owned(),
                 dependencies: vec![Dependency {
                     name: MUTATION_CRATE.to_owned(),
                     kind: kind.map(str::to_owned),
@@ -1526,7 +1534,7 @@ mod tests {
                 }],
                 ..Default::default()
             }],
-            workspace_members: vec!["sc-equiv-x".to_owned()],
+            workspace_members: vec!["fc-equiv-x".to_owned()],
         }
     }
 
@@ -1606,12 +1614,12 @@ mod tests {
     #[test]
     fn dev_allow_crate_is_not_a_normal_dependency() {
         let t = real();
-        let v = found_one(&t, "sc-equiv-model", &["dev:sc-alloc-probe"]);
+        let v = found_one(&t, "craft-model", &["dev:craft-alloc-probe"]);
         assert_eq!(v, Vec::<String>::new());
-        let v = found_one(&t, "sc-equiv-model", &["sc-alloc-probe"]);
+        let v = found_one(&t, "craft-model", &["craft-alloc-probe"]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("dev-dependency only"), "{v:?}");
-        let v = found_one(&t, "sc-equiv-model", &["build:sc-alloc-probe"]);
+        let v = found_one(&t, "craft-model", &["build:craft-alloc-probe"]);
         assert_eq!(v.len(), 1, "{v:?}");
     }
 
@@ -1619,55 +1627,63 @@ mod tests {
     fn closed_crate_with_workspace_dependency_is_a_violation() {
         let t = real();
         for dep in [
-            "sc-api",
-            "sc-aiger",
-            "dev:sc-api",
-            "sc-equiv-aig",
-            "dev:sc-alloc-probe",
+            "craft-api",
+            "craft-aiger",
+            "dev:craft-api",
+            "craft-model-aig",
+            "dev:craft-alloc-probe",
         ] {
-            let v = found_one(&t, "sc-equiv-cert", &[dep]);
+            let v = found_one(&t, "fc-cert", &[dep]);
             assert_eq!(v.len(), 1, "{dep}: {v:?}");
-            assert!(v[0].contains("sc-equiv-cert is closed"), "{v:?}");
+            assert!(v[0].contains("fc-cert is closed"), "{v:?}");
         }
-        for deps in [&[][..], &["sc-lrat"]] {
-            assert_eq!(found_one(&t, "sc-equiv-cert", deps), Vec::<String>::new());
+        for deps in [&[][..], &["craft-lrat"]] {
+            assert_eq!(found_one(&t, "fc-cert", deps), Vec::<String>::new());
         }
         // The crate that it may use has to stay without a workspace crate.
         let extra = [
-            one("sc-equiv-cert", &["sc-lrat"]),
-            one("sc-lrat", &["sc-core"]),
+            one("fc-cert", &["craft-lrat"]),
+            one("craft-lrat", &["craft-core"]),
         ];
         let v = found(&t, &extra);
-        assert!(v.iter().any(|v| v.contains("sc-lrat -> sc-core")), "{v:?}");
+        assert!(
+            v.iter().any(|v| v.contains("craft-lrat -> craft-core")),
+            "{v:?}"
+        );
     }
 
     #[test]
     fn group_crates_may_use_group_crates() {
         let t = real();
-        let v = found_one(&t, "sc-equiv-rtl", &["sc-equiv-model"]);
+        let v = found_one(&t, "fc-rtl", &["craft-model"]);
         assert_eq!(v, Vec::<String>::new());
         // A group crate is not entered from another: what the model reaches counts for the
         // model alone.
         let extra = [
-            one("sc-equiv-rtl", &["sc-equiv-model"]),
-            one("sc-equiv-model", &["sc-frontend"]),
+            one("fc-rtl", &["craft-model"]),
+            one("craft-model", &["craft-frontend"]),
         ];
         let v = found(&t, &extra);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-model reaches sc-frontend"), "{v:?}");
+        assert!(v[0].contains("craft-model reaches craft-frontend"), "{v:?}");
     }
 
     #[test]
     fn dev_edges_count_from_root_only() {
-        // `sc-db`, reached through `sc-word`, has a dev-dependency on `sc-frontend`. Only the
+        // `craft-db`, reached through `craft-word`, has a dev-dependency on `craft-frontend`. Only the
         // dev edges of a group crate itself are followed, so this passes.
         let t = real();
         let extra = [
             one(
-                "sc-db",
-                &["sc-core", "sc-api", "sc-mmap", "dev:sc-frontend"],
+                "craft-db",
+                &[
+                    "craft-core",
+                    "craft-api",
+                    "craft-mmap",
+                    "dev:craft-frontend",
+                ],
             ),
-            one("sc-equiv-model", &["sc-liberty"]),
+            one("craft-model", &["craft-liberty"]),
         ];
         assert_eq!(found(&t, &extra), Vec::<String>::new());
     }
@@ -1678,35 +1694,32 @@ mod tests {
         // A new group crate that no allow list names may use no workspace crate.
         let mut with_new = world(&t, &[]);
         with_new.packages.push(Package {
-            id: "sc-equiv-new".to_owned(),
-            name: "sc-equiv-new".to_owned(),
+            id: "fc-equiv-new".to_owned(),
+            name: "fc-equiv-new".to_owned(),
             dependencies: vec![Dependency {
-                name: "sc-api".to_owned(),
+                name: "craft-api".to_owned(),
                 kind: None,
                 ..Default::default()
             }],
             ..Default::default()
         });
-        with_new.workspace_members.push("sc-equiv-new".to_owned());
+        with_new.workspace_members.push("fc-equiv-new".to_owned());
         // Not listed in `members`: a look-alike, refused by name.
         let v = isolated_violations(&t, &with_new);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(
-            v[0].contains("sc-equiv-new starts with `sc-equiv`"),
-            "{v:?}"
-        );
+        assert!(v[0].contains("fc-equiv-new starts with `fc-`"), "{v:?}");
         // Listed, but with no allow list.
         let mut listed = real();
         let iso = listed
             .isolated
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"));
-        iso.members.push("sc-equiv-new".to_owned());
+        iso.members.push("fc-equiv-new".to_owned());
         let v = isolated_violations(&listed, &with_new);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-new has no allow list"), "{v:?}");
+        assert!(v[0].contains("fc-equiv-new has no allow list"), "{v:?}");
         // A new crate outside the group, used by a group crate, is on no list.
-        let mut with_new = world(&t, &[one("sc-equiv-model", &["sc-newcrate"])]);
+        let mut with_new = world(&t, &[one("craft-model", &["sc-newcrate"])]);
         with_new.packages.push(Package {
             id: "sc-newcrate".to_owned(),
             name: "sc-newcrate".to_owned(),
@@ -1716,14 +1729,14 @@ mod tests {
         with_new.workspace_members.push("sc-newcrate".to_owned());
         let v = isolated_violations(&t, &with_new);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-model reaches sc-newcrate"), "{v:?}");
+        assert!(v[0].contains("craft-model reaches sc-newcrate"), "{v:?}");
         assert!(v[0].contains("not on its allow list"), "{v:?}");
         // A new crate that an allowed crate gains is not on its `shared` list.
         let mut with_new = world(
             &t,
             &[one(
-                "sc-liberty",
-                &["sc-api", "sc-format", "sc-text", "sc-newcrate"],
+                "craft-liberty",
+                &["craft-api", "craft-format", "craft-text", "sc-newcrate"],
             )],
         );
         with_new.packages.push(Package {
@@ -1733,11 +1746,11 @@ mod tests {
             ..Default::default()
         });
         with_new.workspace_members.push("sc-newcrate".to_owned());
-        // Reached from a group crate that uses `sc-liberty`.
+        // Reached from a group crate that uses `craft-liberty`.
         for p in &mut with_new.packages {
-            if p.name == "sc-equiv-model" {
+            if p.name == "craft-model" {
                 p.dependencies.push(Dependency {
-                    name: "sc-liberty".to_owned(),
+                    name: "craft-liberty".to_owned(),
                     kind: None,
                     ..Default::default()
                 });
@@ -1752,17 +1765,17 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"))
             .shared
-            .remove("sc-liberty");
+            .remove("craft-liberty");
         let v = found(
             &t2,
             &[
-                one("sc-equiv-model", &["sc-liberty"]),
-                one("sc-liberty", &["sc-api"]),
+                one("craft-model", &["craft-liberty"]),
+                one("craft-liberty", &["craft-api"]),
             ],
         );
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-liberty, which has no `shared` list"),
+            v[0].contains("craft-liberty, which has no `shared` list"),
             "{v:?}"
         );
         // A reached leaf crate (no workspace dependency) without a `shared` list is refused too.
@@ -1771,11 +1784,11 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"))
             .shared
-            .remove("sc-text");
-        let v = found(&t3, &[one("sc-equiv-model", &["sc-liberty"])]);
+            .remove("craft-text");
+        let v = found(&t3, &[one("craft-model", &["craft-liberty"])]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-text, which has no `shared` list"),
+            v[0].contains("craft-text, which has no `shared` list"),
             "{v:?}"
         );
     }
@@ -1788,7 +1801,7 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"));
         iso.allow
-            .get_mut("sc-equiv-model")
+            .get_mut("craft-model")
             .unwrap_or_else(|| panic!("model"))
             .push("sc-nope".to_owned());
         let v = found(&t, &[]);
@@ -1803,12 +1816,12 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"));
         iso.allow
-            .get_mut("sc-equiv-model")
+            .get_mut("craft-model")
             .unwrap_or_else(|| panic!("model"))
-            .push("sc-frontend".to_owned());
+            .push("craft-frontend".to_owned());
         let v = found(&t, &[]);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-frontend is forbidden"), "{v:?}");
+        assert!(v[0].contains("craft-frontend is forbidden"), "{v:?}");
     }
 
     /// What cargo reports for an edge of a group crate that renames a workspace crate: the
@@ -1819,16 +1832,17 @@ mod tests {
         let json = r#"{
             "workspace_members": ["a", "b"],
             "packages": [
-                {"id": "a", "name": "sc-equiv-word", "dependencies": [
-                    {"name": "sc-word", "rename": "foo", "kind": null}]},
-                {"id": "b", "name": "sc-word", "dependencies": []}
+                {"id": "a", "name": "craft-word-model", "dependencies": [
+                    {"name": "craft-word", "rename": "foo", "kind": null}]},
+                {"id": "b", "name": "craft-word", "dependencies": []}
             ]}"#;
         let m: Metadata = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
         let t = real();
         let v = isolated_violations(&t, &m);
         assert!(
             v.iter()
-                .any(|s| s.contains("sc-equiv-word renames the workspace crate sc-word as `foo`")),
+                .any(|s| s
+                    .contains("craft-word-model renames the workspace crate craft-word as `foo`")),
             "{v:?}"
         );
         // The edge is on the allow list and still refused: the rename is the finding.
@@ -1838,7 +1852,7 @@ mod tests {
         let json = r#"{
             "workspace_members": ["a"],
             "packages": [
-                {"id": "a", "name": "sc-equiv-word", "dependencies": [
+                {"id": "a", "name": "craft-word-model", "dependencies": [
                     {"name": "serde_json", "rename": "sj", "kind": null}]}
             ]}"#;
         let m: Metadata = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
@@ -1880,12 +1894,12 @@ mod tests {
             r#"{{
             "workspace_members": ["a", "b"],
             "packages": [
-                {{"id": "a", "name": "sc-equiv-word",
-                  "manifest_path": "/w/crates/sc-equiv-word/Cargo.toml",
-                  "dependencies": [{{"name": "sc-word", "kind": null,
+                {{"id": "a", "name": "craft-word-model",
+                  "manifest_path": "/w/crates/craft-word-model/Cargo.toml",
+                  "dependencies": [{{"name": "craft-word", "kind": null,
                     "source": {}, "path": "{dep_path}"}}]}},
-                {{"id": "b", "name": "sc-word",
-                  "manifest_path": "/w/crates/sc-word/Cargo.toml", "dependencies": []}}
+                {{"id": "b", "name": "craft-word",
+                  "manifest_path": "/w/crates/craft-word/Cargo.toml", "dependencies": []}}
             ]}}"#,
             dep_source.map_or("null".to_owned(), |s| format!("\"{s}\""))
         );
@@ -1903,24 +1917,27 @@ mod tests {
         };
         // The real directory of the workspace crate.
         assert_eq!(
-            own(&shim_world("/w/crates/sc-word", None)),
+            own(&shim_world("/w/crates/craft-word", None)),
             Vec::<String>::new()
         );
         // A shim of the same package name in another directory, and one that is no member.
-        let v = own(&shim_world("/w/crates/sc-equiv-word/shim/sc-word", None));
+        let v = own(&shim_world(
+            "/w/crates/craft-word-model/shim/craft-word",
+            None,
+        ));
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("sc-equiv-word depends on sc-word by the path"),
+            v[0].contains("craft-word-model depends on craft-word by the path"),
             "{v:?}"
         );
         assert!(
             v[0].contains("not the workspace crate of that name"),
             "{v:?}"
         );
-        assert_eq!(own(&shim_world("/elsewhere/sc-word", None)).len(), 1);
+        assert_eq!(own(&shim_world("/elsewhere/craft-word", None)).len(), 1);
         // A registry package is not a path dependency; it has its own finding.
         let v = own(&shim_world(
-            "/w/crates/sc-equiv-word/shim",
+            "/w/crates/craft-word-model/shim",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
         ));
         assert_eq!(v, Vec::<String>::new());
@@ -1932,10 +1949,10 @@ mod tests {
         let json = r#"{
             "workspace_members": ["a"],
             "packages": [
-                {"id": "a", "name": "sc-equiv-model",
-                 "manifest_path": "/w/crates/sc-equiv-model/Cargo.toml",
+                {"id": "a", "name": "craft-model",
+                 "manifest_path": "/w/crates/craft-model/Cargo.toml",
                  "dependencies": [{"name": "helper", "kind": null,
-                   "source": null, "path": "/w/crates/sc-equiv-model/helper"}]}
+                   "source": null, "path": "/w/crates/craft-model/helper"}]}
             ]}"#;
         let m: Metadata = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
         let v: Vec<String> = isolated_violations(&t, &m)
@@ -1943,7 +1960,7 @@ mod tests {
             .filter(|s| s.contains("by the path"))
             .collect();
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv-model depends on helper"), "{v:?}");
+        assert!(v[0].contains("craft-model depends on helper"), "{v:?}");
     }
 
     // ---- the source scan ----
@@ -1971,14 +1988,14 @@ mod tests {
     #[test]
     fn source_scan_refuses_forbidden_path() {
         let v = scan(
-            "sc-equiv-model",
+            "craft-model",
             "src/lib.rs",
             "// header\nuse sc_synth::Foo;\n",
         );
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].starts_with("src/lib.rs:2:"), "{v:?}");
         assert!(
-            v[0].contains("`sc_synth` is not a crate that sc-equiv-model may use"),
+            v[0].contains("`sc_synth` is not a crate that craft-model may use"),
             "{v:?}"
         );
         // In an expression, a type, a pattern, a bound and a visibility.
@@ -1992,7 +2009,7 @@ mod tests {
             "#[sc_timing::attr] struct S;",
             "#[derive(sc_timing::D)] struct S;",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(
                 v.iter()
                     .any(|m| m.contains("`sc_timing` is not a crate that")),
@@ -2000,29 +2017,20 @@ mod tests {
             );
         }
         // A closed crate may name only itself.
+        assert_eq!(scan("fc-cert", "src/a.rs", "use craft_api::Code;").len(), 1);
         assert_eq!(
-            scan("sc-equiv-cert", "src/a.rs", "use sc_api::Code;").len(),
+            scan("fc-cert", "src/a.rs", "use craft_model_aig::X;").len(),
             1
         );
-        assert_eq!(
-            scan("sc-equiv-cert", "src/a.rs", "use sc_equiv_aig::X;").len(),
-            1
-        );
-        assert_eq!(
-            scan("sc-equiv-cert", "src/a.rs", "use sc_aiger::X;").len(),
-            1
-        );
-        assert_eq!(
-            scan("sc-equiv-cert", "src/a.rs", "use sc_equiv_cert::X;").len(),
-            0
-        );
+        assert_eq!(scan("fc-cert", "src/a.rs", "use craft_aiger::X;").len(), 1);
+        assert_eq!(scan("fc-cert", "src/a.rs", "use fc_cert::X;").len(), 0);
         // Raw identifiers and leading colons are the same name.
         assert_eq!(
-            scan("sc-equiv-model", "src/a.rs", "use ::sc_synth::X;").len(),
+            scan("craft-model", "src/a.rs", "use ::sc_synth::X;").len(),
             1
         );
         assert_eq!(
-            scan("sc-equiv-model", "src/a.rs", "use r#sc_synth::X;").len(),
+            scan("craft-model", "src/a.rs", "use r#sc_synth::X;").len(),
             1
         );
     }
@@ -2033,7 +2041,7 @@ mod tests {
         let t = real();
         let iso = equiv(&t);
         let every: BTreeSet<&str> = iso.allow.values().flatten().map(String::as_str).collect();
-        assert!(every.contains("sc-api"));
+        assert!(every.contains("craft-api"));
         for krate in open_crates(&t) {
             for name in &every {
                 let text = format!("let _ = {}::x;", name.replace('-', "_"));
@@ -2047,36 +2055,33 @@ mod tests {
                 assert_eq!(v.is_empty(), listed, "{krate} naming {name}: {v:?}");
             }
         }
-        // `sc_alloc_probe` is for tests of every crate.
+        // `craft_alloc_probe` is for tests of every crate.
         assert_eq!(
             scan(
-                "sc-equiv-model",
+                "craft-model",
                 "tests/a.rs",
-                "use sc_alloc_probe::Counting;"
+                "use craft_alloc_probe::Counting;"
             ),
             Vec::<String>::new()
         );
     }
 
-    /// `sc-api` is plumbing that every group crate but the closed one may use.
+    /// `craft-api` is plumbing that every group crate but the closed one may use.
     #[test]
     fn sc_api_is_open_to_every_group_crate_but_the_closed_one() {
         let t = real();
         for krate in open_crates(&t) {
             assert!(
-                equiv(&t).allow[&krate].iter().any(|a| a == "sc-api"),
+                equiv(&t).allow[&krate].iter().any(|a| a == "craft-api"),
                 "{krate}"
             );
             assert_eq!(
-                scan(&krate, "src/a.rs", "use sc_api::diag::Code;"),
+                scan(&krate, "src/a.rs", "use craft_api::diag::Code;"),
                 Vec::<String>::new()
             );
         }
-        assert!(!equiv(&t).paths.contains_key("sc-api"));
-        assert_eq!(
-            scan("sc-equiv-cert", "src/a.rs", "use sc_api::Code;").len(),
-            1
-        );
+        assert!(!equiv(&t).paths.contains_key("craft-api"));
+        assert_eq!(scan("fc-cert", "src/a.rs", "use craft_api::Code;").len(), 1);
     }
 
     /// The hits of the path scan in `text`: a path that is not allowed, a mention without a
@@ -2117,15 +2122,15 @@ mod tests {
     fn sc_word_paths_are_the_listed_ones_only() {
         for item in ["eval", "eval_parallel", "verify", "seqname", "bit_names"] {
             let texts: Vec<String> = vec![
-                format!("use sc_word::{item}::X;"),
-                format!("use sc_word::{item};"),
-                format!("let v = sc_word::{item}::run(a);"),
-                format!("use sc_word::{{text::parse, {item}}};"),
-                format!("use sc_word::{{WordIr,\n    {item}::X }};"),
-                format!("use ::sc_word::{item};"),
-                format!("let t = sc_word :: {item}::X;"),
+                format!("use craft_word::{item}::X;"),
+                format!("use craft_word::{item};"),
+                format!("let v = craft_word::{item}::run(a);"),
+                format!("use craft_word::{{text::parse, {item}}};"),
+                format!("use craft_word::{{WordIr,\n    {item}::X }};"),
+                format!("use ::craft_word::{item};"),
+                format!("let t = craft_word :: {item}::X;"),
             ];
-            one_hit("sc-equiv-word", &texts, &format!("`sc_word::{item}"));
+            one_hit("craft-word-model", &texts, &format!("`craft_word::{item}"));
         }
         // The root re-exports of the evaluators, the verifier and the bit names are paths of
         // their own: only the listed first segments are allowed.
@@ -2147,40 +2152,40 @@ mod tests {
             "ir",
         ] {
             let texts = vec![
-                format!("use sc_word::{item};"),
-                format!("use sc_word::{{WordIr, {item}}};"),
-                format!("let x = sc_word::{item}::new();"),
+                format!("use craft_word::{item};"),
+                format!("use craft_word::{{WordIr, {item}}};"),
+                format!("let x = craft_word::{item}::new();"),
             ];
-            one_hit("sc-equiv-word", &texts, &format!("`sc_word::{item}"));
+            one_hit("craft-word-model", &texts, &format!("`craft_word::{item}"));
         }
         none(
-            "sc-equiv-word",
+            "craft-word-model",
             &[
-                "use sc_word::text::parse;",
-                "use sc_word::{text::parse_with, WordIr, OpKind};",
-                "use sc_word::{OpKind, codes::WRD0104, text::parse};",
-                "let w = sc_word::text::parse(src);",
-                "use sc_word::codes::WRD0104;",
-                "use sc_word::{OpId, ValueId, StrId, WModuleId, OpSpec, Pred, Reset, ResetKind};",
-                "use sc_word::text::Detached;",
+                "use craft_word::text::parse;",
+                "use craft_word::{text::parse_with, WordIr, OpKind};",
+                "use craft_word::{OpKind, codes::WRD0104, text::parse};",
+                "let w = craft_word::text::parse(src);",
+                "use craft_word::codes::WRD0104;",
+                "use craft_word::{OpId, ValueId, StrId, WModuleId, OpSpec, Pred, Reset, ResetKind};",
+                "use craft_word::text::Detached;",
             ],
         );
         // The rest of the text module is not listed: the printer, the comparison, the sinks.
         one_hit(
-            "sc-equiv-word",
+            "craft-word-model",
             &[
-                "use sc_word::text;".to_owned(),
-                "use sc_word::text::print;".to_owned(),
-                "use sc_word::text::structurally_equal;".to_owned(),
+                "use craft_word::text;".to_owned(),
+                "use craft_word::text::print;".to_owned(),
+                "use craft_word::text::structurally_equal;".to_owned(),
             ],
-            "`sc_word::",
+            "`craft_word::",
         );
         // Names that only start like a listed one are other names.
         one_hit(
-            "sc-equiv-word",
+            "craft-word-model",
             &[
-                "use sc_word::textual::A;".to_owned(),
-                "use sc_word::WordIrs;".to_owned(),
+                "use craft_word::textual::A;".to_owned(),
+                "use craft_word::WordIrs;".to_owned(),
             ],
             "is not an allowed path",
         );
@@ -2189,32 +2194,35 @@ mod tests {
     #[test]
     fn a_mention_without_a_listed_path_is_a_hit() {
         for text in [
-            "use sc_word as w;",
-            "use ::sc_word as w;",
-            "use {sc_word as w};",
-            "extern crate sc_word as w;",
-            "extern crate sc_word;",
-            "pub use sc_word;",
-            "let c = sc_word;",
-            "use sc_word::*;",
-            "use sc_word::{self, WordIr};",
-            "use sc_word::{WordIr, *};",
-            "use sc_word::{};",
+            "use craft_word as w;",
+            "use ::craft_word as w;",
+            "use {craft_word as w};",
+            "extern crate craft_word as w;",
+            "extern crate craft_word;",
+            "pub use craft_word;",
+            "let c = craft_word;",
+            "use craft_word::*;",
+            "use craft_word::{self, WordIr};",
+            "use craft_word::{WordIr, *};",
+            "use craft_word::{};",
         ] {
-            assert_eq!(bans("sc-equiv-word", text).len(), 1, "{text}");
+            assert_eq!(bans("craft-word-model", text).len(), 1, "{text}");
         }
-        let v = bans("sc-equiv-word", "use {sc_word::WordIr, sc_word as w};");
+        let v = bans(
+            "craft-word-model",
+            "use {craft_word::WordIr, craft_word as w};",
+        );
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("is used without a path"), "{v:?}");
         // The other rules the same.
         for (krate, name) in [
-            ("sc-equiv-search", "sc_sat"),
-            ("sc-equiv-search", "sc_kernel"),
-            ("sc-equiv-model", "sc_io"),
-            ("sc-equiv-model", "sc_liberty"),
-            ("sc-equiv-model", "sc_db"),
-            ("sc-equiv-rtl", "sc_frontend"),
-            ("sc-equiv-model", "sc_bit"),
+            ("fc-search", "craft_sat"),
+            ("fc-search", "craft_kernel"),
+            ("craft-model", "sc_io"),
+            ("craft-model", "craft_liberty"),
+            ("craft-model", "craft_db"),
+            ("fc-rtl", "craft_frontend"),
+            ("craft-model", "craft_bit"),
         ] {
             for text in [
                 format!("use {name} as x;"),
@@ -2234,43 +2242,46 @@ mod tests {
         // A module that only leads to an allowed path is not an allowed path: its uses could
         // not be told from the uses of another module of the same name.
         for (text, want) in [
-            ("use sc_verilog::{self, Netlist};", "`sc_verilog::self`"),
             (
-                "use sc_verilog::read::{self, read};",
+                "use craft_verilog::{self, Netlist};",
+                "`craft_verilog::self`",
+            ),
+            (
+                "use craft_verilog::read::{self, read};",
                 "is not an allowed path",
             ),
-            ("use sc_verilog as v;", "is used without a path"),
-            ("use sc_liberty as lib;", "is used without a path"),
-            ("use sc_liberty::model::*;", "is not an allowed path"),
-            ("use sc_verilog::model::*;", "is not an allowed path"),
-            ("use sc_verilog::*;", "`sc_verilog`"),
+            ("use craft_verilog as v;", "is used without a path"),
+            ("use craft_liberty as lib;", "is used without a path"),
+            ("use craft_liberty::model::*;", "is not an allowed path"),
+            ("use craft_verilog::model::*;", "is not an allowed path"),
+            ("use craft_verilog::*;", "`craft_verilog`"),
         ] {
-            let v = bans("sc-equiv-net", text);
+            let v = bans("fc-netlist", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains(want), "{text}: {v:?}");
         }
         // Spelled out, the same items are allowed.
         none(
-            "sc-equiv-net",
+            "fc-netlist",
             &[
-                "use sc_verilog::read;",
-                "use sc_verilog::read::read;",
-                "use sc_verilog::{Netlist, Module, model::Instance};",
-                "use sc_verilog::model::Netlist;",
-                "use sc_liberty::expr::Expr;",
-                "use sc_liberty::{read, Library};",
-                "use sc_liberty::{model};",
-                "let n = sc_verilog::read(src);",
+                "use craft_verilog::read;",
+                "use craft_verilog::read::read;",
+                "use craft_verilog::{Netlist, Module, model::Instance};",
+                "use craft_verilog::model::Netlist;",
+                "use craft_liberty::expr::Expr;",
+                "use craft_liberty::{read, Library};",
+                "use craft_liberty::{model};",
+                "let n = craft_verilog::read(src);",
             ],
         );
         none(
-            "sc-equiv-model",
+            "craft-model",
             &[
-                "use sc_liberty::expr::Expr;",
-                "use sc_liberty::{read, Library};",
-                "use sc_liberty::{model};",
-                "use sc_format::{Span, Spanned};",
-                "use sc_format::span::Span;",
+                "use craft_liberty::expr::Expr;",
+                "use craft_liberty::{read, Library};",
+                "use craft_liberty::{model};",
+                "use craft_format::{Span, Spanned};",
+                "use craft_format::span::Span;",
             ],
         );
     }
@@ -2278,13 +2289,13 @@ mod tests {
     #[test]
     fn sc_format_paths_are_the_spans_only() {
         each_hits(
-            "sc-equiv-model",
+            "craft-model",
             &[
-                "use sc_format::coverage::Tally;",
-                "use sc_format::ReadResult;",
-                "use sc_format::{Span, check_len};",
-                "use sc_format::codes::IO0002;",
-                "let r = sc_format::check_len(b, \"f\");",
+                "use craft_format::coverage::Tally;",
+                "use craft_format::ReadResult;",
+                "use craft_format::{Span, check_len};",
+                "use craft_format::codes::IO0002;",
+                "let r = craft_format::check_len(b, \"f\");",
             ],
         );
     }
@@ -2292,15 +2303,15 @@ mod tests {
     #[test]
     fn sc_liberty_paths_are_the_reader_and_its_model() {
         each_hits(
-            "sc-equiv-model",
+            "craft-model",
             &[
-                "use sc_liberty::CONSTRUCTS;",
-                "use sc_liberty::INVENTORY;",
-                "use sc_liberty::scan::Scanner;",
-                "use sc_liberty::codes::LIB0001;",
-                "use sc_liberty::fuzz::liberty;",
-                "use sc_liberty::constructs::find;",
-                "use sc_liberty::CellAreaDef;",
+                "use craft_liberty::CONSTRUCTS;",
+                "use craft_liberty::INVENTORY;",
+                "use craft_liberty::scan::Scanner;",
+                "use craft_liberty::codes::LIB0001;",
+                "use craft_liberty::fuzz::liberty;",
+                "use craft_liberty::constructs::find;",
+                "use craft_liberty::CellAreaDef;",
             ],
         );
     }
@@ -2308,23 +2319,23 @@ mod tests {
     #[test]
     fn sc_verilog_paths_are_the_reader_and_its_model() {
         each_hits(
-            "sc-equiv-net",
+            "fc-netlist",
             &[
-                "use sc_verilog::scan::Token;",
-                "use sc_verilog::CONSTRUCTS;",
-                "use sc_verilog::INVENTORY;",
-                "use sc_verilog::VLG0001;",
-                "use sc_verilog::codes::VLG0001;",
-                "use sc_verilog::fuzz::verilog;",
-                "use sc_verilog::constructs::CONSTRUCTS;",
-                "use sc_verilog::Name;",
+                "use craft_verilog::scan::Token;",
+                "use craft_verilog::CONSTRUCTS;",
+                "use craft_verilog::INVENTORY;",
+                "use craft_verilog::VLG0001;",
+                "use craft_verilog::codes::VLG0001;",
+                "use craft_verilog::fuzz::verilog;",
+                "use craft_verilog::constructs::CONSTRUCTS;",
+                "use craft_verilog::Name;",
             ],
         );
     }
 
     #[test]
     fn sc_io_is_banned_for_the_group() {
-        for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model", "sc-equiv-aig"] {
+        for krate in ["fc-netlist", "fc-equiv", "craft-model", "craft-model-aig"] {
             for text in [
                 "use sc_io::verilog::read;",
                 "use sc_io::verilog::model::Netlist;",
@@ -2348,7 +2359,7 @@ mod tests {
         }
         // As a dev-dependency too.
         let t = real();
-        for krate in ["sc-equiv-net", "sc-equiv", "sc-equiv-model"] {
+        for krate in ["fc-netlist", "fc-equiv", "craft-model"] {
             let v = found_one(&t, krate, &["dev:sc-io"]);
             assert_eq!(v.len(), 1, "{krate}: {v:?}");
             assert!(v[0].contains(&format!("{krate} -> sc-io")), "{v:?}");
@@ -2374,41 +2385,36 @@ mod tests {
 
     #[test]
     fn the_frontend_and_the_bit_ir_have_no_path() {
-        for krate in [
-            "sc-equiv",
-            "sc-equiv-rtl",
-            "sc-equiv-model",
-            "sc-equiv-search",
-        ] {
+        for krate in ["fc-equiv", "fc-rtl", "craft-model", "fc-search"] {
             for text in [
-                "use sc_frontend::exchange::bundle::SlangOptions;",
-                "let o = sc_frontend::knobs::slang_options(v);",
-                "use sc_frontend::{rtl::Rtl};",
-                "use sc_bit::BitIr;",
-                "use sc_bit::verify::verify;",
+                "use craft_frontend::exchange::bundle::SlangOptions;",
+                "let o = craft_frontend::knobs::slang_options(v);",
+                "use craft_frontend::{rtl::Rtl};",
+                "use craft_bit::BitIr;",
+                "use craft_bit::verify::verify;",
             ] {
                 assert_eq!(bans(krate, text).len(), 1, "{krate}: {text}");
             }
         }
         // The shared home of the request is not the frontend.
         none(
-            "sc-equiv-rtl",
+            "fc-rtl",
             &[
-                "use sc_slang::{SlangOptions, request};",
+                "use craft_slang::{SlangOptions, request};",
                 "use sc_frontend_x::X;",
             ],
         );
-        // Not in a test either. A direct `sc_bit` is a path hit and a name hit.
-        let v = scan("sc-equiv-rtl", "tests/a.rs", "use sc_frontend::X;");
+        // Not in a test either. A direct `craft_bit` is a path hit and a name hit.
+        let v = scan("fc-rtl", "tests/a.rs", "use craft_frontend::X;");
         assert!(
             v.iter().any(|s| s.contains("is not an allowed path")),
             "{v:?}"
         );
-        let v = scan("sc-equiv-search", "src/a.rs", "use sc_bit::BitIr;");
+        let v = scan("fc-search", "src/a.rs", "use craft_bit::BitIr;");
         assert_eq!(v.len(), 2, "{v:?}");
         assert!(
             v.iter()
-                .any(|s| s.contains("is not a crate that sc-equiv-search may use")),
+                .any(|s| s.contains("is not a crate that fc-search may use")),
             "{v:?}"
         );
     }
@@ -2422,20 +2428,16 @@ mod tests {
             let name = krate.replace('-', "_");
             for entry in &rule.allow {
                 let text = format!("use {name}::{entry};\nlet _ = {name}::{entry}::x;\n");
-                assert_eq!(
-                    bans("sc-equiv-model", &text),
-                    Vec::<String>::new(),
-                    "{text}"
-                );
+                assert_eq!(bans("craft-model", &text), Vec::<String>::new(), "{text}");
                 // The entry is allowed as a prefix and not as a longer name.
                 let longer = format!("use {name}::{entry}x;");
-                assert_eq!(bans("sc-equiv-model", &longer).len(), 1, "{longer}");
+                assert_eq!(bans("craft-model", &longer).len(), 1, "{longer}");
                 // Its parent is a module import or a glob: a hit.
                 if let Some((parent, _)) = entry.rsplit_once("::") {
                     let text = format!("use {name}::{parent};");
-                    assert_eq!(bans("sc-equiv-model", &text).len(), 1, "{text}");
+                    assert_eq!(bans("craft-model", &text).len(), 1, "{text}");
                     let text = format!("use {name}::{parent}::*;");
-                    assert_eq!(bans("sc-equiv-model", &text).len(), 1, "{text}");
+                    assert_eq!(bans("craft-model", &text).len(), 1, "{text}");
                 }
             }
             // The crate alone, a glob and a rename are hits for every rule.
@@ -2444,7 +2446,7 @@ mod tests {
                 format!("use {name} as x;"),
                 format!("use {name}::*;"),
             ] {
-                assert_eq!(bans("sc-equiv-model", &text).len(), 1, "{text}");
+                assert_eq!(bans("craft-model", &text).len(), 1, "{text}");
             }
         }
     }
@@ -2456,14 +2458,14 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"))
             .paths
-            .get_mut("sc-word")
-            .unwrap_or_else(|| panic!("sc-word"))
+            .get_mut("craft-word")
+            .unwrap_or_else(|| panic!("craft-word"))
             .allow
             .push("text::".to_owned());
         let v = found(&t, &[]);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
-            v[0].contains("`text::` in [isolated.equiv.paths.sc-word] is not a path"),
+            v[0].contains("`text::` in [isolated.equiv.paths.craft-word] is not a path"),
             "{v:?}"
         );
         let mut t = real();
@@ -2489,37 +2491,38 @@ mod tests {
     #[test]
     fn sc_db_has_no_path() {
         each_hits(
-            "sc-equiv-model",
+            "craft-model",
             &[
-                "use sc_db::flatten::flatten;",
-                "use sc_db::{unflatten, Design};",
-                "let x = sc_db::uniquify(d);",
-                "use sc_db::Txn;",
-                "use sc_db::Db;",
-                "use sc_db::Design;",
-                "use sc_db::design::Design;",
-                "use sc_db::view::NetView;",
-                "use sc_db::tables::NetTable;",
-                "use sc_db::txn::Txn;",
-                "use sc_db::journal::Op;",
-                "use sc_db::journal;",
-                "use sc_db::unflatten_db;",
-                "use sc_db::library::Function;",
-                "use sc_db::library;",
-                "use sc_db::library::model::{Function, Aig};",
-                "use sc_db::*;",
-                "use sc_db::Snapshot;",
-                "let t: sc_db::Txn<'_>;",
-                "let libs = d.libs; let x: sc_db::LibSet;",
+                "use craft_db::flatten::flatten;",
+                "use craft_db::{unflatten, Design};",
+                "let x = craft_db::uniquify(d);",
+                "use craft_db::Txn;",
+                "use craft_db::Db;",
+                "use craft_db::Design;",
+                "use craft_db::design::Design;",
+                "use craft_db::view::NetView;",
+                "use craft_db::tables::NetTable;",
+                "use craft_db::txn::Txn;",
+                "use craft_db::journal::Op;",
+                "use craft_db::journal;",
+                "use craft_db::unflatten_db;",
+                "use craft_db::library::Function;",
+                "use craft_db::library;",
+                "use craft_db::library::model::{Function, Aig};",
+                "use craft_db::*;",
+                "use craft_db::Snapshot;",
+                "let t: craft_db::Txn<'_>;",
+                "let libs = d.libs; let x: craft_db::LibSet;",
             ],
         );
         // Two items of a list are two hits.
-        assert_eq!(bans("sc-equiv-model", "use sc_db::{Db, Txn};").len(), 2);
-        // No group crate has sc-db on its list: the name is refused as well.
+        assert_eq!(bans("craft-model", "use craft_db::{Db, Txn};").len(), 2);
+        // No group crate has craft-db on its list: the name is refused as well.
         for krate in group_crates(&real()) {
-            let v = scan(&krate, "src/a.rs", "use sc_db::Design;");
+            let v = scan(&krate, "src/a.rs", "use craft_db::Design;");
             assert!(
-                v.iter().any(|m| m.contains("`sc_db` is not a crate that")),
+                v.iter()
+                    .any(|m| m.contains("`craft_db` is not a crate that")),
                 "{krate}: {v:?}"
             );
         }
@@ -2528,26 +2531,26 @@ mod tests {
     #[test]
     fn sc_sat_paths_are_the_solver_and_the_backend() {
         each_hits(
-            "sc-equiv-search",
+            "fc-search",
             &[
-                "use sc_sat::benchset::Set;",
-                "use sc_sat::benchset;",
-                "use sc_sat::CODES;",
-                "use sc_sat::codes::SAT0001;",
-                "use sc_sat::{SatSolver, CODES};",
-                "use sc_sat::*;",
+                "use craft_sat::benchset::Set;",
+                "use craft_sat::benchset;",
+                "use craft_sat::CODES;",
+                "use craft_sat::codes::SAT0001;",
+                "use craft_sat::{SatSolver, CODES};",
+                "use craft_sat::*;",
             ],
         );
         none(
-            "sc-equiv-search",
+            "fc-search",
             &[
-                "use sc_sat::{SatSolver, Budget, SatResult, Lit, Var, Model};",
-                "use sc_sat::solver::SatSolver;",
-                "use sc_sat::types::Lit;",
-                "use sc_sat::BatSolver;",
-                "use sc_sat::batsat_backend::BatSolver;",
-                "use sc_sat::{SatSolver, BatSolver};",
-                "let s = sc_sat::BatSolver::new();",
+                "use craft_sat::{SatSolver, Budget, SatResult, Lit, Var, Model};",
+                "use craft_sat::solver::SatSolver;",
+                "use craft_sat::types::Lit;",
+                "use craft_sat::BatSolver;",
+                "use craft_sat::batsat_backend::BatSolver;",
+                "use craft_sat::{SatSolver, BatSolver};",
+                "let s = craft_sat::BatSolver::new();",
             ],
         );
     }
@@ -2555,37 +2558,37 @@ mod tests {
     #[test]
     fn sc_kernel_paths_are_the_jobs_and_the_random_streams() {
         each_hits(
-            "sc-equiv-search",
+            "fc-search",
             &[
-                "use sc_kernel::sort_by;",
-                "use sc_kernel::commit::commit_round;",
-                "use sc_kernel::philox4x32_10;",
-                "use sc_kernel::backend::select_backend;",
-                "use sc_kernel::{tree_reduce, GRAIN};",
-                "use sc_kernel::Csr;",
-                "use sc_kernel::view::View;",
-                "use sc_kernel::Ctx;",
-                "use sc_kernel::ctx::Ctx;",
-                "use sc_kernel::{Job, Env};",
-                "use sc_kernel::ctx;",
-                "let c = sc_kernel::Ctx::new(db);",
+                "use craft_kernel::sort_by;",
+                "use craft_kernel::commit::commit_round;",
+                "use craft_kernel::philox4x32_10;",
+                "use craft_kernel::backend::select_backend;",
+                "use craft_kernel::{tree_reduce, GRAIN};",
+                "use craft_kernel::Csr;",
+                "use craft_kernel::view::View;",
+                "use craft_kernel::Ctx;",
+                "use craft_kernel::ctx::Ctx;",
+                "use craft_kernel::{Job, Env};",
+                "use craft_kernel::ctx;",
+                "let c = craft_kernel::Ctx::new(db);",
             ],
         );
         none(
-            "sc-equiv-search",
+            "fc-search",
             &[
-                "use sc_kernel::{Job, Progress, TaskKey, guard};",
-                "use sc_kernel::job::Job;",
-                "use sc_kernel::{Rng};",
-                "use sc_kernel::rng::Rng;",
-                "let r = sc_kernel::Rng::new(1);",
+                "use craft_kernel::{Job, Progress, TaskKey, guard};",
+                "use craft_kernel::job::Job;",
+                "use craft_kernel::{Rng};",
+                "use craft_kernel::rng::Rng;",
+                "let r = craft_kernel::Rng::new(1);",
             ],
         );
     }
 
     #[test]
     fn a_file_that_does_not_parse_is_a_finding() {
-        let v = scan("sc-equiv-model", "src/a.rs", "fn {");
+        let v = scan("craft-model", "src/a.rs", "fn {");
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
             v[0].contains("cannot be parsed, so it cannot be scanned"),
@@ -2597,33 +2600,33 @@ mod tests {
     fn comments_and_strings_are_not_code() {
         // Comments and strings may talk about any crate.
         none(
-            "sc-equiv-model",
+            "craft-model",
             &[
-                "// use sc_word::eval::X; and sc_synth\n/* sc_frontend::x */",
-                "let s = \"sc_word::eval, sc_synth::x\";",
-                "/// sc_frontend::Rtl\nfn f() {}",
+                "// use craft_word::eval::X; and sc_synth\n/* craft_frontend::x */",
+                "let s = \"craft_word::eval, sc_synth::x\";",
+                "/// craft_frontend::Rtl\nfn f() {}",
             ],
         );
-        let v = scan("sc-equiv-model", "src/a.rs", "let s = \"sc_synth\";");
+        let v = scan("craft-model", "src/a.rs", "let s = \"sc_synth\";");
         assert_eq!(v, Vec::<String>::new());
     }
 
     #[test]
     fn a_comment_inside_a_use_tree_hides_nothing() {
         for text in [
-            "use sc_word::{ /* a comment */ eval, text::parse };",
-            "use sc_word::{\n    text::parse, // text is fine\n    eval, // this is not\n};",
-            "use sc_word /* x */ :: /* y */ eval;",
-            "use sc_word::{ text::parse, /* sc_word::text */ eval::X };",
-            "use sc_word::{text::parse, /* } */ eval};",
+            "use craft_word::{ /* a comment */ eval, text::parse };",
+            "use craft_word::{\n    text::parse, // text is fine\n    eval, // this is not\n};",
+            "use craft_word /* x */ :: /* y */ eval;",
+            "use craft_word::{ text::parse, /* craft_word::text */ eval::X };",
+            "use craft_word::{text::parse, /* } */ eval};",
         ] {
-            let v = bans("sc-equiv-word", text);
+            let v = bans("craft-word-model", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
-            assert!(v[0].contains("`sc_word::eval"), "{text}: {v:?}");
+            assert!(v[0].contains("`craft_word::eval"), "{text}: {v:?}");
         }
         let v = bans(
-            "sc-equiv-word",
-            "use sc_word::{\n    text::parse,\n    eval,\n};",
+            "craft-word-model",
+            "use craft_word::{\n    text::parse,\n    eval,\n};",
         );
         assert!(v[0].contains(":3:"), "{v:?}");
     }
@@ -2632,56 +2635,56 @@ mod tests {
     fn macros_and_attribute_arguments_are_read_for_crate_names() {
         // A macro body, a macro call and an attribute argument are token streams.
         for text in [
-            "macro_rules! m { () => { sc_word::eval::X } }",
-            "macro_rules! m { ($e:expr) => { $e + sc_word::eval::X::new() } }",
-            "macro_rules! m { () => { { { sc_word::verify(&ir) } } } }",
-            "foo!(sc_word::eval::X);",
-            "foo![a, sc_word::Evaluator::new(), b];",
-            "foo! { sc_word::eval_comb(x) }",
-            "let _ = vec![sc_word::seqname::bit_names()];",
-            "#[derive(Debug)] #[foo(sc_word::eval::X)] struct S;",
-            "#[cfg_attr(unix, foo(sc_word::eval::X))] struct S;",
-            "println!(\"{}\", sc_word::bit_names(n, 1));",
-            "foo!(use sc_word::eval::X;);",
-            "foo!(use sc_word::{text, eval};);",
+            "macro_rules! m { () => { craft_word::eval::X } }",
+            "macro_rules! m { ($e:expr) => { $e + craft_word::eval::X::new() } }",
+            "macro_rules! m { () => { { { craft_word::verify(&ir) } } } }",
+            "foo!(craft_word::eval::X);",
+            "foo![a, craft_word::Evaluator::new(), b];",
+            "foo! { craft_word::eval_comb(x) }",
+            "let _ = vec![craft_word::seqname::bit_names()];",
+            "#[derive(Debug)] #[foo(craft_word::eval::X)] struct S;",
+            "#[cfg_attr(unix, foo(craft_word::eval::X))] struct S;",
+            "println!(\"{}\", craft_word::bit_names(n, 1));",
+            "foo!(use craft_word::eval::X;);",
+            "foo!(use craft_word::{text, eval};);",
         ] {
-            let v = bans("sc-equiv-word", text);
+            let v = bans("craft-word-model", text);
             assert!(!v.is_empty(), "{text}");
-            assert!(v.iter().all(|m| m.contains("`sc_word")), "{text}: {v:?}");
+            assert!(v.iter().all(|m| m.contains("`craft_word")), "{text}: {v:?}");
         }
         // The listed paths pass in a macro too.
         none(
-            "sc-equiv-word",
+            "craft-word-model",
             &[
-                "macro_rules! m { () => { sc_word::text::parse(\"x\") } }",
-                "foo!(sc_word::WordIr::default(), sc_word::codes::WRD0104);",
-                "assert_eq!(f(), sc_word::OpKind::Add);",
+                "macro_rules! m { () => { craft_word::text::parse(\"x\") } }",
+                "foo!(craft_word::WordIr::default(), craft_word::codes::WRD0104);",
+                "assert_eq!(f(), craft_word::OpKind::Add);",
             ],
         );
         // A denied or unlisted crate in a macro body is a name finding.
         for text in [
             "macro_rules! m { () => { sc_synth::f() } }",
-            "foo!(sc_frontend::Rtl);",
+            "foo!(craft_frontend::Rtl);",
             "#[foo(sc_timing::X)] struct S;",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(
                 v.iter()
-                    .any(|m| m.contains("is not a crate that sc-equiv-model may use")),
+                    .any(|m| m.contains("is not a crate that craft-model may use")),
                 "{text}: {v:?}"
             );
         }
         // A form the scan cannot read as a path fails closed for a crate with a path rule.
         for text in [
-            "foo!(sc_word . x);",
-            "foo!(sc_word);",
-            "foo!(a + sc_word);",
-            "foo!(sc_word as w);",
+            "foo!(craft_word . x);",
+            "foo!(craft_word);",
+            "foo!(a + craft_word);",
+            "foo!(craft_word as w);",
         ] {
-            assert_eq!(bans("sc-equiv-word", text).len(), 1, "{text}");
+            assert_eq!(bans("craft-word-model", text).len(), 1, "{text}");
         }
         // And for a crate that is banned.
-        assert_eq!(bans("sc-equiv-rtl", "foo!(sc_frontend, 1);").len(), 1);
+        assert_eq!(bans("fc-rtl", "foo!(craft_frontend, 1);").len(), 1);
     }
 
     #[test]
@@ -2696,12 +2699,12 @@ mod tests {
         ] {
             for (open, close) in [("(", ");"), ("[", "];"), ("{", "}")] {
                 let text = format!("{name}!{open}{outside}{close}");
-                let v = scan("sc-equiv-model", "src/a.rs", &text);
+                let v = scan("craft-model", "src/a.rs", &text);
                 assert_eq!(v.len(), 1, "{text}: {v:?}");
                 assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
                 let inside = format!("{name}!{open}\"gen.rs\"{close}");
                 assert_eq!(
-                    scan("sc-equiv-model", "src/a.rs", &inside),
+                    scan("craft-model", "src/a.rs", &inside),
                     Vec::<String>::new()
                 );
             }
@@ -2715,12 +2718,12 @@ mod tests {
             "include_bytes!();",
             "include_str!(\"/etc/passwd\");",
         ] {
-            assert_eq!(scan("sc-equiv-model", "src/a.rs", text).len(), 1, "{text}");
+            assert_eq!(scan("craft-model", "src/a.rs", text).len(), 1, "{text}");
         }
         // In an item position and in an expression.
         assert_eq!(
             scan(
-                "sc-equiv-model",
+                "craft-model",
                 "src/a.rs",
                 "const S: &str = include_str!(\"../../x\");"
             )
@@ -2729,7 +2732,7 @@ mod tests {
         );
         assert_eq!(
             scan(
-                "sc-equiv-model",
+                "craft-model",
                 "src/a.rs",
                 "mod m { include!(\"../../../x.rs\"); }"
             )
@@ -2749,7 +2752,7 @@ mod tests {
             "#[cfg_attr(a, derive(Debug), path = \"../../x.rs\")] mod x;",
             "#[cfg_attr(a, path = \"ok.rs\", path = \"../../x.rs\")] mod x;",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
         }
@@ -2757,7 +2760,7 @@ mod tests {
             "#[path = concat!(\"a\", \"b\")] mod x;",
             "#[cfg_attr(unix, path = PATH)] mod x;",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
         }
         for text in [
@@ -2767,14 +2770,14 @@ mod tests {
             "#[cfg(unix)] mod x {}",
         ] {
             assert_eq!(
-                scan("sc-equiv-model", "src/a.rs", text),
+                scan("craft-model", "src/a.rs", text),
                 Vec::<String>::new(),
                 "{text}"
             );
         }
         // A cfg_attr that does not read fails closed.
         let v = scan(
-            "sc-equiv-model",
+            "craft-model",
             "src/a.rs",
             "#[cfg_attr(unix path = 1)] mod x;",
         );
@@ -2790,7 +2793,7 @@ mod tests {
             "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));",
             "include_bytes!(\"/etc/passwd\");",
         ] {
-            assert_eq!(scan("sc-equiv-model", "src/a.rs", text).len(), 1, "{text}");
+            assert_eq!(scan("craft-model", "src/a.rs", text).len(), 1, "{text}");
         }
         // Inside the crate, also with a `..` that stays in.
         for text in [
@@ -2798,19 +2801,16 @@ mod tests {
             "include_str!(\"../data/x.tsv\");",
             "#[path = \"sub/x.rs\"]\nmod x;",
         ] {
-            assert_eq!(
-                scan("sc-equiv-model", "src/a.rs", text),
-                Vec::<String>::new()
-            );
+            assert_eq!(scan("craft-model", "src/a.rs", text), Vec::<String>::new());
         }
         // From the crate root one `..` is already out.
         assert_eq!(
-            scan("sc-equiv-model", "build.rs", "include!(\"../x.rs\");").len(),
+            scan("craft-model", "build.rs", "include!(\"../x.rs\");").len(),
             1
         );
         assert_eq!(
             scan(
-                "sc-equiv-model",
+                "craft-model",
                 "src/deep/a.rs",
                 "include!(\"../../../x.rs\");"
             )
@@ -2818,31 +2818,26 @@ mod tests {
             1
         );
         assert_eq!(
-            scan("sc-equiv-model", "src/deep/a.rs", "include!(\"../x.rs\");").len(),
+            scan("craft-model", "src/deep/a.rs", "include!(\"../x.rs\");").len(),
             0
         );
     }
 
     #[test]
     fn source_scan_accepts_allowed_paths() {
-        let text = "use sc_api::diag::Code;\nuse sc_core::x;\nuse sc_liberty::expr::Expr;\n\
-                    use sc_aiger::Aig;\nuse sc_equiv_aig::Aig;\nuse sc_equiv::run;\n";
+        let text = "use craft_api::diag::Code;\nuse craft_core::x;\nuse craft_liberty::expr::Expr;\n\
+                    use craft_aiger::Aig;\nuse craft_model_aig::Aig;\nuse fc_equiv::run;\n";
+        assert_eq!(scan("craft-model", "src/a.rs", text), Vec::<String>::new());
+        let text = "use craft_word::text::parse;\nuse craft_word::{WordIr, OpKind};\n";
         assert_eq!(
-            scan("sc-equiv-model", "src/a.rs", text),
+            scan("craft-word-model", "src/a.rs", text),
             Vec::<String>::new()
         );
-        let text = "use sc_word::text::parse;\nuse sc_word::{WordIr, OpKind};\n";
-        assert_eq!(
-            scan("sc-equiv-word", "src/a.rs", text),
-            Vec::<String>::new()
-        );
-        let text = "use sc_sat::{SatSolver, BatSolver, Budget};\nuse sc_kernel::{Job, Rng};\n";
-        assert_eq!(
-            scan("sc-equiv-search", "src/a.rs", text),
-            Vec::<String>::new()
-        );
-        let text = "use sc_slang::{request, SlangOptions};\nuse sc_worker::Request;\n";
-        assert_eq!(scan("sc-equiv-rtl", "src/a.rs", text), Vec::<String>::new());
+        let text =
+            "use craft_sat::{SatSolver, BatSolver, Budget};\nuse craft_kernel::{Job, Rng};\n";
+        assert_eq!(scan("fc-search", "src/a.rs", text), Vec::<String>::new());
+        let text = "use craft_slang::{request, SlangOptions};\nuse craft_worker::Request;\n";
+        assert_eq!(scan("fc-rtl", "src/a.rs", text), Vec::<String>::new());
     }
 
     // ---- the files of the packages ----
@@ -2858,8 +2853,8 @@ mod tests {
         };
         Metadata {
             packages: vec![
-                package("a", "sc-equiv-model", "weird/folder"),
-                package("b", "sc-equiv-word", "crates/w"),
+                package("a", "craft-model", "weird/folder"),
+                package("b", "craft-word-model", "crates/w"),
                 package("c", "sc-synth", "crates/sc-synth"),
             ],
             workspace_members: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
@@ -2910,7 +2905,7 @@ mod tests {
     fn the_group_packages_come_from_the_metadata_not_from_folder_names() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let d = dir.path();
-        // The package sc-equiv-model lives in `weird/folder`.
+        // The package craft-model lives in `weird/folder`.
         write(d, "weird/folder/src/lib.rs", "use sc_synth::X;\n");
         write(d, "weird/folder/build.rs", "use sc_synth::Y;\n");
         write(d, "weird/folder/tests/t.rs", "use sc_synth::Z;\n");
@@ -2919,7 +2914,7 @@ mod tests {
         // Every Rust file under the directory, not only the usual folders.
         write(d, "weird/folder/gen/deep/x.rs", "use sc_synth::W;\n");
         // A folder that only looks like a group crate is no group package.
-        write(d, "crates/sc-equiv-fake/src/lib.rs", "use sc_synth::X;\n");
+        write(d, "crates/fc-equiv-fake/src/lib.rs", "use sc_synth::X;\n");
         // A `target` directly under the crate directory is a finding and is not read.
         write(
             d,
@@ -2950,7 +2945,7 @@ mod tests {
         );
         assert!(
             v.iter().all(
-                |m| m.contains("`sc_synth` is not a crate that sc-equiv-model may use")
+                |m| m.contains("`sc_synth` is not a crate that craft-model may use")
                     || m.contains("a directory named `target` in a group crate")
             ),
             "{v:?}"
@@ -3003,7 +2998,7 @@ mod tests {
         let meta = Metadata {
             packages: vec![Package {
                 id: "a".to_owned(),
-                name: "sc-equiv-model".to_owned(),
+                name: "craft-model".to_owned(),
                 ..Package::default()
             }],
             workspace_members: vec!["a".to_owned()],
@@ -3021,17 +3016,17 @@ mod tests {
         // Eight texts for the seven kinds of node that syn keeps raw (an item twice).
         let mut missed = Vec::new();
         for text in [
-            "use {::sc_word::eval::X};",
-            "static S: sc_word::eval::X;",
-            "unsafe extern \"C\" { pub safe fn f(x: sc_word::eval::Evaluator); }",
-            "trait T { default fn f(x: sc_word::eval::X); }",
-            "struct S; impl S { type A: sc_word::eval::X = u8; }",
-            "let _ = become sc_word::eval::f();",
-            "let box sc_word::eval::Y = 2;",
-            "fn f(x: dyn* sc_word::eval::T) {}",
+            "use {::craft_word::eval::X};",
+            "static S: craft_word::eval::X;",
+            "unsafe extern \"C\" { pub safe fn f(x: craft_word::eval::Evaluator); }",
+            "trait T { default fn f(x: craft_word::eval::X); }",
+            "struct S; impl S { type A: craft_word::eval::X = u8; }",
+            "let _ = become craft_word::eval::f();",
+            "let box craft_word::eval::Y = 2;",
+            "fn f(x: dyn* craft_word::eval::T) {}",
         ] {
-            let v = bans("sc-equiv-word", text);
-            if v.len() != 1 || !v[0].contains("`sc_word::eval") {
+            let v = bans("craft-word-model", text);
+            if v.len() != 1 || !v[0].contains("`craft_word::eval") {
                 missed.push(format!("{text}: {v:?}"));
             }
         }
@@ -3042,8 +3037,8 @@ mod tests {
         );
         // The listed paths pass in raw tokens too.
         none(
-            "sc-equiv-word",
-            &["unsafe extern \"C\" { pub safe fn f(x: sc_word::OpId); }"],
+            "craft-word-model",
+            &["unsafe extern \"C\" { pub safe fn f(x: craft_word::OpId); }"],
         );
     }
 
@@ -3056,7 +3051,7 @@ mod tests {
             "foo!(use std::include as grab;);",
             "foo!(include);",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(
                 v[0].contains("`use` of `include") || v[0].contains("is named without a call"),
@@ -3073,7 +3068,7 @@ mod tests {
             "foo!(#[path = concat!(\"a\", \"b\")] mod x;);",
             "foo!(path = PATH);",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(!v.is_empty(), "{text}");
             assert!(
                 v.iter().all(|m| m.contains("has no plain string literal")),
@@ -3086,7 +3081,7 @@ mod tests {
             "foo!(#![path = \"/abs/x.rs\"]);",
             "foo!(path = \"../../x.rs\");",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
         }
@@ -3096,7 +3091,7 @@ mod tests {
             "#[derive(Debug)] struct path;",
         ] {
             assert_eq!(
-                scan("sc-equiv-model", "src/a.rs", text),
+                scan("craft-model", "src/a.rs", text),
                 Vec::<String>::new(),
                 "{text}"
             );
@@ -3112,7 +3107,7 @@ mod tests {
             "macro_rules! m { () => { #[path = \"sub/x.rs\"] mod x; } }",
             "macro_rules! m { () => { path = \"sub/x.rs\" } }",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(!v.is_empty(), "{text}");
             assert!(
                 v.iter().all(|m| m.contains("inside a `macro_rules!` body")),
@@ -3123,14 +3118,14 @@ mod tests {
             "mod m { #[path = \"x.rs\"] mod x; }",
             "mod m { mod n { #[cfg_attr(unix, path = \"x.rs\")] mod x; } }",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("inside an inline module"), "{text}: {v:?}");
         }
         // Outside the module again, and a module in its own file, the path is read as before.
         assert_eq!(
             scan(
-                "sc-equiv-model",
+                "craft-model",
                 "src/a.rs",
                 "mod m { fn f() {} } #[path = \"sub/x.rs\"] mod x; mod y;"
             ),
@@ -3148,7 +3143,7 @@ mod tests {
             "#[r#cfg_attr(unix, path = \"../../x.rs\")] mod x;",
             "foo!(r#include!(\"../../x.rs\"));",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert_eq!(v.len(), 1, "{text}: {v:?}");
             assert!(v[0].contains("which leaves the crate"), "{text}: {v:?}");
         }
@@ -3190,7 +3185,7 @@ mod tests {
                 "`:meta` macro fragment",
             ),
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(v.iter().any(|m| m.contains(want)), "{text}: {v:?}");
         }
         for text in [
@@ -3199,7 +3194,7 @@ mod tests {
             "macro_rules! m { ($e:expr) => { use a::b; let _ = $e; } }",
         ] {
             assert_eq!(
-                scan("sc-equiv-model", "src/a.rs", text),
+                scan("craft-model", "src/a.rs", text),
                 Vec::<String>::new(),
                 "{text}"
             );
@@ -3209,24 +3204,24 @@ mod tests {
     #[test]
     fn a_pub_use_of_an_outside_crate_in_a_macro_body_is_a_hit() {
         for text in [
-            "macro_rules! m { () => { pub use sc_word::OpId; } }",
-            "foo!(pub use sc_word::{OpId, OpKind};);",
-            "foo!(pub(in ::elsewhere) use sc_word::OpId;);",
+            "macro_rules! m { () => { pub use craft_word::OpId; } }",
+            "foo!(pub use craft_word::{OpId, OpKind};);",
+            "foo!(pub(in ::elsewhere) use craft_word::OpId;);",
         ] {
-            let v = scan("sc-equiv-word", "src/a.rs", text);
+            let v = scan("craft-word-model", "src/a.rs", text);
             assert!(
                 v.iter()
-                    .any(|m| m.contains("is re-exported out of sc-equiv-word")),
+                    .any(|m| m.contains("is re-exported out of craft-word-model")),
                 "{text}: {v:?}"
             );
         }
         for text in [
-            "macro_rules! m { () => { use sc_word::OpId; } }",
-            "foo!(pub(crate) use sc_word::OpId;);",
-            "foo!(pub use sc_equiv_model::Model;);",
-            "foo!(pub struct S; use sc_word::OpId;);",
+            "macro_rules! m { () => { use craft_word::OpId; } }",
+            "foo!(pub(crate) use craft_word::OpId;);",
+            "foo!(pub use craft_model::Model;);",
+            "foo!(pub struct S; use craft_word::OpId;);",
         ] {
-            let v = scan("sc-equiv-word", "src/a.rs", text);
+            let v = scan("craft-word-model", "src/a.rs", text);
             assert!(
                 v.iter().all(|m| !m.contains("is re-exported")),
                 "{text}: {v:?}"
@@ -3238,12 +3233,12 @@ mod tests {
     fn a_macro_metavariable_next_to_colons_is_a_hit() {
         for text in [
             "macro_rules! pick { ($c:ident, $m:ident) => { $c::$m::eval::Evaluator } }",
-            "macro_rules! pick { ($m:ident) => { sc_word::text::$m::X } }",
+            "macro_rules! pick { ($m:ident) => { craft_word::text::$m::X } }",
             "macro_rules! pick { ($m:ident) => { ::$m::text::X } }",
             "macro_rules! pick { ($($s:ident)::*) => { $($s)::* } }",
             "macro_rules! pick { ($c:ident) => { $c::text::X } }",
         ] {
-            let v = scan("sc-equiv-model", "src/a.rs", text);
+            let v = scan("craft-model", "src/a.rs", text);
             assert!(
                 v.iter().any(|m| m.contains("metavariable is next to `::`")),
                 "{text}: {v:?}"
@@ -3255,7 +3250,7 @@ mod tests {
             "macro_rules! m { ($($x:expr),*) => { f($($x),*) } }",
         ] {
             assert_eq!(
-                scan("sc-equiv-model", "src/a.rs", text),
+                scan("craft-model", "src/a.rs", text),
                 Vec::<String>::new(),
                 "{text}"
             );
@@ -3334,7 +3329,7 @@ mod tests {
         let src = d.join("weird/folder/entry.txt").display().to_string();
         let v = files_scan_with(d, |meta| {
             meta.packages[0].targets.push(Target {
-                name: "sc_equiv_model".to_owned(),
+                name: "craft_model".to_owned(),
                 kind: vec!["lib".to_owned()],
                 src_path: src,
             });
@@ -3413,18 +3408,18 @@ mod tests {
     fn cargo_targets_stay_inside_the_package_and_are_named_after_it() {
         assert_eq!(
             with_targets(
-                "sc-equiv-word",
+                "craft-word-model",
                 vec![
-                    target("sc_equiv_word", "lib", "/w/crates/x/src/lib.rs"),
+                    target("craft_word_model", "lib", "/w/crates/x/src/lib.rs"),
                     target("t", "test", "/w/crates/x/tests/t.rs"),
                 ]
             ),
             Vec::<String>::new()
         );
         let v = with_targets(
-            "sc-equiv-word",
+            "craft-word-model",
             vec![target(
-                "sc_equiv_word",
+                "craft_word_model",
                 "lib",
                 "/w/crates/x/../y/src/lib.rs",
             )],
@@ -3432,16 +3427,16 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("outside the package directory"), "{v:?}");
         let v = with_targets(
-            "sc-equiv-word",
-            vec![target("sc_word", "lib", "/w/crates/x/src/lib.rs")],
+            "craft-word-model",
+            vec![target("craft_word", "lib", "/w/crates/x/src/lib.rs")],
         );
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("library target is named sc_word"), "{v:?}");
+        assert!(v[0].contains("library target is named craft_word"), "{v:?}");
         // A bin or test may carry any name.
         assert_eq!(
             with_targets(
-                "sc-equiv-word",
-                vec![target("sc_word", "bin", "/w/crates/x/src/main.rs")]
+                "craft-word-model",
+                vec![target("craft_word", "bin", "/w/crates/x/src/main.rs")]
             ),
             Vec::<String>::new()
         );
@@ -3454,12 +3449,12 @@ mod tests {
             ("proc-macro", "proc-macro"),
         ] {
             let name = if kind == "proc-macro" {
-                "sc_equiv_model"
+                "craft_model"
             } else {
                 "build_script_build"
             };
             let v = with_targets(
-                "sc-equiv-model",
+                "craft-model",
                 vec![target(name, kind, "/w/crates/x/build.rs")],
             );
             assert_eq!(v.len(), 1, "{v:?}");
@@ -3470,9 +3465,9 @@ mod tests {
             .get_mut("equiv")
             .expect("equiv")
             .build_allow
-            .push("sc-equiv-model".to_owned());
+            .push("craft-model".to_owned());
         let pkg = Package {
-            name: "sc-equiv-model".to_owned(),
+            name: "craft-model".to_owned(),
             targets: vec![target(
                 "build_script_build",
                 "custom-build",
@@ -3489,13 +3484,13 @@ mod tests {
     /// The dependencies a group crate has today, as the world builds them.
     fn exact_externals() -> Vec<(String, Vec<String>)> {
         vec![
-            one("sc-equiv", &["blake3", "serde_json", "tempfile"]),
+            one("fc-equiv", &["blake3", "serde_json", "tempfile"]),
             one(
-                "sc-equiv-aig",
+                "craft-model-aig",
                 &["flussab", "flussab-aiger", "vcd", "serde_json"],
             ),
-            one("sc-equiv-rtl", &["serde", "serde_json"]),
-            one("sc-equiv-cert", &["rustc-hash", "serde_json", "tempfile"]),
+            one("fc-rtl", &["serde", "serde_json"]),
+            one("fc-cert", &["rustc-hash", "serde_json", "tempfile"]),
         ]
     }
 
@@ -3507,11 +3502,11 @@ mod tests {
             Vec::<String>::new()
         );
         for (krate, kind) in [
-            ("sc-equiv-model", ""),
-            ("sc-equiv-word", "dev:"),
-            ("sc-equiv-aig", "build:"),
-            ("sc-equiv", ""),
-            ("sc-equiv-rtl", ""),
+            ("craft-model", ""),
+            ("craft-word-model", "dev:"),
+            ("craft-model-aig", "build:"),
+            ("fc-equiv", ""),
+            ("fc-rtl", ""),
         ] {
             let mut extra = exact_externals();
             extra.retain(|(n, _)| n != krate);
@@ -3565,8 +3560,8 @@ mod tests {
         assert!(
             exact
                 .iter()
-                .any(|(k, l)| k == "sc-format" && l == &["serde_json"]),
-            "sc-format is on the list"
+                .any(|(k, l)| k == "craft-format" && l == &["serde_json"]),
+            "craft-format is on the list"
         );
         assert_eq!(
             shared_external_violations(&t, &shared_world(&t, &exact)),
@@ -3574,9 +3569,9 @@ mod tests {
         );
         // A crate that gains an external crate not on its list.
         for (krate, kind) in [
-            ("sc-format", ""),
-            ("sc-liberty", "build:"),
-            ("sc-kernel", ""),
+            ("craft-format", ""),
+            ("craft-liberty", "build:"),
+            ("craft-kernel", ""),
         ] {
             let mut ext = exact.clone();
             ext.retain(|(n, _)| n != krate);
@@ -3595,9 +3590,9 @@ mod tests {
         }
         // A dev-dependency is not an edge the group reaches.
         let mut ext = exact.clone();
-        ext.retain(|(n, _)| n != "sc-format");
+        ext.retain(|(n, _)| n != "craft-format");
         ext.push((
-            "sc-format".to_owned(),
+            "craft-format".to_owned(),
             vec!["serde_json".into(), "dev:paste".into()],
         ));
         assert_eq!(
@@ -3610,12 +3605,12 @@ mod tests {
             .get_mut("equiv")
             .unwrap_or_else(|| panic!("equiv"))
             .shared
-            .remove("sc-format");
+            .remove("craft-format");
         let v = shared_external_violations(&t2, &shared_world(&t, &exact));
         assert!(
-            v.iter().any(
-                |m| m.contains("sc-format in [isolated.equiv.shared-external] is not a key of")
-            ),
+            v.iter()
+                .any(|m| m
+                    .contains("craft-format in [isolated.equiv.shared-external] is not a key of")),
             "{v:?}"
         );
         // A listed crate that the package lacks is reported.
@@ -3631,27 +3626,27 @@ mod tests {
     #[test]
     fn a_pub_use_of_a_crate_outside_the_group_is_a_hit() {
         for text in [
-            "pub use sc_word::OpId;",
-            "pub use sc_api::Diagnostic;",
-            "pub use sc_word::{OpId, OpKind};",
-            "pub(in ::elsewhere) use sc_word::OpId;",
+            "pub use craft_word::OpId;",
+            "pub use craft_api::Diagnostic;",
+            "pub use craft_word::{OpId, OpKind};",
+            "pub(in ::elsewhere) use craft_word::OpId;",
         ] {
-            let v = scan("sc-equiv-word", "src/a.rs", text);
+            let v = scan("craft-word-model", "src/a.rs", text);
             assert!(
                 v.iter()
-                    .any(|m| m.contains("is re-exported out of sc-equiv-word")),
+                    .any(|m| m.contains("is re-exported out of craft-word-model")),
                 "{text}: {v:?}"
             );
         }
         for text in [
-            "use sc_word::OpId;",
-            "pub(crate) use sc_word::OpId;",
-            "pub(super) use sc_word::OpId;",
-            "pub(in crate::a) use sc_word::OpId;",
-            "pub use sc_equiv_model::Model;",
+            "use craft_word::OpId;",
+            "pub(crate) use craft_word::OpId;",
+            "pub(super) use craft_word::OpId;",
+            "pub(in crate::a) use craft_word::OpId;",
+            "pub use craft_model::Model;",
             "pub use std::collections::BTreeMap;",
         ] {
-            let v = scan("sc-equiv-word", "src/a.rs", text);
+            let v = scan("craft-word-model", "src/a.rs", text);
             assert!(
                 v.iter().all(|m| !m.contains("is re-exported")),
                 "{text}: {v:?}"
@@ -3664,8 +3659,8 @@ mod tests {
         let t = fixture_group();
         let m = meta(&[
             ("fc-a", &[]),
-            ("craft-b", &["sc-api"]),
-            ("sc-api", &[]),
+            ("craft-b", &["craft-api"]),
+            ("craft-api", &[]),
             ("sc-io", &[]),
         ]);
         let members: Vec<&Package> = m.packages.iter().collect();
@@ -3686,7 +3681,7 @@ mod tests {
                 .any(|s| s.contains("`sc_io` is not a crate that craft-b may use")),
             "{v:?}"
         );
-        let v = run("craft-b", "pub use sc_api::Diagnostic;");
+        let v = run("craft-b", "pub use craft_api::Diagnostic;");
         assert!(
             v.iter()
                 .any(|s| s.contains("is re-exported out of craft-b")),
@@ -3696,7 +3691,7 @@ mod tests {
         let v = run("craft-b", "use fc_a::X;");
         assert!(v.iter().all(|s| !s.contains("may use")), "{v:?}");
         // A closed member names nothing else.
-        let v = run("fc-a", "use sc_api::X;");
+        let v = run("fc-a", "use craft_api::X;");
         assert!(v.iter().any(|s| s.contains("fc-a may use")), "{v:?}");
     }
 
@@ -3760,37 +3755,45 @@ mod tests {
         }
         assert!(
             page.contains(
-                "`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use"
+                "`craft-api` is plumbing that every crate of the group but `fc-cert` may use"
             ),
-            "the design page does not say that sc-api is open"
+            "the design page does not say that craft-api is open"
         );
         let agents = read_repo("xtask/AGENTS.md");
-        assert!(agents.contains("`sc-api` is plumbing"), "xtask/AGENTS.md");
+        assert!(
+            agents.contains("`craft-api` is plumbing"),
+            "xtask/AGENTS.md"
+        );
     }
 
     #[test]
     fn in_group_is_the_list_of_members() {
         let t = real();
         let iso = equiv(&t);
-        for yes in ["sc-equiv", "sc-equiv-aig", "sc-equiv-model"] {
+        for yes in ["fc-equiv", "craft-model-aig", "craft-model"] {
             assert!(iso.in_group(yes), "{yes}");
         }
         for no in [
-            "sc-equivx",
-            "sc-equivalent",
-            "sc-equi",
-            "xsc-equiv",
-            "sc-api",
+            "fc-equivx",
+            "fc-equivalent",
+            "fc-equi",
+            "xfc-equiv",
+            "craft-api",
         ] {
             assert!(!iso.in_group(no), "{no}");
         }
-        assert_eq!(iso.look_alike("sc-equivx"), Some("sc-equiv"));
-        assert_eq!(iso.look_alike("sc-equiv-aig"), None);
-        assert_eq!(iso.look_alike("sc-api"), None);
-        let exact = table("[isolated.g]\nmembers = [\"sc-equiv\"]\nprefixes = []\n");
+        assert_eq!(iso.look_alike("fc-equivx"), Some("fc-"));
+        assert_eq!(iso.look_alike("craft-model-x"), Some("craft-model"));
+        assert_eq!(
+            iso.look_alike("craft-word-model-x"),
+            Some("craft-word-model")
+        );
+        assert_eq!(iso.look_alike("craft-model-aig"), None);
+        assert_eq!(iso.look_alike("craft-api"), None);
+        let exact = table("[isolated.g]\nmembers = [\"fc-equiv\"]\nprefixes = []\n");
         let iso = &exact.isolated["g"];
-        assert!(iso.in_group("sc-equiv"));
-        assert!(!iso.in_group("sc-equiv-aig"));
+        assert!(iso.in_group("fc-equiv"));
+        assert!(!iso.in_group("craft-model-aig"));
     }
 
     /// A group whose members share no prefix; the look-alike prefix is `fc-`.
@@ -3799,8 +3802,8 @@ mod tests {
             "[layers]\nfc-a = 1\ncraft-b = 1\nfc-new = 1\n\
              [isolated.g]\nmembers = [\"fc-a\", \"craft-b\"]\nprefixes = [\"fc-\"]\n\
              closed = { \"fc-a\" = [] }\n\
-             [isolated.g.allow]\n\"craft-b\" = [\"sc-api\"]\n\
-             [isolated.g.shared]\n\"sc-api\" = []\n",
+             [isolated.g.allow]\n\"craft-b\" = [\"craft-api\"]\n\
+             [isolated.g.shared]\n\"craft-api\" = []\n",
         )
     }
 
@@ -3810,13 +3813,17 @@ mod tests {
 
     #[test]
     fn a_group_without_a_common_prefix_is_judged_by_its_members() {
-        let ok = fixture_found(&[("fc-a", &[]), ("craft-b", &["sc-api"]), ("sc-api", &[])]);
+        let ok = fixture_found(&[
+            ("fc-a", &[]),
+            ("craft-b", &["craft-api"]),
+            ("craft-api", &[]),
+        ]);
         assert_eq!(ok, Vec::<String>::new());
         // `craft-b` is a member although it has no `fc-` prefix: it may not use `sc-io`.
         let v = fixture_found(&[
             ("fc-a", &[]),
-            ("craft-b", &["sc-api", "sc-io"]),
-            ("sc-api", &[]),
+            ("craft-b", &["craft-api", "sc-io"]),
+            ("craft-api", &[]),
             ("sc-io", &[]),
         ]);
         assert_eq!(v.len(), 1, "{v:?}");
@@ -3827,9 +3834,9 @@ mod tests {
     fn an_unlisted_look_alike_of_a_group_is_an_error() {
         let v = fixture_found(&[
             ("fc-a", &[]),
-            ("craft-b", &["sc-api"]),
+            ("craft-b", &["craft-api"]),
             ("fc-new", &["sc-io"]),
-            ("sc-api", &[]),
+            ("craft-api", &[]),
             ("sc-io", &[]),
         ]);
         assert_eq!(v.len(), 1, "{v:?}");
@@ -3846,7 +3853,7 @@ mod tests {
 
     #[test]
     fn a_listed_member_that_is_no_workspace_crate_is_an_error() {
-        let v = fixture_found(&[("fc-a", &[]), ("sc-api", &[])]);
+        let v = fixture_found(&[("fc-a", &[]), ("craft-api", &[])]);
         assert!(
             v.iter().any(|s| s.contains("craft-b")
                 && s.contains("`members`")
@@ -3858,9 +3865,9 @@ mod tests {
     fn fixture_pkgs() -> Metadata {
         meta(&[
             ("fc-a", &[]),
-            ("craft-b", &["sc-api"]),
+            ("craft-b", &["craft-api"]),
             ("fc-new", &[]),
-            ("sc-api", &[]),
+            ("craft-api", &[]),
         ])
     }
 
@@ -3940,7 +3947,7 @@ mod tests {
         // Each refused entry.
         let cases: [(&str, &str, &str); 4] = [
             ("fc-a", "why", "is in `members`"),
-            ("sc-api", "why", "starts with none of `prefixes`"),
+            ("craft-api", "why", "starts with none of `prefixes`"),
             ("fc-new", "  ", "has an empty reason"),
             ("fc-nope", "why", "is not a workspace crate"),
         ];
@@ -3979,7 +3986,7 @@ mod tests {
     #[test]
     fn the_allow_list_message_says_where_to_add_a_crate() {
         let t = real();
-        let v = found_one(&t, "sc-equiv-rtl", &["sc-timing"]);
+        let v = found_one(&t, "fc-rtl", &["sc-timing"]);
         for part in [
             "add it to `members` of [isolated.equiv]",
             "`allow` and `shared`",
@@ -3990,13 +3997,13 @@ mod tests {
 
     #[test]
     fn every_workspace_crate_has_a_layer_or_a_reason() {
-        let t = table("[layers]\nsc-core = 0\n[no-layer]\nxtask = \"tooling\"\n");
-        let ok = meta(&[("sc-core", &[]), ("xtask", &[])]);
+        let t = table("[layers]\ncraft-core = 0\n[no-layer]\nxtask = \"tooling\"\n");
+        let ok = meta(&[("craft-core", &[]), ("xtask", &[])]);
         assert_eq!(violations(&t, &ok), Vec::<String>::new());
         // A crate without `sc-` in its name is not exempt.
         let v = violations(
             &t,
-            &meta(&[("sc-core", &[]), ("xtask", &[]), ("fc-x", &[])]),
+            &meta(&[("craft-core", &[]), ("xtask", &[]), ("fc-x", &[])]),
         );
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(
@@ -4005,12 +4012,12 @@ mod tests {
         );
         // A bad entry: no such crate, a layer too, an empty reason.
         let t = table(
-            "[layers]\nsc-core = 0\n[no-layer]\nxtask = \"\"\nsc-core = \"x\"\ngone = \"x\"\n",
+            "[layers]\ncraft-core = 0\n[no-layer]\nxtask = \"\"\ncraft-core = \"x\"\ngone = \"x\"\n",
         );
-        let v = violations(&t, &meta(&[("sc-core", &[]), ("xtask", &[])]));
+        let v = violations(&t, &meta(&[("craft-core", &[]), ("xtask", &[])]));
         for part in [
             "gone in [no-layer] is not a workspace crate",
-            "sc-core is in [no-layer] and also",
+            "craft-core is in [no-layer] and also",
             "xtask in [no-layer] has an empty reason",
         ] {
             assert!(v.iter().any(|s| s.contains(part)), "{part}: {v:?}");
@@ -4095,8 +4102,8 @@ mod tests {
         assert_eq!(reader_violations(&t, &m).len(), 1);
         let m = meta(&[("sc-app", &["sc-io"]), ("sc-io", &[])]);
         assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
-        let t = table("[readers]\ncrates = [\"sc-io\", \"sc-lef\"]\nusers = []\n");
-        let m = meta(&[("sc-io", &["sc-lef"]), ("sc-lef", &[])]);
+        let t = table("[readers]\ncrates = [\"sc-io\", \"craft-lef\"]\nusers = []\n");
+        let m = meta(&[("sc-io", &["craft-lef"]), ("craft-lef", &[])]);
         assert_eq!(reader_violations(&t, &m), Vec::<String>::new());
     }
 

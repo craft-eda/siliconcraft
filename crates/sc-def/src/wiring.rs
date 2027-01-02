@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use sc_core::mask::{Mask, ViaMask};
+use craft_core::mask::{Mask, ViaMask};
 
 use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016, DEF0019};

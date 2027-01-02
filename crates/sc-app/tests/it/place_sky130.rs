@@ -16,15 +16,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, Metric, StepStatus};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, Metric, StepStatus};
+use craft_cmd_base::BuildId;
+use craft_core::geom::Orient;
+use craft_db::{MasterRef, PlaceStatus};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
-use sc_core::geom::Orient;
-use sc_db::{MasterRef, PlaceStatus};
 
 /// A sink that keeps the events and metrics for the assertions.
 #[derive(Clone, Default)]
@@ -50,7 +50,7 @@ pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
 }
 
 pub(super) fn lib_params(out: &Path) -> serde_json::Value {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -70,7 +70,12 @@ pub(super) fn lib_params(out: &Path) -> serde_json::Value {
 pub(super) fn run(text: &str) -> (Session, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -79,7 +84,7 @@ pub(super) fn run(text: &str) -> (Session, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -92,7 +97,7 @@ pub(super) fn run(text: &str) -> (Session, Memory) {
 
 pub(super) fn flow_text(dir: &Path) -> String {
     let p = |n: &str| dir.join(n);
-    std::fs::write(p("flat.v"), sc_testdata::SKY130_FLAT_V).unwrap();
+    std::fs::write(p("flat.v"), craft_testdata::SKY130_FLAT_V).unwrap();
     let sclib = p("hd.sclib");
     [
         step("build", "lib.build", &lib_params(&sclib)),
@@ -235,7 +240,7 @@ fn sky130_end_to_end_is_legal() {
     // Cells: the 20 instances of the netlist, all placed, on a row, in its orientation, on
     // whole sites, and no two overlap.
     let insts: Vec<u32> = (0..d.insts.len())
-        .filter(|&i| d.insts.is_alive(sc_core::id::InstId::new(i)))
+        .filter(|&i| d.insts.is_alive(craft_core::id::InstId::new(i)))
         .collect();
     assert_eq!(insts.len(), 20);
     let mut by_row: BTreeMap<u32, Vec<(i32, i32)>> = BTreeMap::new();

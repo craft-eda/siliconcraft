@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NetId};
+use craft_core::id::{InstId, NetId};
+use craft_db::{MasterRef, PortDir, Txn};
 use sc_ctree::{ClockSource, ClockTreeRecord, Obj, Role, State, UserData};
-use sc_db::{MasterRef, PortDir, Txn};
 
 use crate::common::{World, cell, pin_of};
 use crate::sample::record;
@@ -16,18 +16,18 @@ struct Net {
     sources: Vec<ClockSource>,
 }
 
-fn net_of(t: &mut Txn<'_>, top: sc_core::id::ModuleId, name: &str) -> NetId {
+fn net_of(t: &mut Txn<'_>, top: craft_core::id::ModuleId, name: &str) -> NetId {
     let d = t.design();
     let found = (0..d.nets.len())
         .map(NetId::new)
         .find(|&n| d.nets.is_alive(n) && sc_ctree::netlist::net_name(d, n) == name);
-    found.unwrap_or_else(|| t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap())
+    found.unwrap_or_else(|| t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap())
 }
 
 /// The cell `(name, master, pins)` on nets by name.
 fn put(
     t: &mut Txn<'_>,
-    top: sc_core::id::ModuleId,
+    top: craft_core::id::ModuleId,
     (name, master, pins): (&str, &str, &[(&str, &str)]),
 ) -> InstId {
     let pins: Vec<(&str, Option<NetId>)> = pins
@@ -97,8 +97,8 @@ impl Net {
     /// Runs `f` in a transaction; the notes of the commit.
     fn edit(
         &mut self,
-        f: impl FnOnce(&mut Txn<'_>, sc_core::id::ModuleId),
-    ) -> Vec<sc_api::diag::Diagnostic> {
+        f: impl FnOnce(&mut Txn<'_>, craft_core::id::ModuleId),
+    ) -> Vec<craft_api::diag::Diagnostic> {
         let top = self.w.top;
         let mut t = self.w.db.begin();
         f(&mut t, top);
@@ -131,7 +131,7 @@ impl Net {
     }
 
     /// The hook dropped the trees with one note of code `CTR0101` that names `cell`.
-    fn assert_dropped(&self, notes: &[sc_api::diag::Diagnostic], cell: &str, says: &str) {
+    fn assert_dropped(&self, notes: &[craft_api::diag::Diagnostic], cell: &str, says: &str) {
         assert!(matches!(record(&self.w.db).state(), State::Dropped(..)));
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes[0].code().as_str(), "CTR0101");
@@ -333,7 +333,7 @@ fn the_roles_are_the_same_at_any_thread_count() {
     let rec = n.fresh();
     assert_eq!(n.role(&rec, "a0", "A"), Some(Role::Sink));
     assert_eq!(n.role(&rec, "a5", "A"), Some(Role::Gate));
-    sc_kernel::determinism_check(|| n.fresh());
+    craft_kernel::determinism_check(|| n.fresh());
 }
 
 #[test]
@@ -351,9 +351,9 @@ fn the_hook_follows_edits_around_a_data_gate() {
         t.set_master(m, MasterRef::LibCell(mux2b)).unwrap();
         t.place(
             m,
-            sc_core::geom::Point { x: 70, y: 0 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_core::geom::Point { x: 70, y: 0 },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
     });

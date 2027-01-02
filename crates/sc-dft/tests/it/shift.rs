@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{InstId, NetId};
-use sc_db::MasterRef;
+use craft_core::id::{InstId, NetId};
+use craft_db::MasterRef;
 use sc_dft::shift::{Part, ShiftReport, prove};
 use sc_dft::{InsertOpts, ScanRecord};
 
@@ -40,11 +40,11 @@ pub(crate) fn put_in_link(w: &mut World, inst: InstId, pin: &str, cell: &str) {
     };
     let mut t = w.db.begin();
     let onet = t
-        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_o"), w.top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("{name}_o"), w.top)
         .unwrap();
     let c = t.design().libs.as_deref().unwrap().cell(cell).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, &name, w.top, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, &name, w.top, MasterRef::LibCell(c))
         .unwrap();
     let a = t.add_pin(i, "A").unwrap();
     t.connect(a, Some(old)).unwrap();
@@ -60,9 +60,9 @@ pub(crate) fn put_in_link(w: &mut World, inst: InstId, pin: &str, cell: &str) {
     t.connect(p, Some(onet)).unwrap();
     t.place(
         i,
-        sc_core::geom::Point { x: 0, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Unplaced,
+        craft_core::geom::Point { x: 0, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Unplaced,
     )
     .unwrap();
     let _ = t.commit("link");
@@ -317,9 +317,9 @@ fn a_chain_to_a_shared_scan_out_proves_through_its_multiplexer() {
     flops(&mut w, 2);
     {
         let mut t = w.db.begin();
-        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t
-            .add_port(w.top, "dout", None, sc_db::PortDir::Output)
+            .add_port(w.top, "dout", None, craft_db::PortDir::Output)
             .unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");

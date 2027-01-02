@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use sc_core::id::{FamilyId, FootprintId, LibCellId};
-use sc_db::library::{
+use craft_core::id::{FamilyId, FootprintId, LibCellId};
+use craft_db::library::{
     ClockGate, Family, FnVar, Footprint, Function, MAX_TABLE_VARS, Master, MasterPin, PinDirection,
     PinUse, SeqKind,
 };
@@ -182,7 +182,7 @@ fn footprint_key(m: &Master) -> FootprintKey {
     pins.sort_by(|a, b| a.0.cmp(&b.0));
     FootprintKey {
         size: (m.size.x, m.size.y),
-        site: m.site.map(sc_core::id::SiteId::raw),
+        site: m.site.map(craft_core::id::SiteId::raw),
         pins,
     }
 }
@@ -264,11 +264,11 @@ pub(crate) fn report(masters: &[Master], skipped: &[(LibCellId, NoFamily)], ctx:
 mod tests {
     use std::collections::HashSet;
 
-    use sc_core::geom::{Point, Rect};
-    use sc_core::id::{FootprintId, LayerId, LibCellId, SiteId};
-    use sc_db::library::PinDirection::{Input, Output};
-    use sc_db::library::PinUse::{Ground, Power, Signal};
-    use sc_db::library::{
+    use craft_core::geom::{Point, Rect};
+    use craft_core::id::{FootprintId, LayerId, LibCellId, SiteId};
+    use craft_db::library::PinDirection::{Input, Output};
+    use craft_db::library::PinUse::{Ground, Power, Signal};
+    use craft_db::library::{
         FnVar, Function, GateEdge, GateTest, MasterClass, MasterPin, Sequential, Shape, Symmetry,
     };
 
@@ -287,7 +287,11 @@ mod tests {
         }
     }
 
-    fn pin(name: &str, direction: sc_db::library::PinDirection, f: Option<Function>) -> MasterPin {
+    fn pin(
+        name: &str,
+        direction: craft_db::library::PinDirection,
+        f: Option<Function>,
+    ) -> MasterPin {
         MasterPin {
             must_join_ports: Vec::new(),
             via_in_pin_only: false,
@@ -303,16 +307,16 @@ mod tests {
             fanout_load: None,
             function: f,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes: vec![shape(0)],
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 
@@ -345,10 +349,10 @@ mod tests {
             special: Vec::new(),
             liberty_footprint: None,
             vt_class: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
             estimated: false,
             buses: Vec::new(),
             pins,
@@ -487,7 +491,7 @@ mod tests {
         let mut b = a.clone();
         b.name = "b".to_string();
         for m in [&mut a, &mut b] {
-            let mut vdd = pin("VPWR", sc_db::library::PinDirection::Inout, None);
+            let mut vdd = pin("VPWR", craft_db::library::PinDirection::Inout, None);
             vdd.use_ = Power;
             m.pins.push(vdd);
         }

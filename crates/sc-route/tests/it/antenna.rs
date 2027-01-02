@@ -11,17 +11,17 @@
     reason = "small hand-made numbers"
 )]
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{
     AntennaRatio, AntennaRules, CutClass, CutClassRef, CutSameKind, CutSpacing, CutSpacingTable,
     CutTableEntry, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna, PinAntennaModel,
     RangeThen, Spacing, SpacingRule,
 };
+use craft_kernel::Job;
 use sc_drc::antenna::AntennaTech;
 use sc_drc::antenna::net::PinRef;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
-use sc_kernel::Job;
 use sc_route::antenna::model::{NetBuf, ViaEl, Wire, path_rect};
 use sc_route::antenna::{
     Conflicts, HeldHops, HopVia, LayerGeom, NewVia, NewWire, Options, Outcome, Reason, RepairTech,
@@ -583,7 +583,7 @@ fn the_repair_is_the_same_at_one_two_and_eight_threads() {
             .collect()
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let out = run(&t, make(), &[]);
             let v: Vec<String> = out
                 .nets
@@ -1171,7 +1171,7 @@ fn a_hop_of_the_run_is_never_in_the_way_of_a_later_hop_that_conflicts() {
 fn the_hops_of_one_run_are_the_same_at_any_thread_count_and_never_clash() {
     let t = narrow_m2();
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let nets: Vec<HandNet> = (0..3).map(|k| shifted(k, 150, 10_000)).collect();
             let out = run_with_opts(&t, nets, &walls_at(150, 3), &WIRING);
             let summary: Vec<_> = out

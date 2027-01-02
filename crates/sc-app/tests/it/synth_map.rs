@@ -5,14 +5,14 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_bit::{BIT, BitIr, DffSpec};
+use craft_cmd_base::BuildId;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, DffSpec};
-use sc_cmd_base::BuildId;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::rewrite::Hooks;
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ fn file(path: &Path) -> SourceFile {
 pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -130,7 +130,10 @@ pub(crate) fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -520,8 +523,10 @@ pub(crate) fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
         .filter(|&i| *d.insts.alive.get(i))
         .map(|i| {
             let master = match *d.insts.master.get(i) {
-                sc_db::MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(l).name.clone(),
-                sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
+                craft_db::MasterRef::LibCell(l) => {
+                    d.libs.as_deref().unwrap().master(l).name.clone()
+                }
+                craft_db::MasterRef::Module(m) => format!("module {}", m.raw()),
             };
             (i, d.inst_name(i).into_owned(), master)
         })
@@ -698,7 +703,7 @@ fn a_failing_region_check_is_syn0429_and_leaves_the_design_unchanged() {
 fn a_hook_set_on_one_thread_does_not_reach_a_scoped_map_on_another() {
     let fault = Hooks::corrupt_splices();
     // `run_at` runs the closure on a thread of a pool, not on this one.
-    let other = sc_kernel::run_at(1, || {
+    let other = craft_kernel::run_at(1, || {
         let reg = registry();
         let mut c = timed_ctx(&reg, 10);
         call(&reg, &mut c).unwrap();
@@ -790,13 +795,13 @@ fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
     let (inst, new_cell) = gates(&c)
         .iter()
         .find_map(|&(_, i)| {
-            let sc_db::MasterRef::LibCell(cur) = *snap.design.insts.master.get(i) else {
+            let craft_db::MasterRef::LibCell(cur) = *snap.design.insts.master.get(i) else {
                 return None;
             };
             let m = libs.master(cur);
             let base = m.name.rsplit_once('_')?.0;
             (0..libs.cell_count()).find_map(|k| {
-                let l = sc_core::id::LibCellId::new(k);
+                let l = craft_core::id::LibCellId::new(k);
                 let o = libs.master(l);
                 (l != cur
                     && o.name.rsplit_once('_').map(|x| x.0) == Some(base)
@@ -810,8 +815,8 @@ fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
         .unwrap();
     let mut t = c.db.begin();
     t.set_master(
-        sc_core::id::InstId::new(inst),
-        sc_db::MasterRef::LibCell(new_cell),
+        craft_core::id::InstId::new(inst),
+        craft_db::MasterRef::LibCell(new_cell),
     )
     .unwrap();
     let _ = t.commit("size");
@@ -836,34 +841,34 @@ fn a_buffer_stays_a_leaf_of_the_remap() {
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
     let buf = (0..libs.cell_count())
-        .map(sc_core::id::LibCellId::new)
+        .map(craft_core::id::LibCellId::new)
         .find(|&l| libs.master(l).name == "sky130_fd_sc_hd__buf_1")
         .unwrap();
-    let g = sc_core::id::InstId::new(gates(&c)[0].1);
+    let g = craft_core::id::InstId::new(gates(&c)[0].1);
     let out_pin = d
         .pins_of(g)
         .into_iter()
         .find(|p| {
             let n = c.db.name(*d.pins.port.get(p.raw()));
             libs.master(match *d.insts.master.get(g.raw()) {
-                sc_db::MasterRef::LibCell(l) => l,
-                sc_db::MasterRef::Module(_) => unreachable!(),
+                craft_db::MasterRef::LibCell(l) => l,
+                craft_db::MasterRef::Module(_) => unreachable!(),
             })
             .pins
             .iter()
-            .any(|q| q.name == n && q.direction == sc_db::library::PinDirection::Output)
+            .any(|q| q.name == n && q.direction == craft_db::library::PinDirection::Output)
         })
         .unwrap();
     let net = d.pins.net.get(out_pin.raw()).unwrap();
     let top = *d.insts.parent.get(g.raw());
     let mut t = c.db.begin();
-    let o = t.add_net(sc_db::ROOT_SCOPE, "buf_out", top).unwrap();
+    let o = t.add_net(craft_db::ROOT_SCOPE, "buf_out", top).unwrap();
     let b = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "buf0",
             top,
-            sc_db::MasterRef::LibCell(buf),
+            craft_db::MasterRef::LibCell(buf),
         )
         .unwrap();
     for (pin, n) in [("A", net), ("X", o)] {
@@ -890,10 +895,10 @@ fn a_scoped_map_is_the_same_at_any_thread_count() {
         let out2 = scoped(&mut c, &reg, "noncritical", "slack").unwrap();
         (out.to_string(), out2.to_string(), insts(&c), gates(&c))
     };
-    let first = sc_kernel::pool(1).unwrap().install(run);
+    let first = craft_kernel::pool(1).unwrap().install(run);
     for threads in [8, 16] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads} threads"
         );
@@ -1157,7 +1162,7 @@ fn map_phases_with(
     let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(&rec)));
     tracing::subscriber::with_default(sub, || {
         // The handle is made under the recording subscriber: its spans belong to it.
-        c.env.live = sc_api::live::Live::for_step(
+        c.env.live = craft_api::live::Live::for_step(
             0,
             "map".into(),
             "synth.map",
@@ -1702,12 +1707,12 @@ fn the_area_remap_leaves_cells_with_two_outputs() {
     clippy::many_single_char_names,
     reason = "a, b, c are inputs, t and o gates, m the module"
 )]
-fn chain_in_region(marked: bool) -> (Ctx, sc_bit::Lit) {
-    chain_in_region_as(marked, sc_db::ArithKind::Add)
+fn chain_in_region(marked: bool) -> (Ctx, craft_bit::Lit) {
+    chain_in_region_as(marked, craft_db::ArithKind::Add)
 }
 
 /// The net of the signal `t` in the phase the map made it, and whether it is the complement.
-fn role_net(m: &sc_synth::ModuleNets, t: sc_bit::Lit) -> Option<(sc_core::id::NetId, bool)> {
+fn role_net(m: &sc_synth::ModuleNets, t: craft_bit::Lit) -> Option<(craft_core::id::NetId, bool)> {
     m.net(t)
         .map(|n| (n, false))
         .or_else(|| m.net(t.not()).map(|n| (n, true)))
@@ -1720,24 +1725,27 @@ fn role_net(m: &sc_synth::ModuleNets, t: sc_bit::Lit) -> Option<(sc_core::id::Ne
     clippy::many_single_char_names,
     reason = "a, b, c are inputs, t and o gates, m the module"
 )]
-fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit) {
+fn chain_in_region_as(marked: bool, kind: craft_db::ArithKind) -> (Ctx, craft_bit::Lit) {
     let reg = registry();
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "a", 0).unwrap();
     let b = ir.add_input(m, "b", 0).unwrap();
     let c = ir.add_input(m, "c", 0).unwrap();
-    let r0 = sc_core::id::DpRegionId::new(0);
+    let r0 = craft_core::id::DpRegionId::new(0);
     let t = ir.and(m, a, b, Some(r0)).unwrap();
     let o = ir.and(m, t, c, Some(r0)).unwrap();
     ir.add_output(m, "o", 0, o).unwrap();
     if marked {
-        let roles = if kind == sc_db::ArithKind::ArrayRead {
-            vec![(sc_db::Role::Row(0, 0), a), (sc_db::Role::RData(0), t)]
-        } else if kind == sc_db::ArithKind::Sum {
-            vec![(sc_db::Role::Sum(0), t)]
+        let roles = if kind == craft_db::ArithKind::ArrayRead {
+            vec![
+                (craft_db::Role::Row(0, 0), a),
+                (craft_db::Role::RData(0), t),
+            ]
+        } else if kind == craft_db::ArithKind::Sum {
+            vec![(craft_db::Role::Sum(0), t)]
         } else {
-            vec![(sc_db::Role::A(0), a), (sc_db::Role::Sum(0), t)]
+            vec![(craft_db::Role::A(0), a), (craft_db::Role::Sum(0), t)]
         };
         ir.set_arith_ports(m, r0, roles);
     }
@@ -1745,18 +1753,21 @@ fn chain_in_region_as(marked: bool, kind: sc_db::ArithKind) -> (Ctx, sc_bit::Lit
 }
 
 /// A session that holds `ir` and one region record of the kind `kind`, with the self-checks on.
-fn region_ctx(reg: &Registry, ir: BitIr, kind: sc_db::ArithKind) -> Ctx {
+fn region_ctx(reg: &Registry, ir: BitIr, kind: craft_db::ArithKind) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut tx = c.db.begin();
     tx.set_libs(sky130().clone()).unwrap();
-    let rec = sc_db::ArithRecord {
+    let rec = craft_db::ArithRecord {
         kind,
         width: 1,
         parent: None,
@@ -1773,7 +1784,7 @@ fn the_data_net_of_an_array_read_survives_the_mapping_and_the_ports_name_it() {
     let reg = registry();
     // The mapping compares the netlist with the Bit IR, so a cover that keeps the role net
     // is the circuit.
-    let (mut c, t) = chain_in_region_as(true, sc_db::ArithKind::ArrayRead);
+    let (mut c, t) = chain_in_region_as(true, craft_db::ArithKind::ArrayRead);
     call(&reg, &mut c).unwrap();
     let snap = c.db.snapshot();
     let table = snap
@@ -1783,21 +1794,29 @@ fn the_data_net_of_an_array_read_survives_the_mapping_and_the_ports_name_it() {
         .lit_nets();
     // The role asks for a net in either phase: the cheaper one, the port says which.
     let (net_t, inverted) = role_net(&table.modules[0], t).expect("the data bit has a net");
-    let r0 = sc_core::id::DpRegionId::new(0);
+    let r0 = craft_core::id::DpRegionId::new(0);
     let ports = snap.design.dp_regions.ports(r0);
-    let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
-    assert_eq!(roles, vec![sc_db::Role::Row(0, 0), sc_db::Role::RData(0)]);
+    let roles: Vec<craft_db::Role> = ports.iter().map(|p| p.0).collect();
+    assert_eq!(
+        roles,
+        vec![craft_db::Role::Row(0, 0), craft_db::Role::RData(0)]
+    );
     assert_eq!((ports[1].1, ports[1].2), (Some(net_t), inverted));
     // The record keeps its kind and the row select (an input) has its net too.
     assert_eq!(
         snap.design.dp_regions.record(r0).map(|r| r.kind),
-        Some(sc_db::ArithKind::ArrayRead)
+        Some(craft_db::ArithKind::ArrayRead)
     );
     assert!(ports[0].1.is_some());
     assert!(snap.design.nets.is_alive(net_t));
     // The array is not left out of the mapping: its gates are cells of the region.
     let tagged = (0..snap.design.insts.len())
-        .filter(|&i| snap.design.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r0))
+        .filter(|&i| {
+            snap.design
+                .insts
+                .dp_region_of(craft_core::id::InstId::new(i))
+                == Some(r0)
+        })
         .count();
     assert!(tagged >= 2, "{tagged}");
 }
@@ -1815,15 +1834,20 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
         .lit_nets();
     // The role asks for a net in either phase: the cheaper one, the port says which.
     let (net_t, inverted) = role_net(&table.modules[0], t).expect("the role signal has a net");
-    let r0 = sc_core::id::DpRegionId::new(0);
+    let r0 = craft_core::id::DpRegionId::new(0);
     let ports = snap.design.dp_regions.ports(r0);
-    let roles: Vec<sc_db::Role> = ports.iter().map(|p| p.0).collect();
-    assert_eq!(roles, vec![sc_db::Role::A(0), sc_db::Role::Sum(0)]);
+    let roles: Vec<craft_db::Role> = ports.iter().map(|p| p.0).collect();
+    assert_eq!(roles, vec![craft_db::Role::A(0), craft_db::Role::Sum(0)]);
     assert_eq!((ports[1].1, ports[1].2), (Some(net_t), inverted));
     assert!(snap.design.nets.is_alive(net_t));
     // The cells of the region carry its tag.
     let tagged = (0..snap.design.insts.len())
-        .filter(|&i| snap.design.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r0))
+        .filter(|&i| {
+            snap.design
+                .insts
+                .dp_region_of(craft_core::id::InstId::new(i))
+                == Some(r0)
+        })
         .count();
     assert!(tagged >= 2, "{tagged}");
     // The comparison with the Bit IR passed, so the netlist is the circuit.
@@ -1836,9 +1860,9 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
         .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
         .unwrap()
         .lit_nets();
-    let cells = |s: &sc_db::Design| {
+    let cells = |s: &craft_db::Design| {
         (0..s.insts.len())
-            .filter(|&i| s.insts.is_alive(sc_core::id::InstId::new(i)))
+            .filter(|&i| s.insts.is_alive(craft_core::id::InstId::new(i)))
             .count()
     };
     assert!(
@@ -1854,7 +1878,7 @@ fn a_role_net_is_never_absorbed_into_a_cell_and_the_ports_name_it() {
     clippy::many_single_char_names,
     reason = "a, b, c are inputs, t and o gates, m the module"
 )]
-fn sum_over_add_ctx() -> (Ctx, sc_bit::Lit) {
+fn sum_over_add_ctx() -> (Ctx, craft_bit::Lit) {
     let reg = registry();
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -1862,8 +1886,8 @@ fn sum_over_add_ctx() -> (Ctx, sc_bit::Lit) {
     let b = ir.add_input(m, "b", 0).unwrap();
     let c = ir.add_input(m, "c", 0).unwrap();
     let (r0, r1) = (
-        sc_core::id::DpRegionId::new(0),
-        sc_core::id::DpRegionId::new(1),
+        craft_core::id::DpRegionId::new(0),
+        craft_core::id::DpRegionId::new(1),
     );
     let t = ir.and(m, a, b, Some(r0)).unwrap();
     let o = ir.and(m, t, c, Some(r1)).unwrap();
@@ -1871,36 +1895,42 @@ fn sum_over_add_ctx() -> (Ctx, sc_bit::Lit) {
     ir.set_arith_ports(
         m,
         r0,
-        vec![(sc_db::Role::FuseA(0, 0), a), (sc_db::Role::Sum(0), o)],
+        vec![
+            (craft_db::Role::FuseA(0, 0), a),
+            (craft_db::Role::Sum(0), o),
+        ],
     );
     ir.set_arith_ports(
         m,
         r1,
-        vec![(sc_db::Role::A(0), t), (sc_db::Role::Sum(0), o)],
+        vec![(craft_db::Role::A(0), t), (craft_db::Role::Sum(0), o)],
     );
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut tx = c.db.begin();
     tx.set_libs(sky130().clone()).unwrap();
-    let rec = |kind, parent| sc_db::ArithRecord {
+    let rec = |kind, parent| craft_db::ArithRecord {
         kind,
         width: 1,
         parent,
         arch: 0,
     };
-    let s = tx.add_dp_region_with("top.sum0", rec(sc_db::ArithKind::Sum, None));
-    tx.add_dp_region_with("top.add0", rec(sc_db::ArithKind::Add, Some(s)));
+    let s = tx.add_dp_region_with("top.sum0", rec(craft_db::ArithKind::Sum, None));
+    tx.add_dp_region_with("top.add0", rec(craft_db::ArithKind::Add, Some(s)));
     tx.set_dp_addends(
         s,
-        vec![sc_db::Addend {
+        vec![craft_db::Addend {
             neg: false,
             product: false,
-            ext: sc_db::Ext::None,
+            ext: craft_db::Ext::None,
             width_a: 1,
             width_b: 0,
             signed_a: false,
@@ -1928,26 +1958,32 @@ fn the_map_keeps_the_tags_and_the_parent_link_of_a_sum_region_and_its_adder() {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let (r0, r1) = (
-        sc_core::id::DpRegionId::new(0),
-        sc_core::id::DpRegionId::new(1),
+        craft_core::id::DpRegionId::new(0),
+        craft_core::id::DpRegionId::new(1),
     );
-    assert_eq!(d.dp_regions.record(r0).unwrap().kind, sc_db::ArithKind::Sum);
+    assert_eq!(
+        d.dp_regions.record(r0).unwrap().kind,
+        craft_db::ArithKind::Sum
+    );
     let add = d.dp_regions.record(r1).unwrap();
-    assert_eq!((add.kind, add.parent), (sc_db::ArithKind::Add, Some(r0)));
+    assert_eq!((add.kind, add.parent), (craft_db::ArithKind::Add, Some(r0)));
     assert_eq!(d.dp_regions.addends(r0).len(), 1);
     assert_eq!(d.dp_regions.addends(r1).len(), 0);
-    let roles = |r| -> Vec<sc_db::Role> { d.dp_regions.ports(r).iter().map(|p| p.0).collect() };
+    let roles = |r| -> Vec<craft_db::Role> { d.dp_regions.ports(r).iter().map(|p| p.0).collect() };
     assert_eq!(
         roles(r0),
-        vec![sc_db::Role::Sum(0), sc_db::Role::FuseA(0, 0)]
+        vec![craft_db::Role::Sum(0), craft_db::Role::FuseA(0, 0)]
     );
-    assert_eq!(roles(r1), vec![sc_db::Role::A(0), sc_db::Role::Sum(0)]);
+    assert_eq!(
+        roles(r1),
+        vec![craft_db::Role::A(0), craft_db::Role::Sum(0)]
+    );
     // Both regions name the same net for the sum bit and the adder names the net of `t`.
     let sum = |r| {
         d.dp_regions
             .ports(r)
             .iter()
-            .find(|p| p.0 == sc_db::Role::Sum(0))
+            .find(|p| p.0 == craft_db::Role::Sum(0))
             .copied()
     };
     assert!(sum(r0).unwrap().1.is_some());
@@ -1956,7 +1992,7 @@ fn the_map_keeps_the_tags_and_the_parent_link_of_a_sum_region_and_its_adder() {
     assert!(a_net.1.is_some_and(|n| d.nets.is_alive(n)));
     for r in [r0, r1] {
         let n = (0..d.insts.len())
-            .filter(|&i| d.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(r))
+            .filter(|&i| d.insts.dp_region_of(craft_core::id::InstId::new(i)) == Some(r))
             .count();
         assert!(n >= 1, "region {r}: {n} cells");
     }
@@ -1967,7 +2003,7 @@ fn the_map_keeps_the_tags_and_the_parent_link_of_a_sum_region_and_its_adder() {
 #[test]
 fn a_sum_role_net_is_never_absorbed_into_a_cell() {
     let reg = registry();
-    let (mut c, t) = chain_in_region_as(true, sc_db::ArithKind::Sum);
+    let (mut c, t) = chain_in_region_as(true, craft_db::ArithKind::Sum);
     call(&reg, &mut c).unwrap();
     let snap = c.db.snapshot();
     let table = snap
@@ -1976,22 +2012,22 @@ fn a_sum_role_net_is_never_absorbed_into_a_cell() {
         .unwrap()
         .lit_nets();
     let (net_t, inverted) = role_net(&table.modules[0], t).expect("the role signal has a net");
-    let r0 = sc_core::id::DpRegionId::new(0);
+    let r0 = craft_core::id::DpRegionId::new(0);
     let ports = snap.design.dp_regions.ports(r0);
     assert_eq!(ports.len(), 1);
     assert_eq!(
         (ports[0].0, ports[0].1, ports[0].2),
-        (sc_db::Role::Sum(0), Some(net_t), inverted)
+        (craft_db::Role::Sum(0), Some(net_t), inverted)
     );
     assert_eq!(
         snap.design.dp_regions.record(r0).map(|r| r.kind),
-        Some(sc_db::ArithKind::Sum)
+        Some(craft_db::ArithKind::Sum)
     );
 }
 
 /// A 16-bit `a + b` and `a - b` (or only the ones in `kinds`), lowered with or without the marks
 /// and mapped by the command.
-fn mapped_adders(kinds: &[(&'static str, sc_word::OpKind)], marks: bool) -> Ctx {
+fn mapped_adders(kinds: &[(&'static str, craft_word::OpKind)], marks: bool) -> Ctx {
     let mut c = lowered_adders(kinds, marks, |_| {});
     call(&registry(), &mut c).unwrap();
     c
@@ -2000,14 +2036,14 @@ fn mapped_adders(kinds: &[(&'static str, sc_word::OpKind)], marks: bool) -> Ctx 
 /// The same, lowered and stored but not mapped yet; `tweak` edits the Bit IR first.
 #[allow(clippy::many_single_char_names, clippy::similar_names)]
 fn lowered_adders(
-    kinds: &[(&'static str, sc_word::OpKind)],
+    kinds: &[(&'static str, craft_word::OpKind)],
     marks: bool,
-    tweak: impl FnOnce(&mut sc_bit::BitIr),
+    tweak: impl FnOnce(&mut craft_bit::BitIr),
 ) -> Ctx {
-    use sc_word::{OpSpec, ValueId, WordIr};
+    use craft_word::{OpSpec, ValueId, WordIr};
     let mut w = WordIr::new();
     let m = w.add_module("top").unwrap();
-    let val = |w: &WordIr, op: sc_word::OpId| ValueId::new(w.op_results(op).start);
+    let val = |w: &WordIr, op: craft_word::OpId| ValueId::new(w.op_results(op).start);
     let input = |w: &mut WordIr, name: &str| {
         let op = w
             .add_op(m, OpSpec::Input { name, width: 16 }, None, None)
@@ -2050,7 +2086,10 @@ fn lowered_adders(
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     t.set_libs(sky130().clone()).unwrap();
@@ -2065,18 +2104,20 @@ fn lowered_adders(
 #[test]
 fn a_role_with_no_net_is_syn0544() {
     // A role on a gate that nothing reads and that is removed: the cover makes no net for it.
-    let mut c = lowered_adders(&[("s", sc_word::OpKind::Add)], true, |ir| {
+    let mut c = lowered_adders(&[("s", craft_word::OpKind::Add)], true, |ir| {
         let m = ir.modules()[0];
         let ins: Vec<_> = ir
             .nodes_of(m)
             .into_iter()
-            .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
-            .map(|n| sc_bit::Lit::new(n, false))
+            .filter(|&n| matches!(ir.node_kind(n), craft_bit::NodeKind::Input))
+            .map(|n| craft_bit::Lit::new(n, false))
             .collect();
         let g = ir.and(m, ins[0], ins[1], None).unwrap();
-        let mut ports = ir.arith_ports(m, sc_core::id::DpRegionId::new(0)).to_vec();
-        ports.push((sc_db::Role::Cout, g));
-        ir.set_arith_ports(m, sc_core::id::DpRegionId::new(0), ports);
+        let mut ports = ir
+            .arith_ports(m, craft_core::id::DpRegionId::new(0))
+            .to_vec();
+        ports.push((craft_db::Role::Cout, g));
+        ir.set_arith_ports(m, craft_core::id::DpRegionId::new(0), ports);
         ir.kill_node(g.node()).unwrap();
     });
     let e = call(&registry(), &mut c).unwrap_err();
@@ -2092,15 +2133,15 @@ fn a_role_with_no_net_is_syn0544() {
 fn a_subtract_alone_gets_no_inverter_for_its_marks() {
     // `a - b` is `a + !b + 1`. The operands are primary inputs: a role on `b` must demand the
     // input as it is (the port says it is complemented), not an inverter of it.
-    let kinds = [("d", sc_word::OpKind::Sub)];
+    let kinds = [("d", craft_word::OpKind::Sub)];
     let count = |c: &Ctx| {
         let d = c.db.snapshot().design;
         let libs = sky130();
         (0..d.insts.len())
-            .filter(|&i| d.insts.is_alive(sc_core::id::InstId::new(i)))
+            .filter(|&i| d.insts.is_alive(craft_core::id::InstId::new(i)))
             .filter(|&i| match *d.insts.master.get(i) {
-                sc_db::MasterRef::LibCell(l) => libs.master(l).name.contains("inv"),
-                sc_db::MasterRef::Module(_) => false,
+                craft_db::MasterRef::LibCell(l) => libs.master(l).name.contains("inv"),
+                craft_db::MasterRef::Module(_) => false,
             })
             .count()
     };
@@ -2109,8 +2150,8 @@ fn a_subtract_alone_gets_no_inverter_for_its_marks() {
         let libs = sky130();
         let mut h = std::collections::BTreeMap::new();
         for i in 0..d.insts.len() {
-            if d.insts.is_alive(sc_core::id::InstId::new(i))
-                && let sc_db::MasterRef::LibCell(l) = *d.insts.master.get(i)
+            if d.insts.is_alive(craft_core::id::InstId::new(i))
+                && let craft_db::MasterRef::LibCell(l) = *d.insts.master.get(i)
             {
                 *h.entry(libs.master(l).name.clone()).or_insert(0u32) += 1;
             }
@@ -2133,63 +2174,63 @@ fn a_subtract_alone_gets_no_inverter_for_its_marks() {
 /// value; this was `SYN0546` on a region of `cvfpu.full` (the sum bit of a counter tree).
 #[test]
 fn a_role_on_a_node_that_is_constant_by_function_gets_a_constant_port() {
-    let mut c = lowered_adders(&[("s", sc_word::OpKind::Add)], true, |ir| {
+    let mut c = lowered_adders(&[("s", craft_word::OpKind::Add)], true, |ir| {
         let m = ir.modules()[0];
         let ins: Vec<_> = ir
             .nodes_of(m)
             .into_iter()
-            .filter(|&n| matches!(ir.node_kind(n), sc_bit::NodeKind::Input))
-            .map(|n| sc_bit::Lit::new(n, false))
+            .filter(|&n| matches!(ir.node_kind(n), craft_bit::NodeKind::Input))
+            .map(|n| craft_bit::Lit::new(n, false))
             .collect();
         let p = ir.and(m, ins[0], ins[1], None).unwrap();
         let q = ir.and(m, ins[0], ins[1].not(), None).unwrap();
         let zero = ir.and(m, p, q, None).unwrap();
-        assert_ne!(zero, sc_bit::Lit::FALSE, "constant by function only");
-        let r0 = sc_core::id::DpRegionId::new(0);
+        assert_ne!(zero, craft_bit::Lit::FALSE, "constant by function only");
+        let r0 = craft_core::id::DpRegionId::new(0);
         let mut ports = ir.arith_ports(m, r0).to_vec();
-        ports.push((sc_db::Role::Cout, zero));
+        ports.push((craft_db::Role::Cout, zero));
         ir.set_arith_ports(m, r0, ports);
     });
     call(&registry(), &mut c).unwrap();
     let d = c.db.snapshot().design;
-    let ports = d.dp_regions.ports(sc_core::id::DpRegionId::new(0));
+    let ports = d.dp_regions.ports(craft_core::id::DpRegionId::new(0));
     let cout = ports
         .iter()
-        .find(|p| p.0 == sc_db::Role::Cout)
+        .find(|p| p.0 == craft_db::Role::Cout)
         .expect("the carry-out is a port");
     assert_eq!((cout.1, cout.2), (None, false), "the constant 0");
 }
 
 #[test]
 fn map_emits_dp_ports_for_every_live_adder_region() {
-    use sc_word::OpKind;
+    use craft_word::OpKind;
     let c = mapped_adders(&[("s", OpKind::Add), ("d", OpKind::Sub)], true);
     let d = c.db.snapshot().design;
     for k in 0..2 {
-        let r = sc_core::id::DpRegionId::new(k);
+        let r = craft_core::id::DpRegionId::new(k);
         assert!(d.dp_regions.is_alive(r));
         let ports = d.dp_regions.ports(r);
         // 16 bits of each operand and of the sum; the carry-in is a constant and has no net.
-        let count = |f: fn(&sc_db::Role) -> bool| ports.iter().filter(|p| f(&p.0)).count();
-        assert_eq!(count(|x| matches!(x, sc_db::Role::A(_))), 16);
-        assert_eq!(count(|x| matches!(x, sc_db::Role::B(_))), 16);
-        assert_eq!(count(|x| matches!(x, sc_db::Role::Sum(_))), 16);
+        let count = |f: fn(&craft_db::Role) -> bool| ports.iter().filter(|p| f(&p.0)).count();
+        assert_eq!(count(|x| matches!(x, craft_db::Role::A(_))), 16);
+        assert_eq!(count(|x| matches!(x, craft_db::Role::B(_))), 16);
+        assert_eq!(count(|x| matches!(x, craft_db::Role::Sum(_))), 16);
         assert!(ports.iter().all(|p| p.1.is_none_or(|n| d.nets.is_alive(n))));
     }
     // The carry-in is a constant: the port holds its value, 0 for the sum and 1 for the
     // difference (`a + !b + 1`).
     let cin = |k: u32| {
-        let ports = d.dp_regions.ports(sc_core::id::DpRegionId::new(k));
-        let p = ports.iter().find(|p| p.0 == sc_db::Role::Cin).copied();
+        let ports = d.dp_regions.ports(craft_core::id::DpRegionId::new(k));
+        let p = ports.iter().find(|p| p.0 == craft_db::Role::Cin).copied();
         p.expect("the carry-in is a port")
     };
     assert_eq!((cin(0).1, cin(0).2), (None, false));
     assert_eq!((cin(1).1, cin(1).2), (None, true));
     // The operand `a` of the sum is read as it is: its port is not complemented.
-    let add = d.dp_regions.ports(sc_core::id::DpRegionId::new(0));
+    let add = d.dp_regions.ports(craft_core::id::DpRegionId::new(0));
     assert!(
         add.iter()
-            .filter(|p| matches!(p.0, sc_db::Role::A(_)))
+            .filter(|p| matches!(p.0, craft_db::Role::A(_)))
             .all(|p| !p.2),
         "an operand that the adder reads as it is has a plain port"
     );
@@ -2226,8 +2267,8 @@ fn the_scopes_of_an_inlined_body_reach_the_flatten_and_the_macro_placer() {
     crate::synth_check::call(&reg, &mut c, "design.flatten", json!({}))
         .unwrap_or_else(|d| panic!("{d:?}"));
     let snap = c.db.snapshot();
-    sc_db::hierarchy::scoped(&snap.design).expect("the macro placer finds a hierarchy record");
-    let paths: Vec<&str> = sc_db::TopScopes::of(&snap.design)
+    craft_db::hierarchy::scoped(&snap.design).expect("the macro placer finds a hierarchy record");
+    let paths: Vec<&str> = craft_db::TopScopes::of(&snap.design)
         .iter()
         .map(|h| h.path)
         .collect();
@@ -2258,17 +2299,17 @@ fn the_markers_of_design_block_survive_the_record_of_the_scopes() {
     ir.add_output(m, "x", 0, x).unwrap();
     let mut c = ctx(&reg, true, Some(ir));
     let mut t = c.db.begin();
-    sc_db::set_block(&mut t, "core").unwrap();
+    craft_db::set_block(&mut t, "core").unwrap();
     let _ = t.commit("design.block");
     call(&reg, &mut c).unwrap();
     let snap = c.db.snapshot();
     let rec = snap
         .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
         .expect("the record");
-    assert_eq!(sc_db::blocks(rec).collect::<Vec<_>>(), ["core"]);
+    assert_eq!(craft_db::blocks(rec).collect::<Vec<_>>(), ["core"]);
     assert!(rec.is_block("core"));
-    let paths: Vec<&str> = sc_db::TopScopes::of(&snap.design)
+    let paths: Vec<&str> = craft_db::TopScopes::of(&snap.design)
         .iter()
         .map(|h| h.path)
         .collect();

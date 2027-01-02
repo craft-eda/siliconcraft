@@ -22,7 +22,7 @@
 //! The scan of the nets is parallel and the rewrite is serial over the nets that qualify,
 //! which are the pads of the design.
 
-use sc_db::library::ArcKind as LibArcKind;
+use craft_db::library::ArcKind as LibArcKind;
 
 use super::NONE;
 use crate::delay::PackedLib;
@@ -109,7 +109,7 @@ pub(crate) fn expand(input: &GraphInput, lib: &PackedLib) -> Option<Expanded> {
             .copied()
             .collect()
     };
-    let nets = sc_kernel::compact(input.nets.len(), |i| !pads_of(&input.nets[i]).is_empty());
+    let nets = craft_kernel::compact(input.nets.len(), |i| !pads_of(&input.nets[i]).is_empty());
     if nets.is_empty() {
         return None;
     }

@@ -7,11 +7,11 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, PortDir, set_block};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, ModuleId, NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, PortDir, set_block};
 use sc_opt::{
     BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, Punch, Verified, apply, build_net, verify,
 };
@@ -34,7 +34,7 @@ fn leaf_loads(d: &Design, net: NetId) -> usize {
         .iter()
         .filter(|&&p| {
             let i = *d.pins.inst.get(p.raw());
-            matches!(d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(_))
+            matches!(d.insts.master.get(i.raw()), craft_db::MasterRef::LibCell(_))
                 && d.name(*d.pins.port.get(p.raw())) == "A"
         })
         .count()
@@ -63,7 +63,7 @@ fn run_builder(u: &mut TwoPorts, punch: bool, limit: f64) -> sc_opt::NetBuild {
 fn no_port_is_punched_into_a_block() {
     let mut u = two_ports(5);
     let mut t = u.w.db.begin();
-    sc_db::set_block(&mut t, "m1").unwrap();
+    craft_db::set_block(&mut t, "m1").unwrap();
     let _ = t.commit("block");
     let b = run_builder(&mut u, true, 4.0);
     assert_eq!(b.plan.punches.len(), 0, "{:?}", b.notes);
@@ -101,8 +101,8 @@ fn two_ports_beyond_one_stage_get_one_new_port() {
         &mut names,
         &[b.plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let v = verify(&hier, &t).unwrap();
@@ -237,8 +237,8 @@ fn manual(sp: &Spoil) -> Result<Verified, Diagnostic> {
     let hier = Hier::new(&before, &libs).unwrap();
     let mut t = u.w.db.begin();
     let module = if sp.on_top { u.top } else { u.m1 };
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", module).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", u.top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", module).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", u.top).unwrap();
     let src = sp.from.unwrap_or(if sp.on_top { u.a } else { u.n1 });
     inst(&libs, &mut t, module, "g0", "BUF1", &[("A", src), ("X", m)]);
     let q = t.add_port(module, "sc_hfn0", None, sp.port_dir).unwrap();
@@ -344,10 +344,10 @@ fn a_guarded_module_refuses_the_port() {
     let mut t = u.w.db.begin();
     // A block that occurs twice is guarded: `m1` has the instance `c1` and now a second one.
     t.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "c2",
         u.top,
-        sc_db::MasterRef::Module(u.m1),
+        craft_db::MasterRef::Module(u.m1),
     )
     .unwrap();
     set_block(&mut t, "m1").unwrap();
@@ -385,8 +385,8 @@ fn a_guarded_module_refuses_the_port() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert!(e.message.contains("m1"), "{}", e.message);
@@ -404,10 +404,10 @@ fn ports_with_nothing_behind_them_get_no_new_port() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a1 = t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap();
-    let a2 = t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
-    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
+    let a1 = t.add_net(craft_db::ROOT_SCOPE, "a1", top).unwrap();
+    let a2 = t.add_net(craft_db::ROOT_SCOPE, "a2", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(craft_db::ROOT_SCOPE, "i1", m1).unwrap();
     for q in ["q1", "q2", "q4"] {
         port(&mut t, m1, q, PortDir::Output, n1);
     }
@@ -452,10 +452,10 @@ fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a1 = t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap();
-    let a2 = t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
-    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
+    let a1 = t.add_net(craft_db::ROOT_SCOPE, "a1", top).unwrap();
+    let a2 = t.add_net(craft_db::ROOT_SCOPE, "a2", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let i1 = t.add_net(craft_db::ROOT_SCOPE, "i1", m1).unwrap();
     for q in ["q1", "q2", "q4"] {
         port(&mut t, m1, q, PortDir::Output, n1);
     }
@@ -494,8 +494,8 @@ fn fixed_loads_over_a_stage_do_not_leave_the_sinks_unbuffered() {
         &mut names,
         &[b.plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -519,13 +519,13 @@ fn spread(dp_sinks: usize) -> Spread {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     let (a1, a2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a1", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a2", top).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "q1", PortDir::Output, n);
     port(&mut t, m1, "q2", PortDir::Output, n);

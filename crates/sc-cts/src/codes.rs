@@ -1,7 +1,7 @@
 //! The diagnostic codes of clock tree building. Ranges: `CTS00xx` the checks and the build of
 //! `cts.check` and `cts.build` (raised by `sc-app`), `CTS01xx` faults of the builder.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// `cts.cells` is empty.
 pub const NO_CELLS: Code = Code::error("CTS0001");
@@ -269,9 +269,9 @@ mod tests {
             let name = c.code.as_str();
             assert!(c.code.is_valid() && name.starts_with("CTS"), "{name}");
             let sev = match c.severity() {
-                sc_api::diag::Severity::Error => "Severity: error.",
-                sc_api::diag::Severity::Warning => "Severity: warning.",
-                sc_api::diag::Severity::Note => "Severity: note.",
+                craft_api::diag::Severity::Error => "Severity: error.",
+                craft_api::diag::Severity::Warning => "Severity: warning.",
+                craft_api::diag::Severity::Note => "Severity: note.",
             };
             assert!(c.explanation.ends_with(sev), "{name}");
         }
