@@ -556,6 +556,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 67);
+        assert_eq!(seen.len(), 68);
     }
 }
