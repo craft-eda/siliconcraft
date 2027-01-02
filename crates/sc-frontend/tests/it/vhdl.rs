@@ -12,11 +12,12 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_db::Design;
 use sc_frontend::exchange::model::{DiagSeverity, Exchange, SlangDiag};
 use sc_frontend::exchange::{read, write};
-use sc_frontend::ghdl::{GhdlOptions, elaborate_bundle_in, request};
+use sc_frontend::ghdl::{elaborate_bundle_in, request};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_frontend::rtl::Rtl;
 use sc_frontend::sandbox::Sandbox;
 use sc_frontend::slang::Elaborated;
+use sc_frontend::vhdl::VhdlOptions;
 use sc_frontend::vhdl_constructs::lookup_vhdl;
 use sc_kernel::Job;
 use sc_word::{VerifyOptions, print, verify};
@@ -278,7 +279,7 @@ fn run_fake_in(
             hang_guard: Duration::from_secs(20),
         },
     };
-    let bundle = request(rtl, &["counter".to_owned()], &[], &GhdlOptions::default());
+    let bundle = request(rtl, &["counter".to_owned()], &[], &VhdlOptions::default());
     let r = elaborate_bundle_in(&env, bundle, sandbox);
     *keep = Some(dir);
     r

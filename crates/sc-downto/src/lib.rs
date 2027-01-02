@@ -21,7 +21,7 @@ use downto::word::WordLimits;
 use sc_api::diag::Diagnostic as WordFault;
 pub use sc_frontend::cells::{BlackBox, Library};
 use sc_frontend::exchange::Exchange;
-pub use sc_frontend::ghdl::VhdlStd;
+pub use sc_frontend::vhdl::VhdlStd;
 use sc_word::{WModuleId, WordIr};
 use std::collections::BTreeSet;
 use std::ops::Range;

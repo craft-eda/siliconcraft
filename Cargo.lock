@@ -5928,7 +5928,6 @@ dependencies = [
 name = "sc-ghdl"
 version = "0.0.0"
 dependencies = [
- "sc-api",
  "sc-worker",
  "schemars 1.2.3",
  "serde",

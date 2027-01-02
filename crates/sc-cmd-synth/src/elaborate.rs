@@ -13,6 +13,7 @@ use sc_frontend::elab_bundle::ElabBundle;
 use sc_frontend::lower::{BlackBox, LowerOptions, Lowered, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
+use sc_frontend::vhdl::VhdlOptions;
 use sc_kernel::Ctx;
 use sc_pass::{run_pass, run_pass_at};
 use sc_synth::{
@@ -176,7 +177,7 @@ elaborate -top mac4 -label elaborate
         let (bundle, done) = if rtl.is_mixed() {
             let slang_opts =
                 sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
-            let ghdl_opts = sc_frontend::ghdl::GhdlOptions::from_knobs(&ctx.env.knobs)?;
+            let vhdl_opts = VhdlOptions::from_knobs(&ctx.env.knobs)?;
             match sc_frontend::mixed::elaborate(
                 &wenv,
                 rtl,
@@ -189,7 +190,7 @@ elaborate -top mac4 -label elaborate
                 Err(d) => (Vec::new(), Err(d)),
             }
         } else if rtl.is_vhdl() {
-            let options = sc_frontend::ghdl::GhdlOptions::from_knobs(&ctx.env.knobs)?;
+            let options = VhdlOptions::from_knobs(&ctx.env.knobs)?;
             let bundle = sc_frontend::ghdl::request(rtl, &p.top, &params, &options);
             let done = sc_frontend::ghdl::elaborate_bundle(&wenv, bundle.clone());
             (bundle, done)

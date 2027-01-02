@@ -15,7 +15,7 @@ All take `Options`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-ghdl](/crates/sc-ghdl/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
+| `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-frontend](/crates/sc-frontend/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
 | `relaxed` | on | Accept the forms outside the text of the standard that `downto` lists as its deviations (`DT0900` and up), some with a warning. When it is off, which is the strict mode of `downto`, each is an error. |
 | `translate_off` | off | Skip the regions between two comment directives. |
 | `generics` | none | Values of generic constants of the top entity, by name without case. A value of a scalar type is a literal as the attribute `value` reads it (IEEE 1076-2008, 16.2.2); one of a string or bit vector is its characters without quotes. |
