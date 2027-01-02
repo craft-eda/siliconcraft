@@ -28,7 +28,7 @@ use crate::utils::{Rng, Statistic};
 #[derive(Debug)]
 pub enum Ic3Error {
     /// The job was cancelled or used its budget.
-    Job(Diagnostic),
+    Job(Box<Diagnostic>),
     /// The property does not exist or the system is not one the engine reads.
     BadInput(&'static str),
     /// The trace of a failure is not a counterexample: an error of the engine.
@@ -112,9 +112,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
         make: impl Fn() -> S + 'static,
         job: &Job,
     ) -> Result<Self, Ic3Error> {
-        let ctx = Rc::new(
-            Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?,
-        );
+        let mut ctx =
+            Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?;
+        if cfg.fault == Some(Fault::WrongGate) {
+            ctx.spoil_gates();
+        }
+        let ctx = Rc::new(ctx);
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
         let factory = make.clone();
         let sh = Rc::new(Shared::new(
@@ -210,7 +213,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 let trace = match self.build_trace(po) {
                     Ok(t) => t,
                     Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(*d)),
+                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(d)),
                 };
                 replay(&self.ts, fc_ts::Target::Safety(self.cfg.property), &trace)
                     .map_err(Ic3Error::TraceRejected)?;
@@ -220,17 +223,20 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 let cubes = match self.inner_invariant() {
                     Ok(c) => c,
                     Err(Stop::Limit) => return Ok(self.unknown()),
-                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(*d)),
+                    Err(Stop::Job(d)) => return Err(Ic3Error::Job(d)),
                 };
                 let inv = clauses_of_cubes(&cubes);
                 let make = self.make.clone();
-                check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job)
-                    .map_err(Ic3Error::InvariantRejected)?;
-                Ok(Outcome::Holds(Proof::Invariant(inv)))
+                match check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job) {
+                    Ok(()) => Ok(Outcome::Holds(Proof::Invariant(inv))),
+                    Err(InvariantError::NoAnswer) => Ok(self.unknown()),
+                    Err(InvariantError::Job(d)) => Err(Ic3Error::Job(d)),
+                    Err(e) => Err(Ic3Error::InvariantRejected(e)),
+                }
             }
             Ok(Done::Bound(d)) => Ok(Outcome::Unknown { bound: Some(d) }),
             Err(Stop::Limit) => Ok(self.unknown()),
-            Err(Stop::Job(d)) => Err(Ic3Error::Job(*d)),
+            Err(Stop::Job(d)) => Err(Ic3Error::Job(d)),
         }
     }
 

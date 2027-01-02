@@ -64,6 +64,9 @@ pub enum Fault {
     TransitionWithoutAssumptions,
     /// The query for a bad state has no assumptions.
     BadWithoutAssumptions,
+    /// The clauses of some gates have the second operand complemented, in every solver of the
+    /// engine.
+    WrongGate,
 }
 
 impl Default for Config {
@@ -97,7 +100,9 @@ impl Config {
     }
 }
 
-/// What the run may spend. The run stops with `Unknown` at a limit. No limit reads a clock.
+/// What the run may spend. The run stops with `Unknown` at a limit. No limit reads a clock. The
+/// three queries of the final check of an invariant are not under these limits: only the job
+/// bounds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most SAT calls.

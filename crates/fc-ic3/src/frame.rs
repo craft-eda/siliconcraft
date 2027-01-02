@@ -217,7 +217,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         match self.intersects_init(&cube) {
             Ok(true) | Err(Stop::Limit) => return Ok(false),
             Ok(false) => {}
-            Err(Stop::Job(d)) => return Err(crate::Ic3Error::Job(*d)),
+            Err(Stop::Job(d)) => return Err(crate::Ic3Error::Job(d)),
         }
         let top = self.level();
         self.add_lemma(top, cube, true, None);

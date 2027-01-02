@@ -114,6 +114,13 @@ impl Ctx {
         Some(ctx)
     }
 
+    /// A planted mistake: every third gate reads the complement of its second operand.
+    pub(crate) fn spoil_gates(&mut self) {
+        for (_, _, b) in self.gates.iter_mut().step_by(3) {
+            *b = !*b;
+        }
+    }
+
     /// The local index of a register variable.
     pub(crate) fn reg_index(&self, v: Var) -> Option<usize> {
         self.cone.reg_nodes().binary_search(&v.0).ok()

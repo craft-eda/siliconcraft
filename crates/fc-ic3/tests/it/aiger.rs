@@ -2,7 +2,7 @@
 
 use fc_ic3::{Config, check_invariant, witness};
 use fc_oracle::{Limits as OracleLimits, Verdict, generate};
-use fc_ts::{Outcome, Proof, Ts};
+use fc_ts::{Invariant, Outcome, Proof, Ts};
 use sc_kernel::Job;
 use sc_sat::BatSolver;
 
@@ -56,6 +56,15 @@ fn a_witness_is_a_system_that_holds() {
             let w = witness(&g.ts, k as u32, &inv).unwrap();
             let rep = fc_oracle::check(&w, &OracleLimits::default()).unwrap();
             assert_eq!(rep.safety, vec![Verdict::Holds], "seed {seed} property {k}");
+            // The property of a witness is inductive by itself: that is what certifaiger asks.
+            let itself = Invariant {
+                clauses: vec![vec![!w.safety()[0]]],
+            };
+            assert_eq!(
+                check_invariant(&w, 0, &itself, &BatSolver::new, &Job::default()),
+                Ok(()),
+                "seed {seed} property {k}"
+            );
             if g.ts.init_is_cube() {
                 let aig = w.to_aig().unwrap();
                 let bytes = sc_aiger::write(&aig, sc_aiger::Format::Ascii).unwrap();
@@ -69,7 +78,6 @@ fn a_witness_is_a_system_that_holds() {
 
 #[test]
 fn the_invariant_check_refuses_a_wrong_invariant() {
-    use fc_ts::Invariant;
     // A register that is 0 and stays: "not r" is the invariant.
     let t = ts("aag 1 0 1 0 0 1\n2 2\n2\n");
     let good = Invariant {
@@ -92,20 +100,18 @@ fn the_invariant_check_refuses_a_wrong_invariant() {
         check_invariant(&t, 0, &wrong, &make, &job),
         Err(fc_ic3::InvariantError::InitNotIncluded)
     );
-    // A clause over an input or an AND is not over a register.
-    let t2 = ts("aag 2 1 1 0 0 1 1\n2\n4 2\n4\n3\n");
+    // A literal that names no node.
     let odd = Invariant {
-        clauses: vec![vec![fc_ts::Lit::new(1, true)]],
+        clauses: vec![vec![fc_ts::Lit::new(9, true)]],
     };
     assert_eq!(
-        check_invariant(&t2, 0, &odd, &make, &job),
-        Err(fc_ic3::InvariantError::NotARegister)
+        check_invariant(&t, 0, &odd, &make, &job),
+        Err(fc_ic3::InvariantError::NotANode)
     );
 }
 
 #[test]
 fn the_invariant_check_refuses_a_step_that_leaves_the_invariant() {
-    use fc_ts::Invariant;
     // r starts at 0 and becomes 1; bad is never true (constant), so "not r" is safe but not
     // inductive.
     let t = ts("aag 1 0 1 0 0 1\n2 1\n0\n");

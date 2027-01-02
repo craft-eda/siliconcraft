@@ -14,7 +14,9 @@
 
 mod aiger;
 mod common;
+mod factory;
 mod faults;
 mod hand;
+mod invariant;
 mod options;
 mod random;

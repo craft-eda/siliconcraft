@@ -1,38 +1,43 @@
-//! The check of an invariant by three queries on a fresh solver, written apart from the
-//! engine: it does not use `Ctx`, the cone or any solver of the run.
+//! The check of an invariant by three queries, each on a fresh solver, written apart from the
+//! engine: it uses no `Ctx`, no cone, no encoder and no solver of the run.
 //!
-//! An invariant `I` (clauses over registers) is accepted when
+//! An *allowed* cycle is one in which every assumption is true. An invariant `I` is a set of
+//! clauses over nodes of the system, so a clause may depend on the inputs of its cycle. `I` is
+//! accepted when
 //!
-//! 1. every initial state is in `I` (no assumption is used: an initial state that no input
-//!    allows is still in `I`),
-//! 2. `I`, the assumptions and one cycle give `I` in the next state,
-//! 3. `I` and the assumptions exclude the bad literal, for every input.
+//! 1. an allowed cycle from an initial state satisfies `I`,
+//! 2. an allowed cycle that satisfies `I`, followed by an allowed cycle with inputs of its own,
+//!    gives one that satisfies `I`,
+//! 3. an allowed cycle that satisfies `I` has the bad literal false.
 //!
-//! Then every allowed reachable state is in `I` and no allowed cycle in `I` is bad.
-//! The role of `src/transys/certify.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`).
+//! Every cycle of a path that counts is allowed, the failing one too, so by induction over the
+//! cycles each of them satisfies `I` and none is bad. `I` says nothing of a cycle that is not
+//! allowed. The role of `src/transys/certify.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`).
 
-use fc_ts::{Init, Invariant, Lit as TsLit, NodeKind, Ts};
+use fc_ts::{Init, Invariant, Lit as TsLit, Ts};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
-use sc_sat::{Budget, Lit, SatResult, SatSolver, Var, gates};
+use sc_sat::{Budget, Lit, SatResult, SatSolver, Var};
 
-use crate::ctx::{sat_lit, ts_lit};
+use crate::ctx::ts_lit;
 
 /// Why an invariant is refused.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum InvariantError {
-    /// A literal of a clause is not a register of the system.
-    NotARegister,
+    /// A literal of a clause names no node of the system.
+    NotANode,
     /// The safety property does not exist.
     NoProperty,
-    /// An initial state is not in the invariant.
+    /// An allowed cycle from an initial state does not satisfy the invariant.
     InitNotIncluded,
-    /// A cycle leaves the invariant.
+    /// An allowed cycle after one that satisfies the invariant does not satisfy it.
     NotInductive,
-    /// An allowed cycle in the invariant has the bad literal true.
+    /// An allowed cycle that satisfies the invariant has the bad literal true.
     NotSafe,
+    /// A query ended without an answer.
+    NoAnswer,
     /// The job stopped the check.
-    Job(String),
+    Job(Box<Diagnostic>),
 }
 
 /// The clauses of the invariant that the cubes of the lemmas give.
@@ -45,47 +50,118 @@ pub(crate) fn clauses_of_cubes(cubes: &[Vec<Lit>]) -> Invariant {
     }
 }
 
-/// Loads the nodes of `ts` (all of them) as clauses.
-fn load_nodes<S: SatSolver>(ts: &Ts, sat: &mut S) {
-    while sat.num_vars() < ts.num_nodes() {
-        sat.new_var();
-    }
-    sat.add_clause(&[Lit::neg(Var(0))]);
-    for node in 1 + ts.num_inputs() + ts.num_regs()..ts.num_nodes() {
-        if let Some([a, b]) = ts.and_fanins(node) {
-            gates::add_and(sat, Lit::pos(Var(node)), sat_lit(a), sat_lit(b));
-        }
-    }
+/// The clauses of some cycles of a whole system, made here from the arrays of `Ts`: no cone, no
+/// part of the engine, no shared gate encoder. Each cycle has variables of its own, node `n` of
+/// cycle `c` is variable `c * num_nodes + n`.
+struct Cycles<'a, S> {
+    ts: &'a Ts,
+    sat: S,
 }
 
-fn solve<S: SatSolver>(sat: &mut S, assumps: &[Lit], job: &Job) -> Result<bool, InvariantError> {
-    let r: Result<SatResult, Diagnostic> = sat.solve(assumps, Budget::UNLIMITED, job);
-    match r {
-        Ok(SatResult::Sat(_)) => Ok(true),
-        Ok(_) => Ok(false),
-        Err(d) => Err(InvariantError::Job(d.message)),
-    }
-}
-
-/// The selectors: `sel_j` implies every literal of `lits_j` is true, and one selector holds.
-fn any_of<S: SatSolver>(sat: &mut S, sets: &[Vec<Lit>]) {
-    let mut sels = Vec::new();
-    for set in sets {
-        let sel = Lit::pos(sat.new_var());
-        for &l in set {
-            sat.add_clause(&[!sel, l]);
+impl<'a, S: SatSolver> Cycles<'a, S> {
+    /// `count` cycles in a row, with the assumptions of the system in each of them, on a solver
+    /// of `make`.
+    fn new(ts: &'a Ts, count: u32, make: &dyn Fn() -> S) -> Self {
+        let mut sat = make();
+        while sat.num_vars() < count * ts.num_nodes() {
+            sat.new_var();
         }
-        sels.push(sel);
+        let mut s = Self { ts, sat };
+        let first_reg = 1 + ts.num_inputs();
+        let first_and = first_reg + ts.num_regs();
+        for c in 0..count {
+            let constant = s.lit(c, TsLit::FALSE);
+            s.sat.add_clause(&[!constant]);
+            for node in first_and..ts.num_nodes() {
+                let Some([x, y]) = ts.and_fanins(node) else {
+                    continue;
+                };
+                let (o, x, y) = (s.lit(c, TsLit::new(node, false)), s.lit(c, x), s.lit(c, y));
+                s.sat.add_clause(&[x, !o]);
+                s.sat.add_clause(&[y, !o]);
+                s.sat.add_clause(&[!x, !y, o]);
+            }
+            for &a in ts.assumptions() {
+                let a = s.lit(c, a);
+                s.sat.add_clause(&[a]);
+            }
+            if c > 0 {
+                for (r, &next) in (first_reg..).zip(ts.reg_nexts()) {
+                    let now = s.lit(c, TsLit::new(r, false));
+                    let before = s.lit(c - 1, next);
+                    s.equal(now, before);
+                }
+            }
+        }
+        s
     }
-    sat.add_clause(&sels);
+
+    fn lit(&self, cycle: u32, l: TsLit) -> Lit {
+        Lit::new(Var(cycle * self.ts.num_nodes() + l.node()), !l.is_compl())
+    }
+
+    fn equal(&mut self, a: Lit, b: Lit) {
+        self.sat.add_clause(&[!a, b]);
+        self.sat.add_clause(&[a, !b]);
+    }
+
+    /// The registers of cycle 0 have initial values.
+    fn start(&mut self) {
+        let first_reg = 1 + self.ts.num_inputs();
+        for (r, &init) in (first_reg..).zip(self.ts.reg_inits()) {
+            let reg = self.lit(0, TsLit::new(r, false));
+            match init {
+                Init::Zero => self.sat.add_clause(&[!reg]),
+                Init::One => self.sat.add_clause(&[reg]),
+                Init::Free => {}
+                Init::Lit(l) => {
+                    let value = self.lit(0, l);
+                    self.equal(reg, value);
+                }
+            }
+        }
+    }
+
+    /// Every clause of `inv` is true in `cycle`.
+    fn satisfies(&mut self, cycle: u32, inv: &Invariant) {
+        for clause in &inv.clauses {
+            let c: Vec<Lit> = clause.iter().map(|&l| self.lit(cycle, l)).collect();
+            self.sat.add_clause(&c);
+        }
+    }
+
+    /// Some clause of `inv` is false in `cycle`: a selector for each clause implies that all its
+    /// literals are false, and one selector is true.
+    fn violates(&mut self, cycle: u32, inv: &Invariant) {
+        let mut selectors = Vec::with_capacity(inv.clauses.len());
+        for clause in &inv.clauses {
+            let selector = Lit::pos(self.sat.new_var());
+            for &l in clause {
+                let l = self.lit(cycle, l);
+                self.sat.add_clause(&[!selector, !l]);
+            }
+            selectors.push(selector);
+        }
+        self.sat.add_clause(&selectors);
+    }
+
+    /// `refused` when the clauses are satisfiable. Only the answer "unsatisfiable" passes.
+    fn excluded(mut self, refused: InvariantError, job: &Job) -> Result<(), InvariantError> {
+        match self.sat.solve(&[], Budget::UNLIMITED, job) {
+            Ok(SatResult::Unsat(_)) => Ok(()),
+            Ok(SatResult::Sat(_)) => Err(refused),
+            Ok(SatResult::Exhausted) => Err(InvariantError::NoAnswer),
+            Err(d) => Err(InvariantError::Job(Box::new(d))),
+        }
+    }
 }
 
 /// Checks `inv` for safety property `property` of `ts` by three queries, each on a fresh
-/// solver of `make`.
+/// solver of `make`. The literals of the clauses may be over any node of the system.
 ///
 /// # Errors
 ///
-/// The first query that fails.
+/// The first query that fails, or that has no answer.
 pub fn check_invariant<S: SatSolver>(
     ts: &Ts,
     property: u32,
@@ -93,86 +169,28 @@ pub fn check_invariant<S: SatSolver>(
     make: &dyn Fn() -> S,
     job: &Job,
 ) -> Result<(), InvariantError> {
-    let bad = sat_lit(
-        *ts.safety()
-            .get(property as usize)
-            .ok_or(InvariantError::NoProperty)?,
-    );
-    let mut cur: Vec<Vec<Lit>> = Vec::new();
-    let mut nxt: Vec<Vec<Lit>> = Vec::new();
-    for clause in &inv.clauses {
-        let mut c = Vec::new();
-        let mut n = Vec::new();
-        for &l in clause {
-            let Some(NodeKind::Reg(r)) = ts.kind(l.node()) else {
-                return Err(InvariantError::NotARegister);
-            };
-            c.push(sat_lit(l));
-            let next: TsLit = ts.reg_nexts()[r as usize];
-            n.push(sat_lit(next.not_if(l.is_compl())));
-        }
-        cur.push(c);
-        nxt.push(n);
+    let bad = *ts
+        .safety()
+        .get(property as usize)
+        .ok_or(InvariantError::NoProperty)?;
+    if !inv.clauses.iter().flatten().all(|&l| ts.has_lit(l)) {
+        return Err(InvariantError::NotANode);
     }
-    // 1. init and not clause j, for some j.
-    {
-        let mut sat = make();
-        load_nodes(ts, &mut sat);
-        for r in 0..ts.num_regs() {
-            let reg = Lit::pos(Var(ts.reg_node(r)));
-            match ts.reg_inits()[r as usize] {
-                Init::Zero => sat.add_clause(&[!reg]),
-                Init::One => sat.add_clause(&[reg]),
-                Init::Free => {}
-                Init::Lit(l) => {
-                    sat.add_clause(&[!reg, sat_lit(l)]);
-                    sat.add_clause(&[reg, !sat_lit(l)]);
-                }
-            }
-        }
-        let violated: Vec<Vec<Lit>> = cur
-            .iter()
-            .map(|c| c.iter().map(|&l| !l).collect())
-            .collect();
-        any_of(&mut sat, &violated);
-        if solve(&mut sat, &[], job)? {
-            return Err(InvariantError::InitNotIncluded);
-        }
-    }
-    // 2. the invariant and the assumptions, and not clause j in the next state.
-    {
-        let mut sat = make();
-        load_nodes(ts, &mut sat);
-        for &a in ts.assumptions() {
-            sat.add_clause(&[sat_lit(a)]);
-        }
-        for c in &cur {
-            sat.add_clause(c);
-        }
-        let violated: Vec<Vec<Lit>> = nxt
-            .iter()
-            .map(|c| c.iter().map(|&l| !l).collect())
-            .collect();
-        any_of(&mut sat, &violated);
-        if solve(&mut sat, &[], job)? {
-            return Err(InvariantError::NotInductive);
-        }
-    }
-    // 3. the invariant and the assumptions, and bad.
-    {
-        let mut sat = make();
-        load_nodes(ts, &mut sat);
-        for &a in ts.assumptions() {
-            sat.add_clause(&[sat_lit(a)]);
-        }
-        for c in &cur {
-            sat.add_clause(c);
-        }
-        if solve(&mut sat, &[bad], job)? {
-            return Err(InvariantError::NotSafe);
-        }
-    }
-    Ok(())
+    let mut first = Cycles::new(ts, 1, make);
+    first.start();
+    first.violates(0, inv);
+    first.excluded(InvariantError::InitNotIncluded, job)?;
+
+    let mut step = Cycles::new(ts, 2, make);
+    step.satisfies(0, inv);
+    step.violates(1, inv);
+    step.excluded(InvariantError::NotInductive, job)?;
+
+    let mut last = Cycles::new(ts, 1, make);
+    last.satisfies(0, inv);
+    let bad = last.lit(0, bad);
+    last.sat.add_clause(&[bad]);
+    last.excluded(InvariantError::NotSafe, job)
 }
 
 /// The witness system of a certificate for `certifaiger` (Yu, Biere and Heljanko), as rIC3
@@ -185,8 +203,7 @@ pub fn check_invariant<S: SatSolver>(
 ///
 /// # Errors
 ///
-/// A diagnostic when `ts` has no such property, a clause is over something that is not a
-/// register, or the system cannot be built (an initial value that is a literal has no AIGER
+/// A diagnostic when `ts` has no such property, a literal of a clause names no node, or the system cannot be built (an initial value that is a literal has no AIGER
 /// form).
 pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic> {
     use fc_ts::TsBuilder;
@@ -215,8 +232,8 @@ pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic
     for clause in &inv.clauses {
         let mut cube = fc_ts::Lit::TRUE;
         for &l in clause {
-            if !matches!(ts.kind(l.node()), Some(NodeKind::Reg(_))) {
-                return Err(err("a clause is over something that is not a register"));
+            if !ts.has_lit(l) {
+                return Err(err("a literal of a clause names no node"));
             }
             cube = b.and(cube, !l);
         }
