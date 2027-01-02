@@ -40,6 +40,9 @@ pub(super) struct Interface {
     /// The ports in the order of the port clause. The packed parts of those of one direction are
     /// the inputs, the outputs or the `inout` ports of the module, in order.
     pub(super) ports: Vec<Formal>,
+    /// For a cell: the place in `ports`, which are in the order of its library module, of each
+    /// port of the port clause. Empty when `ports` are in the order of the port clause.
+    pub(super) order: Vec<usize>,
     /// Whether it is a library cell.
     pub(super) is_cell: bool,
     /// What the values at the inputs and the outputs can be.
@@ -250,7 +253,7 @@ impl<'a> Linker<'_, 'a> {
             region: of,
             connection,
         };
-        self.ties(&all, connections, of, at);
+        self.ties((&all, &[]), connections, of, at);
     }
 
     /// What `instance` is an instance of. An error is reported.
@@ -330,7 +333,7 @@ impl<'a> Linker<'_, 'a> {
             instance: of,
             connection,
         };
-        self.ties(&ports, &instance.connections, of, at);
+        self.ties((&ports, &interface.order), &instance.connections, of, at);
         let mut inputs = Vec::with_capacity(ports.len());
         for port in ports.iter().filter(|p| p.mode == Mode::In) {
             inputs.push(Association {
@@ -350,21 +353,24 @@ impl<'a> Linker<'_, 'a> {
         });
     }
 
-    /// Adds the associations `connections` of the ports `ports`.
+    /// Adds the associations `connections` of the ports `ports`. A connection names its port by
+    /// the place in the port clause, which `order` gives the place of in `ports` unless empty.
     fn ties(
         &mut self,
-        ports: &[Port<'_>],
+        (ports, order): (&[Port<'_>], &[usize]),
         connections: &'a [Connection],
         of: impl Fn(u32) -> Associated,
         at: Place<'a>,
     ) {
         let mut is_open = vec![true; ports.len()];
         for (connection, i) in connections.iter().zip(0..) {
-            let port = &ports[connection.port as usize];
+            let at_port = connection.port as usize;
+            let at_port = order.get(at_port).copied().unwrap_or(at_port);
+            let port = &ports[at_port];
             let Some(actual) = connection.actual else {
                 continue;
             };
-            is_open[connection.port as usize] = false;
+            is_open[at_port] = false;
             let span = self.du.unit.exprs[actual.index()].span;
             let at = self.place(span).unwrap_or(at);
             // The signal that has the value of the expression is the actual in its place.

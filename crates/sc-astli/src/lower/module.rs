@@ -283,8 +283,8 @@ pub(super) fn cell(
         },
     };
     let mut ports = Vec::with_capacity(md.ports.len());
-    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
-    let mut pads = Pads::new();
+    // The name of each port of `md` as a connection names it.
+    let mut signals = Vec::with_capacity(md.ports.len());
     for port in &md.ports {
         let signal = &md[port.signal];
         let declared = design.symbol(signal.declared);
@@ -299,35 +299,44 @@ pub(super) fn cell(
             other => return Err(of.unpacked(name, &format!("a `{other}`"))),
         };
         of.check_ranges(name, &names::dims(packed), u64::from(packed.width))?;
-        let leaf = PortLeaf {
-            port: signal.name.clone(),
-            low: 0,
-            width: packed.width,
-        };
         let dir = match port.direction {
-            Direction::Input => {
-                inputs.push(leaf);
-                Dir::In
-            }
-            Direction::Output => {
-                outputs.push(leaf);
-                Dir::Out
-            }
-            Direction::Inout | Direction::Ref => {
-                let at = u32::try_from(pads.len()).unwrap_or(u32::MAX);
-                pads.insert(leaf.port, (at, None));
-                Dir::InOut
-            }
+            Direction::Input => Dir::In,
+            Direction::Output => Dir::Out,
+            Direction::Inout | Direction::Ref => Dir::InOut,
         };
+        signals.push(signal.name.clone());
         ports.push(CellPort {
             name: name.to_string(),
             dir,
             width: packed.width,
         });
     }
-    let module = cells.black_box(&mut build.ir, of, ports)?.word;
+    // The ports of the library module, which may be in another order than those of `md` and
+    // have outputs and pads that `md` leaves out; connections find them by name.
+    let (made, at) = cells.black_box(&mut build.ir, of, ports)?;
+    let mut names: Vec<Box<str>> = made.ports.iter().map(|p| p.name.as_str().into()).collect();
+    for (k, signal) in at.into_iter().zip(signals) {
+        names[k] = signal;
+    }
+    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    let mut pads = Pads::new();
+    for (port, name) in made.ports.iter().zip(names) {
+        let leaf = PortLeaf {
+            port: name,
+            low: 0,
+            width: port.width,
+        };
+        match port.dir {
+            Dir::In => inputs.push(leaf),
+            Dir::Out => outputs.push(leaf),
+            Dir::InOut => {
+                let at = u32::try_from(pads.len()).unwrap_or(u32::MAX);
+                pads.insert(leaf.port, (at, None));
+            }
+        }
+    }
     Ok(Interface {
-        module,
+        module: made.word,
         inputs,
         outputs,
         pads,
