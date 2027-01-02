@@ -85,7 +85,9 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) solvers: Vec<Slv>,
     pub(crate) inf_solver: Slv,
     pub(crate) inf_clauses: Vec<Vec<Lit>>,
-    pub(crate) init_check: Slv,
+    /// The solver that says whether a cube has an initial state: only when an initial value is a
+    /// literal (`Ctx::has_lit_init`), else the fixed values say.
+    pub(crate) init_check: Option<Slv>,
     pub(crate) lift: Box<dyn Lifting>,
     pub(crate) predprop: Option<PredProp<S>>,
     pub(crate) localabs: Option<LocalAbs<S>>,
@@ -163,9 +165,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let inf_solver = sh
             .frame_solver(&ctx, Base::Plain, Vec::new(), assume)
             .map_err(set_up)?;
-        let init_check = sh
-            .frame_solver(&ctx, Base::InitOnly, Vec::new(), true)
-            .map_err(set_up)?;
+        let init_check = if ctx.has_lit_init {
+            Some(
+                sh.frame_solver(&ctx, Base::InitOnly, Vec::new(), true)
+                    .map_err(set_up)?,
+            )
+        } else {
+            None
+        };
         let lift = lifting(&ctx, &sh).map_err(set_up)?;
         let predprop = if cfg.pred_prop {
             Some(PredProp::new(&ctx, &sh, cfg.fault).map_err(set_up)?)
@@ -224,7 +231,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let parts = self
             .solvers
             .iter()
-            .chain([&self.inf_solver, &self.init_check])
+            .chain(std::iter::once(&self.inf_solver).chain(&self.init_check))
             .map(|s| s.stats())
             .chain([self.lift.stats()]);
         for s in parts {
@@ -279,7 +286,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
             s.heap_parts(live, &mut h);
         }
         inf_solver.heap_parts(live, &mut h);
-        init_check.heap_parts(live, &mut h);
+        if let Some(s) = init_check {
+            s.heap_parts(live, &mut h);
+        }
         lift.heap_parts(live, &mut h);
         h.drop_part("other engines", live, (predprop, localabs));
         h.drop_part("lemmas of the frames", live, frame);
@@ -353,7 +362,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         if !self.ctx.has_lit_init {
             return Ok(true);
         }
-        self.init_check.solve(cube)
+        self.init_solver()?.solve(cube)
+    }
+
+    fn init_solver(&mut self) -> R<&mut Slv> {
+        match &mut self.init_check {
+            Some(s) => Ok(s),
+            None => Err(Stop::Solver),
+        }
     }
 
     /// Runs to an answer. A call after `Unknown` goes on with the frames there are; when the run
@@ -501,12 +517,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let mut init = vec![false; self.ts.num_regs() as usize];
         if self.ctx.has_lit_init {
             assert!(
-                self.init_check.solve(cube)?,
+                self.init_solver()?.solve(cube)?,
                 "the first state of a counterexample has no initial state"
             );
-            for &r in &self.ctx.regs {
-                if let Some(i) = self.ctx.system_reg(r) {
-                    init[i as usize] = self.init_check.sat_value(Lit::pos(r)).unwrap_or(false);
+            let ctx = self.ctx.clone();
+            let solver = self.init_solver()?;
+            for &r in &ctx.regs {
+                if let Some(i) = ctx.system_reg(r) {
+                    init[i as usize] = solver.sat_value(Lit::pos(r)).unwrap_or(false);
                 }
             }
         } else {
