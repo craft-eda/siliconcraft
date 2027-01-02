@@ -113,10 +113,17 @@ impl DagCnfSolver {
                     debug_assert_eq!(btl, 0);
                     self.assign(learnt[0], CREF_NONE);
                 } else {
+                    // A clause that rests on a temporary clause has the activation variable.
                     let kind = if learnt.iter().any(|l| self.constrain_act == l.var()) {
                         ClauseKind::Temporary
                     } else {
                         ClauseKind::Learnt
+                    };
+                    #[cfg(test)]
+                    let kind = if self.mistake == super::tests::Mistake::TemporaryLearntKept {
+                        ClauseKind::Learnt
+                    } else {
+                        kind
                     };
                     let learnt_id = self.attach_clause(&learnt, kind);
                     self.cdb.bump(learnt_id);

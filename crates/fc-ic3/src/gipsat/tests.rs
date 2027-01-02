@@ -42,6 +42,8 @@ pub(crate) enum Mistake {
     DeleteReason,
     /// A gate of the DAG lists only its first operand as a dependency.
     DomainMissesDep,
+    /// A learnt clause that rests on a temporary clause is kept for the calls after it.
+    TemporaryLearntKept,
     /// The conflicts do not bump the activity of their variables: the queue of decisions has
     /// no order.
     ActivityNotBumped,
@@ -576,6 +578,7 @@ fn a_mistake_of_the_search_is_caught() {
     for m in [
         Mistake::WatchNotMoved,
         Mistake::WrongBackjump,
+        Mistake::TemporaryLearntKept,
         Mistake::DomainMissesDep,
     ] {
         caught.push((m, battery(m).is_err()));

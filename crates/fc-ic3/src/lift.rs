@@ -383,6 +383,8 @@ impl<S: SatSolver> LiftSolver for GipLift<S> {
     fn enter(&mut self, target: &[Lit]) {
         self.sh.lifted.set(self.sh.lifted.get() + 1);
         let g: Vec<_> = target.iter().map(|&l| self.num().lit(l)).collect();
+        // A lift that a limit stopped has not left its domain.
+        self.dcs.unset_domain();
         self.dcs.set_domain(g);
     }
 

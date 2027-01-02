@@ -273,3 +273,149 @@ fn the_solver_kind_is_the_default_of_the_caller() {
     assert_eq!(Config::default().solver, SolverKind::Bat);
     assert_eq!(bat().solver, SolverKind::Bat);
 }
+
+/// The states of a system with several properties, checked one after the other with one factory,
+/// in both orders, on GipSAT and on the solver of the caller: the same verdicts, those of the
+/// oracle. Every `Holds` and `Fails` has gone through its own check, so a refused answer is an
+/// error here.
+#[test]
+fn several_properties_one_after_the_other_in_both_orders() {
+    let mut multi = 0;
+    for seed in 0..600 {
+        let ts = generate(seed).ts;
+        let n = ts.safety().len() as u32;
+        if n < 2 {
+            continue;
+        }
+        multi += 1;
+        let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+        let order: Vec<u32> = (0..n).collect();
+        let reversed: Vec<u32> = (0..n).rev().collect();
+        for ks in [order, reversed] {
+            for solver in [SolverKind::Bat, SolverKind::Gip] {
+                for &k in &ks {
+                    let c = Config {
+                        property: k,
+                        solver,
+                        ..cfg()
+                    };
+                    match (run(&ts, &c).unwrap().0, &rep.safety[k as usize]) {
+                        (Outcome::Holds(_), Verdict::Holds)
+                        | (Outcome::Fails(_), Verdict::Fails { .. }) => {}
+                        (o, v) => panic!("seed {seed} property {k} {solver:?}: {o:?} but {v:?}"),
+                    }
+                }
+            }
+        }
+    }
+    assert!(multi > 100, "{multi}");
+}
+
+/// The lemmas of the proof of one property, true clauses, and random ones, many of them false,
+/// given to the run of another property of the same system with `import_lemma`: the verdict of
+/// the second is still that of the oracle and of the solver of the caller.
+#[test]
+fn lemmas_of_one_property_given_to_the_next_change_no_verdict() {
+    let (mut taken, mut refused) = (0, 0);
+    for seed in 0..700 {
+        let ts = generate(seed).ts;
+        let n = ts.safety().len() as u32;
+        if n < 2 || ts.num_regs() > 10 {
+            continue;
+        }
+        let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
+        let mut rng = fc_oracle::Rng::new(seed);
+        let mut proofs: Vec<Vec<fc_ts::Lit>> = Vec::new();
+        for k in 0..n {
+            let c = Config {
+                property: k,
+                ..gip()
+            };
+            if let Outcome::Holds(fc_ts::Proof::Invariant(inv)) = run(&ts, &c).unwrap().0 {
+                proofs.extend(inv.clauses);
+            }
+        }
+        for k in 0..n {
+            let want = &rep.safety[k as usize];
+            for solver in [SolverKind::Gip, SolverKind::Bat] {
+                let conf = Config {
+                    property: k,
+                    solver,
+                    limits: Limits {
+                        max_frames: Some(0),
+                        ..bounds()
+                    },
+                    ..cfg()
+                };
+                crate::session::step_by_step(
+                    &ts,
+                    &conf,
+                    want,
+                    &format!("seed {seed} property {k} {solver:?}"),
+                    |ic3| {
+                        let mut clauses: Vec<Vec<fc_ts::Lit>> = proofs.clone();
+                        for _ in 0..4 {
+                            clauses.push(
+                                (0..rng.range(1, 4))
+                                    .map(|_| {
+                                        fc_ts::Lit::new(
+                                            ts.reg_node(rng.below(ts.num_regs())),
+                                            rng.chance(50),
+                                        )
+                                    })
+                                    .collect(),
+                            );
+                        }
+                        for c in clauses {
+                            if ic3.import_lemma(&c).unwrap() {
+                                taken += 1;
+                            } else {
+                                refused += 1;
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    }
+    println!("{taken} taken, {refused} refused");
+    assert!(taken > 100 && refused > 100, "{taken} {refused}");
+}
+
+/// A run that a limit of conflicts of one call stopped, inside a lift or a generalisation, goes
+/// on with the next `check` without a panic and without a wrong answer.
+#[test]
+fn a_run_goes_on_after_a_call_that_ended_at_its_limit_of_conflicts() {
+    let mut stopped = 0;
+    for seed in 0..300 {
+        let g = generate(seed);
+        let rep = fc_oracle::check(&g.ts, &OracleLimits::default()).unwrap();
+        for (k, want) in rep.safety.iter().enumerate() {
+            let c = Config {
+                property: k as u32,
+                limits: Limits {
+                    conflicts_per_query: Some(1),
+                    max_frames: Some(1),
+                    ..bounds()
+                },
+                ..gip()
+            };
+            let mut ic3 = fc_ic3::Ic3::new(
+                &g.ts,
+                &c,
+                sc_sat::BatSolver::new,
+                &sc_kernel::Job::default(),
+            )
+            .unwrap();
+            for _ in 0..50 {
+                match (ic3.check().unwrap(), want) {
+                    (Outcome::Holds(_), Verdict::Holds)
+                    | (Outcome::Fails(_), Verdict::Fails { .. }) => break,
+                    (Outcome::Unknown { .. }, _) => stopped += 1,
+                    (o, v) => panic!("seed {seed} property {k}: {o:?} but {v:?}"),
+                }
+            }
+        }
+    }
+    assert!(stopped > 100, "{stopped}");
+}

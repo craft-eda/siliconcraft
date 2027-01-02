@@ -11,7 +11,7 @@ use sc_sat::BatSolver;
 use crate::common::{bounds, cfg};
 
 /// The states that allowed paths reach, one step after the initial states at least included.
-fn reached(ts: &Ts) -> BTreeSet<Vec<bool>> {
+pub(crate) fn reached(ts: &Ts) -> BTreeSet<Vec<bool>> {
     let n = ts.num_regs();
     let mut todo: Vec<Vec<bool>> = (0..1u32 << n)
         .map(|s| (0..n).map(|i| s >> i & 1 == 1).collect::<Vec<bool>>())
@@ -36,7 +36,7 @@ fn reached(ts: &Ts) -> BTreeSet<Vec<bool>> {
 }
 
 /// Calls `check` until it knows, one more frame each time, with `between` after each call.
-fn step_by_step(
+pub(crate) fn step_by_step(
     ts: &Ts,
     conf: &Config,
     want: &Verdict,
@@ -64,7 +64,10 @@ fn step_by_step(
     panic!("{what}: no answer");
 }
 
-fn each_property(seeds: std::ops::Range<u64>, mut f: impl FnMut(u64, &Ts, u32, &Verdict)) {
+pub(crate) fn each_property(
+    seeds: std::ops::Range<u64>,
+    mut f: impl FnMut(u64, &Ts, u32, &Verdict),
+) {
     for seed in seeds {
         let ts = generate(seed).ts;
         let rep = fc_oracle::check(&ts, &OracleLimits::default()).unwrap();
