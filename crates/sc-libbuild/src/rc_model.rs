@@ -205,6 +205,9 @@ impl RcModelInput {
                 return None;
             }
         };
+        if let Some(d) = rc.corner().thickness_note(&stack.metals) {
+            ctx.push(d);
+        }
         let values = Values {
             rc: &rc,
             stack: &stack,

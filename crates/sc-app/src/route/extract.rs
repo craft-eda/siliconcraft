@@ -657,7 +657,7 @@ route.extract -rules crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules -label
             "EXT0113", "EXT0114", "EXT0115", "EXT0116", "EXT0117", "EXT0003", "EXT0004", "EXT0118", "EXT0119",
             "EXT0120", "EXT0121", "EXT0122", "EXT0123", "EXT0124", "EXT0125", "EXT0126", "EXT0127", "EXT0128", "EXT0129", "EXT0130", "EXT0131", "EXT0132", "EXT0133", "EXT0134", "EXT0135", "EXT0136", "EXT0137", "EXT0138", "APP1434", "APP1481", "APP1489", "APP1490",
             "APP1491", "APP1492", "APP1493", "APP1494", "RCM0101", "RCM0102", "RCM0103", "RCM0104", "RCM0105", "RCM0106", "RCM0107",
-            "RCM0108", "RCM0109", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0303", "RCM0304", "DB0221", "DB0222", "IO0002",
+            "RCM0108", "RCM0109", "RCM0201", "RCM0202", "RCM0203", "RCM0301", "RCM0303", "RCM0304", "RCM0305", "DB0221", "DB0222", "IO0002",
         ])
         .with_plain_strings(&["rc_corner", "model_corner", "layer_map"])
         .with_outputs(&["terms", "nets", "coupling", "spef"])

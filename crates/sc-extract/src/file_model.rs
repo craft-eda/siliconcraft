@@ -112,7 +112,8 @@ fn mask(m: u8) -> rule::Mask {
 
 impl FileModel {
     /// The model for a design whose metals, from 1 up, have the layers `layers` of the file. Also the
-    /// warnings about metals whose neighbours in the file are not those of the design.
+    /// warnings about metals whose neighbours in the file are not those of the design, and about those whose thickness
+    /// follows the density (`RCM0305`).
     ///
     /// # Errors
     /// `EXT0004` for a name that the file does not have; the message has all of them.
@@ -132,7 +133,7 @@ impl FileModel {
             )
         })?;
         let name = |l| corner.rule().info(l).map_or("", |l| l.name.as_str());
-        let notes = breaks
+        let notes: Vec<Diagnostic> = breaks
             .iter()
             .map(|b| {
                 Diagnostic::new(
@@ -146,6 +147,7 @@ impl FileModel {
                     ),
                 )
             })
+            .chain(corner.thickness_note(&metals))
             .collect();
         let mut model = Self {
             corner,

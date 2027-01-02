@@ -35,6 +35,8 @@ pub const RCM0302: Code = Code::error("RCM0302");
 pub const RCM0303: Code = Code::warning("RCM0303");
 /// The file scales the sizes of the design.
 pub const RCM0304: Code = Code::error("RCM0304");
+/// A thickness that follows the density is taken as the nominal one.
+pub const RCM0305: Code = Code::warning("RCM0305");
 
 /// The codes of the faults of `sc_rcmodel`.
 const OF_FILE: [Code; 12] = [
@@ -129,6 +131,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RCM0304,
         summary: "interconnect model file scales the sizes of the design",
         explanation: "`drawn_scale` is the number that all sizes of a design are multiplied by before a question, for a process that shrinks what is drawn. Only 1 is supported. Severity: error.",
+    },
+    CodeInfo {
+        code: RCM0305,
+        summary: "thickness by the density of the metal is not applied",
+        explanation: "Polishing leaves the metal of a layer thicker or thinner where more or less of it is around, and the model file says by how much (`thickness_change`). The density around a wire is not measured here, so the resistance and the capacitance of these layers are for the nominal thickness. Where the metal is thinner than that, a wire has more resistance and less capacitance to its neighbours than it gets, and where it is thicker the other way round. The message names the corner and the layers. The build of a library gives it once, and every extraction once. Severity: warning.",
     },
 ];
 
