@@ -1,0 +1,22 @@
+[package]
+autotests = false
+name = "craft-word-model"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+craft-model = { path = "../craft-model" }
+craft-word = { path = "../craft-word" }
+
+[dev-dependencies]
+craft-word = { path = "../craft-word", features = ["testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

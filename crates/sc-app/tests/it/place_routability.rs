@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::{KnobValue, Knobs};
+use craft_api::knob::{KnobValue, Knobs};
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -12,7 +12,7 @@ use crate::timing_driven::{new_ctx, run, sclib, standard};
 /// The side of a tile in um: small, so that tiles of the 20-cell design overflow.
 const TILE: f64 = 2.0;
 
-fn floorplanned() -> sc_kernel::Ctx {
+fn floorplanned() -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for (k, v) in [
@@ -52,7 +52,7 @@ fn floorplanned() -> sc_kernel::Ctx {
     ctx
 }
 
-fn global(ctx: &mut sc_kernel::Ctx) -> Value {
+fn global(ctx: &mut craft_kernel::Ctx) -> Value {
     run(
         &standard(),
         "place.global",
@@ -63,7 +63,7 @@ fn global(ctx: &mut sc_kernel::Ctx) -> Value {
 }
 
 /// The fixture with a hundredth of the tracks kept: its tiles overflow.
-fn tight() -> sc_kernel::Ctx {
+fn tight() -> craft_kernel::Ctx {
     let mut ctx = floorplanned();
     for k in ["route.estimate.reserve_max", "route.estimate.reserve_min"] {
         ctx.env.knobs.insert(k.to_owned(), KnobValue::Float(0.01));
@@ -116,7 +116,7 @@ fn the_passes_read_the_per_layer_estimate_of_the_router() {
 #[test]
 fn the_run_is_the_same_at_one_and_eight_threads() {
     let at = |threads: usize| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut ctx = floorplanned();
             let out = global(&mut ctx);
             let (diags, _) = ctx.env.events.take_sorted();
@@ -169,7 +169,7 @@ fn an_unset_routability_knob_is_on_where_the_run_can_take_it() {
         .find(|d| d.name == "place.routability.enabled")
         .unwrap();
     assert_eq!(on.default, KnobValue::Bool(true));
-    let codes = |ctx: &mut sc_kernel::Ctx| -> Vec<String> {
+    let codes = |ctx: &mut craft_kernel::Ctx| -> Vec<String> {
         let (diags, _) = ctx.env.events.take_sorted();
         diags
             .iter()

@@ -147,7 +147,7 @@ impl Folders {
 }
 
 /// `data` with every `from` replaced by `to` (not overlapping, from the left).
-fn replace_all(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+pub(crate) fn replace_all(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let Some(&first) = from.first() else {
         return data.to_vec();
     };
@@ -317,10 +317,10 @@ fn checkpoint_digests(
     folders: &Folders,
 ) -> Result<(String, Vec<(String, usize)>)> {
     let fail = |e: &dyn std::fmt::Display| anyhow::anyhow!("{}: {e}", path.display());
-    let r = sc_db::checkpoint::Reader::open_copy(path, scratch).map_err(|e| fail(&e))?;
+    let r = craft_db::checkpoint::Reader::open_copy(path, scratch).map_err(|e| fail(&e))?;
     let mut m = r.manifest().clone();
     m.tool_version.clear();
-    m.hash = sc_db::checkpoint::CheckpointHash::root(b"");
+    m.hash = craft_db::checkpoint::CheckpointHash::root(b"");
     let mut changed = Vec::new();
     // The view keeps the header fields (hash, high-water marks, facts) and, per section, its
     // name, element kind and the hash of its normalised bytes. Row counts, offsets and chunk
@@ -514,7 +514,7 @@ fn step_hashes(
 /// again from their normalised names, because the postcard encoding of a name starts with its
 /// length, which depends on the length of the paths in it.
 fn constraints_view(bytes: &[u8], folders: &Folders) -> Result<Vec<u8>> {
-    let mut c = sc_db::constraints::Constraints::from_bytes(bytes)
+    let mut c = craft_db::constraints::Constraints::from_bytes(bytes)
         .map_err(|e| anyhow::anyhow!("constraints.bytes {e}"))?;
     for f in &mut c.files {
         *f = folders.text(f);
@@ -765,19 +765,27 @@ pub(crate) const POINTS: [(&str, u64); 3] = [
     ("serial_link.default", 3500),
 ];
 
+/// The points that only `--with-ibex-full` (or a `--variant` that names them) adds: the whole
+/// core, which is slow, so its netlist, checkpoints, events and metrics are compared on request.
+pub(crate) const BIG_POINTS: [(&str, u64); 1] = [("ibex.full", 13000)];
+
 /// The point that runs when no variant is named and `--full` is not given.
 pub(crate) const DEFAULT_POINT: &str = "ibex.minimal";
 
 /// The points of `POINTS` that `variants` and `full` ask for.
-pub(crate) fn chosen(variants: &[String], full: bool) -> Vec<(&'static str, u64)> {
+pub(crate) fn chosen(variants: &[String], full: bool, with_big: bool) -> Vec<(&'static str, u64)> {
     POINTS
         .iter()
+        .chain(&BIG_POINTS)
         .copied()
         .filter(|(v, _)| {
-            if variants.is_empty() {
-                full || *v == DEFAULT_POINT
-            } else {
+            let big = BIG_POINTS.iter().any(|b| b.0 == *v);
+            if !variants.is_empty() {
                 variants.iter().any(|a| a == v)
+            } else if big {
+                with_big
+            } else {
+                full || *v == DEFAULT_POINT
             }
         })
         .collect()
@@ -840,6 +848,10 @@ pub(crate) fn fail_on(lines: &[String], what: &str) -> Result<()> {
 pub(crate) const BASE_THREADS: u32 = 8;
 
 /// The arguments of the command.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one field for each flag of the command line"
+)]
 pub(crate) struct Args {
     pub threads: u32,
     pub variants: Vec<String>,
@@ -849,8 +861,28 @@ pub(crate) struct Args {
     pub against: Option<PathBuf>,
     pub cost_out: Option<PathBuf>,
     pub help_examples: bool,
+    /// The check of the equivalence check (`identity_equiv`) instead of the flow points.
+    pub equiv: bool,
+    /// With `equiv`: the record of another build whose netlist this build checks.
+    pub cross: Option<PathBuf>,
     /// Keep the compared texts and digests of every run here (default: a temporary folder).
     pub details: Option<PathBuf>,
+    /// Also run the point `ibex.full` (slow).
+    pub with_ibex_full: bool,
+    /// With `equiv`: the build of `--against` or `--cross` may be the same (dirty tree, same
+    /// commit or same binary).
+    pub same_build: SameBuild,
+    /// With `equiv`: a file of old-to-new strings applied to the record before it is compared.
+    pub replace: Option<PathBuf>,
+}
+
+/// The exceptions to the rule that two builds are compared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SameBuild {
+    /// A tree with changes to tracked files may be a side.
+    pub dirty: bool,
+    /// The two sides may have the same commit or the same binary.
+    pub same: bool,
 }
 
 /// The options of one front run of `variant` at `ps` ps and `threads` threads, as
@@ -860,7 +892,8 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         variants: vec![variant.to_owned()],
         max_cells: u64::MAX,
         max_size: "no limit".to_owned(),
-        cpu_limit_s: None,
+        // The stage budgets are measured on a quiet host; the check must not depend on the load.
+        cpu_limit_s: Some(super::identity_equiv::CPU_LIMIT_S),
         mem_cap_mib: None,
         jobs: 1,
         dry: false,
@@ -932,17 +965,39 @@ fn rerun_release(root: &Path) -> Result<()> {
 
 /// Runs the points at 1 and `args.threads` threads and checks and stores what the arguments say.
 pub(crate) fn run(root: &Path, args: &Args) -> Result<()> {
+    if args.equiv {
+        super::identity_equiv::refuse_other_options(args)?;
+    }
     if cfg!(debug_assertions) {
         return rerun_release(root);
+    }
+    if args.equiv {
+        return super::identity_equiv::run(
+            root,
+            &super::identity_equiv::Args {
+                threads: args.threads,
+                variants: &args.variants,
+                out: args.out.as_deref(),
+                against: args.against.as_deref(),
+                cross: args.cross.as_deref(),
+                same_build: args.same_build,
+                replace: args.replace.as_deref(),
+            },
+        );
     }
     if args.threads < 2 {
         bail!("--threads must be 2 or more: the check compares 1 thread with N");
     }
-    let points = chosen(&args.variants, args.full);
+    let points = chosen(&args.variants, args.full, args.with_ibex_full);
     if points.is_empty() {
         bail!(
             "no point: the variants are {}",
-            POINTS.map(|p| p.0).join(", ")
+            POINTS
+                .iter()
+                .chain(&BIG_POINTS)
+                .map(|p| p.0)
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let temp = tempfile::tempdir().context("the folder of the digests")?;
@@ -1308,9 +1363,9 @@ mod tests {
     #[test]
     fn constraints_digest_the_names_of_their_files_and_not_the_length_of_the_workspace_path() {
         let view = |root: &str| {
-            let c = sc_db::constraints::Constraints {
+            let c = craft_db::constraints::Constraints {
                 files: vec![format!("{root}/bench/default.sdc")],
-                file_modes: vec![sc_db::constraints::DEFAULT_MODE.to_owned()],
+                file_modes: vec![craft_db::constraints::DEFAULT_MODE.to_owned()],
                 cmds: Vec::new(),
             };
             let f = folders(Path::new("/var/tmp/logs-x"), Path::new(root));
@@ -1388,16 +1443,16 @@ mod tests {
 
     /// A checkpoint whose names hold `root` (a path of the workspace), written at `path`.
     fn checkpoint_with_path(root: &Path, path: &Path) {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         txn.add_module("top");
         txn.add_module(&format!("{}/lib/cells.lib", root.display()));
         let _ = txn.commit("names");
-        sc_db::checkpoint::write(
+        craft_db::checkpoint::write(
             &db,
-            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            craft_db::checkpoint::CheckpointHash::root(b"x"),
             "t",
-            sc_api::fact::FactSet::new(),
+            craft_api::fact::FactSet::new(),
             path,
         )
         .unwrap();
@@ -1421,16 +1476,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("b.sckpt");
         checkpoint_with_path(Path::new("/w/a"), &file);
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         txn.add_module("other");
         let _ = txn.commit("names");
         let other = dir.path().join("c.sckpt");
-        sc_db::checkpoint::write(
+        craft_db::checkpoint::write(
             &db,
-            sc_db::checkpoint::CheckpointHash::root(b"x"),
+            craft_db::checkpoint::CheckpointHash::root(b"x"),
             "t",
-            sc_api::fact::FactSet::new(),
+            craft_api::fact::FactSet::new(),
             &other,
         )
         .unwrap();
@@ -1538,14 +1593,22 @@ mod tests {
 
     #[test]
     fn the_default_point_is_ibex_and_full_or_a_name_asks_for_more() {
-        let names = |v: &[&str], full| -> Vec<&str> {
-            chosen(&v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), full)
-                .iter()
-                .map(|p| p.0)
-                .collect()
+        let names = |v: &[&str], full, big| -> Vec<&str> {
+            chosen(
+                &v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                full,
+                big,
+            )
+            .iter()
+            .map(|p| p.0)
+            .collect()
         };
-        assert_eq!(names(&[], false), ["ibex.minimal"]);
-        assert_eq!(names(&[], true).len(), POINTS.len());
-        assert_eq!(names(&["cvfpu.fp32_fma"], false), ["cvfpu.fp32_fma"]);
+        assert_eq!(names(&[], false, false), ["ibex.minimal"]);
+        assert_eq!(names(&[], true, false).len(), POINTS.len());
+        assert_eq!(names(&["cvfpu.fp32_fma"], false, false), ["cvfpu.fp32_fma"]);
+        // The whole core only on request, by the flag or by name.
+        assert_eq!(names(&[], false, true), ["ibex.minimal", "ibex.full"]);
+        assert_eq!(names(&["ibex.full"], false, false), ["ibex.full"]);
+        assert_eq!(names(&[], true, true).len(), POINTS.len() + 1);
     }
 }

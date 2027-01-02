@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_db::{Db, LibSet, block::BlockCopy};
-use sc_kernel::{Analyses, Env, fail_in};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_db::{Db, LibSet, block::BlockCopy};
+use craft_kernel::{Analyses, Env, fail_in};
 use sc_synth::timing::ModuleNets;
 use sc_synth::{LitNets, MapKnobs, MapOpts, MatchLib, map_design_live};
 use sc_timing::codes::NET_NOT_TIMED;
@@ -43,7 +43,7 @@ pub(crate) fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
     MapOpts {
         cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
         priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),
-        node_limit: sc_bit::MAX_NODES,
+        node_limit: craft_bit::MAX_NODES,
         multi_output: map.multi_output == "on",
         scan: None,
         exact_passes: exact,
@@ -53,7 +53,7 @@ pub(crate) fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
 
 /// A trial map timed: the timer view, its table and the netlist design (`fork`).
 pub(crate) struct Trial {
-    pub(crate) prov: sc_kernel::Lease<Timing>,
+    pub(crate) prov: craft_kernel::Lease<Timing>,
     pub(crate) fork: Db,
     pub(crate) nets: LitNets,
     /// The nets of the copies that the trial made of a module that several instances share, with
@@ -68,7 +68,7 @@ pub(crate) struct Trial {
 /// A block of the trial as a unit: the copy of its design and the timer of the reads.
 pub(crate) struct BlockUnit {
     pub(crate) copy: BlockCopy,
-    pub(crate) prov: sc_kernel::Lease<Timing>,
+    pub(crate) prov: craft_kernel::Lease<Timing>,
 }
 
 impl Trial {
@@ -129,7 +129,7 @@ pub(crate) fn worst_and_period(
 pub(crate) fn trial(
     env: &mut Env,
     db: &Db,
-    an: &mut sc_kernel::Analyses,
+    an: &mut craft_kernel::Analyses,
     bit: &BitIr,
     lib: &MatchLib,
     libs: &LibSet,
@@ -187,7 +187,7 @@ pub(crate) fn trial(
     }
     if by_units.is_none() && live_modules(&fork) > 1 {
         let mut t = fork.begin();
-        let made = sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        let made = craft_db::uniquify(&mut t).map_err(Diagnostic::from)?;
         if made > 0 {
             let _ = t.commit("synth.datapath trial uniquify");
             copies = made_copy_nets(&fork, &mapped.stats.lit_nets);
@@ -213,7 +213,7 @@ pub(crate) fn trial(
     // The timing remap of the flow runs on the trial, so the times are those of the netlist that
     // the flow reaches and not of the first cover (which is slower by the rounds of the remap).
     let remap_phase = env.live.phase("trial_remap");
-    crate::remap::run_rounds(&mut sc_kernel::Cx { db: &mut fork, env }, an)?;
+    crate::remap::run_rounds(&mut craft_kernel::Cx { db: &mut fork, env }, an)?;
     drop(remap_phase);
     // The times are those of the step model of the flow (`step_model`: the delay of each arc
     // at its gain, a net above the gain target priced as an ideal buffer tree), not the tables
@@ -252,7 +252,7 @@ impl UnitFaults {
 /// The units of a trial that the timing remap has run on and the timers that read them.
 struct TimedUnits {
     top: Db,
-    top_prov: sc_kernel::Lease<Timing>,
+    top_prov: craft_kernel::Lease<Timing>,
     blocks: Vec<BlockUnit>,
 }
 
@@ -290,7 +290,7 @@ fn time_units(
     for copy in &mut units.copies {
         let seeding = (!faults.unseeded).then(|| (false, block_seed.clone()));
         crate::remap::run_rounds_on(
-            &mut sc_kernel::Cx {
+            &mut craft_kernel::Cx {
                 db: copy.db_mut(),
                 env,
             },
@@ -314,7 +314,7 @@ fn time_units(
         f
     };
     crate::remap::run_rounds_on(
-        &mut sc_kernel::Cx { db: &mut top, env },
+        &mut craft_kernel::Cx { db: &mut top, env },
         an,
         &UnitRun {
             unit: Some((true, top_seed)),
@@ -379,10 +379,10 @@ fn live_modules(db: &Db) -> usize {
 /// The nets of each copy that `uniquify` made of a module of `nets`, in the table of the
 /// original: a net of the copy has the name and bit of the net it is a copy of.
 fn made_copy_nets(fork: &Db, nets: &LitNets) -> Vec<ModuleNets> {
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let snap = fork.snapshot();
     let d = &snap.design;
-    let Some(rec) = d.ext::<sc_db::HierRecord>(&sc_db::HIER) else {
+    let Some(rec) = d.ext::<craft_db::HierRecord>(&craft_db::HIER) else {
         return Vec::new();
     };
     let key = |n: NetId| (d.net_local(n).to_owned(), d.nets.bit_of(n));
@@ -413,7 +413,7 @@ fn made_copy_nets(fork: &Db, nets: &LitNets) -> Vec<ModuleNets> {
             .collect();
         out.push(ModuleNets {
             bit: orig.bit,
-            module: sc_core::id::ModuleId::new(m),
+            module: craft_core::id::ModuleId::new(m),
             nets,
             gates: Vec::new(),
         });
@@ -451,7 +451,7 @@ pub(crate) fn slack_in(
     timing: &mut GainView,
     e: &ModuleNets,
     lits: &[Lit],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Vec<f64>, Diagnostic> {
     let nets = copy_nets(e, lits);
     let known: Vec<NetId> = nets.iter().flatten().copied().collect();
@@ -539,7 +539,7 @@ pub(crate) struct NodeTime {
 
 /// The literal of node `n`.
 fn lit_of(n: u32) -> Lit {
-    Lit::new(sc_bit::NodeId::new(n), false)
+    Lit::new(craft_bit::NodeId::new(n), false)
 }
 
 /// The nodes of module entry `e` that have a net, ascending, with the net of the literal or of
@@ -558,7 +558,7 @@ fn nodes_with_nets(e: &ModuleNets) -> Vec<(u32, NetId)> {
 /// The times of the nodes of `e` in the timer `prov` of `fork` (`arrival_trusted` not set).
 fn read_entry(
     env: &Env,
-    prov: &mut sc_kernel::Lease<Timing>,
+    prov: &mut craft_kernel::Lease<Timing>,
     fork: &Db,
     e: &ModuleNets,
 ) -> Result<Vec<NodeTime>, Diagnostic> {

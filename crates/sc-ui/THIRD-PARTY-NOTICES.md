@@ -4,7 +4,7 @@ The application chrome composition adapts the app bar, document strip, toolbar,
 docking and status layout from the MIT-licensed source at
 https://github.com/storytold/vectorcraft/tree/751c4ee1443b37a8c3044fa55e8f7ebbf46970fa/crates/ui-egui/src.
 The copyright and licence are in `licenses/VectorCraft-MIT.txt`.
-Shared UI dependencies and copied fonts/icons are documented in `sc-craft-adapter`.
+Shared UI dependencies and copied fonts/icons are documented in `craft-ui-adapter`.
 
 SVG rendering depends on `arrayref` 0.3.9 through `tiny-skia` and `resvg`.
 Its BSD-2-Clause notice is in `licenses/arrayref-BSD-2-Clause.txt`.

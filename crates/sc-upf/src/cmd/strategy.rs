@@ -13,8 +13,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::hier_name::{HierPath, seg};
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::{HierPath, seg};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::domain::{domain_has_handle, is_domain, require_domain};
 use crate::cmd::supply::{bad_value, made_set, make_set, parse_ref, require, simple_name, words};
@@ -318,7 +318,7 @@ pub(super) fn element(
         Some(c) => c,
         None if retention
             && part.is_none()
-            && !sc_core::hier_name::has_sep(text)
+            && !craft_core::hier_name::has_sep(text)
             && h.strategy.lists.contains(&path) =>
         {
             Granularity::List
@@ -577,9 +577,9 @@ fn legacy_nets(
     // The `#` cannot be written in a simple name of UPF, so no other command makes this name.
     let set_name = format!(
         "legacy#{}#{name}#{what}_nets",
-        sc_core::hier_name::respell(
-            sc_core::hier_name::Form::Flat,
-            sc_core::hier_name::Form::Sdc('#'),
+        craft_core::hier_name::respell(
+            craft_core::hier_name::Form::Flat,
+            craft_core::hier_name::Form::Sdc('#'),
             domain.as_flat(),
         )
     );

@@ -2,7 +2,7 @@
 //! become XOR gates, the result is equal at its cut points, a hashed module is a fixed point, the
 //! roles of the arithmetic regions stay, and the result does not depend on the thread count or on
 //! the numbering of the rows. The rules of the pass are cases in `tests/passes/strash/`; the
-//! rules of `sc_logic::strash_module` are tested in that crate.
+//! rules of `craft_logic::strash_module` are tested in that crate.
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -14,19 +14,19 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, BitBody, BitIr, Lit, NodeId, NodeKind, View, name_key};
+use craft_bit::{BModuleId, BitBody, BitIr, Lit, NodeId, NodeKind, View, name_key};
+use craft_core::id::DpRegionId;
+use craft_db::{Db, DpRegionTable};
+use craft_kernel::{Env, Job, run_at};
+use craft_logic::{KernelPar, StrashOpts};
+use craft_pass::{Check, run_pass};
+use craft_sat::{BatSolver, Budget};
+use craft_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
-use sc_core::id::DpRegionId;
-use sc_db::{Db, DpRegionTable};
-use sc_kernel::{Env, Job, run_at};
-use sc_logic::{KernelPar, StrashOpts};
-use sc_pass::{Check, run_pass};
-use sc_sat::{BatSolver, Budget};
 use sc_synth::arith::lost_regions;
 use sc_synth::host::{BitText, IrText, WordText, run_text};
 use sc_synth::rewrite::RewriteRefinement;
 use sc_synth::{BitSubject, LowerOpts, Strash, StrashFault, lower};
-use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 use crate::common::fixture::{libs, match_lib};
 
@@ -489,11 +489,11 @@ fn shuffled(net: &Net, inputs: usize, seed: u64) -> Vec<usize> {
     order
 }
 
-fn go(body: &BitBody<&mut BitIr, sc_bit::Counts>, memo: &mut [Option<u64>], l: u32) -> u64 {
+fn go(body: &BitBody<&mut BitIr, craft_bit::Counts>, memo: &mut [Option<u64>], l: u32) -> u64 {
     if let Some(h) = memo[l as usize] {
         return h;
     }
-    let lit = |body: &BitBody<&mut BitIr, sc_bit::Counts>, memo: &mut [Option<u64>], x: u32| {
+    let lit = |body: &BitBody<&mut BitIr, craft_bit::Counts>, memo: &mut [Option<u64>], x: u32| {
         go(body, memo, x >> 1) ^ if x & 1 == 1 { 0x9E37_79B9_7F4A_7C15 } else { 0 }
     };
     let mut h = DefaultHasher::new();

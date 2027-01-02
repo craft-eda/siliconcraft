@@ -7,27 +7,27 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, FrameFacts};
-use sc_api::knob::Knobs as _;
-use sc_bit::{BIT, BitIr};
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, FrameFacts};
+use craft_api::knob::Knobs as _;
+use craft_bit::{BIT, BitIr};
+use craft_kernel::Ctx;
+use craft_pass::run_pass;
+use craft_sat::SatKnobs;
+use craft_word::{WORD, WordIr};
 use sc_check::CheckKnobs;
-use sc_kernel::Ctx;
-use sc_pass::run_pass;
-use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN1213, SYN1214, SYN1215};
 use sc_synth::roots_of_design;
 use sc_synth::{
     BitSubject, CLOCK_GATING, ClockGateKnobs, ClockGateOpts, ClockGateRecord, ClockGateRefinement,
     ClockGating, DontUse, GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, tops_in,
 };
-use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
-use sc_kernel::fail;
+use craft_kernel::fail;
 
 /// The parameters of the stage `clock_gating`: none. The knobs `synth`, `check` and `sat` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -344,7 +344,7 @@ impl Command<Ctx> for ClockGateCmd {
         let record = ClockGateRecord::of_report(report);
         let new_record = !design
             .ext::<ClockGateRecord>(&CLOCK_GATING)
-            .is_some_and(|old| sc_db::Extension::content_eq(old, &record));
+            .is_some_and(|old| craft_db::Extension::content_eq(old, &record));
         let new_ir = out.gates > 0 || out.rtl_gates_taken > 0;
         if new_ir || new_record {
             let mut t = ctx.db.begin();

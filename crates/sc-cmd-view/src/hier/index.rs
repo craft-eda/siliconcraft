@@ -1,5 +1,5 @@
 //! The hierarchy index of a view: the instance tree of the recorded hierarchy
-//! (`sc_db::HierRecord`) with, per node, the cells, macros and area of its subtree, and the
+//! (`craft_db::HierRecord`) with, per node, the cells, macros and area of its subtree, and the
 //! node of every placed cell.
 //!
 //! Built once per content id by the first query that needs it. The rows of the record are in depth
@@ -22,10 +22,10 @@
 use std::cmp::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_db::hierarchy::NONE;
-use sc_db::library::MasterClass;
-use sc_db::{Design, MasterRef, PlaceStatus};
+use craft_api::diag::Diagnostic;
+use craft_db::hierarchy::NONE;
+use craft_db::library::MasterClass;
+use craft_db::{Design, MasterRef, PlaceStatus};
 
 use super::cover::{Cover, Far};
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
@@ -397,7 +397,7 @@ fn read_chunk(d: &Design, positions: &[u32], lo: usize, hi: usize) -> Chunk {
             s.seq = area;
         } else if m
             .repeater()
-            .is_some_and(|r| r.kind == sc_db::library::Repeater::Buffer)
+            .is_some_and(|r| r.kind == craft_db::library::Repeater::Buffer)
         {
             s.buf = area;
         }
@@ -450,14 +450,14 @@ impl HierIndex {
     )]
     pub fn build_with(d: &Design, chunk: usize) -> Result<HierIndex, Diagnostic> {
         let chunk = chunk.max(1);
-        if sc_db::hierarchy::scoped(d).is_none() {
+        if craft_db::hierarchy::scoped(d).is_none() {
             return Err(Diagnostic::new(
                 HIER_NONE,
                 "the design has no recorded hierarchy; run design.flatten first",
             ));
         }
-        let tops = sc_db::TopScopes::of(d);
-        let insts: Vec<sc_db::ScopeView<'_>> = tops.iter().collect();
+        let tops = craft_db::TopScopes::of(d);
+        let insts: Vec<craft_db::ScopeView<'_>> = tops.iter().collect();
         let n = insts.len();
         let bad = || Diagnostic::new(HIER_MALFORMED, "the recorded hierarchy is not a tree");
         let mut parent = Vec::with_capacity(n);
@@ -490,7 +490,7 @@ impl HierIndex {
                 .any(|c| c.to_lowercase().ne(std::iter::once(c)))
                 .then(|| s.to_lowercase())
         };
-        let parts = sc_kernel::map_range(n.div_ceil(MATCH_CHUNK), |c| {
+        let parts = craft_kernel::map_range(n.div_ceil(MATCH_CHUNK), |c| {
             (c * MATCH_CHUNK..n.min((c + 1) * MATCH_CHUNK))
                 .map(|i| {
                     let h = &insts[i];
@@ -541,7 +541,7 @@ impl HierIndex {
             .collect();
         let rows = d.insts.len() as usize;
         let starts: Vec<usize> = (0..rows).step_by(chunk).collect();
-        let chunks = sc_kernel::try_map(&starts, |_, &lo| {
+        let chunks = craft_kernel::try_map(&starts, |_, &lo| {
             Ok(read_chunk(d, &positions, lo, rows.min(lo + chunk)))
         })?;
         let mut own = vec![Stats::default(); n];
@@ -576,7 +576,7 @@ impl HierIndex {
         }
         let mut by_area = by_name.clone();
         let nodes: Vec<usize> = (0..n).collect();
-        let sorted = sc_kernel::try_map(&nodes, |_, &p| {
+        let sorted = craft_kernel::try_map(&nodes, |_, &p| {
             let r = kid_start[p] as usize..kid_start[p + 1] as usize;
             let mut a = by_name[r.clone()].to_vec();
             a.sort_by(|&x, &y| natural(name(x), name(y)).then(x.cmp(&y)));
@@ -763,7 +763,7 @@ impl HierIndex {
     }
 
     /// The score of node `n` for the pattern of `f`: the better of its instance and module name.
-    pub fn fuzzy_score(&self, f: &mut sc_core::fuzzy::Fuzzy, n: u32) -> Option<u32> {
+    pub fn fuzzy_score(&self, f: &mut craft_core::fuzzy::Fuzzy, n: u32) -> Option<u32> {
         let t = &self.text[n as usize];
         let a = f.score(self.strs.get(t[NAME]));
         let b = f.score(self.strs.get(t[MODULE]));
@@ -776,14 +776,14 @@ impl HierIndex {
         &self,
         mode: Mode,
         pat: &str,
-        fz: Option<&mut sc_core::fuzzy::Fuzzy>,
+        fz: Option<&mut craft_core::fuzzy::Fuzzy>,
         n: u32,
     ) -> Option<u32> {
         let t = &self.text[n as usize];
         match mode {
             Mode::Glob => [t[NAME_LC], t[MODULE_LC]]
                 .iter()
-                .any(|&s| sc_core::names::glob(pat, self.strs.get(s)))
+                .any(|&s| craft_core::names::glob(pat, self.strs.get(s)))
                 .then_some(0),
             Mode::Exact => [t[NAME], t[MODULE]]
                 .iter()
@@ -804,8 +804,8 @@ impl HierIndex {
         n: usize,
         nodes: impl Fn(usize) -> u32 + Sync,
     ) -> Vec<(u32, u32)> {
-        let fuzzy = sc_core::fuzzy::Fuzzy::new(pat);
-        let parts = sc_kernel::map_range(n.div_ceil(MATCH_CHUNK), |c| {
+        let fuzzy = craft_core::fuzzy::Fuzzy::new(pat);
+        let parts = craft_kernel::map_range(n.div_ceil(MATCH_CHUNK), |c| {
             // One matcher per task: its scratch space is made once, not per node.
             let mut fz = fuzzy.clone();
             let mut out: Vec<(u32, u32)> = Vec::new();
@@ -819,14 +819,14 @@ impl HierIndex {
         });
         let mut ranked = super::cover::concat(&parts);
         drop(parts);
-        sc_kernel::sort_by_key(&mut ranked, |&(node, s)| (u32::MAX - s, node));
+        craft_kernel::sort_by_key(&mut ranked, |&(node, s)| (u32::MAX - s, node));
         ranked
     }
 
     /// The nodes whose instance or module name matches `pat` read as `mode` (the meanings of
     /// `design.find`), cached for the last few patterns: a page and a count are slices of one
     /// list. `glob` ignores case (the pattern is taken in lower case); `exact` is the whole
-    /// instance or module name; `fuzzy` is the one matcher of names (`sc_core::fuzzy`), and a node
+    /// instance or module name; `fuzzy` is the one matcher of names (`craft_core::fuzzy`), and a node
     /// scores the better of its instance and module name. The trigram index only narrows the
     /// candidates (a glob or an exact name: the nodes that hold the trigrams of its literal runs; a
     /// fuzzy pattern: the nodes that hold each of its letters and digits); what it cannot narrow
@@ -883,13 +883,13 @@ impl HierIndex {
     /// result (see [`Matches`]).
     fn group(&self, ranked: &[(u32, u32)]) -> Matches {
         let m = ranked.len();
-        let list: Vec<u32> = sc_kernel::map_range(m, |r| ranked[r].0);
+        let list: Vec<u32> = craft_kernel::map_range(m, |r| ranked[r].0);
         // The top has no parent: it is a group of its own under `NONE`.
         let mut pairs: Vec<(u32, u32)> =
-            sc_kernel::map_range(m, |r| (self.parent[list[r] as usize], r as u32));
-        sc_kernel::sort_by_key(&mut pairs, |p| *p);
+            craft_kernel::map_range(m, |r| (self.parent[list[r] as usize], r as u32));
+        craft_kernel::sort_by_key(&mut pairs, |p| *p);
         let first = |i: usize| i < GROUP_FIRST || pairs[i - GROUP_FIRST].0 != pairs[i].0;
-        let parts = sc_kernel::map_range(m.div_ceil(MATCH_CHUNK), |c| {
+        let parts = craft_kernel::map_range(m.div_ceil(MATCH_CHUNK), |c| {
             let mut eligible: Vec<u32> = Vec::new();
             let mut more: Vec<(u32, u32)> = Vec::new();
             for i in c * MATCH_CHUNK..m.min((c + 1) * MATCH_CHUNK) {
@@ -915,9 +915,9 @@ impl HierIndex {
             more.push(m);
         }
         let (mut ranks, mut more) = (super::cover::concat(&ranks), super::cover::concat(&more));
-        sc_kernel::sort_by_key(&mut ranks, |r| *r);
-        sc_kernel::sort_by_key(&mut more, |x| x.0);
-        let eligible = sc_kernel::map_range(ranks.len(), |i| list[ranks[i] as usize]);
+        craft_kernel::sort_by_key(&mut ranks, |r| *r);
+        craft_kernel::sort_by_key(&mut more, |x| x.0);
+        let eligible = craft_kernel::map_range(ranks.len(), |i| list[ranks[i] as usize]);
         Matches {
             list,
             eligible,
@@ -1105,7 +1105,7 @@ impl HierIndex {
     /// path is the longest prefix of the name ending in `/`, or the top.
     #[must_use]
     pub fn node_of_name(&self, name: &str) -> u32 {
-        sc_core::hier_name::scopes(name)
+        craft_core::hier_name::scopes(name)
             .find_map(|(scope, _)| self.paths.get(scope).copied())
             .unwrap_or(0)
     }

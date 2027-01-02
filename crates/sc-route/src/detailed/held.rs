@@ -17,7 +17,7 @@
 //! Cost: a net with no held metal costs one binary search over the held nets; nothing else
 //! reads the set.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 use super::{DetailedInput, RoutedNet, RoutedVia, RoutedWire, Terminal};
 
@@ -524,7 +524,7 @@ mod tests {
     use super::super::pins::tests::{input, kit, tech};
     use super::{Held, HeldNet, Hold};
     use crate::detailed::{RoutedNet, RoutedVia, RoutedWire, Terminal};
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     fn pt(x: i32, y: i32) -> Point {
         Point { x, y }

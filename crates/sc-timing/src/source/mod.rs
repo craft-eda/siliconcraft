@@ -9,13 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::hier_name;
-use sc_core::id::LibCellId;
-use sc_db::PinRole;
-use sc_kernel::Job;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::hier_name;
+use craft_core::id::LibCellId;
+use craft_db::PinRole;
+use craft_kernel::Job;
+use craft_text::glob::Pattern;
 
 use crate::delay::{ArcModel, PackedLib};
 
@@ -150,7 +150,7 @@ pub enum PinKind {
     /// A pin of a cell that is no driver and no load: a supply pin (`PinRole::Unknown`). A net
     /// that only these are on has no timing. It holds the direction the library gives the pin,
     /// which the `direction` attribute answers.
-    CellOther(sc_db::library::PinDirection),
+    CellOther(craft_db::library::PinDirection),
 }
 
 impl PinKind {
@@ -162,23 +162,23 @@ impl PinKind {
             PinRole::Driver => PinKind::CellOut,
             PinRole::DriverIfAlone => PinKind::CellInOut,
             // A role has no direction: `of_master` gives the pin its own.
-            PinRole::Unknown => PinKind::CellOther(sc_db::library::PinDirection::Inout),
+            PinRole::Unknown => PinKind::CellOther(craft_db::library::PinDirection::Inout),
         }
     }
 
-    /// The kind of a pin of a library cell by the shared role (`sc_db::pin_role`); a supply
+    /// The kind of a pin of a library cell by the shared role (`craft_db::pin_role`); a supply
     /// pin is `CellOther`. `None` for an internal pin, which the timer cannot place.
     #[must_use]
-    pub fn of_master(p: &sc_db::library::MasterPin) -> Option<PinKind> {
-        (p.direction != sc_db::library::PinDirection::Internal).then(
-            || match PinRole::of_master_pin(p) {
+    pub fn of_master(p: &craft_db::library::MasterPin) -> Option<PinKind> {
+        (p.direction != craft_db::library::PinDirection::Internal).then(|| {
+            match PinRole::of_master_pin(p) {
                 PinRole::Unknown => PinKind::CellOther(p.direction),
                 role => PinKind::of_role(role),
-            },
-        )
+            }
+        })
     }
 
-    /// The pin role of this kind: the one rule of `sc_db::pin_role`.
+    /// The pin role of this kind: the one rule of `craft_db::pin_role`.
     #[must_use]
     pub fn role(self) -> PinRole {
         match self {
@@ -265,7 +265,7 @@ pub trait Names: Send + Sync {
     /// `[bit]` after it for a bus bit.
     fn net(&self, name_id: u32) -> String {
         match self.net_bit(name_id) {
-            (name, Some(b)) => sc_core::names::bus_bit_name(&name, b),
+            (name, Some(b)) => craft_core::names::bus_bit_name(&name, b),
             (name, None) => name,
         }
     }

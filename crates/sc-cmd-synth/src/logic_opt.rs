@@ -17,16 +17,16 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_bit::aiger::{export_job, module_job};
-use sc_bit::{BIT, BitIr};
-use sc_core::id::DpRegionId;
-use sc_kernel::{Ctx, fail_in};
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_bit::aiger::{export_job, module_job};
+use craft_bit::{BIT, BitIr};
+use craft_core::id::DpRegionId;
+use craft_kernel::{Ctx, fail_in};
+use craft_pass::run_pass_at;
 use sc_opt::late_cofactor::LateCofactor;
 use sc_opt::relax_area::{RelaxArea, Step};
-use sc_pass::run_pass_at;
 use sc_synth::aig_estimate::{Census, Prices, census};
 use sc_synth::codes::{SYN0206, SYN0207, SYN0940};
 use sc_synth::rewrite::RewriteRefinement;
@@ -206,7 +206,7 @@ fn late_metrics(ctx: &mut Ctx, report: &StepReport) {
 /// `relax_area` passes only on a met design, and the second run would otherwise make a trial map
 /// of its own.
 fn script_entries(
-    plan: &sc_api::pipeline::PipelinePlan,
+    plan: &craft_api::pipeline::PipelinePlan,
     entries: &[usize],
     at: usize,
 ) -> Vec<usize> {
@@ -221,9 +221,9 @@ fn script_entries(
 /// The commands of the entries `entries` of the plan, in order, as the script that `relax_area`
 /// runs once more: each built as the first run builds it, with its occurrence in the plan.
 fn script_of(
-    plan: &sc_api::pipeline::PipelinePlan,
+    plan: &craft_api::pipeline::PipelinePlan,
     entries: &[usize],
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     knobs: &LogicOptKnobs,
     lib: &Arc<MatchLib>,
 ) -> Result<Vec<Step>, Diagnostic> {
@@ -544,7 +544,7 @@ impl Command<Ctx> for LogicOptCmd {
         record_steps(ctx, &steps);
         let work = Arc::new(subject.ir);
         let mut t = ctx.db.begin();
-        if let Err(e) = t.set_extension(work.clone() as Arc<dyn sc_db::Extension>) {
+        if let Err(e) = t.set_extension(work.clone() as Arc<dyn craft_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
         }
@@ -553,7 +553,7 @@ impl Command<Ctx> for LogicOptCmd {
         match room {
             Some(r) => {
                 let rec = Arc::new(sc_synth::RelaxRecord::of(r));
-                if let Err(e) = t.set_extension(rec as Arc<dyn sc_db::Extension>) {
+                if let Err(e) = t.set_extension(rec as Arc<dyn craft_db::Extension>) {
                     drop(t);
                     return Err(Diagnostic::from(e));
                 }

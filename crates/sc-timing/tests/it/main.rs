@@ -70,27 +70,27 @@ pub(crate) trait Committed {
     /// [`sc_timing::Timer::sync`] on the committed placement of `db`.
     fn sync_db(
         &mut self,
-        db: &sc_db::Db,
-        job: &sc_kernel::Job,
-    ) -> Result<(), sc_api::diag::Diagnostic>;
+        db: &craft_db::Db,
+        job: &craft_kernel::Job,
+    ) -> Result<(), craft_api::diag::Diagnostic>;
     /// [`sc_timing::Timer::evaluate`] on the committed placement of `db`.
     fn evaluate_db(
         &mut self,
-        db: &sc_db::Db,
+        db: &craft_db::Db,
         mv: &sc_timing::Move,
         limit: u32,
-        job: &sc_kernel::Job,
-    ) -> Result<sc_timing::Delta, sc_api::diag::Diagnostic>;
+        job: &craft_kernel::Job,
+    ) -> Result<sc_timing::Delta, craft_api::diag::Diagnostic>;
 }
 
 impl Committed for sc_timing::Timer {
     fn sync_db(
         &mut self,
-        db: &sc_db::Db,
-        job: &sc_kernel::Job,
-    ) -> Result<(), sc_api::diag::Diagnostic> {
+        db: &craft_db::Db,
+        job: &craft_kernel::Job,
+    ) -> Result<(), craft_api::diag::Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let mut p = take_para(self);
         let r = self.sync(db, &at, &mut p, job);
         put_para(p);
@@ -99,13 +99,13 @@ impl Committed for sc_timing::Timer {
 
     fn evaluate_db(
         &mut self,
-        db: &sc_db::Db,
+        db: &craft_db::Db,
         mv: &sc_timing::Move,
         limit: u32,
-        job: &sc_kernel::Job,
-    ) -> Result<sc_timing::Delta, sc_api::diag::Diagnostic> {
+        job: &craft_kernel::Job,
+    ) -> Result<sc_timing::Delta, craft_api::diag::Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let mut p = take_para(self);
         let r = self.evaluate(mv, sc_timing::Scenario(0), limit, &at, &mut p, job);
         put_para(p);
@@ -115,13 +115,13 @@ impl Committed for sc_timing::Timer {
 
 /// Tests: [`sc_timing::Timer::from_db`] on the committed placement of `db`.
 pub(crate) fn from_db(
-    db: &sc_db::Db,
+    db: &craft_db::Db,
     knobs: &sc_timing::TimingKnobs,
     wire: &sc_timing::WireKnobs,
-    job: &sc_kernel::Job,
-) -> Result<(sc_timing::Timer, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+    job: &craft_kernel::Job,
+) -> Result<(sc_timing::Timer, Vec<craft_api::diag::Diagnostic>), craft_api::diag::Diagnostic> {
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let mut p = sc_timing::Estimator::new();
     let r = sc_timing::Timer::from_db(db, &at, &mut p, knobs, wire, job);
     put_para(p);

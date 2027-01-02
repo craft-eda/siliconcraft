@@ -44,8 +44,8 @@
 //!
 //! No code of another placer was read for this module.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::for_chunks_mut;
+use craft_api::diag::Diagnostic;
+use craft_kernel::for_chunks_mut;
 
 use crate::codes::{BAD_GAMMA, NON_FINITE_POS, NON_FINITE_WL};
 use crate::model::{PinRef, PlaceModel};

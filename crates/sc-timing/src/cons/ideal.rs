@@ -17,9 +17,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{Constraint, ObjSpec};
-use sc_db::library::ArcKind as LibArcKind;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{Constraint, ObjSpec};
+use craft_db::library::ArcKind as LibArcKind;
 
 use super::clocks::{BitSet, lib_kind};
 use super::query::{Obj, Want};

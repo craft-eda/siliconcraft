@@ -1,4 +1,4 @@
-//! The stream of a run: the spans and events of [`sc_api::live::Live`], routed to the run they
+//! The stream of a run: the spans and events of [`craft_api::live::Live`], routed to the run they
 //! belong to.
 //!
 //! [`RunLayer`] is one layer of the `tracing` registry that `trace` installs (always, also
@@ -46,8 +46,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use sc_api::event::{EventBody, Metric};
-use sc_api::progress::MAX_FIELDS;
+use craft_api::event::{EventBody, Metric};
+use craft_api::progress::MAX_FIELDS;
 use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};

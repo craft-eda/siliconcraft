@@ -41,16 +41,16 @@
 //! most its limit of rounds, and it is judged by the hooks. A kept round puts the band back to
 //! its width. [`RoundHooks::widened`] is told of each doubling.
 //!
-//! The count of rounds, the limit and the replan are `sc_pass::rewrite::drive`. The driver is
+//! The count of rounds, the limit and the replan are `craft_pass::rewrite::drive`. The driver is
 //! serial between the steps above and holds nothing that grows with the design; the parallel work
 //! and its bound (one wave of regions) are those of `run_round` on the netlist target.
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::Snapshot;
+use craft_kernel::{Analyses, Cx, Env};
+pub use craft_pass::rewrite::Ended;
+use craft_pass::rewrite::{Seeding, Step, drive};
 use sc_check::CheckOpts;
-use sc_db::Snapshot;
-use sc_kernel::{Analyses, Cx, Env};
-pub use sc_pass::rewrite::Ended;
-use sc_pass::rewrite::{Seeding, Step, drive};
 
 use super::generator::RemapGenerator;
 use super::hooks::Hooks;
@@ -130,7 +130,7 @@ pub trait RoundHooks {
     /// A diagnostic that ends the loop.
     fn before_commit(
         &mut self,
-        _t: &mut sc_db::Txn<'_>,
+        _t: &mut craft_db::Txn<'_>,
         _rep: &ScopeReport,
     ) -> Result<(), Diagnostic> {
         Ok(())
@@ -327,10 +327,10 @@ impl From<Diagnostic> for RoundError {
 
 /// The area change of a spliced round: the cells made less the cells replaced, in um^2.
 #[must_use]
-pub fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeReport) -> f64 {
-    let area = |d: &sc_db::Design, i: sc_core::id::InstId| -> f64 {
+pub fn area_delta(before: &craft_db::Design, after: &craft_db::Design, rep: &ScopeReport) -> f64 {
+    let area = |d: &craft_db::Design, i: craft_core::id::InstId| -> f64 {
         match (*d.insts.master.get(i.raw()), d.libs.as_deref()) {
-            (sc_db::MasterRef::LibCell(c), Some(l)) => l.master(c).area_um2.unwrap_or(0.0),
+            (craft_db::MasterRef::LibCell(c), Some(l)) => l.master(c).area_um2.unwrap_or(0.0),
             _ => 0.0,
         }
     };
@@ -346,7 +346,7 @@ pub fn area_delta(before: &sc_db::Design, after: &sc_db::Design, rep: &ScopeRepo
 fn take_back(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
     h: &mut dyn RoundHooks,
     code: &Code,
     what: &str,
@@ -365,7 +365,7 @@ fn take_back(
 
 /// Runs the rounds of `r` with `h`.
 ///
-/// The loop is `sc_pass::rewrite::drive`; one round is the mark, the plan and splices of
+/// The loop is `craft_pass::rewrite::drive`; one round is the mark, the plan and splices of
 /// `rewrite_round` (the generic wave engine on the netlist target), the commit, the hooks and
 /// the judge.
 ///
@@ -483,7 +483,7 @@ fn edit_of<'a>(round: u32, snap: &'a Snapshot, w: &'a mut Way) -> RoundEdit<'a> 
 }
 
 /// A mark on the journal with the state of the gates.
-fn mark_of(cx: &mut Cx<'_>, an: &mut Analyses, h: &mut dyn RoundHooks) -> sc_kernel::Mark {
+fn mark_of(cx: &mut Cx<'_>, an: &mut Analyses, h: &mut dyn RoundHooks) -> craft_kernel::Mark {
     let (_, st) = h.parts();
     an.mark(cx.db, &mut [st])
 }
@@ -512,8 +512,8 @@ fn both_ways(
     of: &RoundParts<'_>,
     first: &Way,
     forms: RoundScore,
-    mark: sc_kernel::Mark,
-) -> Result<(Way, Flow, sc_kernel::Mark), RoundError> {
+    mark: craft_kernel::Mark,
+) -> Result<(Way, Flow, craft_kernel::Mark), RoundError> {
     let RoundParts {
         r,
         hooks,
@@ -657,7 +657,7 @@ fn judged(
     r: &mut Rounds<'_>,
     h: &mut dyn RoundHooks,
     hooks: &Hooks,
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
     edit: &mut RoundEdit<'_>,
 ) -> Result<Step<()>, RoundError> {
     let round = edit.round;

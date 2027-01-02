@@ -8,13 +8,13 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId, PinId, PortId};
-use sc_db::library::{
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_db::library::{
     DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, PinDirection,
     PinThresholds, PinUse, SeqKind, Sequential, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -35,13 +35,13 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         thresholds: PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -76,10 +76,10 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -94,14 +94,14 @@ fn gate1(name: &str, area: f64, out: &str, bits: u64) -> Master {
         ],
     );
     // The combinational arc of a buffer (positive) or an inverter (negative), as a library has.
-    m.arcs.push(sc_db::library::TimingArc {
+    m.arcs.push(craft_db::library::TimingArc {
         from: 0,
         to: 1,
-        kind: sc_db::library::ArcKind::Combinational,
+        kind: craft_db::library::ArcKind::Combinational,
         sense: if bits & 0b11 == 0b10 {
-            sc_db::library::Sense::Positive
+            craft_db::library::Sense::Positive
         } else {
-            sc_db::library::Sense::Negative
+            craft_db::library::Sense::Negative
         },
         when: None,
         tables: Arc::default(),
@@ -224,15 +224,17 @@ pub fn libset() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "opt".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -309,21 +311,21 @@ pub fn scope_of_name<'n>(
     t: &Txn<'_>,
     module: ModuleId,
     name: &'n str,
-) -> (sc_core::id::ScopeId, &'n str) {
+) -> (craft_core::id::ScopeId, &'n str) {
     let d = t.design();
-    sc_core::hier_name::scopes(name)
+    craft_core::hier_name::scopes(name)
         .find_map(|(prefix, local)| {
             (0..d.scopes.len())
-                .map(|i| sc_core::id::ScopeId::new(i + 1))
+                .map(|i| craft_core::id::ScopeId::new(i + 1))
                 .find(|&s| {
                     d.scopes.owner_of(s) == Some(module)
                         && d.scopes
                             .path_of(s)
-                            .is_some_and(|p| sc_core::names::NameLookup::name(d, p) == prefix)
+                            .is_some_and(|p| craft_core::names::NameLookup::name(d, p) == prefix)
                 })
                 .map(|s| (s, local))
         })
-        .unwrap_or((sc_core::id::ScopeId::ROOT, name))
+        .unwrap_or((craft_core::id::ScopeId::ROOT, name))
 }
 
 /// An instance of a module with its ports on nets.
@@ -335,7 +337,7 @@ pub fn sub(
     pins: &[(&str, NetId)],
 ) -> InstId {
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, parent, MasterRef::Module(m))
+        .add_inst(craft_db::ROOT_SCOPE, name, parent, MasterRef::Module(m))
         .unwrap();
     for &(p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -352,8 +354,8 @@ pub fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, net: NetId) 
 }
 
 /// The pin of `inst` named `name`.
-pub fn pin_of(d: &sc_db::Design, inst: InstId, name: &str) -> PinId {
-    use sc_core::names::NameLookup;
+pub fn pin_of(d: &craft_db::Design, inst: InstId, name: &str) -> PinId {
+    use craft_core::names::NameLookup;
     d.pins_of(inst)
         .into_iter()
         .find(|&p| d.name(*d.pins.port.get(p.raw())) == name)
@@ -392,8 +394,8 @@ pub fn flat() -> Flat {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let input = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     let drv = inst(
         &w.libs,
         &mut t,
@@ -404,7 +406,7 @@ pub fn flat() -> Flat {
     );
     let sinks =
         [0, 1, 2].map(|i| inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]));
-    let other = t.add_net(sc_db::ROOT_SCOPE, "other", top).unwrap();
+    let other = t.add_net(craft_db::ROOT_SCOPE, "other", top).unwrap();
     let d2 = inst(
         &w.libs,
         &mut t,
@@ -413,7 +415,7 @@ pub fn flat() -> Flat {
         "INV1",
         &[("A", input), ("Y", other)],
     );
-    let bout = t.add_net(sc_db::ROOT_SCOPE, "bout", top).unwrap();
+    let bout = t.add_net(craft_db::ROOT_SCOPE, "bout", top).unwrap();
     let bx = inst(
         &w.libs,
         &mut t,
@@ -422,7 +424,7 @@ pub fn flat() -> Flat {
         "BUF1",
         &[("A", input), ("X", bout)],
     );
-    let bus = t.add_net(sc_db::ROOT_SCOPE, "bus", top).unwrap();
+    let bus = t.add_net(craft_db::ROOT_SCOPE, "bus", top).unwrap();
     let e1 = inst(
         &w.libs,
         &mut t,
@@ -441,7 +443,9 @@ pub fn flat() -> Flat {
     );
     let sb = inst(&w.libs, &mut t, top, "sb", "INV1", &[("A", bus)]);
     let elsewhere = t.add_module("elsewhere");
-    let foreign = t.add_net(sc_db::ROOT_SCOPE, "foreign", elsewhere).unwrap();
+    let foreign = t
+        .add_net(craft_db::ROOT_SCOPE, "foreign", elsewhere)
+        .unwrap();
     let _ = t.commit("flat");
     Flat {
         w,
@@ -484,15 +488,15 @@ pub fn up() -> Up {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
     let q = port(&mut t, m1, "q", PortDir::Output, n1);
     let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("Y", n1)]);
     let local = inst(&w.libs, &mut t, m1, "local", "INV1", &[("A", n1)]);
     let sinks =
         [0, 1, 2].map(|i| inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]));
     let c1 = sub(&mut t, top, "c1", m1, &[("q", a)]);
-    let x = t.add_net(sc_db::ROOT_SCOPE, "x", m1).unwrap();
+    let x = t.add_net(craft_db::ROOT_SCOPE, "x", m1).unwrap();
     let dx = inst(&w.libs, &mut t, m1, "dx", "INV1", &[("Y", x)]);
     let _ = t.commit("up");
     Up {

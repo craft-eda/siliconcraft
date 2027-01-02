@@ -1,9 +1,9 @@
 //! `timing.slack` and `timing.paths`, and the JSON form of a path.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
 use sc_timing::codes::{
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{KNOBS, one_scenario_of, scenario_of, timer};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(SlackCmd));
     reg.add(Box::new(PathsCmd));
 }
@@ -210,13 +210,13 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
 
 /// What `detail` reads: the design, for the places of the pins and the boxes of their cells.
 pub(super) struct Detail<'a> {
-    design: &'a sc_db::Design,
+    design: &'a craft_db::Design,
     /// The place of each port met so far: a port costs one scan of the I/O pins.
     ports: std::cell::RefCell<std::collections::BTreeMap<u32, Option<(i32, i32)>>>,
 }
 
 impl<'a> Detail<'a> {
-    pub(super) fn new(design: &'a sc_db::Design) -> Self {
+    pub(super) fn new(design: &'a craft_db::Design) -> Self {
         Self {
             design,
             ports: std::cell::RefCell::default(),
@@ -232,7 +232,7 @@ impl<'a> Detail<'a> {
         let pins = d.pins.len();
         if src.0 < pins {
             let at = d
-                .pin_point(sc_core::id::PinId::new(src.0))
+                .pin_point(craft_core::id::PinId::new(src.0))
                 .ok()
                 .map(|p| (p.x, p.y));
             let inst = d.pins.inst.get(src.0).raw();
@@ -244,7 +244,7 @@ impl<'a> Detail<'a> {
         } else {
             let port = src.0 - pins;
             let at = *self.ports.borrow_mut().entry(port).or_insert_with(|| {
-                d.port_point(sc_core::id::PortId::new(port))
+                d.port_point(craft_core::id::PortId::new(port))
                     .ok()
                     .map(|p| (p.x, p.y))
             });
@@ -478,7 +478,7 @@ timing.slack -pin f0/D -label slack
         .with_diagnostics(&["TIM0702", "TIM0404", "APP1415", "APP1416", "APP1423", "APP1424", "APP1425"])
         .with_plain_strings(&["pin", "scope", "scenario"])
         .with_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -492,7 +492,7 @@ timing.slack -pin f0/D -label slack
             }
             _ => {
                 return Err(Diagnostic::new(
-                    sc_cmd_base::codes::INSPECT_INVALID,
+                    craft_cmd_base::codes::INSPECT_INVALID,
                     "give `pin` or `scope`, one of them",
                 ));
             }
@@ -542,20 +542,20 @@ impl HierTiming {
     )]
     fn build(
         h: &sc_cmd_view::hier::HierIndex,
-        d: &sc_db::Design,
+        d: &craft_db::Design,
         t: &mut Timer,
         sc: Scenario,
     ) -> Result<HierTiming, Diagnostic> {
         let n = h.len() as usize;
         // The node of the scope of each cell: the hierarchy index lists the scopes of the top in
         // the order of `TopScopes`, so a node is the position of its scope.
-        let at = sc_db::TopScopes::of(d).positions();
+        let at = craft_db::TopScopes::of(d).positions();
         let mut sub = vec![[ScopeCheck::default(); 2]; n];
         for (k, el) in [El::Late, El::Early].into_iter().enumerate() {
             let slacks = t.endpoint_slacks(sc, el)?;
             let timer: &Timer = t;
             let starts: Vec<usize> = (0..slacks.len()).step_by(ENDPOINT_CHUNK).collect();
-            let nodes = sc_kernel::try_map(&starts, |_, &lo| {
+            let nodes = craft_kernel::try_map(&starts, |_, &lo| {
                 Ok(slacks[lo..slacks.len().min(lo + ENDPOINT_CHUNK)]
                     .iter()
                     .map(|(ei, _)| {
@@ -603,7 +603,7 @@ fn scope_slack(
     sc: Scenario,
     cacheable: bool,
 ) -> Result<SlackOut, Diagnostic> {
-    let bad = |m: &str| Diagnostic::new(sc_cmd_base::codes::INSPECT_INVALID, m.to_owned());
+    let bad = |m: &str| Diagnostic::new(craft_cmd_base::codes::INSPECT_INVALID, m.to_owned());
     let (kind, name) =
         sc_cmd_view::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
     if kind != sc_cmd_view::inspect::Kind::HierNode {
@@ -750,7 +750,7 @@ timing.paths -check setup -count 1 -endpoint f0/D -label paths
         .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726", "TIM0727"])
         .with_plain_strings(&["clock", "endpoint", "through", "from", "scenario"])
         .with_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

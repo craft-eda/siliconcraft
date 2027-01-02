@@ -8,18 +8,18 @@
     reason = "tests; the fixtures are long designs"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_db::{Db, DpRegionTable};
-use sc_kernel::Job;
-use sc_pass::run_pass;
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_db::{Db, DpRegionTable};
+use craft_kernel::Job;
+use craft_pass::run_pass;
+use craft_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     BitRefinement, BitSubject, Checked, Dce, HoldInputs, LowerOpts, MapOpts, SeqConstprop,
     check_golden_hooked, lower, map_design, propagate_port_constants,
 };
-use sc_word::{Bits, OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 use crate::check::opts;
 use crate::common::fixture::{libs, match_lib, new_db};
@@ -238,7 +238,7 @@ fn mapped_hold(ir: &WordIr) -> Db {
         tops: vec![],
         kept: vec![],
     };
-    let mut env = sc_kernel::Env::default();
+    let mut env = craft_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
@@ -392,8 +392,8 @@ fn the_result_does_not_depend_on_the_thread_count() {
                 .collect::<Vec<_>>(),
         )
     };
-    let first = sc_kernel::pool(1).unwrap().install(run);
-    assert_eq!(sc_kernel::pool(8).unwrap().install(run), first);
+    let first = craft_kernel::pool(1).unwrap().install(run);
+    assert_eq!(craft_kernel::pool(8).unwrap().install(run), first);
 }
 
 /// `top(clk, rst, e, a) -> o`: `h` (async reset 0 by `rst`) loads `!e` when `e`, so it never
@@ -476,7 +476,7 @@ fn mapped_legalized(ir: &WordIr) -> Db {
         tops: vec![],
         kept: vec![],
     };
-    let mut env = sc_kernel::Env::default();
+    let mut env = craft_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }

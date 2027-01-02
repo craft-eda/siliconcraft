@@ -11,7 +11,7 @@
 //!   module share one table, built once per module.
 //! - A flattened design (the `hier` record holds a tree): the scopes are the instances of the
 //!   tree, with the cells of the flat top module placed by the scope their column says
-//!   ([`sc_db::TopScopes`]), the nets and ports of each instance from the rows of the
+//!   ([`craft_db::TopScopes`]), the nets and ports of each instance from the rows of the
 //!   record (a net that a boundary joined is still there under the name its scope gives), and
 //!   below every cell that has a module as its master (a kept instance) the hierarchy of that
 //!   module, which flatten did not expand.
@@ -27,13 +27,13 @@
 
 use std::collections::BTreeMap;
 
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name;
+use craft_core::id::{LibCellId, ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::library::{Master, SpecialRole};
+use craft_db::{Design, HierRecord, LibSet, MasterRef, PortDir};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::hier_name;
-use sc_core::id::{LibCellId, ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::library::{Master, SpecialRole};
-use sc_db::{Design, HierRecord, LibSet, MasterRef, PortDir};
 use sc_upf::model::Direction;
 use sc_upf::{DesignView, LibAttr, Name, ObjectKind, ScopeId, SupplyPin};
 
@@ -285,8 +285,8 @@ impl DesignViewOf {
         })?;
         let src = Source { d: design, libs };
         let top_name = design.name(*design.modules.name.get(top.raw())).to_owned();
-        let flat = sc_db::hierarchy::scoped(design);
-        let tops = flat.map(|_| sc_db::TopScopes::of(design));
+        let flat = craft_db::hierarchy::scoped(design);
+        let tops = flat.map(|_| craft_db::TopScopes::of(design));
         let (tables, roots) = match flat {
             Some(rec) => flat_tables(&src, rec, top)?,
             None => module_tables(&src, None)?,
@@ -309,7 +309,7 @@ impl DesignViewOf {
         roots: &Roots,
         top_name: &str,
         top: ModuleId,
-        flat: Option<&sc_db::TopScopes<'_>>,
+        flat: Option<&craft_db::TopScopes<'_>>,
     ) -> Result<(), Vec<Diagnostic>> {
         let mut b = Build {
             scopes: Vec::new(),
@@ -389,7 +389,7 @@ impl DesignViewOf {
                                     a = b.parent[a as usize];
                                 }
                                 chain.reverse();
-                                let at = sc_core::hier_name::join(
+                                let at = craft_core::hier_name::join(
                                     chain.iter().copied().chain(std::iter::once(&*name)),
                                 );
                                 let (code, why) = if cyclic {
@@ -544,11 +544,11 @@ fn flat_tables(
     // its scopes are the rows, so its own table is not used.
     let (mut tables, _) = module_tables(src, Some(top))?;
     let base = tables.len();
-    let tops = sc_db::TopScopes::of(d);
+    let tops = craft_db::TopScopes::of(d);
     let n = tops.len();
     // The position of a scope the record names by its number, `u32::MAX` for none.
     let at = |s: u32| {
-        tops.position(sc_core::id::ScopeId::new(s))
+        tops.position(craft_core::id::ScopeId::new(s))
             .map_or(u32::MAX, |p| u32::try_from(p).unwrap_or(u32::MAX))
     };
     // The cells of the flat top module, by the scope their column names.

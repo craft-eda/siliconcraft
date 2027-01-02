@@ -7,9 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BitIr, CellId, Lit, NodeId, NodeKind, SeqId};
-use sc_db::LibSet;
-use sc_db::library::{ClockPass, GateEdge};
+use craft_bit::{BitIr, CellId, Lit, NodeId, NodeKind, SeqId};
+use craft_db::LibSet;
+use craft_db::library::{ClockPass, GateEdge};
 
 use super::GateClass;
 

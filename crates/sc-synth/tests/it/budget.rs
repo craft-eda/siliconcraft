@@ -9,7 +9,7 @@
     reason = "tests; a, q, s, l, d are the letters of the proof"
 )]
 
-use sc_bit::{Lit, NodeId};
+use craft_bit::{Lit, NodeId};
 use sc_synth::map::budget::{Point, Role, Window, budget, budget_point};
 use sc_synth::map::{FS_INF, Fs};
 
@@ -417,6 +417,6 @@ fn the_budget_is_sorted_and_the_same_at_any_thread_count() {
     let mut rng = Rng(9);
     let mut g = dag(&mut rng);
     g.points.reverse();
-    let out = sc_kernel::determinism_check(|| budget(&g.points, g.window, Role::Arrival));
+    let out = craft_kernel::determinism_check(|| budget(&g.points, g.window, Role::Arrival));
     assert!(out.windows(2).all(|w| w[0].0 < w[1].0));
 }

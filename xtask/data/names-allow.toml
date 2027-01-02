@@ -21,7 +21,7 @@ count = 3
 reason = "the script glob joins and splits folder paths"
 
 [[allow]]
-path = "crates/sc-cli/src/tui/complete.rs"
+path = "crates/craft-cli/src/tui/complete.rs"
 kind = "file-system path"
 count = 1
 reason = "completes a file name"
@@ -33,13 +33,13 @@ count = 1
 reason = "the logical path of a source file under a root"
 
 [[allow]]
-path = "crates/sc-equiv-cert/src/certifaiger.rs"
+path = "crates/fc-cert/src/certifaiger.rs"
 kind = "file-system path"
 count = 1
 reason = "scrubs host paths out of a message"
 
 [[allow]]
-path = "crates/sc-frontend/src/rtl.rs"
+path = "crates/craft-frontend/src/rtl.rs"
 kind = "file-system path"
 count = 4
 reason = "checks and splits the path of a source file"
@@ -63,49 +63,49 @@ count = 4
 reason = "the names of the files of a snapshot, which are the paths of the routes"
 
 [[allow]]
-path = "crates/sc-worker/src/proc.rs"
+path = "crates/craft-worker/src/proc.rs"
 kind = "file-system path"
 count = 5
 reason = "paths under /proc"
 
 [[allow]]
-path = "crates/sc-worker/src/bin/sc_test_rsync.rs"
+path = "crates/craft-worker/src/bin/sc_test_rsync.rs"
 kind = "file-system path"
 count = 2
 reason = "the stand-in for rsync reads `user@host:path` and writes its log in a local folder"
 
 [[allow]]
-path = "crates/sc-worker/src/bin/sc_test_ssh.rs"
+path = "crates/craft-worker/src/bin/sc_test_ssh.rs"
 kind = "file-system path"
 count = 1
 reason = "the stand-in for ssh writes its log in a local folder"
 
 [[allow]]
-path = "crates/sc-worker/src/offload/config.rs"
+path = "crates/craft-worker/src/offload/config.rs"
 kind = "file-system path"
 count = 2
 reason = "the remote root of an offload host, a path on that host"
 
 [[allow]]
-path = "crates/sc-worker/src/offload/run.rs"
+path = "crates/craft-worker/src/offload/run.rs"
 kind = "file-system path"
 count = 3
 reason = "the job folders under the remote root of an offload host"
 
 [[allow]]
-path = "crates/sc-worker/src/offload/store.rs"
+path = "crates/craft-worker/src/offload/store.rs"
 kind = "file-system path"
 count = 5
 reason = "the store folder and its objects under the remote root of an offload host"
 
 [[allow]]
-path = "crates/sc-worker/src/offload/transport.rs"
+path = "crates/craft-worker/src/offload/transport.rs"
 kind = "file-system path"
 count = 4
 reason = "remote paths of an offload host and the program of a command"
 
 [[allow]]
-path = "crates/sc-worker/src/run.rs"
+path = "crates/craft-worker/src/run.rs"
 kind = "file-system path"
 count = 1
 reason = "removes a folder prefix from a message"
@@ -117,19 +117,19 @@ count = 1
 reason = "the `/FIXED` flag of the Bookshelf format"
 
 [[allow]]
-path = "crates/sc-cli/src/tui/draw.rs"
+path = "crates/craft-cli/src/tui/draw.rs"
 kind = "not a path"
 count = 2
 reason = "the step counter `k/n` of the progress line (a fraction)"
 
 [[allow]]
-path = "crates/sc-cli/src/tui/probe.rs"
+path = "crates/craft-cli/src/tui/probe.rs"
 kind = "text syntax"
 count = 1
 reason = "the `rgb:r/g/b` colour reply of a terminal (xterm control sequence)"
 
 [[allow]]
-path = "crates/sc-craft-adapter/src/docking.rs"
+path = "crates/craft-ui-adapter/src/docking.rs"
 kind = "text syntax"
 count = 2
 reason = "JSON pointer paths (RFC 6901) of a layout document"
@@ -147,7 +147,7 @@ count = 1
 reason = "the default DIVIDERCHAR of DEF"
 
 [[allow]]
-path = "crates/sc-equiv/src/verdict.rs"
+path = "crates/fc-equiv/src/verdict.rs"
 kind = "not a path"
 count = 1
 reason = "a fraction `n/d` of a limit in a message"
@@ -159,13 +159,13 @@ count = 1
 reason = "offset and pitch fractions in a message"
 
 [[allow]]
-path = "crates/sc-frontend/src/constructs.rs"
+path = "crates/craft-frontend/src/constructs.rs"
 kind = "text syntax"
 count = 1
 reason = "the division operator `/` of SystemVerilog in the construct table"
 
 [[allow]]
-path = "crates/sc-frontend/src/mixed.rs"
+path = "crates/craft-frontend/src/mixed.rs"
 kind = "text syntax"
 count = 4
 reason = "the comment syntax of Verilog"
@@ -177,7 +177,7 @@ count = 3
 reason = "the `layer/datatype` pairs of a layer map and the labels of its entries"
 
 [[allow]]
-path = "crates/sc-lef/src/model.rs"
+path = "crates/craft-lef/src/model.rs"
 kind = "text syntax"
 count = 1
 reason = "the default DIVIDERCHAR of LEF"
@@ -291,7 +291,7 @@ count = 2
 reason = "UPF names (IEEE 1801): the leading `/` of a rooted name in messages and handles, and the escape and divider rules of the name parser"
 
 [[allow]]
-path = "crates/sc-verilog/src/scan.rs"
+path = "crates/craft-verilog/src/scan.rs"
 kind = "text syntax"
 count = 5
 reason = "the comment syntax of Verilog"
@@ -369,37 +369,37 @@ count = 1
 reason = "a pair of counts `a/b` (a fraction) in a message"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/import.rs"
+path = "crates/craft-bv/src/bin/bench/import.rs"
 kind = "file-system path"
 count = 1
 reason = "the name of a test folder becomes the name of a benchmark family"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/procfs.rs"
+path = "crates/craft-bv/src/bin/bench/procfs.rs"
 kind = "file-system path"
 count = 2
 reason = "files of a process under `/proc`"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/report.rs"
+path = "crates/craft-bv/src/bin/bench/report.rs"
 kind = "not a path"
 count = 1
 reason = "solved files of all files, `a/b`, in a report"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/run.rs"
+path = "crates/craft-bv/src/bin/bench/run.rs"
 kind = "not a path"
 count = 1
 reason = "finished files of all files, `a/b`, in a progress line"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/sample.rs"
+path = "crates/craft-bv/src/bin/bench/sample.rs"
 kind = "file-system path"
 count = 1
 reason = "the path of a benchmark file below the folder of the release"
 
 [[allow]]
-path = "crates/sc-bv/src/bin/bench/sat.rs"
+path = "crates/craft-bv/src/bin/bench/sat.rs"
 kind = "not a path"
 count = 1
 reason = "solved runs of all runs, `a/b`, in a report"

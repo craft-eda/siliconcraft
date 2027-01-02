@@ -28,8 +28,8 @@
 //! periods later, the hold edge with it (the default hold edge is the new setup edge less one
 //! capture period, BC09 p. 264) and a hold multicycle `M` by `M` periods earlier than that.
 
-use sc_db::constraints::{SetupHold, StartEnd};
-use sc_db::library::ArcKind as LibArcKind;
+use craft_db::constraints::{SetupHold, StartEnd};
+use craft_db::library::ArcKind as LibArcKind;
 
 use super::{EndKind, Endpoint, Relation, Relations, exact, first_edge, to_ps, uncertainty};
 use crate::cons::clocks::ClockNet;

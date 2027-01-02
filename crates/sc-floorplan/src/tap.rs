@@ -11,13 +11,13 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::LibCellId;
-use sc_core::names::NameLookup;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{Master, MasterClass, Symmetry};
-use sc_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::LibCellId;
+use craft_core::names::NameLookup;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{Master, MasterClass, Symmetry};
+use craft_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
 
 use crate::codes;
 use crate::pdn::geom::overlap;
@@ -85,10 +85,10 @@ thread_local! {
 }
 
 /// Whether a pin use is a supply (power or ground) use.
-fn is_supply(u: sc_db::library::PinUse) -> bool {
+fn is_supply(u: craft_db::library::PinUse) -> bool {
     matches!(
         u,
-        sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+        craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
     )
 }
 
@@ -109,7 +109,7 @@ pub fn allows(s: Symmetry, o: Orient) -> bool {
 }
 
 fn master<'a>(
-    libs: &'a sc_db::LibSet,
+    libs: &'a craft_db::LibSet,
     name: &str,
     what: &str,
 ) -> Result<(LibCellId, &'a Master), Diagnostic> {
@@ -192,7 +192,7 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         };
         let m = libs.master(c);
         let o = *it.orient.get(i);
-        let (w, h) = if sc_core::geom::sideways(o) {
+        let (w, h) = if craft_core::geom::sideways(o) {
             (m.size.y, m.size.x)
         } else {
             (m.size.x, m.size.y)
@@ -229,7 +229,7 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         if m.class != MasterClass::Block {
             continue;
         }
-        let (w, h) = if sc_core::geom::sideways(*it.orient.get(i)) {
+        let (w, h) = if craft_core::geom::sideways(*it.orient.get(i)) {
             (m.size.y, m.size.x)
         } else {
             (m.size.x, m.size.y)
@@ -265,8 +265,8 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
 /// `FLP0036` without rows, `FLP0032` for bad masters or distance or a row whose site the
 /// library set does not have.
 pub fn trial_taps(
-    libs: &sc_db::LibSet,
-    rows: &[sc_db::OverlayRow],
+    libs: &craft_db::LibSet,
+    rows: &[craft_db::OverlayRow],
     covers: &[Rect],
     p: &TapParams,
 ) -> Result<TapPlan, Diagnostic> {
@@ -315,7 +315,7 @@ pub fn trial_taps(
     reason = "rows, end caps and taps; table and row names"
 )]
 fn plan_rows(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     mut rows: Vec<(Rect, Orient, String, String)>,
     covers: Vec<Rect>,
     stops: &[Rect],

@@ -6,9 +6,9 @@
     reason = "test code: small indices and counts"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::{PlaceStatus, PortDir};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::{PlaceStatus, PortDir};
 use sc_dft::reorder::{ReorderOpts, ReorderPlan, apply, plan};
 use sc_dft::{Edge, InsertOpts, Mix, ScanEnd, ScanRecord};
 
@@ -171,7 +171,7 @@ fn the_shared_scan_out_cell_stays_last() {
     flops(&mut w, 6);
     {
         let mut t = w.db.begin();
-        let n = t.add_net(sc_db::ROOT_SCOPE, "dout", w.top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "dout", w.top).unwrap();
         let p = t.add_port(w.top, "dout", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("out");

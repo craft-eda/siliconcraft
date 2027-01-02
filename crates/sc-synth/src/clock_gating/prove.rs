@@ -10,12 +10,12 @@
 //! Memory: one encoded cone (indexed by dense cone node ID) and one `BatSolver` per task in
 //! flight, bounded by threads times batch cone size.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::sorted::{SortedMap, SortedSet};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, Circuit, Lit as SLit, Model, SatResult, SatSolver, Var};
 use sc_check::CheckOpts;
-use sc_core::sorted::{SortedMap, SortedSet};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Circuit, Lit as SLit, Model, SatResult, SatSolver, Var};
 
 use super::record::{RelKind, Relation};
 use crate::codes::SYN1211;

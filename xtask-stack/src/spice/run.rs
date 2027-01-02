@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use sc_db::LibSet;
+use craft_db::LibSet;
 use sc_timing::Rf;
 use sc_timing::delay::wave::{Extrapolated, WaveError};
 use sc_timing::delay::{DelayMode, PackedLib, calc, out_edges};

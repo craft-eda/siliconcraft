@@ -64,7 +64,7 @@
 //! plus one wave of candidates and the working graph of each task (`O(m)` nodes of 16 bytes).
 
 use crate::prefix::PrefixGraph;
-use sc_kernel::map_range;
+use craft_kernel::map_range;
 use std::collections::BTreeMap;
 
 /// The widest adder and the highest level the enumeration takes.

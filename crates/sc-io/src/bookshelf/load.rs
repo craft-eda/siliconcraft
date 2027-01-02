@@ -12,13 +12,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{LibCellId, PinId};
-use sc_core::units::DbuPerMicron;
-use sc_core::work::Probe;
-use sc_db::library::Site;
-use sc_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::{LibCellId, PinId};
+use craft_core::units::DbuPerMicron;
+use craft_core::work::Probe;
+use craft_db::library::Site;
+use craft_db::{DbError, LibSet, MasterRef, PlaceStatus, Txn};
 
 use crate::bookshelf::masters::Masters;
 use crate::bookshelf::model::{Bookshelf, BsOrient, Fixed, NodeKind};
@@ -589,7 +589,7 @@ fn apply(
         let cell = plan.cells[k];
         let inst = txn
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &node.name.value,
                 module,
                 MasterRef::LibCell(cell),
@@ -622,7 +622,7 @@ fn apply(
     }
     for (n, net) in b.nets.iter().enumerate() {
         let id = txn
-            .add_net(sc_db::ROOT_SCOPE, &net.name.value, module)
+            .add_net(craft_db::ROOT_SCOPE, &net.name.value, module)
             .map_err(|e| db(&e))?;
         for (t, p) in net.pins.iter().enumerate() {
             let Some(&i) = plan.node_ix.get(p.node.value.as_str()) else {

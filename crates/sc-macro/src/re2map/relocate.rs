@@ -37,9 +37,9 @@
 //! side without pins may lie outside the core, as the pusher of the reference implementation
 //! leaves it.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Orient;
-use sc_kernel::{Env, Rng, TaskKey};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Orient;
+use craft_kernel::{Env, Rng, TaskKey};
 
 use super::btree::{Slot, Tree};
 use crate::problem::{BOTTOM, LEFT, Problem, RIGHT, TOP, side_in_north};
@@ -472,7 +472,7 @@ impl Ctx<'_> {
             .charge(slots.len() as u64 * self.k.evals_slot as u64 * nodes)?;
         let blocks = self.group_blocks(group, c);
         let idx: Vec<usize> = (0..slots.len()).collect();
-        let best = sc_kernel::try_map(&idx, |_, &s| {
+        let best = craft_kernel::try_map(&idx, |_, &s| {
             env.job.check()?;
             let mut rng = env.rng(key(round, attempt, s as u64));
             let mut best: Option<Cand> = None;
@@ -518,7 +518,7 @@ impl Ctx<'_> {
                 a.min(b)
             };
             let parents: Vec<usize> = (0..np).map(|_| pick(&mut rng)).collect();
-            let kids = sc_kernel::try_map(&parents, |k, &par| {
+            let kids = craft_kernel::try_map(&parents, |k, &par| {
                 env.job.check()?;
                 let mut rng = env.rng(key(
                     round,

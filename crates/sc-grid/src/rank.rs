@@ -4,7 +4,7 @@
 //! metric (Wei et al., "GLARE: Global and Local Wiring Aware Routability Evaluation", DAC 2012,
 //! doi 10.1145/2228360.2228499). A share is rounded up to whole tiles, at least one.
 
-use sc_kernel::{GRAIN, sort_by, tree_reduce};
+use craft_kernel::{GRAIN, sort_by, tree_reduce};
 
 /// The shares that [`top_shares`] averages, in per mille: 0.5, 1, 2 and 5 percent.
 pub const TOP_PER_MILLE: [u32; 4] = [5, 10, 20, 50];

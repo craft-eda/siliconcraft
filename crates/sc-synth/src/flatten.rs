@@ -7,9 +7,9 @@
 //! Cost: the walks to the sinks behind the pins of the kept scopes run on all threads; the
 //! rest is one serial transaction in proportion to the rows moved.
 
-use sc_api::diag::Diagnostic;
-use sc_db::{Db, Flattened};
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_db::{Db, Flattened};
+use craft_kernel::Env;
 
 /// Flattens the design of `db` and commits it with the label `design.flatten`. A design with
 /// nothing to expand is not changed and commits nothing. The notes of the hooks and the note
@@ -21,8 +21,8 @@ use sc_kernel::Env;
 pub fn flatten_design(db: &mut Db, env: &mut Env) -> Result<Flattened, Diagnostic> {
     let before = db.snapshot();
     let mut t = db.begin();
-    let f = sc_db::flatten_with(&mut t, &sc_core::work::Probe::off(), &|n, walk| {
-        sc_kernel::map_range(n, walk)
+    let f = craft_db::flatten_with(&mut t, &craft_core::work::Probe::off(), &|n, walk| {
+        craft_kernel::map_range(n, walk)
     })
     .map_err(Diagnostic::from)?;
     if f.scopes > 0 {
@@ -32,7 +32,7 @@ pub fn flatten_design(db: &mut Db, env: &mut Env) -> Result<Flattened, Diagnosti
         }
     }
     if !f.merged.is_empty() {
-        env.emit(sc_db::merged_note(&f.merged));
+        env.emit(craft_db::merged_note(&f.merged));
     }
     Ok(f)
 }

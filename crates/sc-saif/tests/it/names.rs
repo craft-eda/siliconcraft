@@ -206,7 +206,7 @@ fn bus_bit_agrees_with_the_owner() {
         "\u{e9}\\[3\\]",
     ] {
         let plain = decode(name);
-        let owner = sc_core::names::split_padded_bus_bit(&plain, ('[', ']'))
+        let owner = craft_core::names::split_padded_bus_bit(&plain, ('[', ']'))
             .and_then(|(b, i)| Some((b, u32::try_from(i).ok()?)));
         let got = bus_bit(name, '/');
         assert_eq!(

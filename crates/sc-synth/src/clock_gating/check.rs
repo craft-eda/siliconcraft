@@ -38,17 +38,17 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId, SeqInfo};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId, SeqInfo};
+use craft_kernel::{Env, try_map, try_map_costed};
 use sc_check::CheckOpts;
-use sc_kernel::{Env, try_map, try_map_costed};
 
 use super::prove::{Verdict, cone_cost, prove};
 use super::record::{GateOp, GateRecord, RelKind, Relation, Why, apply_record};
 use crate::codes::{SYN1211, SYN1212, SYN1223, SYN1226};
 use crate::dce::BitSubject;
 use crate::map::gates::{TakenGate, apply_takes};
-use sc_pass::{Check, Mismatch};
+use craft_pass::{Check, Mismatch};
 
 /// The move records of one chunk of the parallel check 4.
 const CHUNK: usize = 4096;
@@ -73,7 +73,7 @@ impl OpenKind {
         }
     }
 
-    fn code(self) -> sc_api::diag::Code {
+    fn code(self) -> craft_api::diag::Code {
         match self {
             OpenKind::Share => SYN1212,
             OpenKind::Hold => SYN1223,
@@ -564,7 +564,7 @@ impl ClockGateRefinement {
         after: &BitIr,
         rec: &GateRecord,
         (uses, gate_names): (&BTreeMap<u32, (SeqId, u32)>, &[&str]),
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<(), Diagnostic> {
         // 5. Each relation is proved again. Its literals are checked first: a literal outside
         // its module would not be a cone.
@@ -660,7 +660,7 @@ impl ClockGateRefinement {
 mod tests {
     use std::sync::Arc;
 
-    use sc_bit::{DffSpec, SetReset};
+    use craft_bit::{DffSpec, SetReset};
 
     use super::super::record::GateEn;
     use super::*;
@@ -721,7 +721,7 @@ mod tests {
         apply_record(&mut after.ir, &rec).unwrap();
         let check = ClockGateRefinement::new(sc_check::CheckOpts {
             sim_words: 4,
-            budget: sc_sat::Budget::conflicts(1000),
+            budget: craft_sat::Budget::conflicts(1000),
             escalation: 0,
             members: 1,
             local: false,
@@ -736,7 +736,7 @@ mod tests {
     fn subject(ir: BitIr) -> BitSubject {
         BitSubject {
             ir,
-            regions: sc_db::DpRegionTable::default(),
+            regions: craft_db::DpRegionTable::default(),
             libs: None,
             tops: vec![],
             kept: vec![],
@@ -856,7 +856,7 @@ mod tests {
         let mut d = fx();
         let (e, m) = (d.e, d.m);
         let q = d.flop("q", e, None);
-        let far = Lit::new(sc_bit::NodeId::new(9999), false);
+        let far = Lit::new(craft_bit::NodeId::new(9999), false);
         let rec = GateRecord {
             ops: vec![
                 gate(&d, GateEn::Lit(e), "g", q),

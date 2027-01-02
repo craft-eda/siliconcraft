@@ -12,9 +12,9 @@
 //!
 //! Memory: the timers of the top and of every block at once (`Units::exchanged`).
 
-use sc_api::diag::Diagnostic;
-use sc_core::names::NameLookup as _;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_core::names::NameLookup as _;
+use craft_kernel::Ctx;
 use sc_timing::drc::DrcSkip;
 use sc_timing::{Exchange, Timer, TimingKnobs};
 
@@ -55,7 +55,7 @@ pub(super) fn units(
     let Ok(defs) = sc_synth::block_units(&snap.design) else {
         return Ok(None);
     };
-    ctx.env.backend("sta", &[sc_kernel::Backend::Cpu])?;
+    ctx.env.backend("sta", &[craft_kernel::Backend::Cpu])?;
     if !plain && knobs.buffered != "off" {
         return Err(sc_opt::units::needs_copies_first(Diagnostic::new(
             sc_timing::codes::BOUNDARY_LUMPED,
@@ -84,7 +84,7 @@ pub(super) fn units(
     }
     let d = &snap.design;
     let counts = sc_opt::units::definition_instance_counts(d);
-    let name = |m: sc_core::id::ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+    let name = |m: craft_core::id::ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
     let mut out = Vec::with_capacity(blocks.len() + 1);
     out.push(Unit {
         module: d.top.map_or_else(String::new, name),

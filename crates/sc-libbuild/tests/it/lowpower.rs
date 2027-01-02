@@ -2,7 +2,7 @@
 //! `SC_ASAP7`). The counts are those of the Liberty files (survey of the low-power constructs).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::{Master, PgType, PinRole, SpecialRole};
+use craft_db::library::{Master, PgType, PinRole, SpecialRole};
 
 use super::asap7::seq;
 use super::sky130::built;
@@ -161,7 +161,7 @@ fn asap7_supplies_levels_and_power_down() {
     assert_eq!(pd, 202);
     assert_ne!(
         lib.operating_conditions,
-        [] as [sc_db::library::OperatingCondition; 0]
+        [] as [craft_db::library::OperatingCondition; 0]
     );
     assert!(
         lib.operating_conditions

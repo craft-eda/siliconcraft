@@ -7,20 +7,20 @@
 //! row and no net is made: the router, the placer, the timer and the netlist writers see nothing
 //! of the ring nets. A failed step changes nothing.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::Orient;
-use sc_db::{MasterRef, PlaceStatus};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::Orient;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_floorplan::codes;
 use sc_floorplan::finish::Options;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::pins::context;
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(FinishIoCmd));
 }
 
@@ -149,8 +149,12 @@ floorplan.finish_io -fill true -corners true -bond_pads false -connect true -lab
                 tx.delete_io_pin(*pin)?;
             }
             for c in &plan.cells {
-                let id =
-                    tx.add_inst(sc_db::ROOT_SCOPE, &c.name, top, MasterRef::LibCell(c.cell))?;
+                let id = tx.add_inst(
+                    craft_db::ROOT_SCOPE,
+                    &c.name,
+                    top,
+                    MasterRef::LibCell(c.cell),
+                )?;
                 tx.place(id, c.at, c.orient, PlaceStatus::Fixed)?;
             }
             for t in &plan.terminals {
@@ -165,7 +169,7 @@ floorplan.finish_io -fill true -corners true -bond_pads false -connect true -lab
                 rec.ring.clone_from(&plan.ring);
                 tx.set_extension(std::sync::Arc::new(rec))?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(tx);

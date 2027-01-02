@@ -14,12 +14,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId, PinId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_opt::Hier;
 use sc_opt::codes::{REBUFFER_DISAGREE, REMOVAL_CHECK_ALL, SELF_CHECK};
 use sc_opt::remove::{Guard, Scope};
@@ -140,9 +140,9 @@ fn put(c: &mut Ctx, at: &[(&str, i32, i32)]) {
 
 /// The netlist as text: connected pins per instance, sorted.
 fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
-    sc_db::view::view(
+    craft_db::view::view(
         d,
-        sc_db::view::ViewOpts {
+        craft_db::view::ViewOpts {
             sorted: true,
             connected_only: true,
         },
@@ -150,7 +150,10 @@ fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
 }
 
 /// Runs the phase `rebuffer` of `optimize` alone and returns what the pass reports.
-fn call_rebuffer(reg: &sc_app::Registry, c: &mut Ctx) -> Result<Value, sc_api::diag::Diagnostic> {
+fn call_rebuffer(
+    reg: &sc_app::Registry,
+    c: &mut Ctx,
+) -> Result<Value, craft_api::diag::Diagnostic> {
     let mut out = reg
         .command("optimize")
         .unwrap()
@@ -159,7 +162,7 @@ fn call_rebuffer(reg: &sc_app::Registry, c: &mut Ctx) -> Result<Value, sc_api::d
 }
 
 fn rebuffer(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || call_rebuffer(reg, c))
+    craft_kernel::run_at(threads, || call_rebuffer(reg, c))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
 }
@@ -271,7 +274,7 @@ fn a_weak_driver_with_a_far_critical_sink_gets_a_strong_buffer_near_the_driver()
             "a stronger cell than the weak driver's"
         );
         assert_eq!(*d.insts.status.get(i.raw()), PlaceStatus::Placed);
-        assert_eq!(d.insts.origin_of(i), sc_db::InstOrigin::Repair);
+        assert_eq!(d.insts.origin_of(i), craft_db::InstOrigin::Repair);
     }
     let done = m.iter().find(|(code, _)| code == "OPT0097").unwrap();
     assert!(done.1.contains("nets left out for other reasons"), "{m:?}");
@@ -425,7 +428,7 @@ fn a_driver_with_no_place_is_an_error_not_a_silent_skip() {
     .unwrap();
     let _ = t.commit("unplace the driver");
     let epoch = c.db.snapshot().epoch;
-    let e = sc_kernel::run_at(1, || call_rebuffer(&reg, &mut c))
+    let e = craft_kernel::run_at(1, || call_rebuffer(&reg, &mut c))
         .unwrap()
         .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
@@ -735,7 +738,7 @@ fn an_error_in_a_later_level_restores_the_epoch() {
     let _ = &reg;
     let before = text(&c.db.snapshot().design);
     let e0 = c.db.snapshot().epoch;
-    let e = sc_kernel::run_at(1, || {
+    let e = craft_kernel::run_at(1, || {
         let _armed = sc_opt::hooks::arm(sc_opt::hooks::RebufferFault::FailAfterSecondLevel);
         call_rebuffer(&reg, &mut c)
     })
@@ -806,8 +809,13 @@ fn the_edit_checks_follow_the_self_check_knob() {
         let mut t = c.db.begin();
         t.delete_inst(inst(d, "f1")).unwrap();
         let strip = sc_cmd_timing::verify_cells_edit(env, &hier, &t, Scope::All(&guard));
-        let hold =
-            sc_cmd_timing::verify_of_edit(env, &hier, &t, Scope::Marked, sc_db::InstOrigin::Hold);
+        let hold = sc_cmd_timing::verify_of_edit(
+            env,
+            &hier,
+            &t,
+            Scope::Marked,
+            craft_db::InstOrigin::Hold,
+        );
         drop(t);
         if on {
             assert_eq!(r.unwrap_err().code().as_str(), SELF_CHECK.as_str());
@@ -877,8 +885,8 @@ fn the_strip_and_build_checks_catch_a_wrong_edit() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0027", "{}", e.message);
@@ -1044,7 +1052,7 @@ fn the_old_buffers_of_any_origin_are_stripped() {
     );
     let snap = c.db.snapshot();
     let mut t = c.db.begin();
-    t.set_inst_origin(inst(&snap.design, "b2"), sc_db::InstOrigin::Repair)
+    t.set_inst_origin(inst(&snap.design, "b2"), craft_db::InstOrigin::Repair)
         .unwrap();
     let _ = t.commit("mark");
     let out = rebuffer(&reg, &mut c, 1);
@@ -1114,7 +1122,7 @@ fn rebuffer_step(
     reg: &sc_app::Registry,
     step_knobs: &str,
     set: &[(String, KnobValue)],
-) -> (sc_api::knob::KnobValues, sc_app::config::StepHashes) {
+) -> (craft_api::knob::KnobValues, sc_app::config::StepHashes) {
     let text = format!(
         "[[step]]\npath = \"rebuffer\"\ncommand = \"optimize\"\nparams = {{ phases = [\"rebuffer\"] }}\n{step_knobs}"
     );
@@ -1201,7 +1209,7 @@ fn a_repair_after_a_rebuffer_on_the_kept_timer_equals_one_on_a_new_timer() {
             held.sort_unstable();
             assert_eq!(held, ["hier_state", "timing"]);
         } else {
-            c.env.analyses = sc_kernel::Analyses::new();
+            c.env.analyses = craft_kernel::Analyses::new();
         }
         let out = call(
             &reg,
@@ -1278,10 +1286,10 @@ fn a_plain_optimize_notes_its_scenario_once() {
 /// of a repair (`g<k>`).
 fn port_driver(d: &Design, name: &str) -> String {
     let port = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == name)
         .unwrap_or_else(|| panic!("no port {name}"));
-    assert_eq!(*d.ports.dir.get(port.raw()), sc_db::PortDir::Output);
+    assert_eq!(*d.ports.dir.get(port.raw()), craft_db::PortDir::Output);
     let mut net = d.ports.net_of(port).unwrap();
     loop {
         let drv = (0..d.pins.len())
@@ -1320,7 +1328,7 @@ fn a_far_output_port_gets_a_buffer_and_keeps_its_load_and_required_time() {
     // The port keeps its name and direction and is behind a buffer of `d`.
     assert_eq!(port_driver(&d, "z"), "d");
     let z = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .find(|&p| d.name(*d.ports.name.get(p.raw())) == "z")
         .unwrap();
     assert_ne!(
@@ -1395,7 +1403,7 @@ fn max_drivers(d: &Design) -> usize {
 /// (`inv` cells invert, `buf` cells do not).
 fn chain_inverts(d: &Design, name: &str) -> bool {
     let port = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .find(|&p| d.ports.is_alive(p) && d.name(*d.ports.name.get(p.raw())) == name)
         .unwrap();
     let mut net = d.ports.net_of(port).unwrap();

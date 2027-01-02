@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::coverage::Support;
+use craft_api::coverage::Support;
 use sc_saif::{
     Attr, Body, CONSTRUCTS, CondDirective, Content, Edge, Expr, Kind, Module, PortDirective, Saif,
     TimeUnit, Timescale, Toggle,

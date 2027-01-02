@@ -83,7 +83,7 @@ pub(crate) fn propose(
                     };
                     moves.push(Move {
                         obj: e.obj,
-                        to: sc_core::geom::Point { x: x32, y: y32 },
+                        to: craft_core::geom::Point { x: x32, y: y32 },
                         orient: seg.orient,
                         to_seg: s,
                         to_w: e.w,

@@ -10,9 +10,9 @@
     reason = "hand values and short names in numeric tests"
 )]
 
-use sc_api::diag::Severity;
-use sc_db::PortDir;
-use sc_kernel::run_at;
+use craft_api::diag::Severity;
+use craft_db::PortDir;
+use craft_kernel::run_at;
 
 use super::*;
 use crate::knobs::TimingKnobs;
@@ -401,7 +401,7 @@ fn paths_per_endpoint_limits() {
 }
 
 /// `din -> u1 -> n1 -> u_a (flop) ; n1 -> u2 -> u_b (flop)`.
-fn fork() -> sc_db::Snapshot {
+fn fork() -> craft_db::Snapshot {
     design(
         &[
             ("u1", "INV", &[("A", "n_d"), ("Y", "n1")]),
@@ -593,7 +593,7 @@ fn endpoint_clock_and_tag_filters() {
 
 /// `ff2`'s clock is a stray port, and `dout` has no launch: the design of
 /// `unclocked_register_is_unconstrained_note`.
-fn unclocked() -> sc_db::Snapshot {
+fn unclocked() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -657,7 +657,7 @@ fn unconstrained_endpoints_not_in_wns() {
 }
 
 /// Every class: `din -> ff1 -> inv -> ff2 -> dout` and `din -> inv -> dio`.
-fn classes() -> sc_db::Snapshot {
+fn classes() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -811,13 +811,13 @@ fn tns_scale_cannot_overflow() {
 fn the_sum_of_slacks_is_wider_than_one_slack() {
     // 40 fractional bits: 1e6 ps is 1.1e18, and the ninth of them passes 2^63. The sum holds
     // them all; only one slack outside the scale is an error.
-    let scale = sc_kernel::FixedScale::new(40).unwrap();
+    let scale = craft_kernel::FixedScale::new(40).unwrap();
     let mut acc = Acc::new(scale);
     for _ in 0..9 {
         acc.add(-1.0e6).unwrap();
     }
     assert_eq!(acc.tns_ps(), -9.0e6);
-    let wide = sc_kernel::FixedScale::new(62).unwrap();
+    let wide = craft_kernel::FixedScale::new(62).unwrap();
     let e = Acc::new(wide).add(-1.0e6).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0001");
     assert_eq!(e.message, "a slack of -1000000 ps does not fit the sum");
@@ -895,7 +895,7 @@ fn a_scenario_other_than_zero_is_refused_by_the_readers() {
 
 /// Two branches of different length meet at a gate: `din -> u_a -> and.A` and
 /// `din -> u_b1 -> u_b2 -> u_b3 -> and.B`.
-fn branches() -> sc_db::Snapshot {
+fn branches() -> craft_db::Snapshot {
     design(
         &[
             ("u_a", "INV", &[("A", "n_d"), ("Y", "n_a")]),
@@ -994,7 +994,7 @@ fn through_gives_the_worst_path_through_the_pin() {
 
 /// `din -> and.A`, `din -> ff1 -> and.B`, `and -> ff2`: an input path and a register path
 /// meet at one flop.
-fn meeting() -> sc_db::Snapshot {
+fn meeting() -> craft_db::Snapshot {
     design(
         &[
             (
@@ -1429,7 +1429,7 @@ fn through_a_pin_before_a_reconvergence_takes_the_longest_or_the_shortest_branch
 
 /// `din -> and.B`, `ff1 -> and.A`, `and -> dout`, with clocks `a` and `b` and two output delays
 /// on `dout`.
-fn two_clocks() -> sc_db::Snapshot {
+fn two_clocks() -> craft_db::Snapshot {
     design(
         &[
             ("u_ff1", "DFF", &[("CK", "n_a"), ("D", "n_d"), ("Q", "n_q")]),
@@ -1491,7 +1491,7 @@ fn the_total_row_counts_an_endpoint_once_across_capture_clocks() {
     assert_eq!(last.group, PathGroup::Total);
 }
 
-fn est_design(estimated: &[&str]) -> sc_db::Snapshot {
+fn est_design(estimated: &[&str]) -> craft_db::Snapshot {
     crate::timer::tests::design_estimated(
         &[
             (
@@ -1522,7 +1522,7 @@ fn a_path_through_an_estimated_cell_lists_it_and_the_timer_notes_it() {
         &snap,
         &knobs(),
         &crate::knobs::WireKnobs::default(),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     assert_eq!(
@@ -1561,7 +1561,7 @@ fn without_an_estimated_cell_there_is_no_note_and_no_line() {
         &snap,
         &knobs(),
         &crate::knobs::WireKnobs::default(),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     assert!(notes.iter().all(|d| d.code().as_str() != "TIM0707"));

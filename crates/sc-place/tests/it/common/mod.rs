@@ -11,13 +11,13 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_db::library::model::Library;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Job;
 use sc_bookshelf::{Bookshelf, masters, read_nets, read_nodes, read_pl, read_scl};
-use sc_core::geom::Point;
-use sc_db::library::model::Library;
-use sc_db::{Db, LibSet, LoadedLib};
 use sc_io::bookshelf::{load, site_size};
-use sc_kernel::Job;
 use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 use sc_place::PlaceModel;
 
@@ -124,8 +124,8 @@ pub fn load_db(parts: &Parts, tweak: impl FnOnce(&mut Library)) -> Db {
 /// master starts with ground. The loader takes only the pins `p<i>` of the nets, so every node
 /// must be on three nets ([`nets`]) for its master to have the two pins.
 pub fn rails(lib: &mut Library, row_h: i32, power_low: &dyn Fn(i32) -> bool) {
-    use sc_core::geom::Rect;
-    use sc_db::library::model::{PinUse, Shape};
+    use craft_core::geom::Rect;
+    use craft_db::library::model::{PinUse, Shape};
     assert!(lib.masters.iter().any(|m| m.size.y == row_h), "row height");
     for m in &mut lib.masters {
         if m.size.y % row_h != 0 || m.size.y == 0 {
@@ -179,17 +179,17 @@ pub fn codes(d: &[Diagnostic]) -> Vec<&str> {
 }
 
 /// The initial positions of the model, as the snapshot holds them.
-pub fn start(m: &PlaceModel) -> (Vec<Point>, Vec<sc_core::geom::Orient>) {
+pub fn start(m: &PlaceModel) -> (Vec<Point>, Vec<craft_core::geom::Orient>) {
     (m.objs.at.clone(), m.objs.orient.clone())
 }
 
 /// The instance of node `name`.
-pub fn inst(db: &Db, name: &str) -> sc_core::id::InstId {
+pub fn inst(db: &Db, name: &str) -> craft_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
         .find(|&i| &*d.inst_name(i) == name)
-        .map_or_else(|| panic!("no instance {name}"), sc_core::id::InstId::new)
+        .map_or_else(|| panic!("no instance {name}"), craft_core::id::InstId::new)
 }
 
 /// The object index of node `name` in `m`.

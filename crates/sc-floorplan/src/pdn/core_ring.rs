@@ -12,12 +12,12 @@
 //! per net) and the merge of the results in pad order. Peak memory is the bands, the shapes of
 //! the I/O cells on one layer and the straps of one pad per thread.
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::{LibCellId, NetId};
+use craft_db::library::LayerKind;
+use craft_db::{Design, LibSet, RouteShape, Seg};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{LibCellId, NetId};
-use sc_db::library::LayerKind;
-use sc_db::{Design, LibSet, RouteShape, Seg};
 use sc_pins::io::SupplyRole;
 
 use super::build::path;
@@ -319,7 +319,7 @@ pub struct CorePad {
 pub fn core_pads(
     d: &Design,
     libs: &LibSet,
-    top: sc_core::id::ModuleId,
+    top: craft_core::id::ModuleId,
 ) -> Result<Option<Vec<CorePad>>, Diagnostic> {
     let Some(record) = sc_pins::record_of(d) else {
         return Ok(None);
@@ -639,7 +639,7 @@ pub(super) fn pad_paths(
                         (Point { x: mm, y: cc }, Point { x: ee, y: cc })
                     };
                     let seg = path(net, layer, a, b, width, RouteShape::IoWire);
-                    let Some(rect) = sc_db::seg_rect(&seg) else {
+                    let Some(rect) = craft_db::seg_rect(&seg) else {
                         return Err(range("rectangle"));
                     };
                     if meets.blockers.iter().any(|x| touch(x, &rect)) {

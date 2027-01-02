@@ -18,9 +18,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BInstId, BPortId, CellId, WireMember};
-use sc_word::{OpId, ValueId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BInstId, BPortId, CellId, WireMember};
+use craft_word::{OpId, ValueId};
 
 use crate::codes::SYN0128;
 
@@ -32,7 +32,7 @@ use super::{Lowerer, ModState};
 /// that does not run down to 0 is numbered as the netlist numbers it. A port of one bit is the
 /// pin `name`, or `name[0]`.
 pub(crate) fn inout_pin_of(
-    master: &sc_db::library::Master,
+    master: &craft_db::library::Master,
     name: &str,
     width: u32,
     bit: u32,
@@ -53,7 +53,7 @@ pub(crate) fn inout_pin_of(
     if width == 1 {
         pin(name).or_else(|| pin(&format!("{name}[0]")))
     } else {
-        pin(&sc_core::names::bus_bit_name(name, bit))
+        pin(&craft_core::names::bus_bit_name(name, bit))
     }
 }
 
@@ -110,7 +110,7 @@ impl Lowerer<'_> {
     /// module `callee`.
     fn inout_pin(
         &self,
-        callee: sc_word::WModuleId,
+        callee: craft_word::WModuleId,
         name: &str,
         width: u32,
         bit: u32,
@@ -125,7 +125,7 @@ impl Lowerer<'_> {
         let word = self.word;
         let mut by_callee: BTreeMap<u32, BTreeMap<(String, u32), BPortId>> = BTreeMap::new();
         for e in word.attach_entries(md.w) {
-            let Some(width) = e.members.first().map(sc_word::Member::width) else {
+            let Some(width) = e.members.first().map(craft_word::Member::width) else {
                 continue;
             };
             for k in 0..width {
@@ -133,14 +133,14 @@ impl Lowerer<'_> {
                 for mem in &e.members {
                     let bit = mem.lo + k;
                     let found = match mem.of {
-                        sc_word::MemberOf::Port { port } => md
+                        craft_word::MemberOf::Port { port } => md
                             .wires
                             .inouts
                             .get(port as usize)
                             .and_then(|bits| bits.get(bit as usize))
                             .map(|p| WireMember::Port(*p)),
-                        sc_word::MemberOf::Pin { inst, pin } => {
-                            let callee = sc_word::WModuleId::new(word.op_attr(inst)[0]);
+                        craft_word::MemberOf::Pin { inst, pin } => {
+                            let callee = craft_word::WModuleId::new(word.op_attr(inst)[0]);
                             let ports = word.inout_ports(callee);
                             self.bit.note_visits(ports.len() as u64);
                             let Some(p) = ports.get(pin as usize) else {
@@ -180,7 +180,7 @@ impl Lowerer<'_> {
                                 })
                             }
                         }
-                        sc_word::MemberOf::Drive { inst, result } => {
+                        craft_word::MemberOf::Drive { inst, result } => {
                             let r = word.op_results(inst);
                             let v = ValueId::new(r.start + result);
                             self.vals
@@ -189,7 +189,7 @@ impl Lowerer<'_> {
                                 .and_then(|l| l.get(bit as usize).copied())
                                 .map(|l| WireMember::Drive(l.node()))
                         }
-                        sc_word::MemberOf::Load { inst, pin } => {
+                        craft_word::MemberOf::Load { inst, pin } => {
                             let args = word.op_args(inst);
                             let before: u32 = args
                                 .iter()
@@ -214,7 +214,7 @@ impl Lowerer<'_> {
                 let name = if width == 1 {
                     e.name.to_owned()
                 } else {
-                    sc_core::names::bus_bit_name(e.name, k)
+                    craft_core::names::bus_bit_name(e.name, k)
                 };
                 if let Err(d) = self.bit.add_wire(md.b, &name, &list) {
                     self.error(d);
@@ -227,9 +227,9 @@ impl Lowerer<'_> {
 #[cfg(test)]
 mod tests {
     use super::inout_pin_of;
-    use sc_core::geom::Point;
-    use sc_core::id::{FootprintId, SiteId};
-    use sc_db::library::{
+    use craft_core::geom::Point;
+    use craft_core::id::{FootprintId, SiteId};
+    use craft_db::library::{
         Master, MasterBus, MasterClass, MasterPin, PinDirection, PinThresholds, PinUse, Symmetry,
     };
 
@@ -252,13 +252,13 @@ mod tests {
             thresholds: PinThresholds::default(),
             shapes: Vec::new(),
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 
@@ -307,10 +307,10 @@ mod tests {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         }
     }
 

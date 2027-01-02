@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::diag::Code;
-use sc_format::ReadResult;
-use sc_tclcore::{Exception, Limits, MoltResult, Value};
+use craft_api::diag::Code;
+use craft_format::ReadResult;
+use craft_tclcore::{Exception, Limits, MoltResult, Value};
 
 use crate::cmd::{Opt, Spec, parse};
 use crate::codes::{UPF0016, UPF0018, UPF0019, UPF0020, UPF0021, UPF0022, UPF0073};
@@ -216,7 +216,7 @@ fn run_loaded(
 fn scope_of(
     interp: &mut I,
     name: &str,
-) -> Result<(sc_core::hier_name::HierPath, String), Exception> {
+) -> Result<(craft_core::hier_name::HierPath, String), Exception> {
     let h = host(interp);
     let abs = match h.scope.resolve(name) {
         Ok(p) => p,
@@ -245,7 +245,7 @@ pub(crate) fn name_error(h: &mut Host, name: &str, e: &NameError) -> Exception {
 /// leaf cell instance is [`UPF0019`], a name that is not there [`UPF0018`].
 pub(crate) fn check_scope(
     view: &dyn DesignView,
-    path: &sc_core::hier_name::HierPath,
+    path: &craft_core::hier_name::HierPath,
 ) -> Result<String, (Code, String)> {
     let flat = path.as_flat();
     // The shortest part of the path left below a scope.
@@ -265,7 +265,7 @@ pub(crate) fn check_scope(
     let Some((s, rest)) = best else {
         return Err((UPF0018, "the design has no top scope".to_owned()));
     };
-    let next = sc_core::hier_name::split(rest).next().unwrap_or(rest);
+    let next = craft_core::hier_name::split(rest).next().unwrap_or(rest);
     let at = &flat[..flat.len() - rest.len() + next.len()];
     let leafcell = view
         .objects(s, ObjectKind::Instance)

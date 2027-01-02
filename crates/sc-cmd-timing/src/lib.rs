@@ -54,15 +54,15 @@ pub type LoadFn = dyn Fn(
     &std::path::Path,
     &std::path::Path,
     &[String],
-) -> Result<sc_kernel::Ctx, sc_api::diag::Diagnostic>;
+) -> Result<craft_kernel::Ctx, craft_api::diag::Diagnostic>;
 
 /// The reader of one setting of a [`Host`].
 pub type ParseFn =
-    dyn Fn(&str) -> Result<(String, sc_api::knob::KnobValue), sc_api::diag::Diagnostic>;
+    dyn Fn(&str) -> Result<(String, craft_api::knob::KnobValue), craft_api::diag::Diagnostic>;
 
 /// Adds the commands and the knobs of the crate to `reg`.
-pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    use sc_api::knob::Knobs as _;
+pub fn register(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    use craft_api::knob::Knobs as _;
 
     reg.add_knobs(sc_opt::OptKnobs::defs());
     reg.add_knobs(sc_opt::OptBufferKnobs::defs());

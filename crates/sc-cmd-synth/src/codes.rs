@@ -1,6 +1,6 @@
 //! The diagnostic codes of the commands of this crate (prefix `APP`, shared with `sc-app`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The stage `lower` could not map the logic that the scan structures cover.
 pub const SCAN_AREA_FAILED: Code = Code::note("APP1451");

@@ -66,15 +66,19 @@ pub use shape::{Class, Owner, Scope, Shape};
 pub use store::{Store, Tiled, check_tiled, check_tiled_shorts};
 pub use violation::{Measure, Rule, Violation};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
 
 /// Every violation of `e`, by windows of `how` in parallel; sorted.
 ///
 /// # Errors
 /// The first error of a task (none today).
 pub fn check_full(e: &Engine, how: Partition) -> Result<Vec<Violation>, Diagnostic> {
-    check_windows(e, &partition::windows(e, how)?, &sc_kernel::Job::default())
+    check_windows(
+        e,
+        &partition::windows(e, how)?,
+        &craft_kernel::Job::default(),
+    )
 }
 
 /// Every violation of `e` whose owning point lies in one of `windows`, which run in parallel;
@@ -86,9 +90,9 @@ pub fn check_full(e: &Engine, how: Partition) -> Result<Vec<Violation>, Diagnost
 pub fn check_windows(
     e: &Engine,
     windows: &[Rect],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Vec<Violation>, Diagnostic> {
-    let parts = sc_kernel::try_map(windows, |_, w| {
+    let parts = craft_kernel::try_map(windows, |_, w| {
         job.check()?;
         Ok(e.check_region(*w))
     })?;

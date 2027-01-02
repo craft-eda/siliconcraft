@@ -6,15 +6,15 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_bit::BModuleId;
-use sc_bit::{BIT, BitIr, MAX_NODES, NodeKind};
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_bit::BModuleId;
+use craft_bit::{BIT, BitIr, MAX_NODES, NodeKind};
+use craft_kernel::Ctx;
+use craft_pass::run_transition;
+use craft_sat::SatKnobs;
 use sc_check::{CheckKnobs, CheckOpts};
-use sc_kernel::Ctx;
-use sc_pass::run_transition;
-use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0005, SYN0414, SYN0506, SYN0507};
 use sc_synth::net_region::design_gates;
 use sc_synth::{
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use super::rtl::contract;
 use super::scoped;
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 
 /// The parameters of the `map` stage: `scan`. The knobs `map`, `synth` and `dft` steer it.
@@ -205,7 +205,7 @@ const OPTIONAL_PHASES: &[&str] = &[
 /// count.
 fn aig_levels(bit: &BitIr) -> u32 {
     let modules = bit.modules();
-    sc_kernel::map_range(modules.len(), |k| module_levels(bit, modules[k]))
+    craft_kernel::map_range(modules.len(), |k| module_levels(bit, modules[k]))
         .into_iter()
         .max()
         .unwrap_or(0)
@@ -264,7 +264,7 @@ fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
 
 /// The counts of the netlist in `d`: modules, library cells, their area and names, module
 /// instances, and the gates a region may take (`net_region::design_gates`).
-fn netlist_counts(d: &sc_db::Design, fixed: &sc_synth::net_region::FixedCells) -> Mapping {
+fn netlist_counts(d: &craft_db::Design, fixed: &sc_synth::net_region::FixedCells) -> Mapping {
     let mut out = Mapping {
         outputs_proved: None,
         outputs_unproved: None,
@@ -303,8 +303,8 @@ fn netlist_counts(d: &sc_db::Design, fixed: &sc_synth::net_region::FixedCells) -
             continue;
         }
         match *d.insts.master.get(i) {
-            sc_db::MasterRef::Module(_) => out.instances += 1,
-            sc_db::MasterRef::LibCell(c) => {
+            craft_db::MasterRef::Module(_) => out.instances += 1,
+            craft_db::MasterRef::LibCell(c) => {
                 let Some(libs) = d.libs.as_deref() else {
                     continue;
                 };
@@ -353,7 +353,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn notes(
         &mut self,
-        env: &mut sc_kernel::Env,
+        env: &mut craft_kernel::Env,
         why: Option<&sc_synth::rewrite::NoopWhy>,
         rep: &sc_synth::rewrite::ScopeReport,
     ) {
@@ -394,7 +394,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn before_commit(
         &mut self,
-        t: &mut sc_db::Txn<'_>,
+        t: &mut craft_db::Txn<'_>,
         rep: &sc_synth::rewrite::ScopeReport,
     ) -> Result<(), Diagnostic> {
         let out = netlist_counts(t.design(), self.fixed);
@@ -404,7 +404,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
         Ok(())
     }
 
-    fn committed(&mut self, _: &mut sc_kernel::Cx<'_>) -> Result<(), Diagnostic> {
+    fn committed(&mut self, _: &mut craft_kernel::Cx<'_>) -> Result<(), Diagnostic> {
         // The timer view is behind the netlist now: the manager syncs or builds it again when
         // the slack is read.
         Ok(())
@@ -421,7 +421,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn no_edit(
         &mut self,
-        _: &mut sc_kernel::Cx<'_>,
+        _: &mut craft_kernel::Cx<'_>,
         _: u32,
         _: Option<&sc_synth::rewrite::NoopWhy>,
         rep: &sc_synth::rewrite::ScopeReport,
@@ -431,8 +431,8 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn after_splice(
         &mut self,
-        _: &mut sc_kernel::Cx<'_>,
-        _: &mut sc_kernel::Analyses,
+        _: &mut craft_kernel::Cx<'_>,
+        _: &mut craft_kernel::Analyses,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Flow, Diagnostic> {
         Ok(sc_synth::rewrite::Flow::Judge)
@@ -440,16 +440,16 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn judge(
         &mut self,
-        _: &mut sc_kernel::Cx<'_>,
-        _: &mut sc_kernel::Analyses,
+        _: &mut craft_kernel::Cx<'_>,
+        _: &mut craft_kernel::Analyses,
     ) -> Result<sc_synth::rewrite::Verdict, Diagnostic> {
         Ok(sc_synth::rewrite::Verdict::Keep)
     }
 
     fn kept(
         &mut self,
-        _: &mut sc_kernel::Cx<'_>,
-        _: &mut sc_kernel::Analyses,
+        _: &mut craft_kernel::Cx<'_>,
+        _: &mut craft_kernel::Analyses,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
         Ok(sc_synth::rewrite::Next::Go)
@@ -457,7 +457,7 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 
     fn undone(
         &mut self,
-        _: &mut sc_kernel::Cx<'_>,
+        _: &mut craft_kernel::Cx<'_>,
         _: &mut sc_synth::rewrite::RoundEdit<'_>,
     ) -> Result<sc_synth::rewrite::Next, Diagnostic> {
         Ok(sc_synth::rewrite::Next::Stop("undone"))
@@ -467,16 +467,16 @@ impl sc_synth::rewrite::RoundHooks for MapRound<'_> {
 /// The stage `map` with `map.scope = critical | noncritical`, on the analyses of the session.
 fn run_scoped(
     ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     bit: &BitIr,
     lib: &MatchLib,
     map: &MapKnobs,
     opts: &MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
-    let mut an = sc_kernel::take(&mut ctx.env);
+    let mut an = craft_kernel::take(&mut ctx.env);
     let r = scoped_with(ctx, &mut an, snap, bit, lib, map, opts, checks);
-    sc_kernel::put_back(&mut ctx.env, an, r)
+    craft_kernel::put_back(&mut ctx.env, an, r)
 }
 
 /// [`run_scoped`] with the analyses taken out of the environment.
@@ -487,8 +487,8 @@ fn run_scoped(
 )]
 fn scoped_with(
     ctx: &mut Ctx,
-    an: &mut sc_kernel::Analyses,
-    snap: &sc_db::Snapshot,
+    an: &mut craft_kernel::Analyses,
+    snap: &craft_db::Snapshot,
     bit: &BitIr,
     lib: &MatchLib,
     map: &MapKnobs,
@@ -696,7 +696,7 @@ impl Command<Ctx> for MapCmd {
             "Maps the Bit IR of the design to the cells of the loaded libraries for minimum area and writes the netlist. Each module of the Bit IR becomes a module of the design with the same name, and the module hierarchy is kept.\n\n\
             Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and exact-area passes choose a cell, a wire or an inverter for each demanded signal. The exact-area passes of a module end at the first one that does not lower the area of its cover, and after at most `map.exact_passes` passes; the note `SYN0548` counts the modules whose passes that bound ended while they still gained. A constant stays a constant net; the stage `ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
             Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port, unless the RTL declares a range for it (`logic [0:0] q`), which stays the vector bit `q[0]`. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `run.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
-            With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming the stage `map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`, `SYN0540` (a net with `inout` pins that logic reads or drives) or `SYN0541`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output that is not decided within these budgets is not a failure: it is a `CHK0002` warning, the netlist is committed, the warning `SYN0542` gives the count and the step reports the outputs proved, unproved and different. This is a check of our own work; sign-off is the external checker.\n\n\
+            With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`craft_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming the stage `map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`, `SYN0540` (a net with `inout` pins that logic reads or drives) or `SYN0541`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output that is not decided within these budgets is not a failure: it is a `CHK0002` warning, the netlist is committed, the warning `SYN0542` gives the count and the step reports the outputs proved, unproved and different. This is a check of our own work; sign-off is the external checker.\n\n\
             With `map.scope = critical` or `noncritical` the command remaps part of the netlist in place (read from the netlist as it is now, so it works after `design.flatten`, a resize or a buffer step). It times the netlist with the timer view and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` (the default) those within an epsilon of the worst slack, none when the worst slack is met, and the epsilon is `map.critical_range` times the magnitude of the worst slack (no timer error is measured; the note is `SYN0461` when the knob is given and `SYN0465` when it is not); `percent_cells` takes the `map.critical_percent` percent of gates with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate is a library cell named `g<k>` (after the last `/` of a flattened name) whose Liberty function is a truth table, not a buffer, not a tie cell and not a cell the RTL instantiated; a buffer is a leaf of a region, and a gate that was resized or swapped is read as it is now. A region is a connected set of these gates, cut into parts of at most `map.region_cost` where it is larger; it is the logic those gates compute; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the timer view, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs (an output the cover makes equal to a leaf, to another output, to the complement of one of them or to a constant is driven by a buffer, the smallest usable buffer by area and then name; a region that needs a buffer when the libraries have no usable one is left as it is, warning `SYN0431`), new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. With `run.self_check` each region is read from the netlist again after its splice, before the commit, and compared with the region before it on random patterns (`SYN0429`); no output is proved. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
             With `scan` on, the flops map to scan cells of the libraries, so the area and the timing of the mapping are those of the scan cell that a scan chain uses: the scan enable pin is held at its inactive value, the scan in pin at 0, and the rest of the cell is the flop it would be without the scan part. Only the flops `dft.exclude` does not name are mapped this way. A flop that no scan cell of the libraries fits (one with an asynchronous control that no scan cell has) follows `dft.no_scan_twin`: with `mux`, which is the default, it maps as a plain flop with a library 2-input multiplexer in front of its data pin, a cell named `<flop>_scanmux` with its select and second input at 0 (an AND-OR cell with the complement of the select on its own pin where the libraries have no multiplexer); with `exclude` it stays a plain flop. Each flop left out is counted in a note with the first names: `SYN1301` for `dft.exclude`, `SYN1302` for no scan cell with `exclude`, `SYN1303` for the multiplexers; `SYN1306` lists the patterns of `dft.exclude` that match no flop; `SYN1304` is the error when a multiplexer is needed and the libraries have none. The output counts the flops in each class (`scan_mapped`, `scan_mux`, `scan_excluded_user`, `scan_no_twin`). A netlist with a scan cell whose scan enable is at its inactive value is read back as the plain flop, so the self-check of this step and `synth.check` compare the netlist with the design as without `scan`. Off, which is the default, the mapping and the netlist are as without the parameter `scan` of `synthesize`.\n\n\
                         The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",

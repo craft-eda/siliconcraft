@@ -13,7 +13,7 @@
 //! last level). The `@` before an attribute is optional.
 
 use crate::source::{GraphInput, PinKind, SrcPin};
-use sc_db::library::PinDirection;
+use craft_db::library::PinDirection;
 
 /// The connectivity of a flat source.
 pub struct Topo<'a> {
@@ -152,7 +152,7 @@ pub enum Op {
     /// `!=`.
     Ne,
     /// `=~`: the value is a glob, parsed once when the filter is.
-    Glob(sc_text::glob::Pattern),
+    Glob(craft_text::glob::Pattern),
 }
 
 /// The attributes of an object that a filter reads. Every attribute is a function of the object
@@ -174,7 +174,7 @@ pub trait ObjAttrs {
     fn full_name(&self) -> Result<String, String>;
     /// The last level of the name.
     fn leaf_name(&self) -> Result<String, String> {
-        Ok(sc_core::hier_name::split_leaf(&self.full_name()?)
+        Ok(craft_core::hier_name::split_leaf(&self.full_name()?)
             .1
             .to_owned())
     }
@@ -420,7 +420,7 @@ impl Parser<'_> {
         let op = match token.as_str() {
             "==" => Op::Eq,
             "!=" => Op::Ne,
-            _ => Op::Glob(sc_text::glob::Pattern::parse(&value)),
+            _ => Op::Glob(craft_text::glob::Pattern::parse(&value)),
         };
         Ok((Filter::Cmp(name, op, value), 1))
     }

@@ -4,7 +4,7 @@
 //! same cycle (the inputs of a combinational cell, the clock of a clock gate, the clock net of a
 //! register and the input pins of its output function) are forward arcs; the reads of the data
 //! and next-state nets of a register, and the enable and test enable of a clock gate, are back
-//! arcs. Strongly connected components of the whole graph (`sc_kernel::cyclic_components`) hold
+//! arcs. Strongly connected components of the whole graph (`craft_kernel::cyclic_components`) hold
 //! the feedback through registers; the condensation is acyclic and its levels give the order of
 //! evaluation:
 //!
@@ -36,7 +36,7 @@
 //!   component that is not settled after `power.max_passes` sweeps is `PWR0004` with its size
 //!   and the estimate.
 //!
-//! The condensation runs with `sc_kernel::run_waves`: the items of a level are the nets on no
+//! The condensation runs with `craft_kernel::run_waves`: the items of a level are the nets on no
 //! cycle and the components, cut by cost into chunks that run in parallel. Inside a component
 //! each wave is cut by the cost of its nets to evaluate into chunks of [`WAVE_CHUNK_COST`] that
 //! run in parallel, each writing its own range of the slots of the wave in place, so there is no
@@ -56,8 +56,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use sc_db::Csr;
-use sc_kernel::{
+use craft_db::Csr;
+use craft_kernel::{
     Job, WaveStats, Waves, cost_ranges_by, csr_from_pairs, fill_rows, for_ranges_mut, map_range,
     row_offsets, run_waves,
 };

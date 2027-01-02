@@ -9,10 +9,10 @@
     reason = "test code"
 )]
 
+use craft_core::geom::Point;
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_db::{MasterRef, Op, PortDir};
 use sc_buffer::{Src, StageModel, Term};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_db::{MasterRef, Op, PortDir};
 use sc_opt::{
     Entry, Hier, Names, NetBuild, NetInput, NetRef, SegInput, Segments, apply, build_net, verify,
 };
@@ -135,8 +135,8 @@ pub(crate) fn applies_with(
         &mut names,
         std::slice::from_ref(&b.plan),
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -218,9 +218,9 @@ fn a_segment_without_load_exposes_nothing() {
     let top = t.add_module("top");
     let m2 = t.add_module("m2");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let inner = t.add_net(sc_db::ROOT_SCOPE, "inner", m2).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let inner = t.add_net(craft_db::ROOT_SCOPE, "inner", m2).unwrap();
     port(&mut t, m2, "p", PortDir::Input, inner);
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
     for i in 0..3 {
@@ -258,9 +258,9 @@ fn the_parent_sees_the_wire_to_each_pin_of_a_child() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n);
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
     for i in 0..2 {
@@ -325,10 +325,10 @@ fn pass_through() -> Pass {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "b", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "o", PortDir::Output, n);
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
@@ -503,13 +503,13 @@ fn far_ports(load: f64) -> NetBuild {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     let (b1, b2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "b1", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "b2", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b1", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b2", top).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "o1", PortDir::Output, n);
     port(&mut t, m1, "o2", PortDir::Output, n);
@@ -551,11 +551,11 @@ fn fixed_loads_far_apart_are_pulled_to_the_driver() {
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
     let (a1, a2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "a2", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a1", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a2", top).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
-    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
+    let i1 = t.add_net(craft_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q1", PortDir::Output, n);
     port(&mut t, m1, "q2", PortDir::Output, n);
     inst(&w.libs, &mut t, m1, "g0", "INV1", &[("A", i1), ("Y", n)]);
@@ -619,13 +619,13 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     let (b1, b2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "b1", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "b2", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b1", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b2", top).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "o1", PortDir::Output, n);
     port(&mut t, m1, "o2", PortDir::Output, n);
@@ -688,8 +688,8 @@ fn a_failed_pull_leaves_the_plan_as_it_was() {
         &mut names,
         &[b.plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     verify(&hier, &t).unwrap();
@@ -720,15 +720,15 @@ fn deep() -> Deep {
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
     let (b1, b2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "b1", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "b2", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b1", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "b2", top).unwrap(),
     );
     let (a1, a2) = (
-        t.add_net(sc_db::ROOT_SCOPE, "a1", mid).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "a2", mid).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a1", mid).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a2", mid).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
-    let i1 = t.add_net(sc_db::ROOT_SCOPE, "i1", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
+    let i1 = t.add_net(craft_db::ROOT_SCOPE, "i1", m1).unwrap();
     port(&mut t, m1, "q1", PortDir::Output, n);
     port(&mut t, m1, "q2", PortDir::Output, n);
     port(&mut t, mid, "o1", PortDir::Output, a1);
@@ -904,10 +904,10 @@ fn fills_entry(step_dbu: i64, dp_sinks: usize) -> Fills {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let i0 = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let a1 = t.add_net(sc_db::ROOT_SCOPE, "a1", top).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let i0 = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let a1 = t.add_net(craft_db::ROOT_SCOPE, "a1", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "i", PortDir::Input, n);
     port(&mut t, m1, "q1", PortDir::Output, n);
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i0), ("Y", a)]);
@@ -1007,8 +1007,8 @@ fn a_level_above_dp_sinks_on_a_net_across_the_die_is_built() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
-    let i = t.add_net(sc_db::ROOT_SCOPE, "i", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
+    let i = t.add_net(craft_db::ROOT_SCOPE, "i", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
     // 14 with runs of 4: the last run holds two terminals too far apart for one stage.
     let names: Vec<String> = (0..14).map(|k| format!("s{k}")).collect();
@@ -1053,8 +1053,8 @@ fn the_runs_of_a_split_level_make_the_same_plan_at_any_thread_count() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
-    let i = t.add_net(sc_db::ROOT_SCOPE, "i", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
+    let i = t.add_net(craft_db::ROOT_SCOPE, "i", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
     let names: Vec<String> = (0..40).map(|k| format!("s{k}")).collect();
     for s in &names {
@@ -1077,7 +1077,7 @@ fn the_runs_of_a_split_level_make_the_same_plan_at_any_thread_count() {
     kn.dp_sinks = 4;
     let input = input_at(&w, &segs, Point { x: 0, y: 0 }, &at, kn, &m);
     let plan_at = |threads: usize| {
-        let b = sc_kernel::run_at(threads, || build_net(&input).unwrap()).unwrap();
+        let b = craft_kernel::run_at(threads, || build_net(&input).unwrap()).unwrap();
         (format!("{:?}", b.plan), b.vg_work, b.vg_candidates)
     };
     let one = plan_at(1);
@@ -1106,8 +1106,8 @@ fn a_run_above_the_gain_of_a_stage_is_halved() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
-    let i = t.add_net(sc_db::ROOT_SCOPE, "i", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
+    let i = t.add_net(craft_db::ROOT_SCOPE, "i", top).unwrap();
     inst(&w.libs, &mut t, top, "g0", "INV1", &[("A", i), ("Y", n)]);
     let names: Vec<String> = (0..8).map(|k| format!("s{k}")).collect();
     for s in &names {

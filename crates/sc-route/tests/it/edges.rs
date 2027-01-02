@@ -1,7 +1,7 @@
 //! The resource is the edge between two neighbouring GCells: capacity, demand and the
 //! price of a step are per edge, counted from centre to centre.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 use sc_route::grid::Leg;
 
 use crate::common::{grid, pt};
@@ -64,12 +64,12 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
     use sc_route::{Negotiation, RouteGlobalKnobs, RouteMazeKnobs};
     use sc_steiner::SteinerKnobs;
 
-    struct Nets(Vec<Vec<sc_core::geom::Point>>);
+    struct Nets(Vec<Vec<craft_core::geom::Point>>);
     impl PlacedView for Nets {
         fn net_count(&self) -> usize {
             self.0.len()
         }
-        fn pins(&self, net: usize, out: &mut Vec<sc_core::geom::Point>) {
+        fn pins(&self, net: usize, out: &mut Vec<craft_core::geom::Point>) {
             out.clear();
             out.extend_from_slice(&self.0[net]);
         }
@@ -100,7 +100,7 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
         vec![pt(110, 50), pt(390, 50)],
         vec![pt(190, 50), pt(310, 50)],
     ]);
-    r.estimate(&view, &sc_kernel::Job::new(None)).unwrap();
+    r.estimate(&view, &craft_kernel::Job::new(None)).unwrap();
     let d: Vec<u32> = (0..6).map(|t| r.first_demand().get(0, t)).collect();
     assert_eq!(d, vec![0, 0, 200, 200, 0, 0]);
     let over: Vec<bool> = (0..6)
@@ -138,7 +138,7 @@ fn a_pattern_leg_and_a_maze_step_cost_the_same_on_an_edge_next_to_a_short_tile()
         .iter()
         .enumerate()
         .map(|(l, t)| LayerInput {
-            id: sc_core::id::LayerId::new(u32::try_from(l).unwrap()),
+            id: craft_core::id::LayerId::new(u32::try_from(l).unwrap()),
             tracks: t,
             shapes: &empty,
             pads: &[],

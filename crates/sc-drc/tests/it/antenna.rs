@@ -4,9 +4,9 @@
 //! 0.1 square microns unless a test says otherwise, and a 100 by 100 shape at the origin of
 //! `m1` that every wire of the tests covers.
 
-use sc_core::geom::Rect;
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_core::geom::Rect;
+use craft_core::id::LayerId;
+use craft_db::library::{
     AntennaFactor, AntennaRatio, AntennaRules, LayerArea, LayerRules, PinAntenna, PinAntennaModel,
 };
 use sc_drc::antenna::{
@@ -22,7 +22,7 @@ const M1: u16 = 0;
 const V1: u16 = 1;
 const M2: u16 = 2;
 
-fn tech(f: impl FnOnce(&mut [LayerRules])) -> (AntennaTech, Vec<sc_api::diag::Diagnostic>) {
+fn tech(f: impl FnOnce(&mut [LayerRules])) -> (AntennaTech, Vec<craft_api::diag::Diagnostic>) {
     let mut rules = vec![LayerRules::default(); 3];
     f(&mut rules);
     AntennaTech::new(&layers(), &rules, 1000)
@@ -481,7 +481,7 @@ fn a_library_without_antenna_rules_is_a_note() {
         }
     }
     let (t, _) = tech(|_| {});
-    let out = check_nets(&One, &t, 3, true, &sc_kernel::Job::default()).unwrap();
+    let out = check_nets(&One, &t, 3, true, &craft_kernel::Job::default()).unwrap();
     assert_eq!(out.notes.len(), 1);
     assert_eq!(
         out.notes[0].code().as_str(),
@@ -569,9 +569,9 @@ fn the_check_is_the_same_at_any_thread_count() {
         wires,
         antenna: gate_pin(0.1, 0.0),
     };
-    let job = sc_kernel::Job::default();
-    let one = sc_kernel::run_at(1, || check_nets(&many, &t, 3, true, &job).unwrap()).unwrap();
-    let eight = sc_kernel::run_at(8, || check_nets(&many, &t, 3, true, &job).unwrap()).unwrap();
+    let job = craft_kernel::Job::default();
+    let one = craft_kernel::run_at(1, || check_nets(&many, &t, 3, true, &job).unwrap()).unwrap();
+    let eight = craft_kernel::run_at(8, || check_nets(&many, &t, 3, true, &job).unwrap()).unwrap();
     assert_ne!(one.rows.len(), 0);
     assert!(one.counts.iter().flatten().sum::<u64>() > 0);
     assert_eq!(one.rows, eight.rows);

@@ -30,17 +30,17 @@ pub mod truth;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_bit::{BIT, BitIr, Lit};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_bit::{BIT, BitIr, Lit};
+use craft_core::id::DpRegionId;
+use craft_core::names::NameLookup as _;
+use craft_db::{ArithKind, Db};
+use craft_kernel::{Env, TaskKey, fail_in};
+use craft_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
+use craft_sat::SatKnobs;
 use sc_check::{CheckKnobs, CheckOpts};
-use sc_core::id::DpRegionId;
-use sc_core::names::NameLookup as _;
-use sc_db::{ArithKind, Db};
-use sc_kernel::{Env, TaskKey, fail_in};
-use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
-use sc_sat::SatKnobs;
 use sc_synth::adders::pick;
 use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
@@ -287,7 +287,7 @@ fn rank_tasks(
         })
         .collect();
     chunks.sort_unstable_by_key(|c| c[0]);
-    let chunk_ranks = sc_kernel::try_map_costed(
+    let chunk_ranks = craft_kernel::try_map_costed(
         &chunks,
         |c| (sites[tasks[run[c[0]]].0].a.len() * (2 + c.len())) as u64,
         |_, c| {
@@ -362,7 +362,7 @@ fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
 }
 
 /// The name of the record of a region.
-pub(super) fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+pub(super) fn region_name(d: &craft_db::Design, r: DpRegionId) -> String {
     d.name(*d.dp_regions.name.get(r.raw())).to_owned()
 }
 
@@ -377,7 +377,7 @@ struct Controls {
 /// design.
 fn controls(
     knobs: &DatapathKnobs,
-    design: &sc_db::Design,
+    design: &craft_db::Design,
     sites: &[AdderSite],
     skipped: &[Skipped],
 ) -> Result<Controls, Diagnostic> {
@@ -581,7 +581,7 @@ fn move_cost(base: Option<(Fs, f64)>, to: Option<(Fs, f64)>) -> Fs {
 /// is sized by those cones, not by the design. It is serial: the walk is a part of one pass
 /// over the gates, which the trial map of the same step has just made over all of them, and a
 /// chain may run through any gate of a module, so the cones of two regions are not
-/// independent units. `sc_bit::order::post_order` is not used: it orders a whole module with
+/// independent units. `craft_bit::order::post_order` is not used: it orders a whole module with
 /// marks sized by it, and this walk stops at the results of a mover. A loop of gates, or a
 /// region whose results reach its own operands, has an unknown cost where it closes.
 fn serial_chains(bit: &BitIr, sites: &[AdderSite], movers: &[Mover], floor: Fs) -> BTreeSet<usize> {
@@ -735,10 +735,10 @@ impl ChainWalk<'_> {
             self.stack.pop();
             return;
         }
-        let id = sc_bit::NodeId::new(n);
+        let id = craft_bit::NodeId::new(n);
         if !matches!(
             self.bit.node_kind(id),
-            sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+            craft_bit::NodeKind::And | craft_bit::NodeKind::Xor
         ) {
             self.front.insert(n, Some(0));
             self.stack.pop();
@@ -909,9 +909,9 @@ impl Pass<BitSubject> for Datapath<'_> {
         self.out = DatapathOut::default();
         self.picks.clear();
         self.rebuilt = false;
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = self.select(subject, env, &mut an);
-        sc_kernel::put_back(env, an, r)
+        craft_kernel::put_back(env, an, r)
     }
 }
 
@@ -927,7 +927,7 @@ impl Datapath<'_> {
         &mut self,
         subject: &mut BitSubject,
         env: &mut Env,
-        an: &mut sc_kernel::Analyses,
+        an: &mut craft_kernel::Analyses,
     ) -> Result<(), Diagnostic> {
         env.job.check()?;
         // The faults of the tests are read once, on the thread of the caller.
@@ -1090,7 +1090,7 @@ impl Datapath<'_> {
             .collect();
         widths.sort_unstable();
         widths.dedup();
-        let lists = sc_kernel::try_map(&widths, |_, &w| {
+        let lists = craft_kernel::try_map(&widths, |_, &w| {
             let list = AdderArch::datapath_candidates(w, cap, knobs.corners && !faults.no_corners);
             // Whether the serial graph of this width is a candidate of its own.
             let distinct = knobs.serial && serial_is_distinct(&list, w);
@@ -1510,7 +1510,7 @@ impl Datapath<'_> {
                 if let Some(rec) = subject.regions.record(region).copied() {
                     subject.regions.record.set(
                         region.raw(),
-                        Some(sc_db::ArithRecord {
+                        Some(craft_db::ArithRecord {
                             arch: p.arch.code(),
                             ..rec
                         }),
@@ -1591,7 +1591,7 @@ pub fn choose_architectures(env: &mut Env, db: &mut Db) -> Result<DatapathOut, D
 /// it, is the one rebuilt, on the profile of the rows); carry chains and array reads are not
 /// either.
 #[must_use]
-pub fn is_adder(regions: &sc_db::DpRegionTable, r: DpRegionId) -> bool {
+pub fn is_adder(regions: &craft_db::DpRegionTable, r: DpRegionId) -> bool {
     regions
         .record(r)
         .is_some_and(|rec| rec.kind == ArithKind::Add)
@@ -1604,7 +1604,7 @@ mod tests {
         add_cost, candidates_of, is_adder, judge_picks, misses, move_cost, serial_chains,
         serial_floor, serial_is_distinct, serial_keeps, serial_saves, with_serial,
     };
-    use sc_db::{ArithKind, ArithRecord, Db};
+    use craft_db::{ArithKind, ArithRecord, Db};
 
     const BK: AdderArch = AdderArch::BrentKung;
     const KS: AdderArch = AdderArch::KoggeStone;
@@ -1699,8 +1699,8 @@ mod tests {
         (slack, base_ps, pick_ps): (f64, i64, i64),
         forced: bool,
     ) -> (usize, Vec<usize>) {
-        use sc_bit::{BModuleId, Lit, NodeId};
-        use sc_core::id::DpRegionId;
+        use craft_bit::{BModuleId, Lit, NodeId};
+        use craft_core::id::DpRegionId;
         let lits = |from: u32| -> Vec<Lit> {
             (0..8)
                 .map(|k| Lit::new(NodeId::new(from + k), false))
@@ -1840,9 +1840,9 @@ mod tests {
 
     /// Two regions in series in one module, and a third whose result feeds its own operand
     /// through a gate outside it: `a, b -> [r0] -> g -> [r1]`, and `[r2] -> h -> [r2]`.
-    fn chain_ir() -> (sc_bit::BitIr, Vec<AdderSite>) {
-        use sc_bit::{BitIr, Lit};
-        use sc_core::id::DpRegionId;
+    fn chain_ir() -> (craft_bit::BitIr, Vec<AdderSite>) {
+        use craft_bit::{BitIr, Lit};
+        use craft_core::id::DpRegionId;
         let mut ir = BitIr::new();
         let top = ir.add_module("top");
         let a = ir.add_input(top, "a", 0).unwrap();

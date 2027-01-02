@@ -18,8 +18,8 @@
     reason = "every node a lookup asks for is in the sorted ID list that was built from the same module, and the offsets of a body fit u32 (fewer than MAX_NODES nodes)"
 )]
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
-use sc_kernel::{Csr, Waves, compact, csr_from_pairs, levels, map_range, sort_by_key};
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_kernel::{Csr, Waves, compact, csr_from_pairs, levels, map_range, sort_by_key};
 
 /// What a node is to the passes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -229,7 +229,7 @@ fn readers_csr(
 /// local index of its two fanins (read for logic nodes only). The levels come from Kahn's
 /// in-degree count (Kahn, 1962) over the fanin edges.
 ///
-/// With `parallel` the count is `sc_kernel::levels` and the sort is the kernel's, so the work is
+/// With `parallel` the count is `craft_kernel::levels` and the sort is the kernel's, so the work is
 /// parallel and the result does not depend on the thread count. Without it (a module that runs as
 /// one task among others: no parallel range may open inside the task) the same count and the same
 /// sort run on the calling thread; both give the same order. The serial count is the one
@@ -266,7 +266,7 @@ pub(in crate::map) fn level_order(
     }
 }
 
-/// `sc_kernel::levels()` on the calling thread, as the level of each node.
+/// `craft_kernel::levels()` on the calling thread, as the level of each node.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "a body has fewer than MAX_NODES nodes, so a local index fits u32"

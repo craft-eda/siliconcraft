@@ -41,7 +41,7 @@
 //! independent of the thread count.
 
 use crate::prefix::PrefixGraph;
-use sc_kernel::map_range;
+use craft_kernel::map_range;
 
 /// The level bound of an output position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 use std::sync::Arc;
 
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
@@ -19,7 +19,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn set() -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

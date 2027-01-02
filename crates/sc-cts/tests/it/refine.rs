@@ -1,10 +1,10 @@
 //! The moves of refinement on hand trees with a straight-line stage model: every expected
 //! cell, place and predicted latency is computed here from the model.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::LibCellId;
 use sc_buffer::{BufferCell, BuildKnobs, SinkWire, StageDetail, StageEst, StageModel, StageSink};
-use sc_core::geom::{Orient, Point};
-use sc_core::id::LibCellId;
 use sc_cts::refine::{
     Cx, Kind, Limits, Meas, NONE, ORIENTS, Pass, RCell, RNode, RTree, Set, SplitCx, figures,
     model_times, pass, predict_from_times, split,
@@ -626,7 +626,7 @@ fn the_moves_are_the_same_at_any_thread_count() {
     }
     let t = RTree::new(v).unwrap();
     let meas = exact(&t, &cs, &m);
-    let key = sc_kernel::determinism_check(|| {
+    let key = craft_kernel::determinism_check(|| {
         let cx = Cx {
             tree: &t,
             cells: &cs,

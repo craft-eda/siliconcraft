@@ -41,10 +41,10 @@
 
 use std::collections::VecDeque;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_core::geom::Point;
-use sc_kernel::{Job, sort_by_key, try_map};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_kernel::{Job, sort_by_key, try_map};
 
 use crate::codes::NET_COUNT;
 use crate::cost::CostModel;

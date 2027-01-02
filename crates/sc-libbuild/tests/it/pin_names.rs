@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use sc_api::diag::Severity;
+use craft_api::diag::Severity;
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, TechRc, build_multi_vt};
 
 const TECH: &str = "VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.2 ;\n WIDTH 0.1 ;\nEND m1\nSITE unit\n CLASS CORE ;\n SIZE 0.2 BY 1 ;\nEND unit\nEND LIBRARY\n";

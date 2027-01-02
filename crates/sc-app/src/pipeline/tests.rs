@@ -1,8 +1,8 @@
 //! The checks of the `pipeline` key: one test per code, with the details of its message, the
 //! canonical text, the step key and the lock.
 
-use sc_api::fact::{Fact, FactSet};
-use sc_pass::CheckKind;
+use craft_api::fact::{Fact, FactSet};
+use craft_pass::CheckKind;
 use serde_json::json;
 
 use super::*;
@@ -11,7 +11,7 @@ use crate::config::{
 };
 use crate::flow::Flow;
 use crate::resolve::{namespaces, resolve};
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 fn reg() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

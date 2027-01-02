@@ -8,7 +8,7 @@
 //! then proves the claims and rewrites the Bit IR (`prove.rs`, `apply.rs`); built with
 //! [`SeqConstprop::new`] it changes nothing.
 //!
-//! The classification of the registers is one task per module (`sc_kernel::try_map`, read-only on
+//! The classification of the registers is one task per module (`craft_kernel::try_map`, read-only on
 //! the Bit IR, results in module order), so the notes come in module order at any thread count.
 //! Memory: the facts hold one entry per input bit with a fact; a task holds the registers of its
 //! module. The fact pass is serial and linear in the instance pins (see [`facts`]).
@@ -21,10 +21,10 @@ pub mod fixpoint;
 pub mod prove;
 pub mod rounds;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_kernel::Env;
 use sc_check::CheckOpts;
-use sc_kernel::Env;
 
 use crate::codes::{
     SYN0902, SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911,
@@ -33,11 +33,11 @@ use crate::codes::{
 use crate::dce::BitSubject;
 pub use apply::HoldRefinement;
 pub use check::{Held, HoldCheck};
+use craft_pass::{CheckKind, InPassRule, IrKind, Pass, PassMeta};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
 pub use prove::{Hyp, ProofSet};
 pub use rounds::{PortHyp, RoundStats};
-use sc_pass::{CheckKind, InPassRule, IrKind, Pass, PassMeta};
 
 /// The deepest chain of registers that the synchroniser rule follows.
 const SYNC_DEPTH: u32 = 8;
@@ -169,7 +169,7 @@ impl SeqConstprop {
         "Replace the registers that only hold their reset value by that constant",
         IrKind::Bit,
     )
-    .with_parts(&[sc_api::fact::Fact::Bit], &[sc_api::fact::Fact::Bit])
+    .with_parts(&[craft_api::fact::Fact::Bit], &[craft_api::fact::Fact::Bit])
     .with_knobs(&[
         "synth",
         "run.self_check",
@@ -189,9 +189,9 @@ impl SeqConstprop {
         "facts", "fixpoint", "proof", "rewrite", "reprove", "rebuild",
     ])
     .with_facts(
-        &[sc_api::fact::Fact::Bit],
+        &[craft_api::fact::Fact::Bit],
         &[],
-        &[sc_api::fact::Fact::Netlist],
+        &[craft_api::fact::Fact::Netlist],
     )
     .with_gate("synth.seq_constprop")
     .with_after(&["legalize_dff"])
@@ -247,7 +247,7 @@ impl Pass<BitSubject> for SeqConstprop {
         self.facts = Facts::compute(ir, &self.inputs, &subject.kept);
         let mods = ir.modules();
         let (facts, ir_ref) = (&self.facts, ir);
-        let counts = sc_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
+        let counts = craft_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
         drop(facts_phase);
         let fixpoint_phase = env.live.phase("fixpoint");
         let opts = rounds::Options {

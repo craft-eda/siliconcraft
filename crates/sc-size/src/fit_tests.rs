@@ -1,7 +1,7 @@
 //! Unit tests of the table fits on hand-made tables.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::{Table, TableVar};
+use craft_db::library::{Table, TableVar};
 
 use crate::fit::{Grid, SizeTable, axis_points, estimate_of, minorant_of};
 

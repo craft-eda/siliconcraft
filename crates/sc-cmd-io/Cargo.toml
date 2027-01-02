@@ -10,21 +10,21 @@ workspace = true
 
 [dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
-sc-api = { path = "../sc-api" }
-sc-bit = { path = "../sc-bit" }
+craft-api = { path = "../craft-api" }
+craft-bit = { path = "../craft-bit" }
 sc-bookshelf = { path = "../sc-bookshelf" }
-sc-core = { path = "../sc-core" }
+craft-core = { path = "../craft-core" }
 sc-ctree = { path = "../sc-ctree" }
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }
 sc-def = { path = "../sc-def" }
 sc-dft = { path = "../sc-dft" }
 sc-floorplan = { path = "../sc-floorplan" }
-sc-format = { path = "../sc-format" }
+craft-format = { path = "../craft-format" }
 sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-mmap = { path = "../sc-mmap" }
+craft-mmap = { path = "../craft-mmap" }
 sc-power = { path = "../sc-power" }
 sc-power-intent = { path = "../sc-power-intent" }
 sc-saif = { path = "../sc-saif" }
@@ -34,9 +34,9 @@ sc-spef = { path = "../sc-spef" }
 sc-synth = { path = "../sc-synth" }
 sc-timing = { path = "../sc-timing" }
 sc-upf = { path = "../sc-upf" }
-sc-wave = { path = "../sc-wave" }
-sc-word = { path = "../sc-word" }
-sc-word-lean = { path = "../sc-word-lean" }
+craft-wave = { path = "../craft-wave" }
+craft-word = { path = "../craft-word" }
+craft-lean = { path = "../craft-lean" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

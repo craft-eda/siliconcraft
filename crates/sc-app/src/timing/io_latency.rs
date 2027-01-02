@@ -5,18 +5,18 @@
 //! to the constraints as one constraint file of its own, so it changes only the constraints and
 //! the step can be undone.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_timing::io_latency::plan;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 use sc_timing::ctx::{KNOBS_NO_MODEL, clock_network_timer_of};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(SetIoLatencyCmd));
 }
 
@@ -118,14 +118,14 @@ timing.set_io_latency -label io_latency
                 .map(str::to_owned)
                 .collect();
             if modes.is_empty() {
-                modes.push(sc_db::constraints::DEFAULT_MODE.to_owned());
+                modes.push(craft_db::constraints::DEFAULT_MODE.to_owned());
             }
             let corner = snap.design.corners.first().map(|c| c.name.clone());
             (modes, corner)
         };
         let many = modes.len() > 1;
         let mut clocks: Vec<IoLatencyRow> = Vec::new();
-        let mut adds: Vec<(String, Vec<sc_db::constraints::Constraint>)> = Vec::new();
+        let mut adds: Vec<(String, Vec<craft_db::constraints::Constraint>)> = Vec::new();
         let mut later_notes: Vec<Diagnostic> = Vec::new();
         for mode in &modes {
             let mut t = clock_network_timer_of(ctx, Some(mode))?;
@@ -141,9 +141,9 @@ timing.set_io_latency -label io_latency
             let cmds = p
                 .commands(res)
                 .into_iter()
-                .map(|cmd| sc_db::constraints::Constraint {
+                .map(|cmd| craft_db::constraints::Constraint {
                     file: 0,
-                    at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
+                    at: craft_db::constraints::SrcSpan { start: 0, end: 0 },
                     cmd,
                 })
                 .collect::<Vec<_>>();

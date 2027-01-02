@@ -7,11 +7,11 @@
 //! and the counters belong to one command and are never served to another. It does not cross a
 //! step: it is history of the command, not a function of the snapshot.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::Epoch;
-use sc_db::dont_touch::DontTouch;
-use sc_db::{Db, Design, LibSet};
-use sc_kernel::{Analysis, Env, Refresh, Rollback};
+use craft_api::diag::Diagnostic;
+use craft_core::id::Epoch;
+use craft_db::dont_touch::DontTouch;
+use craft_db::{Db, Design, LibSet};
+use craft_kernel::{Analysis, Env, Refresh, Rollback};
 
 use crate::guard::Blocked;
 use crate::segment::{Hier, HierDelta, HierWork, NetSegments};
@@ -270,7 +270,7 @@ impl Analysis for HierState {
     }
 
     /// The value serves one command, never a second one at the same epoch.
-    fn current(&self, _: &sc_db::Snapshot) -> bool {
+    fn current(&self, _: &craft_db::Snapshot) -> bool {
         false
     }
 

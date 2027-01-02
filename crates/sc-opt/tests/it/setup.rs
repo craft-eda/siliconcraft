@@ -1,11 +1,11 @@
 //! The setup candidates of a stage, on a linear stage model with exact expected figures.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PortId};
+use craft_db::LibSet;
 use sc_buffer::{BufferCell, Sizes, StageDetail, StageEst, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
-use sc_db::LibSet;
 use sc_opt::setup::{
     AREA_UNIT, Candidate, CellData, Cells, Class, Dir, Env, FanIn, FanLoad, Kind, Limits, Move,
     NetRef, Next, PinData, Shares, Side, Sink, Stage, candidates, rank, score, swap_loads,

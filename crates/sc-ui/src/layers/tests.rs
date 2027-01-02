@@ -402,7 +402,7 @@ fn the_layers_filter_is_the_shared_fuzzy_matcher() {
 }
 
 /// F1: the Layers filter and the trigram index of the hierarchy hold no matcher of their own: the
-/// only matching is `sc_core::fuzzy` (and, for a hierarchy glob, `sc_core::names::glob`, called by
+/// only matching is `craft_core::fuzzy` (and, for a hierarchy glob, `craft_core::names::glob`, called by
 /// the hierarchy index).
 #[test]
 fn the_filters_hold_no_matcher_of_their_own() {

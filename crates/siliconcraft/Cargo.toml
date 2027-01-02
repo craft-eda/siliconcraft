@@ -1,0 +1,49 @@
+[package]
+autotests = false
+name = "siliconcraft"
+version = "0.0.1-rc.1"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "SiliconCraft command line: physical-aware synthesis and place and route."
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "siliconcraft"
+path = "src/main.rs"
+
+[features]
+default = ["tui"]
+# The features of `craft-cli`, handed on: see its manifest for what each one builds.
+tui = ["craft-cli/tui"]
+highlight = ["craft-cli/highlight"]
+# Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
+tracy = ["dep:sc-app", "sc-app/tracy"]
+# Tracy memory profile of every allocation. Costly: use it with a viewer attached.
+tracy-alloc = ["tracy"]
+
+[dependencies]
+mimalloc = { workspace = true }
+sc-app = { path = "../sc-app", optional = true }
+craft-cli = { path = "../craft-cli", default-features = false }
+craft-cmd-base = { path = "../craft-cmd-base" }
+craft-worker = { path = "../craft-worker" }
+
+[dev-dependencies]
+sc-server = { path = "../sc-server", features = ["testing"] }
+sc-tiles = { path = "../sc-tiles" }
+serde_json = { workspace = true }
+tempfile = "3.27.0"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# The only package that `dist` releases (`dist-workspace.toml`); the archive is named after it.
+# `publish` is false for the whole workspace, which `dist` reads as "not released" without this.
+[package.metadata.dist]
+dist = true

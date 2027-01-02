@@ -1,18 +1,18 @@
-//! The one occurrence walk of `sc-db` against the readers that kept their own walk or their own
-//! order: the checker's flat wires (`sc-equiv-model`) for the Word IR, and the module prefixes
+//! The one occurrence walk of `craft-db` against the readers that kept their own walk or their own
+//! order: the checker's flat wires (`craft-model`) for the Word IR, and the module prefixes
 //! (plain and checked) for the design. The fixtures are small deep trees (the corpus designs are
 //! too heavy for a test): three levels, sharing at two levels, a dead instance row.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::collections::BTreeMap;
 
-use sc_db::hier::{PrefixError, SharedModule, module_prefixes, module_prefixes_checked};
-use sc_db::occurrence::{occurrence_counts, occurrences, occurrences_once};
-use sc_db::{Db, Design, MasterRef};
-use sc_equiv::model::content::{group_by_content, occurrences_of};
-use sc_equiv::model::ir::{Inst, InstTarget, Model, Module, ModuleId, net_inst_name};
-use sc_equiv::model::wires::{Leaf, flat_wires};
-use sc_equiv::word::{read_text, to_model};
+use craft_db::hier::{PrefixError, SharedModule, module_prefixes, module_prefixes_checked};
+use craft_db::occurrence::{occurrence_counts, occurrences, occurrences_once};
+use craft_db::{Db, Design, MasterRef};
+use fc_equiv::model::content::{group_by_content, occurrences_of};
+use fc_equiv::model::ir::{Inst, InstTarget, Model, Module, ModuleId, net_inst_name};
+use fc_equiv::model::wires::{Leaf, flat_wires};
+use fc_equiv::word::{read_text, to_model};
 
 fn text_of(l: &Leaf) -> String {
     let at = if l.path.is_root() {
@@ -56,7 +56,7 @@ module \"top\" {
 }
 ";
 
-/// `WordIr::flat_wires` (on the walk of `sc-db`) is the flat wires of the checker's own walk.
+/// `WordIr::flat_wires` (on the walk of `craft-db`) is the flat wires of the checker's own walk.
 #[test]
 fn the_word_walk_gives_the_wires_of_the_checkers_walk() {
     let ir = read_text(DEEP, "t.wir").unwrap().0;
@@ -93,7 +93,7 @@ fn the_word_walk_gives_the_wires_of_the_checkers_walk() {
     assert_eq!(walk.len(), 7);
 }
 
-/// The checker's own walk over its model lists the occurrences of the walk of `sc-db`: the same
+/// The checker's own walk over its model lists the occurrences of the walk of `craft-db`: the same
 /// paths and the same modules, in the same order.
 #[test]
 fn the_walk_agrees_with_the_db_walk() {
@@ -203,7 +203,7 @@ fn design(insts: &[(&str, &str, &str)], dead: &str) -> Design {
     for &(name, parent, master) in insts {
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 ids[parent],
                 MasterRef::Module(ids[master]),
@@ -308,10 +308,10 @@ fn shared_modules_are_reported_alike_by_the_table_and_both_variants() {
 fn a_shared_module_is_the_one_diagnostic_db0225() {
     let d = shared();
     let shared = module_prefixes(&d).unwrap_err();
-    let e = sc_db::hier::module_prefixes_or_diagnostic(&d).unwrap_err();
+    let e = craft_db::hier::module_prefixes_or_diagnostic(&d).unwrap_err();
     assert_eq!(e, shared.diagnostic());
     assert_eq!(e.code().as_str(), "DB0225");
-    assert_eq!(e.severity(), sc_api::diag::Severity::Error);
+    assert_eq!(e.severity(), craft_api::diag::Severity::Error);
     assert_eq!(
         e.message,
         "module `c` is instantiated more than once (1 more, such as `u1/y`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
@@ -325,9 +325,9 @@ fn a_shared_module_is_the_one_diagnostic_db0225() {
 /// and the stage it names is one that `synthesize` takes.
 #[test]
 fn the_advice_of_db0225_names_registered_commands() {
-    let build = sc_cmd_base::BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    let build = craft_cmd_base::BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
     let reg = sc_app::Registry::standard(&build).unwrap();
-    let e = sc_db::hier::module_prefixes_or_diagnostic(&shared()).unwrap_err();
+    let e = craft_db::hier::module_prefixes_or_diagnostic(&shared()).unwrap_err();
     let spans: Vec<&str> = e.message.split('`').skip(1).step_by(2).collect();
     let words: Vec<&str> = spans
         .iter()

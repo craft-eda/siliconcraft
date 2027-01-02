@@ -1,10 +1,10 @@
 //! The input and result of the tree builder for one flat net. Plain data; the terminals, the
 //! buffer cells and the stage model are those of `sc-buffer`, the timer side is in `sc-app`.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::InstId;
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, StageModel, Term};
-use sc_core::geom::Point;
-use sc_core::id::InstId;
 
 use crate::plan::BufferPlan;
 use crate::segment::Segments;
@@ -70,7 +70,7 @@ pub struct NetInput<'a> {
     /// a net of one segment in the top with a cell pin as its driver: the port keeps that net, so
     /// when a buffer drives it the driver and the loads that stay move to the net of the buffer
     /// (`BufferPlan::swap_root_net`).
-    pub keep_port: Option<sc_core::id::PortId>,
+    pub keep_port: Option<craft_core::id::PortId>,
 }
 
 /// The tree of a net that the step model prices as an ideal buffer tree: the gain regime of

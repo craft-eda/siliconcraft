@@ -1,6 +1,6 @@
 //! The routing layers of a design with their tracks, and the shapes that block them.
 //!
-//! The tracks of a layer are those of `sc_db::tracks::tracks_of` in its preferred direction:
+//! The tracks of a layer are those of `craft_db::tracks::tracks_of` in its preferred direction:
 //! the design's track patterns (DEF `TRACKS`, or those of `floorplan.init` and
 //! `floorplan.tracks`), else the track rule of the floorplan on the layer's LEF `PITCH` and
 //! `OFFSET` over the area, with the note `GRD0014`.
@@ -25,16 +25,16 @@
 //! any thread count. The via definitions are turned into shapes once each before the vias are
 //! read. Memory: 20 bytes per shape while sorting, then 16 bytes per shape.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect, place_rect, turn_rect};
-use sc_core::id::{InstId, LayerId, LibCellId};
-use sc_db::library::{Direction, LayerKind, Shape};
-use sc_db::tracks::{Made, Tracks, tracks_of};
-use sc_db::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect, place_rect, turn_rect};
+use craft_core::id::{InstId, LayerId, LibCellId};
+use craft_db::library::{Direction, LayerKind, Shape};
+use craft_db::tracks::{Made, Tracks, tracks_of};
+use craft_db::{
     BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, TrackDir, ViaRef,
     seg_rect,
 };
-use sc_kernel::{for_chunks_mut, sort_by, try_map};
+use craft_kernel::{for_chunks_mut, sort_by, try_map};
 
 use crate::capacity::TrackLayer;
 use crate::codes::{
@@ -370,7 +370,7 @@ pub fn special_wires(
 /// The shapes of a cell that take tracks: its obstructions and the shapes of every pin, supply
 /// pins included (the reference global router counts both the same way, `findInstancesObstructions`
 /// of `OpenROAD` `GlobalRouter.cpp`).
-fn cell_shapes(m: &sc_db::library::Master) -> impl Iterator<Item = &Shape> {
+fn cell_shapes(m: &craft_db::library::Master) -> impl Iterator<Item = &Shape> {
     m.obstructions
         .iter()
         .chain(m.pins.iter().flat_map(|p| p.shapes.iter()))

@@ -3,8 +3,8 @@
 //! design builders.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::coverage::Support;
-use sc_api::diag::{Diagnostic, Severity};
+use craft_api::coverage::Support;
+use craft_api::diag::{Diagnostic, Severity};
 use sc_def::codes::{DEF0003, DEF0005, DEF0007, DEF0008, DEF0012, DEF0017, DEF0018};
 use sc_def::{self as def, DefScanChain, ScanChains, ScanItem};
 
@@ -45,7 +45,7 @@ fn some(s: &str) -> Option<String> {
 
 #[test]
 fn the_sample_file_reads() {
-    let (d, diags) = read_ok(sc_testdata::SCANCHAINS_58_DEF);
+    let (d, diags) = read_ok(craft_testdata::SCANCHAINS_58_DEF);
     assert!(
         diags.iter().all(|x| x.severity() != Severity::Error),
         "{diags:#?}"
@@ -336,7 +336,7 @@ fn a_declared_count_that_differs_is_a_warning_and_does_not_size_anything() {
 #[test]
 fn a_cut_sample_file_never_panics() {
     // Every prefix of the sample file reads to a result and does not panic.
-    let src = sc_testdata::SCANCHAINS_58_DEF;
+    let src = craft_testdata::SCANCHAINS_58_DEF;
     for end in 0..=src.len() {
         let _ = def::read(&src.as_bytes()[..end], "t.def");
     }

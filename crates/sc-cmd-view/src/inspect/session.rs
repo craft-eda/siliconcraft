@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use sc_db::{Db, Snapshot};
+use craft_db::{Db, Snapshot};
 
 use super::{Built, Error, NetIndex};
 

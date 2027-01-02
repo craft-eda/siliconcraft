@@ -1,15 +1,15 @@
 //! The commands of `sc_cmd_io::sdc`, through the registry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
-use sc_db::Db;
-use sc_db::checkpoint::{CheckpointHash, write};
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::Db;
+use craft_db::checkpoint::{CheckpointHash, write};
+use craft_kernel::Ctx;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -42,10 +42,10 @@ fn read_sdc_contract() {
     let m = reg.command("io.read_sdc").unwrap().meta();
     assert_eq!(m.inputs, ["files"]);
     assert!(m.outputs.is_empty() && m.knobs.is_empty());
-    assert_eq!(m.provides, [sc_api::fact::Fact::Constraints]);
+    assert_eq!(m.provides, [craft_api::fact::Fact::Constraints]);
     assert!(m.requires.is_empty() && m.invalidates.is_empty());
     assert!(m.undoable);
-    assert_eq!(m.kind, sc_api::command::CommandKind::Mutation);
+    assert_eq!(m.kind, craft_api::command::CommandKind::Mutation);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn two_files_keep_spans() {
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read(&cp, dir.path(), &sc_app::sections::section_registry()).unwrap();
+        craft_db::checkpoint::read(&cp, dir.path(), &sc_app::sections::section_registry()).unwrap();
     let set = db.snapshot().design.constraints.clone();
     assert_eq!(set.files, [a, b]);
     assert_eq!(set.cmds.len(), 2);
@@ -127,7 +127,7 @@ fn read_sdc_error_fails_step() {
     let e = assert_failed_step_changes_nothing(&[top], "SDC0002");
     assert!(matches!(
         e.locations.first(),
-        Some(sc_api::diag::Location::Span { .. })
+        Some(craft_api::diag::Location::Span { .. })
     ));
     let nested = write_file(dir.path(), "nested.sdc", "set x [foreach p {a b} { }]\n");
     assert_failed_step_changes_nothing(&[nested], "SDC0013");
@@ -150,7 +150,7 @@ fn read_sdc_later_file_error_drops_earlier_file() {
     let e = run(&reg, &mut ctx, json!({"files": [ok, bad.clone()]})).unwrap_err();
     assert_eq!(e.code().as_str(), "SDC0004");
     match e.locations.first() {
-        Some(sc_api::diag::Location::Span { file, .. }) => assert_eq!(file, &bad),
+        Some(craft_api::diag::Location::Span { file, .. }) => assert_eq!(file, &bad),
         other => panic!("no span: {other:?}"),
     }
     let snap = ctx.db.snapshot();
@@ -213,7 +213,7 @@ fn read_sdc_variables_come_from_the_flow_and_from_the_file_before() {
     assert_eq!(out["commands"], 1);
     assert_eq!(out["by_command"], json!({"CreateClock": 1}));
     let set = ctx.db.snapshot().design.constraints.clone();
-    let sc_db::constraints::Cmd::CreateClock { name, period, .. } = &set.cmds[0].cmd else {
+    let craft_db::constraints::Cmd::CreateClock { name, period, .. } = &set.cmds[0].cmd else {
         panic!("{:?}", set.cmds[0]);
     };
     assert_eq!((name.as_deref(), *period), (Some("c1"), 5.0));
@@ -251,7 +251,7 @@ fn read_sdc_skips_and_declared_missing_objects() {
     let cmds = &ctx.db.snapshot().design.constraints.cmds;
     assert!(matches!(
         &cmds[2].cmd,
-        sc_db::constraints::Cmd::KnownMissing { pattern, reason }
+        craft_db::constraints::Cmd::KnownMissing { pattern, reason }
             if pattern == "u/*/SR" && reason == "inside the pad"
     ));
     let (events, _) = ctx.env.events.take_sorted();
@@ -481,11 +481,11 @@ const GATE: &str = "set d [get_ports -quiet missing_i]\n\
 
 fn first_pattern(ctx: &Ctx) -> Vec<String> {
     let snap = ctx.db.snapshot();
-    let sc_db::constraints::Cmd::SetIoDelay { ports, .. } = &snap.design.constraints.cmds[0].cmd
+    let craft_db::constraints::Cmd::SetIoDelay { ports, .. } = &snap.design.constraints.cmds[0].cmd
     else {
         panic!("{:?}", snap.design.constraints.cmds[0].cmd);
     };
-    let sc_db::constraints::ObjSpec::Query(q) = &ports[0] else {
+    let craft_db::constraints::ObjSpec::Query(q) = &ports[0] else {
         panic!("{:?}", ports[0]);
     };
     q.patterns.clone()
@@ -499,8 +499,9 @@ fn read_sdc_sizes_a_port_query_from_the_netlist_top() {
     let mut ctx = Ctx::new(Db::new());
     let mut t = ctx.db.begin();
     let top = t.add_module("top");
-    t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
-    t.add_port(top, "inputs_i", Some(0), sc_db::PortDir::Input)
+    t.add_port(top, "clk", None, craft_db::PortDir::Input)
+        .unwrap();
+    t.add_port(top, "inputs_i", Some(0), craft_db::PortDir::Input)
         .unwrap();
     t.set_top(Some(top)).unwrap();
     let _ = t.commit("setup");
@@ -511,7 +512,7 @@ fn read_sdc_sizes_a_port_query_from_the_netlist_top() {
     let mut ctx = Ctx::new(Db::new());
     let mut t = ctx.db.begin();
     let top = t.add_module("top");
-    t.add_port(top, "missing_i", None, sc_db::PortDir::Input)
+    t.add_port(top, "missing_i", None, craft_db::PortDir::Input)
         .unwrap();
     t.set_top(Some(top)).unwrap();
     let _ = t.commit("setup");
@@ -546,19 +547,22 @@ fn read_sdc_counts_the_ports_of_the_netlist_top_only() {
     let mut t = ctx.db.begin();
     let top = t.add_module("top");
     let other = t.add_module("other");
-    t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
-    t.add_port(top, "v", Some(0), sc_db::PortDir::Input)
+    t.add_port(top, "clk", None, craft_db::PortDir::Input)
         .unwrap();
-    t.add_port(top, "v", Some(1), sc_db::PortDir::Input)
+    t.add_port(top, "v", Some(0), craft_db::PortDir::Input)
         .unwrap();
-    t.add_port(top, "q", None, sc_db::PortDir::Output).unwrap();
-    t.add_port(top, "pad", None, sc_db::PortDir::Inout).unwrap();
+    t.add_port(top, "v", Some(1), craft_db::PortDir::Input)
+        .unwrap();
+    t.add_port(top, "q", None, craft_db::PortDir::Output)
+        .unwrap();
+    t.add_port(top, "pad", None, craft_db::PortDir::Inout)
+        .unwrap();
     // A port that was deleted and a port of another module are not top ports.
     let dead = t
-        .add_port(top, "gone", None, sc_db::PortDir::Input)
+        .add_port(top, "gone", None, craft_db::PortDir::Input)
         .unwrap();
     t.delete_port(dead).unwrap();
-    t.add_port(other, "other_i", None, sc_db::PortDir::Input)
+    t.add_port(other, "other_i", None, craft_db::PortDir::Input)
         .unwrap();
     t.set_top(Some(top)).unwrap();
     let _ = t.commit("setup");
@@ -575,7 +579,7 @@ fn read_sdc_counts_the_ports_of_the_netlist_top_only() {
     let mut ctx2 = Ctx::new(Db::new());
     let mut t = ctx2.db.begin();
     let top = t.add_module("top");
-    t.add_port(top, "other_i", None, sc_db::PortDir::Input)
+    t.add_port(top, "other_i", None, craft_db::PortDir::Input)
         .unwrap();
     t.set_top(Some(top)).unwrap();
     let _ = t.commit("setup");
@@ -586,13 +590,13 @@ fn read_sdc_counts_the_ports_of_the_netlist_top_only() {
 fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
     let mut ctx = Ctx::new(Db::new());
     let mut t = ctx.db.begin();
-    let mut bit = sc_bit::BitIr::new();
+    let mut bit = craft_bit::BitIr::new();
     let m = bit.add_module("top");
     let x = bit.add_input(m, "x", 0).unwrap();
     let v0 = bit.add_input(m, "v", 0).unwrap();
     bit.add_input(m, "v", 1).unwrap();
     bit.add_output(m, "o", 0, x).unwrap();
-    bit.add_tri_output(m, "t", 0, x, v0, sc_core::id::LibCellId::new(0))
+    bit.add_tri_output(m, "t", 0, x, v0, craft_core::id::LibCellId::new(0))
         .unwrap();
     bit.add_inout(m, "pad", 0).unwrap();
     // A module that top instantiates is not the top.
@@ -616,7 +620,7 @@ fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
     // A port that exists makes a size non-zero.
     let mut ctx2 = Ctx::new(Db::new());
     let mut t = ctx2.db.begin();
-    let mut bit = sc_bit::BitIr::new();
+    let mut bit = craft_bit::BitIr::new();
     let m = bit.add_module("top");
     bit.add_input(m, "missing_i", 0).unwrap();
     t.set_extension(std::sync::Arc::new(bit)).unwrap();
@@ -634,7 +638,7 @@ fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
 fn word_session(text: &str) -> Ctx {
     let mut ctx = Ctx::new(Db::new());
     let mut t = ctx.db.begin();
-    let (ir, _) = sc_word::parse(text, "top.sw", &mut t).unwrap();
+    let (ir, _) = craft_word::parse(text, "top.sw", &mut t).unwrap();
     t.set_extension(std::sync::Arc::new(ir)).unwrap();
     let _ = t.commit("setup");
     ctx
@@ -706,7 +710,7 @@ fn read_sdc_two_tops_in_the_bit_ir_have_no_port_list() {
     );
     let mut ctx = Ctx::new(Db::new());
     let mut t = ctx.db.begin();
-    let mut bit = sc_bit::BitIr::new();
+    let mut bit = craft_bit::BitIr::new();
     bit.add_module("a");
     bit.add_module("b");
     t.set_extension(std::sync::Arc::new(bit)).unwrap();
@@ -728,7 +732,7 @@ fn read_sdc_without_a_top_cannot_size_a_port_query() {
 
 /// A session with the sky130 library built and loaded.
 fn sky130_session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -738,7 +742,7 @@ fn sky130_session(reg: &Registry, dir: &std::path::Path) -> Ctx {
     cells.sort();
     let sclib = dir.join("hd.sclib").display().to_string();
     let mut ctx = Ctx::new(Db::new());
-    for d in <sc_libbuild::LibFitKnobs as sc_api::knob::Knobs>::defs() {
+    for d in <sc_libbuild::LibFitKnobs as craft_api::knob::Knobs>::defs() {
         ctx.env.knobs.insert(d.name, d.default);
     }
     let p = json!({
@@ -787,14 +791,14 @@ fn read_sdc_driving_cell_not_in_the_libraries_warns() {
         .collect();
     assert_eq!(ds.len(), 2, "{ds:?}");
     let a = &ds[0];
-    assert_eq!(a.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(a.severity(), craft_api::diag::Severity::Warning);
     assert!(a.message.contains("`INVx1_ASAP7_75t_R`"), "{}", a.message);
     assert!(a.message.contains(&format!("{f}:3")), "{}", a.message);
     match a.locations.first() {
-        Some(sc_api::diag::Location::Span { file, start, .. }) => {
+        Some(craft_api::diag::Location::Span { file, start, .. }) => {
             assert_eq!(file, &f);
             assert_eq!(
-                sc_api::diag::text_index(*start),
+                craft_api::diag::text_index(*start),
                 text.find("set_driving_cell -lib_cell INVx1").unwrap()
             );
         }

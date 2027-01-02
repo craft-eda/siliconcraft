@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::ErrorKind;
 
-use sc_api::diag::Diagnostic;
-use sc_api::json::canonical_bytes;
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::json::canonical_bytes;
+use craft_api::knob::{KnobValue, KnobValues};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -21,9 +21,9 @@ use crate::flow::{Flow, Hook, Step};
 use crate::param_path::values;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, reads};
-use sc_cmd_base::BuildId;
-use sc_db::checkpoint::{CheckpointHash, StepKey};
-use sc_worker::Workers;
+use craft_cmd_base::BuildId;
+use craft_db::checkpoint::{CheckpointHash, StepKey};
+use craft_worker::Workers;
 
 /// The tuple that, with the inputs, knobs and seed, fixes the deterministic outputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -213,11 +213,11 @@ fn producer(
 }
 
 fn hex_text(hash: blake3::Hash) -> String {
-    sc_core::digest::blake3_text(hash.as_bytes())
+    craft_core::digest::blake3_text(hash.as_bytes())
 }
 
 fn blake3_text(bytes: &[u8]) -> String {
-    sc_core::digest::blake3_bytes(bytes)
+    craft_core::digest::blake3_bytes(bytes)
 }
 
 /// The digest of one input file: the body digest of a `.sclib` (read from its header
@@ -238,7 +238,7 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
         .extension()
         .is_some_and(|e| e == "sclib")
     {
-        let digest = sc_db::library::format::body_digest(&mut file)
+        let digest = craft_db::library::format::body_digest(&mut file)
             .map_err(|e| in_step(read_error(path, &e)))?
             .map_err(|e| in_step(Diagnostic::from(e)))?;
         return Ok(hex_text(blake3::Hash::from_bytes(digest)));
@@ -251,7 +251,7 @@ fn file_digest(path: &str, step: &str, param: &str) -> Result<String, Diagnostic
 }
 
 fn read_error(path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(sc_format::IO0002, format!("cannot read `{path}`: {e}"))
+    Diagnostic::new(craft_format::IO0002, format!("cannot read `{path}`: {e}"))
 }
 
 /// Where the content of an input path comes from.
@@ -666,18 +666,18 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_api::knob::Knobs;
-    use sc_db::library::{DelayKind, Library, Meta, encode};
-    use sc_kernel::Ctx;
+    use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use craft_api::knob::Knobs;
+    use craft_db::library::{DelayKind, Library, Meta, encode};
+    use craft_kernel::Ctx;
     use serde::Deserialize;
 
     use super::*;
     use crate::knobs::{DiagKnobs, RunKnobs};
     use crate::resolve::resolve;
-    use sc_cmd_base::parse_set;
+    use craft_cmd_base::parse_set;
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Demo knobs.
         pub struct DemoKnobs in "demo" {
             /// Density.
@@ -687,7 +687,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Other knobs.
         pub struct OtherKnobs in "other" {
             /// X.
@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Timing repair knobs.
         pub struct OptTimingKnobs in "opt.repair_timing" {
             /// Margin.
@@ -703,7 +703,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// A knob of the placed restructuring.
         pub struct OptRestructureBand in "opt.restructure" {
             /// Band.
@@ -711,7 +711,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// A knob of the area recovery.
         pub struct OptRecoveryPasses in "opt.recovery" {
             /// Passes.
@@ -719,7 +719,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// A knob that a later build adds to the namespace of the timing repair.
         pub struct OptTimingNew in "opt.repair_timing" {
             /// Fresh.
@@ -727,7 +727,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Design rule knobs.
         pub struct OptDesignKnobs in "opt.repair_design" {
             /// Slew.
@@ -735,7 +735,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Design rule knobs of a build that changed the default.
         pub struct OptDesignKnobs2 in "opt.repair_design" {
             /// Slew.
@@ -1303,15 +1303,17 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
-            route: sc_db::library::RouteRules::default(),
+            rc_model: None,
+            extra: craft_db::library::LibraryExtra::default(),
+            route: craft_db::library::RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
             delay: DelayKind::Liberty,
             ref_slew: None,
-            thresholds: sc_db::library::Thresholds::default(),
-            design_rules: sc_db::library::DesignRules::default(),
-            wire_loads: sc_db::library::WireLoads::default(),
+            thresholds: craft_db::library::Thresholds::default(),
+            design_rules: craft_db::library::DesignRules::default(),
+            wire_loads: craft_db::library::WireLoads::default(),
             nom_voltage_v: None,
             operating_conditions: Vec::new(),
             default_operating_conditions: None,

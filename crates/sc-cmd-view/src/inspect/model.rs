@@ -9,11 +9,11 @@
 //! name is the path of instance names from the top module and then the local name (see
 //! `names.rs`), so two modules with the same local name are told apart by their paths.
 
-use sc_core::id::{NetId, PinId, PortId};
-use sc_core::names::NameLookup;
+use craft_core::id::{NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::Design;
 use sc_ctree::Obj;
 use sc_ctree::netlist::{net_name, obj_name};
-use sc_db::Design;
 
 use super::{Error, Kind, instance_live, invalid, module_live, net_live};
 

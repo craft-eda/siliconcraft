@@ -2,7 +2,7 @@
 //!
 //! Two ops with the same kind, attributes, width, datapath region tag and operands make the
 //! same value; the pass keeps the one with the lowest ID and makes the readers of the others
-//! read it (hash-based value numbering, see [`sc_word::numbering`] for the key). It works inside
+//! read it (hash-based value numbering, see [`craft_word::numbering`] for the key). It works inside
 //! one module: equal values in two modules are two definitions, and the lowering inlines them
 //! before the Bit IR hash sees them.
 //!
@@ -28,10 +28,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Anchor, NumberFault, Numbering, UndefRecord, UndefValue, WModuleId, WordIr, number_module_with,
 };
 
@@ -163,9 +163,12 @@ impl Gvn {
         "Make equal Word IR values one value (common subexpression elimination) inside each module",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["width_reduce"])
     .with_gate("synth.word.gvn")
     .with_check(CheckKind::Output {

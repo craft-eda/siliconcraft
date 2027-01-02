@@ -15,9 +15,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BIT0103, BModuleId};
-use sc_logic::{Fanouts, Network, Storage};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BIT0103, BModuleId};
+use craft_logic::{Fanouts, Network, Storage};
 
 /// The most nodes of a loop that its message lists, as in the verifier.
 const SHOWN: usize = 8;
@@ -25,7 +25,7 @@ const SHOWN: usize = 8;
 /// How a node is named in the message: its row, or the local id of a gate made in the session.
 fn name(row_of: &impl Fn(u32) -> Option<u32>, n: u32) -> String {
     match row_of(n) {
-        Some(r) => sc_bit::NodeId::new(r).to_string(),
+        Some(r) => craft_bit::NodeId::new(r).to_string(),
         None => format!("local node {n}"),
     }
 }
@@ -33,7 +33,7 @@ fn name(row_of: &impl Fn(u32) -> Option<u32>, n: u32) -> String {
 /// How a node of the loop reads in the message: its name and its kind.
 fn describe<N: Storage>(net: &N, row_of: &impl Fn(u32) -> Option<u32>, n: u32) -> String {
     let kind = match net.gate_of(n).map(|g| g.kind) {
-        Some(sc_logic::Kind::Xor) => "xor",
+        Some(craft_logic::Kind::Xor) => "xor",
         _ => "and",
     };
     format!("{} ({kind})", name(row_of, n))
@@ -42,12 +42,12 @@ fn describe<N: Storage>(net: &N, row_of: &impl Fn(u32) -> Option<u32>, n: u32) -
 /// The `BIT0103` diagnostics of the loops through the gates of `from` (local ids), see the
 /// module.
 pub(super) fn loops_from<S>(
-    net: &sc_logic::BitNet<S>,
+    net: &craft_logic::BitNet<S>,
     module: BModuleId,
     from: &[u32],
 ) -> Vec<Diagnostic>
 where
-    S: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
+    S: std::borrow::BorrowMut<craft_bit::BitIr> + Sync,
 {
     let row_of = |n: u32| net.body().row_of(n);
     let mut found = Vec::new();

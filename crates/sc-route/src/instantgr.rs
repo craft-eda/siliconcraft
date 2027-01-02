@@ -19,13 +19,13 @@
 //! choice among the access points of a pin (the view gives one point per pin). A net with a
 //! tree node of more than 8 neighbours keeps its route of the first stage.
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_kernel::{Job, try_map};
 use sc_gpu::{
     DetourNets, GpuError, PatternGrid, PatternNets, PatternRoutes, ROUTE_PER_PIN, Session,
 };
 use sc_grid::capacity::TRACK_FRAC_BITS;
-use sc_kernel::{Job, try_map};
 
 use crate::codes::{GPU_FAILED, GPU_NEEDED, NET_COUNT};
 use crate::grid::{DemandMap, GIdx, RouteGrid};

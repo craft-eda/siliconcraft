@@ -1,11 +1,11 @@
 //! `plan`: checks patterns and strategies given in microns and layer names and turns them into
 //! the stored plan in DBU and layer indexes.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{LayerKind, PinUse};
-use sc_db::{LibSet, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{LayerKind, PinUse};
+use craft_db::{LibSet, Snapshot};
 
 use super::data::{Axis, Connect, Pattern, PatternKind, PdnData, Strategy, ViaArray, ViaChoice};
 use crate::codes;
@@ -214,7 +214,7 @@ pub(crate) fn generate_rules(
     libs: &LibSet,
     bottom: u32,
     top: u32,
-) -> impl Iterator<Item = &sc_db::library::ViaRule> {
+) -> impl Iterator<Item = &craft_db::library::ViaRule> {
     libs.via_rules().iter().filter(move |r| {
         if !r.generate {
             return false;

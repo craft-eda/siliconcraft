@@ -14,14 +14,14 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset, name_key, name_key_in};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset, name_key, name_key_in};
+use craft_core::id::{ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, MasterRef, PortDir, Txn};
+use craft_kernel::Job;
+use craft_sat::Budget;
 use sc_check::{CHK0001, CheckOpts, SeqPin, comb_cut};
-use sc_core::id::{ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, MasterRef, PortDir, Txn};
-use sc_kernel::Job;
-use sc_sat::Budget;
 use sc_synth::codes::{
     CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
     SYN0524, SYN0526, SYN0527, SYN0528, SYN0540, SYN0541, SYN0542,
@@ -429,7 +429,7 @@ fn a_flattened_import_computes_what_the_hierarchy_does() {
         (&flat, top),
         &pairs,
         &opts(),
-        &mut sc_sat::BatSolver::new(),
+        &mut craft_sat::BatSolver::new(),
         &Job::default(),
     )
     .unwrap();
@@ -448,7 +448,7 @@ fn a_flattened_import_computes_what_the_hierarchy_does() {
         (&flat, top),
         &pairs,
         &opts(),
-        &mut sc_sat::BatSolver::new(),
+        &mut craft_sat::BatSolver::new(),
         &Job::default(),
     )
     .unwrap();
@@ -484,7 +484,7 @@ fn edited_netlist_fails() {
             };
             let n = d.inst_name(i);
             (n.starts_with('g') && other(&libs().master(c).name).is_some())
-                .then(|| (sc_core::id::InstId::new(i), c))
+                .then(|| (craft_core::id::InstId::new(i), c))
         })
         .expect("a two-input gate");
     let new = cell(other(&libs().master(target.1).name).unwrap());
@@ -522,7 +522,7 @@ fn a_rewired_flop_fails() {
             if !*d.insts.alive.get(i) || d.inst_name(i) != "s_reg" {
                 continue;
             }
-            let inst = sc_core::id::InstId::new(i);
+            let inst = craft_core::id::InstId::new(i);
             for p in d.pins_of(inst) {
                 if d.name(*d.pins.port.get(p.raw())) == "D" {
                     found = Some((p, *d.pins.net.get(p.raw())));
@@ -576,12 +576,11 @@ fn every_input_pin_of_every_element_is_compared() {
             if master.seq.is_none() || !d.inst_name(i).contains("_reg") {
                 continue;
             }
-            for p in d.pins_of(sc_core::id::InstId::new(i)) {
+            for p in d.pins_of(craft_core::id::InstId::new(i)) {
                 let name = d.name(*d.pins.port.get(p.raw())).to_owned();
-                let is_input = master
-                    .pins
-                    .iter()
-                    .any(|q| q.name == name && q.direction == sc_db::library::PinDirection::Input);
+                let is_input = master.pins.iter().any(|q| {
+                    q.name == name && q.direction == craft_db::library::PinDirection::Input
+                });
                 if is_input && *d.pins.net.get(p.raw()) != Some(d0) {
                     targets.push((p, d.inst_name(i).into_owned(), name));
                 }
@@ -721,7 +720,7 @@ impl Hand {
 }
 
 fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
-    t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap()
+    t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap()
 }
 
 fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, n: Option<NetId>) {
@@ -732,7 +731,7 @@ fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, n: Option<NetId>
 fn inst(t: &mut Txn<'_>, m: ModuleId, name: &str, cell_name: &str, pins: &[(&str, Option<NetId>)]) {
     let i = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             name,
             m,
             MasterRef::LibCell(cell(cell_name)),
@@ -744,7 +743,7 @@ fn inst(t: &mut Txn<'_>, m: ModuleId, name: &str, cell_name: &str, pins: &[(&str
     }
 }
 
-fn expect(r: Result<(BitIr, BModuleId), Vec<Diagnostic>>, code: &sc_api::diag::Code) -> String {
+fn expect(r: Result<(BitIr, BModuleId), Vec<Diagnostic>>, code: &craft_api::diag::Code) -> String {
     let errs = failed(r, "the import must fail");
     assert_eq!(errs.len(), 1, "{errs:#?}");
     assert_eq!(errs[0].code(), code, "{:?}", errs[0]);
@@ -928,7 +927,7 @@ fn a_module_that_instantiates_itself_is_syn0522() {
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "u", m, MasterRef::Module(m))
+        t.add_inst(craft_db::ROOT_SCOPE, "u", m, MasterRef::Module(m))
             .unwrap();
     });
     assert_eq!(
@@ -1005,7 +1004,7 @@ fn replace_cell(db: &mut Db, name: &str, new_cell: &str, renames: &[(&str, &str)
     let d = t.design();
     let i = (0..d.insts.len())
         .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == name)
-        .map_or_else(|| panic!("no instance {name}"), sc_core::id::InstId::new);
+        .map_or_else(|| panic!("no instance {name}"), craft_core::id::InstId::new);
     let parent = *d.insts.parent.get(i.raw());
     let pins: Vec<(String, Option<NetId>)> = d
         .pins_of(i)
@@ -1020,7 +1019,7 @@ fn replace_cell(db: &mut Db, name: &str, new_cell: &str, renames: &[(&str, &str)
     t.delete_inst(i).unwrap();
     let n = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             name,
             parent,
             MasterRef::LibCell(cell(new_cell)),
@@ -1167,7 +1166,7 @@ fn an_instance_of_another_module_is_syn0527() {
         let leaf = module_id(d, "leaf");
         let u1 = (0..d.insts.len())
             .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "u1")
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .unwrap();
         t.set_master(u1, MasterRef::Module(leaf)).unwrap();
         let _ = t.commit("edit");
@@ -1205,7 +1204,7 @@ fn rebuild_ports(db: &mut Db, module: &str, extra: &[&str]) {
     let rows: Vec<Row> = (0..d.ports.len())
         .filter(|&p| *d.ports.alive.get(p) && *d.ports.module.get(p) == m)
         .map(|p| {
-            let id = sc_core::id::PortId::new(p);
+            let id = craft_core::id::PortId::new(p);
             (
                 p,
                 d.name(*d.ports.name.get(p)).to_owned(),
@@ -1216,7 +1215,7 @@ fn rebuild_ports(db: &mut Db, module: &str, extra: &[&str]) {
         })
         .collect();
     for r in &rows {
-        t.delete_port(sc_core::id::PortId::new(r.0)).unwrap();
+        t.delete_port(craft_core::id::PortId::new(r.0)).unwrap();
     }
     for (_, name, bit, dir, net) in rows.iter().rev() {
         let p = t.add_port(m, name, *bit, *dir).unwrap();
@@ -1270,7 +1269,7 @@ fn an_extra_instance_pin_is_syn0521() {
         let d = t.design();
         let u = (0..d.insts.len())
             .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "u_mix")
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .unwrap();
         let top = module_id(t.design(), "top");
         let n = net(&mut t, top, "spare");
@@ -1432,7 +1431,7 @@ fn the_complement_output_of_a_flop_is_the_negated_stored_value() {
         .ports_of(m)
         .into_iter()
         .map(|p| ir.port_info(p))
-        .filter(|i| i.dir == sc_bit::BitPortDir::Out)
+        .filter(|i| i.dir == craft_bit::BitPortDir::Out)
         .map(|i| (ir.str(i.name).to_owned(), Lit::from_raw(i.driver)))
         .collect();
     let find = |name: &str| outs.iter().find(|(n, _)| n == name).unwrap().1;
@@ -1629,7 +1628,7 @@ fn a_wrong_cover_table_never_passes_a_wrong_netlist() {
             };
             let n = d.inst_name(i);
             (n.starts_with('g') && other(&libs().master(c).name).is_some())
-                .then(|| (sc_core::id::InstId::new(i), c))
+                .then(|| (craft_core::id::InstId::new(i), c))
         })
         .expect("a two-input gate");
     let new = cell(other(&libs().master(target.1).name).unwrap());
@@ -1812,7 +1811,7 @@ fn a_three_state_port_in_a_flattened_module_is_syn0524() {
         port(t, top, "en", PortDir::Input, Some(ten));
         port(t, top, "y", PortDir::Output, Some(ty));
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(child))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(child))
             .unwrap();
         for (name, n) in [("a", ta), ("en", ten), ("z", ty)] {
             let p = t.add_pin_bit(u, name, None).unwrap();
@@ -1858,8 +1857,8 @@ fn an_inout_pin_of_a_cell_joins_the_wire_of_its_net_and_a_gate_on_it_is_syn0540(
     assert!(matches!(
         wires[0].members[..],
         [
-            sc_bit::WireMember::Port(_),
-            sc_bit::WireMember::CellPin { .. }
+            craft_bit::WireMember::Port(_),
+            craft_bit::WireMember::CellPin { .. }
         ]
     ));
     // The same instance under the name of a gate is logic on the net of the wire.
@@ -1883,7 +1882,7 @@ fn the_supply_pins_of_a_cell_kept_as_it_is_may_be_connected() {
         let d = t.design();
         let g0 = (0..d.insts.len())
             .find(|&i| *d.insts.alive.get(i) && d.inst_name(i) == "g0")
-            .map_or_else(|| panic!("no g0"), sc_core::id::InstId::new);
+            .map_or_else(|| panic!("no g0"), craft_core::id::InstId::new);
         let top = module_id(d, "top");
         let vdd = net(&mut t, top, "vdd");
         let vss = net(&mut t, top, "vss");
@@ -1943,19 +1942,19 @@ fn the_self_check_still_pairs_after_the_flatten() {
     let ir = two_levels();
     let mut db = mapped(&ir);
     let mut t = db.begin();
-    let f = sc_db::flatten(&mut t).unwrap();
+    let f = craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
     assert_eq!((f.scopes, f.modules), (2, 1));
     let flat = db.snapshot().design;
     // The flat view has one module and cannot pair with the two modules of the Bit IR; the
     // hierarchy rebuilt from the record pairs, module by module, as the mapped netlist did.
-    let hier = sc_db::unflatten(&flat).unwrap();
+    let hier = craft_db::unflatten(&flat).unwrap();
     check(&ir, &hier).unwrap_or_else(|d| panic!("{d:#?}"));
     // A cell of one scope changed after the flatten is told apart: its scope gets a module
     // the Bit IR does not have.
     let victim = (0..flat.insts.len())
         .find(|&i| *flat.insts.alive.get(i) && flat.inst_name(i).starts_with("u1/"))
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .unwrap();
     let MasterRef::LibCell(old) = *flat.insts.master.get(victim.raw()) else {
         panic!("not a cell")
@@ -1972,7 +1971,7 @@ fn the_self_check_still_pairs_after_the_flatten() {
     let mut t = db.begin();
     t.set_master(victim, MasterRef::LibCell(other)).unwrap();
     let _ = t.commit("change");
-    let changed = sc_db::unflatten(&db.snapshot().design).unwrap();
+    let changed = craft_db::unflatten(&db.snapshot().design).unwrap();
     let errs = failed(check(&ir, &changed), "a changed cell must not pair");
     assert_eq!(errs.len(), 1, "{errs:#?}");
     assert_eq!(errs[0].code().as_str(), "SYN0521");
@@ -2038,7 +2037,7 @@ fn a_flop_with_a_synchronous_reset_pin_reads_back_in_both_priorities() {
             if !*d.insts.alive.get(i) || !set.master(c).name.ends_with("dfbbp_1") {
                 continue;
             }
-            for p in d.pins_of(sc_core::id::InstId::new(i)) {
+            for p in d.pins_of(craft_core::id::InstId::new(i)) {
                 let name = d.name(*d.pins.port.get(p.raw())).to_owned();
                 if ["D", "RESET_B", "SET_B", "CLK"].contains(&name.as_str()) {
                     targets.push((p, name));
@@ -2150,13 +2149,13 @@ fn a_copy_checked_on_its_own_reads_the_scoped_gates_by_the_hints_of_its_origin()
     let ir = two_scoped_leaves();
     let mut db = mapped(&ir);
     let mut t = db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    assert_eq!(craft_db::uniquify(&mut t).unwrap(), 1);
     let _ = t.commit("uniquify");
     let mut t = db.begin();
     let d = t.design();
     let copy = module_id(d, "leaf_1");
     let gate = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| {
             d.insts.is_alive(i)
                 && *d.insts.parent.get(i.raw()) == copy

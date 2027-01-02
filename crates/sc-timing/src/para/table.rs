@@ -17,9 +17,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::NetId;
-use sc_db::RcNet;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::NetId;
+use craft_db::RcNet;
 use sc_grid::rates::RateField;
 
 use crate::wire::NetPin;
@@ -70,6 +71,8 @@ pub struct TableWire {
     /// The layers the route of the design really uses, for the rate of a wire with no place:
     /// layer, whether it runs horizontally, and its length in the route (any unit).
     mix: Vec<(usize, bool, f64)>,
+    /// What the wire data of the table lacks.
+    notes: Vec<Diagnostic>,
     counts: Arc<TableCounts>,
 }
 
@@ -99,14 +102,12 @@ impl TableWire {
             nets,
             source: None,
             mix: Vec::new(),
+            notes: Vec::new(),
             counts: Arc::new(TableCounts::default()),
             mean: UnitRc {
                 h: (0.0, 0.0),
                 v: (0.0, 0.0),
-                via: Vias {
-                    pin: [0.0; 2],
-                    bend: 0.0,
-                },
+                via: crate::wire::unit_rc::NO_VIA,
                 sink_c: 0.0,
             },
         };
@@ -127,6 +128,10 @@ impl TableWire {
         Vias {
             pin: [self.field.pin_stack_kohm(h), self.field.pin_stack_kohm(v)],
             bend: self.field.stack_kohm(h, v),
+            // The ends of the wires are those of each edge.
+            pin_c: [self.field.pin_stack_ff(h), self.field.pin_stack_ff(v)],
+            bend_c: self.field.stack_ff(h, v, [true; 2]),
+            end_c: [0.0; 2],
         }
     }
 
@@ -330,6 +335,19 @@ impl TableWire {
         let whole = self.field.grid().area();
         self.mean = self.mean_over(Some(whole));
         self
+    }
+
+    /// The same estimate with the warnings `notes` about its wire data, which a timer on it passes on.
+    #[must_use]
+    pub fn with_notes(mut self, notes: Vec<Diagnostic>) -> TableWire {
+        self.notes = notes;
+        self
+    }
+
+    /// The warnings about the wire data.
+    #[must_use]
+    pub fn notes(&self) -> &[Diagnostic] {
+        &self.notes
     }
 
     /// The same estimate with the networks of the nets for which `keep` is false dropped.

@@ -8,7 +8,7 @@
     reason = "a cut has at most six leaves, a module has fewer than MAX_NODES nodes, and a, b, i, j, k are cuts, cursors and the leaf limit of a merge, and every node a lookup asks for is in the sorted ID list that was built from the same module"
 )]
 
-use sc_bit::NodeId;
+use craft_bit::NodeId;
 
 use crate::map::delay::{FS_INF, Fs};
 

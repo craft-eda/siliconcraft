@@ -8,11 +8,11 @@
 //! the tags that have one (a false path has none) and the two edges. The design page "Slack and
 //! wire models" gives the rules.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, Lit};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_kernel::Job;
 use sc_buffer::buffered::{BufNetIn, BufOut, BufSink, BufWire, BufferedModel, SinkEst};
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_kernel::Job;
 
 /// What a wire model is asked about a net of the netlist.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn lookups_by_literal_and_module() {
-        let l = |n: u32, c: bool| Lit::new(sc_bit::NodeId::new(n), c);
+        let l = |n: u32, c: bool| Lit::new(craft_bit::NodeId::new(n), c);
         let m = ModuleNets {
             bit: BModuleId::new(1),
             module: ModuleId::new(0),
@@ -310,10 +310,10 @@ mod mock {
             &self,
             _: &dyn sc_buffer::StageModel,
             _: u8,
-            _: sc_core::id::LibCellId,
+            _: craft_core::id::LibCellId,
             _: u16,
-            _: sc_core::geom::Point,
-        ) -> Result<Option<u8>, sc_api::diag::Diagnostic> {
+            _: craft_core::geom::Point,
+        ) -> Result<Option<u8>, craft_api::diag::Diagnostic> {
             Ok(Some(0))
         }
 

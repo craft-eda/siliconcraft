@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::hier_name::{Form, HierPath};
-use sc_core::id::InstId;
-use sc_db::{Db, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name::{Form, HierPath};
+use craft_core::id::InstId;
+use craft_db::{Db, PortDir};
 use sc_power_intent::{DesignViewOf, PowerIntent, check_change, read_upf};
 use sc_upf::model::Direction;
 use sc_upf::{DesignView, Intent, Name, ObjectKind, ScopeId, SupplyPin};
@@ -88,7 +88,7 @@ fn design(escaped: &str) -> Db {
 fn flat(escaped: &str) -> Db {
     let mut db = design(escaped);
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("design.flatten");
     db
 }
@@ -334,15 +334,15 @@ fn recorded() -> Db {
 }
 
 /// The hierarchy record without its nets and ports, so a change of the hierarchy.
-fn scopes_only(db: &Db) -> sc_db::HierRecord {
+fn scopes_only(db: &Db) -> craft_db::HierRecord {
     let full = db
         .snapshot()
         .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
         .unwrap()
         .clone();
     full.with_tree(
-        sc_db::hierarchy::TreeBuilder {
+        craft_db::hierarchy::TreeBuilder {
             rooted: true,
             ..Default::default()
         }

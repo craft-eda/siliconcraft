@@ -1,7 +1,7 @@
 //! Forms that the grammar of Annex I does not have and the reader accepts: each has a note with
 //! its own code, the count of its cases and the position of the first.
 
-use sc_api::diag::{Diagnostic, Severity};
+use craft_api::diag::{Diagnostic, Severity};
 use sc_saif::{Content, Expr, Kind, PortDirective};
 
 use crate::{backward, codes, errs, library, line_of, ok, rtl, top};

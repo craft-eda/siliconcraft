@@ -9,14 +9,14 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink, evaluate};
 use sc_buffer::vg::{Extra, Node, Recover, Shape, Solution, Source, Vg};
 use sc_buffer::{
     BufferCell, BuildKnobs, DriverIn, SinkWire, Src, StageDetail, StageModel, StageSink, Term,
 };
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
 
 /// A stage whose wire is a star from the start of the stage: sink `k` at Manhattan length `L`

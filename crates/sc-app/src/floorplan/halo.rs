@@ -1,16 +1,16 @@
 //! `floorplan.macro_halos`: fix the placed macros and keep cells out of a halo around each.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::Point;
-use sc_db::{BlockageKind, PlaceStatus};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::Point;
+use craft_db::{BlockageKind, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_floorplan::halo::macro_halos;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(MacroHalosCmd));
 }
 
@@ -94,7 +94,7 @@ floorplan.macro_halos -halo_um 2.0 -label halos
             for r in &plan.blockages {
                 t.add_blockage(BlockageKind::Placement, *r, 0.0, None)?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

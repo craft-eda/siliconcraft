@@ -4,8 +4,8 @@
 //! output) and that `synth.check` proves the record.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, emitted, flow_with, registry, rig};
@@ -242,21 +242,21 @@ fn the_record_file_names_the_merged_registers_as_the_golden_registers_and_the_re
     // The reader of sign-off pairs every entry with the gold register bits of the source, which
     // the equivalence model names `a[0]` .. `b[3]`: a change of the separator or of the naming
     // on either side leaves entries unpaired.
-    let rec = sc_equiv::search::record::parse(text.as_bytes());
+    let rec = fc_equiv::search::record::parse(text.as_bytes());
     assert_eq!(rec.notes.entries, merges.len(), "{text}");
-    let mut b = sc_equiv::aig::Aig::builder();
-    let mut names = sc_equiv::aig::NameTable::new();
+    let mut b = fc_equiv::aig::Aig::builder();
+    let mut names = fc_equiv::aig::NameTable::new();
     for reg in ["a", "b"] {
         for bit in 0..4 {
-            let id = b.latch(format!("{reg}{bit}"), sc_equiv::aig::Init::Zero);
+            let id = b.latch(format!("{reg}{bit}"), fc_equiv::aig::Init::Zero);
             let l = b.latch_lit(id);
             b.set_next(id, l);
-            names.insert(id, sc_equiv::aig::Side::Gold, format!("{reg}[{bit}]"));
+            names.insert(id, fc_equiv::aig::Side::Gold, format!("{reg}[{bit}]"));
         }
     }
-    b.bad("never", sc_equiv::aig::Lit::FALSE);
+    b.bad("never", fc_equiv::aig::Lit::FALSE);
     let aig = b.finish().unwrap();
-    let seeds = sc_equiv::search::record::seeds_of(&rec, &aig, &names);
+    let seeds = fc_equiv::search::record::seeds_of(&rec, &aig, &names);
     assert_eq!(seeds.unpaired, 0, "{text}");
     assert_eq!(seeds.merges.len(), merges.len(), "{text}");
 }

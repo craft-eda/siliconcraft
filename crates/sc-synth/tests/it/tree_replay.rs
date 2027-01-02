@@ -17,11 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, BitIr, name_key};
+use craft_bit::{BModuleId, BitIr, name_key};
+use craft_db::Db;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::WordIr;
 use sc_check::{CheckOpts, OutStatus, Patterns, check_comb, comb_cut, pair, simulate};
-use sc_db::Db;
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use sc_synth::booth_prove::golden_booth;
 use sc_synth::host::WordText;
 use sc_synth::lower::prove::TreeProof;
@@ -32,7 +33,6 @@ use sc_synth::{
     BoothCfg, BoothMode, BoothRecord, CsaCfg, Fs, GoldMode, GoldenBit, GoldenHooks, LowerOpts,
     TreeRecord, TreeRecordFault, csa_merge, golden_bit_with, lower,
 };
-use sc_word::WordIr;
 
 use crate::common::fixture::{libs, match_lib};
 
@@ -102,7 +102,7 @@ fn booth_record() -> BoothRecord {
 /// `legalize_booth` in `Tops`.
 struct Netlist {
     bit: BitIr,
-    region: sc_core::id::DpRegionId,
+    region: craft_core::id::DpRegionId,
     db: Db,
 }
 
@@ -296,7 +296,7 @@ fn missing(n: &Netlist, golden: &BitIr) -> usize {
         .nodes_of(m)
         .into_iter()
         .filter(|g| n.bit.node_dp_region(*g) == Some(n.region))
-        .map(sc_bit::NodeId::raw)
+        .map(craft_bit::NodeId::raw)
         .collect();
     assert!(gates.len() > 10, "{}", gates.len());
     gates
@@ -470,7 +470,7 @@ fn a_faulted_record_is_refused_or_not_proved_and_never_differs() {
 }
 
 /// The literal of the input bit `name[bit]` of `top`.
-fn input(bit: &BitIr, name: &str, i: u32) -> sc_bit::Lit {
+fn input(bit: &BitIr, name: &str, i: u32) -> craft_bit::Lit {
     let m = top(bit);
     let cut = comb_cut(bit, m);
     let key = name_key(bit, m);
@@ -493,7 +493,7 @@ fn a_literal_that_is_constant_on_the_netlist_side_only_keeps_the_plan() {
     type Edit = fn(&mut BitIr);
     let tie: Edit = |bit| {
         let a = input(bit, "a0", 0);
-        bit.replace_uses(a, sc_bit::Lit::FALSE).unwrap();
+        bit.replace_uses(a, craft_bit::Lit::FALSE).unwrap();
     };
     let opposite: Edit = |bit| {
         let (a, b) = (input(bit, "a", 0), input(bit, "b", 0));

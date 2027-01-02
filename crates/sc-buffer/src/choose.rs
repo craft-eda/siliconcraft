@@ -7,8 +7,8 @@
 //! choice would force every full cluster onto the largest buffer. When none meets the limits,
 //! the largest allowed buffer.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 
 use crate::cluster::Cx;
 use crate::stage::{BufferCell, StageModel, StageSink};

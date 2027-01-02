@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_core::hier_name::{Form, HierPath};
-use sc_db::PortDir;
+use craft_core::hier_name::{Form, HierPath};
+use craft_db::PortDir;
 use sc_power_intent::DesignViewOf;
 use sc_upf::model::Direction;
 use sc_upf::{
@@ -316,7 +316,7 @@ fn the_view_answers_find_objects_like_the_stub() {
 
 #[test]
 fn a_module_that_contains_itself_is_an_error() {
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
     let a = module(&mut t, "a", &[("i", PortDir::Input)]);
@@ -343,7 +343,7 @@ fn a_module_that_contains_itself_is_an_error() {
 
 #[test]
 fn an_instance_name_with_a_separator_is_an_error() {
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
     let a = module(&mut t, "a", &[("i", PortDir::Input)]);
@@ -368,7 +368,7 @@ fn an_instance_name_with_a_separator_is_an_error() {
 
 #[test]
 fn a_hierarchy_past_the_limit_is_an_error() {
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
     let n = sc_power_intent::MAX_DEPTH + 3;
@@ -401,18 +401,18 @@ fn nets_of(v: &DesignViewOf, scope: &str) -> Vec<String> {
 }
 
 /// The flat `world()` with `blk` kept.
-fn flat_world() -> sc_db::Db {
+fn flat_world() -> craft_db::Db {
     let mut db = world();
     let mut t = db.begin();
-    sc_db::set_block(&mut t, "blk").unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::set_block(&mut t, "blk").unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("design.flatten");
     db
 }
 
 /// Deletes the flat net `name` of the top module, after its pins and ports are taken off.
-fn delete_flat_net(db: &mut sc_db::Db, name: &str) {
-    use sc_core::id::{NetId, PinId, PortId};
+fn delete_flat_net(db: &mut craft_db::Db, name: &str) {
+    use craft_core::id::{NetId, PinId, PortId};
     let mut t = db.begin();
     let d = t.design().clone();
     let net = (0..d.nets.len())
@@ -452,8 +452,8 @@ fn a_net_deleted_after_a_flatten_does_not_resolve() {
 
 #[test]
 fn a_port_deleted_after_a_flatten_does_not_resolve() {
-    use sc_core::id::PortId;
-    use sc_core::names::NameLookup;
+    use craft_core::id::PortId;
+    use craft_core::names::NameLookup;
     let mut db = flat_world();
     let mut t = db.begin();
     let d = t.design().clone();
@@ -500,17 +500,17 @@ fn the_view_does_not_depend_on_the_thread_count() {
 
 #[test]
 fn a_kept_instance_of_the_flat_top_module_is_a_module_that_contains_itself() {
-    use sc_db::MasterRef;
+    use craft_db::MasterRef;
     let mut db = flat_world();
     let mut t = db.begin();
     let d = t.design().clone();
     let top = d.top.unwrap();
     // `blk` is kept: the instance `b0` stays, and its module gets an instance of the top.
     let blk = (0..d.modules.len())
-        .map(sc_core::id::ModuleId::new)
-        .find(|&m| sc_core::names::NameLookup::name(&d, *d.modules.name.get(m.raw())) == "blk")
+        .map(craft_core::id::ModuleId::new)
+        .find(|&m| craft_core::names::NameLookup::name(&d, *d.modules.name.get(m.raw())) == "blk")
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "again", blk, MasterRef::Module(top))
+    t.add_inst(craft_db::ROOT_SCOPE, "again", blk, MasterRef::Module(top))
         .unwrap();
     let _ = t.commit("edit");
     let snap = db.snapshot();
@@ -526,7 +526,7 @@ fn a_kept_instance_of_the_flat_top_module_is_a_module_that_contains_itself() {
 
 #[test]
 fn two_instances_of_one_name_in_a_module_are_an_error() {
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
     let a = module(&mut t, "a", &[("i", PortDir::Input)]);

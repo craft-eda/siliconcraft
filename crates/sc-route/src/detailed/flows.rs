@@ -24,7 +24,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 use super::GWire;
 use super::prep::cell_of;

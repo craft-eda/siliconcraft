@@ -1,9 +1,9 @@
 //! Every function of every cell of the sky130 and ASAP7 libraries (needs `SC_SKY130_HD` and
-//! `SC_ASAP7`): the shared readers of `sc_db::library::Function` agree with `Function::eval` on
+//! `SC_ASAP7`): the shared readers of `craft_db::library::Function` agree with `Function::eval` on
 //! every input assignment. Each table is also read as an and-inverter graph of its minterms.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::{Aig, FnVar, Function, Library};
+use craft_db::library::{Aig, FnVar, Function, Library};
 
 /// Every function of the library: pin functions, three-state conditions and the conditions of
 /// the sequential group.

@@ -8,7 +8,7 @@
 //! again at the multi-row objects that stay (see [`crate::lg`]) and at the cells that stay in
 //! the incremental scope.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::ROWS_OVERLAP;
 use crate::model::Segment;
@@ -78,7 +78,7 @@ impl Layout {
     /// # Errors
     /// None in practice: the tasks of the parallel map do not fail.
     pub fn cut(&self, row_h: i64, blocks: &[Blk]) -> Result<Layout, Diagnostic> {
-        let hits: Vec<Vec<u32>> = sc_kernel::try_map(blocks, |_, b| {
+        let hits: Vec<Vec<u32>> = craft_kernel::try_map(blocks, |_, b| {
             let mut v = Vec::new();
             if b.x1 <= b.x0 || b.y1 <= b.y0 {
                 return Ok(v);
@@ -102,7 +102,7 @@ impl Layout {
             }
         }
         let cut: Vec<Vec<Segment>> =
-            sc_kernel::try_map(&per_seg, |j, list| Ok(cut_one(&self.segs[j], list)))?;
+            craft_kernel::try_map(&per_seg, |j, list| Ok(cut_one(&self.segs[j], list)))?;
         Ok(Layout::new(cut.into_iter().flatten().collect()))
     }
 }

@@ -1,5 +1,5 @@
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{Layer, LayerKind, LayerRules, Spacing, SpacingRule};
 use sc_drc::Tech;
 
 use super::super::graph::{
@@ -34,7 +34,7 @@ fn tech_with(f: impl FnOnce(&mut [LayerRules])) -> Tech {
         c_ff_per_um: None,
         via_r_kohm: None,
     };
-    use sc_db::library::Direction::{Horizontal, Vertical};
+    use craft_db::library::Direction::{Horizontal, Vertical};
     let layers = vec![
         l("li", LayerKind::Routing, Some(Vertical)),
         l("mcon", LayerKind::Cut, None),
@@ -264,7 +264,7 @@ fn the_metal_of_a_grid_layer_marks_the_pin_nodes_through_the_grid_marks() {
 
 #[test]
 fn the_cut_of_an_access_via_marks_the_via_sites_of_the_cut_layer_above_with_a_table() {
-    use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+    use craft_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
     let all = CutClassRef {
         class: CutClassRef::ALL,
         edge: None,
@@ -275,7 +275,7 @@ fn the_cut_of_an_access_via_marks_the_via_sites_of_the_cut_layer_above_with_a_ta
             same: None,
             same_mask: false,
             layer: Some(CutTableLayer {
-                layer: sc_core::id::LayerId::new(1),
+                layer: craft_core::id::LayerId::new(1),
                 no_stack: false,
                 non_zero_enclosure: false,
                 except_enclosure: None,
@@ -491,7 +491,9 @@ fn the_marks_of_the_pin_lookup_equal_a_scan_over_every_pin_node() {
 
 #[test]
 fn a_spacing_table_marks_a_pin_node_on_the_axis_it_is_for() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    use craft_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
+    };
     // 300 across the wires of `li` and `m1` (below and above the cut), 100 along them.
     let table = RoutingSpacingTable {
         wrong_direction: false,
@@ -533,7 +535,7 @@ fn a_spacing_table_marks_a_pin_node_on_the_axis_it_is_for() {
 
 #[test]
 fn a_spacing_table_leaves_a_pin_node_at_an_exact_gap_unmarked() {
-    use sc_db::library::{
+    use craft_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     };
     // 300 across the wires of `m1`, or exactly 200.

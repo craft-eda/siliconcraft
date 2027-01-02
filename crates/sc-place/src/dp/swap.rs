@@ -19,7 +19,7 @@
 //! equal gains the smaller displacement wins. The paper takes the first candidate with a
 //! positive benefit and gives no order inside the region.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use super::{Move, NONE, Prop, Seg, Sh};
 

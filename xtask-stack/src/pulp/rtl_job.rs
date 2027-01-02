@@ -198,7 +198,7 @@ fn set_options(job: &mut Job, v: &rtl_bench::Variant, with_slang_args: bool) -> 
     if is_vhdl {
         job.knobs.push((
             "frontend.vhdl_std".to_owned(),
-            sc_api::knob::KnobValue::Str(v.language.clone()),
+            craft_api::knob::KnobValue::Str(v.language.clone()),
         ));
         eprintln!(
             "VHDL standard: {}, library: {}",

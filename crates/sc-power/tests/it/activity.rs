@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_core::id::NetId;
-use sc_db::library::{Aig, FnVar, Function};
-use sc_kernel::{Job, run_at};
+use craft_core::id::NetId;
+use craft_db::library::{Aig, FnVar, Function};
+use craft_kernel::{Job, run_at};
 use sc_power::codes::{
     ASYNC_DEFAULT, BAD_ACTIVITY, BAD_UNIFORM, CLOCK_SHARED, DEFAULTED, LOOP, NO_CLOCK, NO_FUNCTION,
     NOT_SETTLED, TEST_DEFAULT, UNCONNECTED, UNKNOWN_NET,
@@ -288,7 +288,10 @@ pub(crate) fn wide(n: usize) -> String {
 }
 
 /// The bits of a run: every net, and the diagnostics.
-fn bits(a: &Activities, d: &[sc_api::diag::Diagnostic]) -> (Vec<(u64, u64, usize)>, Vec<String>) {
+fn bits(
+    a: &Activities,
+    d: &[craft_api::diag::Diagnostic],
+) -> (Vec<(u64, u64, usize)>, Vec<String>) {
     let nets = a
         .flat()
         .iter()
@@ -631,7 +634,7 @@ fn a_latch_catches_up_with_the_data_of_its_closed_phase() {
     close(act(&snap, &a, "q").prob, 0.5);
 }
 
-fn gate_design(kind: &str) -> (sc_db::Snapshot, Activities) {
+fn gate_design(kind: &str) -> (craft_db::Snapshot, Activities) {
     let libs = common::sky130_edited(&|t| {
         let at = t.find("cell (\"sky130_fd_sc_hd__dlclkp_1\")").unwrap();
         let f = at + t[at..].find("\"latch_posedge\"").unwrap();
@@ -645,9 +648,9 @@ fn gate_design(kind: &str) -> (sc_db::Snapshot, Activities) {
 }
 
 fn run_with(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     user: &[(&str, f64, f64)],
-) -> (Activities, Vec<sc_api::diag::Diagnostic>) {
+) -> (Activities, Vec<craft_api::diag::Diagnostic>) {
     run(snap, user)
 }
 
@@ -1112,10 +1115,10 @@ fn an_output_function_with_a_pin_is_a_leaf_of_the_hold_loop() {
 
 /// The activities with a uniform activity `(density, prob)` and the user values `user`.
 fn run_uniform(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     user: &[(&str, f64, f64)],
     uniform: (f64, f64),
-) -> Result<(Activities, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+) -> Result<(Activities, Vec<craft_api::diag::Diagnostic>), craft_api::diag::Diagnostic> {
     let t = timer(snap);
     let user: BTreeMap<NetId, Activity> = user
         .iter()
@@ -1150,7 +1153,7 @@ const CHAIN: &str = "module top(input clk, input a, output y);\n\
     sky130_fd_sc_hd__inv_1 u_dat (.A(n1));\nendmodule\n";
 
 /// The activity of the output pin `Y` of instance `name` that no net carries.
-fn net_pin(snap: &sc_db::Snapshot, acts: &Activities, name: &str) -> Activity {
+fn net_pin(snap: &craft_db::Snapshot, acts: &Activities, name: &str) -> Activity {
     let design = &snap.design;
     let inst = (0..design.insts.len())
         .find(|&k| &*design.inst_name(k) == name)
@@ -1163,7 +1166,7 @@ fn net_pin(snap: &sc_db::Snapshot, acts: &Activities, name: &str) -> Activity {
     let lib = &common::sky130().libs[0].library;
     let m = lib.masters.iter().find(|m| m.name == cell).unwrap();
     let y = u16::try_from(m.pins.iter().position(|p| p.name == "Y").unwrap()).unwrap();
-    *acts.pin(sc_core::id::InstId::new(inst), y).unwrap()
+    *acts.pin(craft_core::id::InstId::new(inst), y).unwrap()
 }
 
 /// With a uniform activity every net of an inverter chain takes the value: no propagation, so the
@@ -1339,7 +1342,7 @@ fn a_uniform_activity_gives_each_clock_tree_its_own_clock() {
         let lib = &common::sky130().libs[0].library;
         let master = lib.masters.iter().find(|m| m.name == cell).unwrap();
         let out = u16::try_from(master.pins.iter().position(|p| p.name == pin).unwrap()).unwrap();
-        *uni.pin(sc_core::id::InstId::new(at), out).unwrap()
+        *uni.pin(craft_core::id::InstId::new(at), out).unwrap()
     };
     let ub = pin_of("ub", "sky130_fd_sc_hd__clkbuf_1", "X");
     assert_eq!(ub.density.to_bits(), 1.0_f64.to_bits(), "{ub:?}");

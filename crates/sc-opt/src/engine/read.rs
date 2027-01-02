@@ -16,12 +16,12 @@ use crate::setup::{
     Stage, candidates,
 };
 use crate::swap::{SwapPlan, best_swap};
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PortId};
+use craft_db::library::PinDirection;
+use craft_db::{Design, LibSet, PlaceStatus, PlacementView};
 use sc_buffer::{Sizes, StageDetail, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
-use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, PlaceStatus, PlacementView};
 use sc_timing::drc::{DrcIndex, DrcReady, GenericLimits, NetKind, NetLimits, SinkLimit};
 use sc_timing::path::PointKind;
 use sc_timing::stage::{DriverInputs, StageCalc};
@@ -211,7 +211,7 @@ pub(in crate::engine) fn cut_driver_of(
     f: u32,
     ns: &sc_timing::stage::NetStage,
     nl: &NetLimits,
-) -> Option<(sc_core::id::PinId, Limits)> {
+) -> Option<(craft_core::id::PinId, Limits)> {
     if ns.driver.is_some() || drc.net_driver_port(f).is_some() {
         return None;
     }
@@ -244,7 +244,7 @@ impl DrcReader<'_> {
         f: u32,
         ns: &sc_timing::stage::NetStage,
         nl: &NetLimits,
-    ) -> Option<(sc_core::id::PinId, Limits)> {
+    ) -> Option<(craft_core::id::PinId, Limits)> {
         cut_driver_of(&self.drc, f, ns, nl)
     }
 
@@ -482,8 +482,8 @@ impl Reader<'_> {
 
 /// The data pin of a flop: the one input pin its next-state function reads; `None` when it reads
 /// more than one (a scan flop), so no setup time is read.
-fn data_pin(m: &sc_db::library::Master) -> Option<u16> {
-    use sc_db::library::{FnVar, Function};
+fn data_pin(m: &craft_db::library::Master) -> Option<u16> {
+    use craft_db::library::{FnVar, Function};
     let Some(Function::TruthTable { vars, .. }) = m.seq.as_ref()?.next_state.as_ref() else {
         return None;
     };
@@ -525,7 +525,7 @@ pub struct Extra {
     /// The generic limits of the net of each side input, parallel to `Stage::sides`.
     pub side_generic: Vec<GenericLimits>,
     /// The pin of each load of the net, parallel to `Stage::sinks` (what a split moves).
-    pub sink_pins: Vec<Option<sc_core::id::PinId>>,
+    pub sink_pins: Vec<Option<craft_core::id::PinId>>,
     /// The graph vertex of each load, parallel to `Stage::sinks`.
     pub sink_vertex: Vec<u32>,
     /// The input pins of the driver (what a swap trades).
@@ -557,7 +557,7 @@ pub struct SetupRead {
 
 /// An input pin of a stage's driver.
 pub struct InPin {
-    pub pin: sc_core::id::PinId,
+    pub pin: craft_core::id::PinId,
     /// The index of the pin among the pins of the cell.
     pub lib_pin: u16,
     pub net: NetId,
@@ -1095,7 +1095,7 @@ pub fn site_area(libs: &LibSet, why: &str) -> Result<f64, Diagnostic> {
     let dbu = f64::from(libs.dbu_per_micron());
     libs.sites()
         .iter()
-        .filter(|s| s.class == sc_db::library::SiteClass::Core)
+        .filter(|s| s.class == craft_db::library::SiteClass::Core)
         .map(|s| f64::from(s.size.x) * f64::from(s.size.y) / (dbu * dbu))
         .filter(|a| a.is_finite() && *a > 0.0)
         .min_by(f64::total_cmp)
@@ -1133,7 +1133,7 @@ pub fn split_plan(
 pub fn split_pins(
     design: &Design,
     net: NetId,
-    pins: &[sc_core::id::PinId],
+    pins: &[craft_core::id::PinId],
     buffer: LibCellId,
     at: Point,
 ) -> Option<BufferPlan> {

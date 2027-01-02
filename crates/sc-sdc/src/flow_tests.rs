@@ -3,7 +3,7 @@
 use super::eval::{Command, Value, eval_with};
 use super::ports::{PortName, PortNames};
 use crate::model::{ObjSpec, QueryKind};
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 fn bit(name: &str, bit: Option<i32>) -> PortName {
     PortName::new(name, bit)
@@ -74,8 +74,8 @@ fn kinds(v: &Value) -> Vec<QueryKind> {
 
 fn slice<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
     match &d.locations[..] {
-        [sc_api::diag::Location::Span { start, end, .. }] => {
-            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        [craft_api::diag::Location::Span { start, end, .. }] => {
+            &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
         }
         other => panic!("{other:?}"),
     }
@@ -644,7 +644,7 @@ fn the_side_that_is_not_read_is_still_parsed() {
         assert!(!d.is_empty(), "{cond}");
         assert!(
             d.iter()
-                .all(|d| d.severity() == sc_api::diag::Severity::Error),
+                .all(|d| d.severity() == craft_api::diag::Severity::Error),
             "{cond}: {d:?}"
         );
     }

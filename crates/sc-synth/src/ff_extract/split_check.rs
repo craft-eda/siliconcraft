@@ -21,8 +21,8 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ResetKind, Val, ValueId, WModuleId, WordIr,
     reg_next,
 };
@@ -214,7 +214,7 @@ struct Rng(u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
-        sc_core::rng::step(&mut self.0)
+        craft_core::rng::step(&mut self.0)
     }
 }
 
@@ -288,7 +288,7 @@ fn shown(
                     operands(o, &mut out);
                     continue;
                 };
-                let name = ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).to_owned();
+                let name = ir.str(craft_word::StrId::new(ir.op_attr(o)[1])).to_owned();
                 out.push((
                     format!("the next state of register {name:?}"),
                     reg_next(ir, o, vals)?,

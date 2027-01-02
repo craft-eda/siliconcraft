@@ -30,12 +30,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, NodeId};
-use sc_core::hier_name::{Form, HierPath};
-use sc_kernel::{Job, try_map, try_map_costed};
-use sc_logic::window::Marks;
-use sc_sat::{BatSolver, Budget, Circuit, Lit as SLit, SatResult, SatSolver};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, NodeId};
+use craft_core::hier_name::{Form, HierPath};
+use craft_kernel::{Job, try_map, try_map_costed};
+use craft_logic::window::Marks;
+use craft_sat::{BatSolver, Budget, Circuit, Lit as SLit, SatResult, SatSolver};
 
 use super::check::Placement;
 use super::induct::{Rel, tasks};
@@ -59,16 +59,16 @@ impl BaseCtx {
     pub(super) fn new(
         spec: &crate::seq_constprop::HoldInputs,
         facts: &crate::seq_constprop::facts::Facts,
-        ir: &sc_bit::BitIr,
-        m: sc_bit::BModuleId,
+        ir: &craft_bit::BitIr,
+        m: craft_bit::BModuleId,
         model: &Model,
     ) -> BaseCtx {
         let mut forced = Vec::new();
         for (k, kind) in model.kind.iter().enumerate() {
-            if *kind != Kind::Free || ir.node_kind(model.ids[k]) != sc_bit::NodeKind::Input {
+            if *kind != Kind::Free || ir.node_kind(model.ids[k]) != craft_bit::NodeKind::Input {
                 continue;
             }
-            let f = facts.of_lit(ir, m, sc_bit::Lit::new(model.ids[k], false));
+            let f = facts.of_lit(ir, m, craft_bit::Lit::new(model.ids[k], false));
             if let Some(r) = f.reset {
                 // The node is 1 at the active level unless the fact is inverted.
                 forced.push((u32::try_from(k).unwrap_or(u32::MAX), !r.inverted));
@@ -172,24 +172,26 @@ impl BaseSim {
         let seq = crate::seq_model::seq_of(m, &ctx.forced, true);
         let seeds: Vec<u64> = (0..words)
             .map(|w| {
-                sc_sim::mix(
-                    BASE_SIM_SEED ^ sc_sim::mix(u64::from(module_key) + 1) ^ sc_sim::mix(w as u64),
+                craft_sim::mix(
+                    BASE_SIM_SEED
+                        ^ craft_sim::mix(u64::from(module_key) + 1)
+                        ^ craft_sim::mix(w as u64),
                 )
             })
             .collect();
-        let stim = sc_sim::Stimulus {
-            src: sc_sim::Counter::new(seeds),
+        let stim = craft_sim::Stimulus {
+            src: craft_sim::Counter::new(seeds),
             reset_steps: ctx.steps as usize,
             minority: 0,
         };
         let steps = ctx.steps as usize;
-        let sched = sc_sim::Schedule {
+        let sched = craft_sim::Schedule {
             steps,
             sample_from: steps - 1,
         };
-        sc_sim::run(&seq, &stim, sched, words, words, |t| {
-            let sc_sim::Tick::Step { values, .. } = t else {
-                return sc_sim::Flow::Go;
+        craft_sim::run(&seq, &stim, sched, words, words, |t| {
+            let craft_sim::Tick::Step { values, .. } = t else {
+                return craft_sim::Flow::Go;
             };
             for (r, reg) in seq.regs().iter().enumerate() {
                 let row = values.row(reg.next);
@@ -199,7 +201,7 @@ impl BaseSim {
                     *d = s ^ flip;
                 }
             }
-            sc_sim::Flow::Stop
+            craft_sim::Flow::Stop
         })
         .map_err(alloc_err)?;
         Ok(Self { nr, vals })
@@ -238,7 +240,7 @@ impl BaseSim {
         let m = if flip { !0 } else { 0 };
         let mut h = 0x9E37_79B9_7F4A_7C15u64;
         for &w in self.row(r) {
-            h = sc_sim::mix(h ^ (w ^ m));
+            h = craft_sim::mix(h ^ (w ^ m));
         }
         Some(h)
     }
@@ -609,11 +611,11 @@ impl FlopNames {
         let mut flops: Vec<(&str, NodeId)> = ir
             .nodes_of(m)
             .into_iter()
-            .filter(|&n| ir.is_alive(n) && ir.node_kind(n) == sc_bit::NodeKind::Dff)
+            .filter(|&n| ir.is_alive(n) && ir.node_kind(n) == craft_bit::NodeKind::Dff)
             .filter_map(|n| ir.leaf_label(n).map(|(l, _)| (l, n)))
             .collect();
         if flops.len() >= 16_384 {
-            sc_kernel::sort_by(&mut flops, |a, b| a.0.cmp(b.0));
+            craft_kernel::sort_by(&mut flops, |a, b| a.0.cmp(b.0));
         } else {
             flops.sort_by(|a, b| a.0.cmp(b.0));
         }
@@ -668,14 +670,14 @@ impl FlopNames {
 }
 
 /// The flat path of every occurrence of every module of `ir`, each followed by `/` (empty for a
-/// root), by module: the walk of `sc_db::occurrence` from each root (a module that no live
+/// root), by module: the walk of `craft_db::occurrence` from each root (a module that no live
 /// instance names). On the shared copy an instance of a boundary is named by its
 /// path in the parent, so the joined names are the flat path. One table of the occurrences of
 /// modules (not of cells), made once by [`GoldBase::new_naming`] and kept for the step.
 fn occurrence_prefixes(ir: &BitIr) -> BTreeMap<BModuleId, Vec<String>> {
     let mut out: BTreeMap<BModuleId, Vec<String>> = BTreeMap::new();
     for root in ir.roots() {
-        let occ = sc_db::occurrence::occurrences(&ir.hier(root));
+        let occ = craft_db::occurrence::occurrences(&ir.hier(root));
         for (&m, prefix) in occ.modules().iter().zip(occ.prefixes()) {
             out.entry(m).or_default().push(prefix);
         }
@@ -1128,9 +1130,9 @@ pub(crate) enum Miss {
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::{BitIr, DffSpec, SetReset};
-    use sc_kernel::Job;
-    use sc_sat::Budget;
+    use craft_bit::{BitIr, DffSpec, SetReset};
+    use craft_kernel::Job;
+    use craft_sat::Budget;
 
     use super::{BaseCtx, BaseSim, FlopNames, GoldBase, failing_with};
     use crate::scorr::induct::Rel;
@@ -1230,7 +1232,7 @@ mod tests {
             panic!("expected allocation refusal for usize::MAX words");
         };
         assert_eq!(err.code(), crate::codes::SYN1119);
-        assert_eq!(err.severity(), sc_api::diag::Severity::Error);
+        assert_eq!(err.severity(), craft_api::diag::Severity::Error);
         assert!(err.message.contains("top"), "{}", err.message);
     }
 
@@ -1239,9 +1241,9 @@ mod tests {
         names: &[&str],
     ) -> (
         BitIr,
-        sc_bit::BModuleId,
-        Vec<sc_bit::NodeId>,
-        sc_bit::NodeId,
+        craft_bit::BModuleId,
+        Vec<craft_bit::NodeId>,
+        craft_bit::NodeId,
     ) {
         let mut ir = BitIr::new();
         let m = ir.add_module("top");
@@ -1294,14 +1296,14 @@ mod tests {
         // An input has a label in the Bit IR, but the table lists flops only.
         assert!(ir.leaf_label(x).is_some());
         assert_eq!(names.label(x), None);
-        assert_eq!(names.label(sc_bit::NodeId::new(0)), None);
+        assert_eq!(names.label(craft_bit::NodeId::new(0)), None);
         assert_eq!(names.label(nodes[0]), Some("p"));
         let base =
             GoldBase::new(ir, &crate::seq_constprop::HoldInputs::default(), &[], None).unwrap();
         assert_eq!(base.label(m, x), None);
         assert_eq!(base.label(m, nodes[1]), Some("q"));
         assert_eq!(base.module_name(m), "top");
-        assert_eq!(base.module_name(sc_bit::BModuleId::new(9)), "");
+        assert_eq!(base.module_name(craft_bit::BModuleId::new(9)), "");
         assert!(!base.names_registers());
     }
 }

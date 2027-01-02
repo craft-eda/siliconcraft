@@ -1,6 +1,6 @@
 //! The probes of the file sandbox of the workers (`cargo xtask frontend sandbox-probes`, also
 //! part of `frontend check`). They run the pinned slang and GHDL workers of `SC_WORKERS`
-//! through the runner of `sc-frontend`, once as a user run does (Landlock where the kernel has
+//! through the runner of `craft-frontend`, once as a user run does (Landlock where the kernel has
 //! it, else seccomp) and once asking for seccomp, so the seccomp path is tested on a host with
 //! Landlock too:
 //!
@@ -20,20 +20,20 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_frontend::exchange::model::Exchange;
-use sc_frontend::exchange::read;
-use sc_frontend::rtl::Rtl;
-use sc_frontend::sandbox::Sandbox;
-use sc_frontend::slang::Elaborated;
-use sc_kernel::Job;
-use sc_worker::{Limits, WorkerEnv, Workers};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_frontend::exchange::model::Exchange;
+use craft_frontend::exchange::read;
+use craft_frontend::rtl::Rtl;
+use craft_frontend::sandbox::Sandbox;
+use craft_frontend::slang::Elaborated;
+use craft_kernel::Job;
+use craft_worker::{Limits, WorkerEnv, Workers};
 
 use super::{EXCHANGE_DIR, case_bundle, load_cases};
 
 /// The VHDL cases and their exchanges, relative to the workspace root.
-const VHDL_DIR: &str = "crates/sc-frontend/tests/vhdl";
-const VHDL_EXCHANGE_DIR: &str = "crates/sc-frontend/tests/vhdl_exchange";
+const VHDL_DIR: &str = "crates/craft-frontend/tests/vhdl";
+const VHDL_EXCHANGE_DIR: &str = "crates/craft-frontend/tests/vhdl_exchange";
 
 /// The cases whose include leaves the request: the absolute path of a host file that exists,
 /// one that does not, and a path that climbs out of the request.
@@ -219,7 +219,7 @@ pub(crate) fn probes(root: &Path) -> Result<Vec<String>> {
         for sandbox in [Sandbox::Seccomp, Sandbox::Auto] {
             let what = format!("slang {name} ({sandbox:?})");
             let r =
-                sc_frontend::slang::elaborate_bundle_in(&env, case_bundle(case, false), sandbox);
+                craft_frontend::slang::elaborate_bundle_in(&env, case_bundle(case, false), sandbox);
             let (exchange, diags) = split(r);
             let want_note = match sandbox {
                 Sandbox::Seccomp => Some(Sandbox::Seccomp),
@@ -284,11 +284,11 @@ fn vhdl(root: &Path, env: &WorkerEnv<'_>, auto_note: Option<Sandbox>) -> Result<
         let text = std::fs::read_to_string(root.join(VHDL_DIR).join(format!("{name}.vhd")))?;
         let rtl = Rtl::new_vhdl(vec![("work".to_owned(), format!("{name}.vhd"), text)])
             .map_err(|d| anyhow!("{name}: {d:?}"))?;
-        let bundle = sc_frontend::ghdl::request(
+        let bundle = craft_frontend::ghdl::request(
             &rtl,
             std::slice::from_ref(&name),
             &[],
-            &sc_frontend::vhdl::VhdlOptions::default(),
+            &craft_frontend::vhdl::VhdlOptions::default(),
         );
         let want = read(&std::fs::read(
             root.join(VHDL_EXCHANGE_DIR).join(format!("{name}.json")),
@@ -297,7 +297,7 @@ fn vhdl(root: &Path, env: &WorkerEnv<'_>, auto_note: Option<Sandbox>) -> Result<
         let mut answers = Vec::new();
         for sandbox in [Sandbox::Auto, Sandbox::Seccomp] {
             let what = format!("GHDL {name} ({sandbox:?})");
-            let (exchange, diags) = split(sc_frontend::ghdl::elaborate_bundle_in(
+            let (exchange, diags) = split(craft_frontend::ghdl::elaborate_bundle_in(
                 env,
                 bundle.clone(),
                 sandbox,

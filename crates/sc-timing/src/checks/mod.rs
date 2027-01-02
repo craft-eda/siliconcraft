@@ -21,8 +21,8 @@
 //! rule for clocks of different periods, for falling-edge registers or for the hold edge. The
 //! design page `timing-engine` says so.
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{RiseFall, SetupHold};
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{RiseFall, SetupHold};
 
 use crate::codes::{COMMON_PERIOD_LONG, RELATION_TOO_FINE};
 use crate::cons::{Clock, Exact, Resolved, Target};

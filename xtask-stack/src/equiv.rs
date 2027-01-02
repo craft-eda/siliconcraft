@@ -1,13 +1,13 @@
 //! `cargo xtask equiv`: commands of the equivalence check that need the pinned tools.
 //!
 //! - `kinds [--check]` lists every AST kind of the pinned slang (`kinds.rs`) and writes
-//!   `crates/sc-equiv-rtl/data/slang-kinds.tsv`. It needs `SC_EQUIV_TOOLS` (`nix develop .#synth`).
+//!   `crates/fc-rtl/data/slang-kinds.tsv`. It needs `SC_EQUIV_TOOLS` (`nix develop .#synth`).
 //!
 //! - `cert-real` runs the tests of the certificate check that need the real pinned tools
 //!   (certifaiger, `CaDiCaL`, lrat-trim, and `aigsim` for the trace check). They are `#[ignore]`d in `cargo xtask ci`, which has no
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
 //!
-//! - `witness-fixtures` rewrites the `cone-map-*` files of `crates/sc-equiv-cert/tests/fixtures/`
+//! - `witness-fixtures` rewrites the `cone-map-*` files of `crates/fc-cert/tests/fixtures/`
 //!   from the code that writes them. The pinned certifaiger must then be run on them by hand
 //!   (`nix develop .#ref`).
 //!
@@ -29,7 +29,7 @@ use clap::Subcommand;
 #[derive(Subcommand)]
 pub enum Action {
     /// Write the inventory of every AST kind of the pinned slang (`SLANG_ENUM` of the headers
-    /// under `include/slang/ast/`) to `crates/sc-equiv-rtl/data/slang-kinds.tsv`. Needs
+    /// under `include/slang/ast/`) to `crates/fc-rtl/data/slang-kinds.tsv`. Needs
     /// `SC_EQUIV_TOOLS` (run inside `nix develop .#synth`).
     Kinds {
         /// Fail if the file differs from what the headers give, instead of writing it.
@@ -41,10 +41,10 @@ pub enum Action {
     /// tool manifest is missing instead of skipping. Needs `SC_EQUIV_TOOLS` (run inside
     /// `nix develop .#synth`).
     CertReal,
-    /// Rewrite the `cone-map-*` files of `crates/sc-equiv-cert/tests/fixtures/` (the test
+    /// Rewrite the `cone-map-*` files of `crates/fc-cert/tests/fixtures/` (the test
     /// `cone_map_fixtures_are_current` fails when they differ from the code).
     WitnessFixtures,
-    /// Run the worker's `--ast-json` mode on the cases `crates/sc-equiv-rtl/tests/rtl/read_*.sv`
+    /// Run the worker's `--ast-json` mode on the cases `crates/fc-rtl/tests/rtl/read_*.sv`
     /// and store the JSON in `tests/ast/`. Needs `nix develop .#synth`.
     Record {
         /// Only this case.
@@ -128,7 +128,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 "nextest",
                 "run",
                 "-p",
-                "sc-equiv",
+                "fc-equiv",
                 "cone_map_fixtures_are_current",
             ],
             None,
@@ -145,7 +145,7 @@ const CERT_REAL_ARGS: &[&str] = &[
     "-p",
     "sc-app",
     "-p",
-    "sc-equiv-aig",
+    "craft-model-aig",
     "equiv::cert_real",
     "aigsim_real",
     "--run-ignored",
@@ -191,10 +191,10 @@ mod tests {
         let all = tests.matches("#[test]").count();
         assert!(all >= 6, "{all} tests");
         assert_eq!(ignored, all, "every real-tool test is #[ignore]d");
-        // The trace check is compared with the pinned `aigsim` in `sc-equiv-aig`.
-        let sim = read("crates/sc-equiv-aig/tests/check_trace.rs");
+        // The trace check is compared with the pinned `aigsim` in `craft-model-aig`.
+        let sim = read("crates/craft-model-aig/tests/check_trace.rs");
         assert!(super::CERT_REAL_ARGS.contains(&"aigsim_real"));
-        assert!(super::CERT_REAL_ARGS.contains(&"sc-equiv-aig"));
+        assert!(super::CERT_REAL_ARGS.contains(&"craft-model-aig"));
         let named = sim
             .split("#[test]")
             .filter(|t| t.contains("fn aigsim_real"))
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn every_worker_kind_is_in_the_inventory() {
         let worker = read("workers/slang/kinds.tsv");
-        let inventory = read("crates/sc-equiv-rtl/data/slang-kinds.tsv");
+        let inventory = read("crates/fc-rtl/data/slang-kinds.tsv");
         let missing = missing_worker_kinds(&worker, &inventory, NOT_AST_ENUMS);
         assert!(missing.is_empty(), "not in the inventory: {missing:?}");
         // The check looks at many rows.
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn inventory_is_for_the_pinned_slang() {
-        let inventory = read("crates/sc-equiv-rtl/data/slang-kinds.tsv");
+        let inventory = read("crates/fc-rtl/data/slang-kinds.tsv");
         let nix = read("nix/slang.json");
         check_inventory_pin(&inventory, &nix).unwrap();
         // The check can fail: another recorded commit, none recorded, another pin.

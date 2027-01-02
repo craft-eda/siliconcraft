@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use crate::model::{
     ApplyPowerModel, Association, CellDef, Connection, Correlation, Domain, Equivalence,

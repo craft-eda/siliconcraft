@@ -1,6 +1,6 @@
 //! The diagnostic codes of the SAIF reader (`SAF01xx`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// SAIF text is not UTF-8.
 pub const SAF0101: Code = Code::error("SAF0101");
@@ -244,9 +244,9 @@ mod tests {
             assert!(s.starts_with("SAF"), "{s}");
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             let sev = match c.severity() {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             assert!(c.explanation.ends_with(&format!("Severity: {sev}.")), "{s}");
             assert_eq!(c.explanation.matches("Severity: ").count(), 1, "{s}");

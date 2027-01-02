@@ -1,7 +1,7 @@
 //! The core of the reader: commands, errors, scopes and `load_upf`.
 
-use sc_api::diag::{Location, Severity};
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::{Location, Severity};
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::{CommandKind, MAX_DIAGS, MAX_LOAD_DEPTH};
 
 use crate::{View, codes, run, run_in, run_many};

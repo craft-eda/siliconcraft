@@ -1,24 +1,24 @@
 //! Admission precedes every owned hierarchy and source allocation.
 use std::cell::Cell;
 
-use sc_kernel::Job;
+use craft_kernel::Job;
 use sc_timing::source::build::{SourceAdmissionError, SourceBuildPlan, SourcePlanError};
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
-fn snapshot() -> sc_db::Snapshot {
-    let mut db = sc_db::Db::new();
+fn snapshot() -> craft_db::Snapshot {
+    let mut db = craft_db::Db::new();
     let mut tx = db.begin();
     let top = tx.add_module("top");
     let sub = tx.add_module("sub");
     tx.set_top(Some(top))
         .unwrap_or_else(|e| panic!("fixture top: {e}"));
     tx.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "child",
         top,
-        sc_db::MasterRef::Module(sub),
+        craft_db::MasterRef::Module(sub),
     )
     .unwrap_or_else(|e| panic!("fixture child: {e}"));
     let _ = tx.commit("source admission");
@@ -31,7 +31,7 @@ fn pre_cancelled_inspection_and_materialization_allocate_nothing() {
     let job = Job::default();
     let plan = SourceBuildPlan::inspect(&snap, &job).unwrap();
     job.cancel();
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         assert!(matches!(
             SourceBuildPlan::inspect(&snap, &job),
             Err(SourcePlanError::Cancelled)
@@ -55,7 +55,7 @@ fn peak_minus_one_refuses_before_first_source_allocation() {
     let plan = SourceBuildPlan::inspect(&snap, &job).unwrap();
     let required = plan.bounds().peak;
     let calls = Cell::new(0);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let result = plan.materialize(&job, |bytes| {
             calls.set(calls.get() + 1);
             assert_eq!(bytes, required);

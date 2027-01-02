@@ -17,9 +17,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sc_api::command::CommandKind;
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody, Metric};
+use craft_api::command::CommandKind;
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, EventBody, Metric};
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_db::checkpoint::Reader;
 use sc_app::Registry;
 use sc_app::flow::{Flow, StepPath};
 use sc_app::prepare::RunOptions;
@@ -27,9 +30,6 @@ use sc_app::run::{Invocation, execute_with};
 use sc_app::session::RunReport;
 use sc_app::sink::{MemorySink, Sink};
 use sc_app::store::resolve_step;
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_db::checkpoint::Reader;
 
 const INV: &str = "sky130_fd_sc_hd__inv_1";
 const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
@@ -142,7 +142,7 @@ fn flow(dir: &Path) -> String {
 /// The steps up to the global placement of the generated design, with the two inverters of each
 /// chain marked `dont_touch` or not.
 fn placed(dir: &Path, dont_touch: bool) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -229,7 +229,7 @@ fn go(
         hermetic: false,
         python: false,
         build: build(),
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     change(&mut o);
     let sink = Memory::default();

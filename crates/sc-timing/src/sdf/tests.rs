@@ -10,10 +10,10 @@
 
 use std::sync::Arc;
 
-use sc_core::id::InstId;
-use sc_db::library::SdfCond;
-use sc_db::{Db, LibSet, PortDir};
-use sc_kernel::Job;
+use craft_core::id::InstId;
+use craft_db::library::SdfCond;
+use craft_db::{Db, LibSet, PortDir};
+use craft_kernel::Job;
 use sc_sdf::{Cell, CheckKind, Edge, Entry, Instance, RValue, Sdf};
 
 use super::{Names, NetSource, SdfOpts, SdfReport, sdf};
@@ -31,16 +31,16 @@ use crate::types::{El, Rf};
 struct Plain;
 
 impl Names for Plain {
-    fn instance(&self, d: &sc_db::Design, inst: InstId, _divider: char) -> String {
+    fn instance(&self, d: &craft_db::Design, inst: InstId, _divider: char) -> String {
         d.inst_name(inst).to_string()
     }
     fn celltype(&self, name: &str) -> String {
         name.to_owned()
     }
-    fn pin(&self, _master: &sc_db::library::Master, name: &str) -> String {
+    fn pin(&self, _master: &craft_db::library::Master, name: &str) -> String {
         name.to_owned()
     }
-    fn port(&self, d: &sc_db::Design, port: sc_core::id::PortId) -> String {
+    fn port(&self, d: &craft_db::Design, port: craft_core::id::PortId) -> String {
         d.port_names(port.raw()).0
     }
 }
@@ -95,7 +95,7 @@ fn cell<'a>(s: &'a Sdf, inst: &str) -> &'a Cell {
 
 /// The arcs and checks the report says are left out: its list without the note that a clock arc
 /// keeps its edge (`TIM0821`), which leaves nothing out.
-fn left_out(r: &SdfReport) -> Vec<&(String, String, sc_api::diag::Code)> {
+fn left_out(r: &SdfReport) -> Vec<&(String, String, craft_api::diag::Code)> {
     r.unexpressed
         .iter()
         .filter(|u| u.2.as_str() != "TIM0821")
@@ -304,7 +304,7 @@ fn every_value_equals_the_timer_in_each_corner() {
     let mut x = db.begin();
     x.set_scenarios(
         ["tt", "ff"]
-            .map(|c| sc_db::ScenarioDef {
+            .map(|c| craft_db::ScenarioDef {
                 name: c.to_owned(),
                 corner: c.to_owned(),
                 mode: "default".to_owned(),
@@ -429,7 +429,11 @@ fn when_becomes_an_sdf_condition() {
     );
     assert_eq!(
         r.unexpressed,
-        [] as [(std::string::String, std::string::String, sc_api::diag::Code); 0]
+        [] as [(
+            std::string::String,
+            std::string::String,
+            craft_api::diag::Code
+        ); 0]
     );
 }
 
@@ -544,7 +548,8 @@ fn check_conditions_come_from_the_start_and_end_conditions() {
             for a in &mut m.arcs {
                 if matches!(
                     a.kind,
-                    sc_db::library::ArcKind::SetupRising | sc_db::library::ArcKind::HoldRising
+                    craft_db::library::ArcKind::SetupRising
+                        | craft_db::library::ArcKind::HoldRising
                 ) {
                     a.when = when.map(str::to_owned);
                     a.sdf = (start.is_some() || end.is_some()).then(|| SdfCond {
@@ -568,7 +573,11 @@ fn check_conditions_come_from_the_start_and_end_conditions() {
     assert_eq!(k[0].ccond.as_deref(), Some("!SE"));
     assert_eq!(
         left_out(&r),
-        [] as [&(std::string::String, std::string::String, sc_api::diag::Code); 0]
+        [] as [&(
+            std::string::String,
+            std::string::String,
+            craft_api::diag::Code
+        ); 0]
     );
     let (s, r) = go(lib(Some("SE"), None, None));
     assert_eq!(checks(cell(&s, "u_ff2")), [] as [&sc_sdf::TimingCheck; 0]);
@@ -699,7 +708,7 @@ fn interconnect_source_is_reported() {
         let snap = db.snapshot();
         let d = &snap.design;
         let net = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| &*d.net_name(n) == "n_q1")
             .unwrap();
         (
@@ -708,13 +717,13 @@ fn interconnect_source_is_reported() {
             d.corners[0].rc.clone(),
         )
     };
-    let rc = sc_db::RcNet {
+    let rc = craft_db::RcNet {
         nodes: pins
             .iter()
             .enumerate()
-            .map(|(k, &p)| sc_db::RcNode {
+            .map(|(k, &p)| craft_db::RcNode {
                 pin: Some(p),
-                at: sc_core::geom::Point {
+                at: craft_core::geom::Point {
                     x: i32::try_from(k).unwrap(),
                     y: 0,
                 },
@@ -866,7 +875,7 @@ fn a_check_sdf_cond_holds_at_both_events_and_unjoinable_limits_fall_back() {
         for a in &mut m.arcs {
             if matches!(
                 a.kind,
-                sc_db::library::ArcKind::SetupRising | sc_db::library::ArcKind::HoldRising
+                craft_db::library::ArcKind::SetupRising | craft_db::library::ArcKind::HoldRising
             ) {
                 a.sdf = Some(SdfCond {
                     cond: Some("SE".to_owned()),
@@ -884,13 +893,17 @@ fn a_check_sdf_cond_holds_at_both_events_and_unjoinable_limits_fall_back() {
     assert_eq!(k[0].ccond.as_deref(), Some("SE"));
     assert_eq!(
         left_out(&r),
-        [] as [&(std::string::String, std::string::String, sc_api::diag::Code); 0]
+        [] as [&(
+            std::string::String,
+            std::string::String,
+            craft_api::diag::Code
+        ); 0]
     );
     // Negative hold with a larger setup is joined; a sum of zero is not: the setup stands alone.
     let lib = libs_edit(|l| {
         let m = l.masters.iter_mut().find(|m| m.name == "DFF").unwrap();
         for a in &mut m.arcs {
-            if a.kind == sc_db::library::ArcKind::HoldRising {
+            if a.kind == craft_db::library::ArcKind::HoldRising {
                 let n = Arc::make_mut(&mut a.tables);
                 for t in [&mut n.rise_constraint, &mut n.fall_constraint]
                     .into_iter()
@@ -916,7 +929,7 @@ fn a_check_sdf_cond_holds_at_both_events_and_unjoinable_limits_fall_back() {
 /// without the attribute keeps it, because its kind says it is edge-triggered.
 #[test]
 fn sdf_edges_noedge_writes_no_clock_edge() {
-    use sc_db::library::{ArcKind, SdfEdges};
+    use craft_db::library::{ArcKind, SdfEdges};
     let go_both = |e: Option<SdfEdges>| {
         let lib = libs_edit(|l| {
             let m = l.masters.iter_mut().find(|m| m.name == "DFF").unwrap();
@@ -972,7 +985,7 @@ fn sdf_edges_noedge_writes_no_clock_edge() {
 /// arcs. With the default (no `sdf_edges`) each keeps its edge and nothing is lost.
 #[test]
 fn two_clock_arcs_without_edge_are_counted() {
-    use sc_db::library::{ArcKind, SdfEdges};
+    use craft_db::library::{ArcKind, SdfEdges};
     let go = |e: Option<SdfEdges>| {
         let lib = libs_edit(|l| {
             let m = l.masters.iter_mut().find(|m| m.name == "DFF").unwrap();
@@ -1020,7 +1033,7 @@ fn two_clock_arcs_without_edge_are_counted() {
 /// arc. An end edge, a missing attribute and `noedge` are not counted.
 #[test]
 fn a_start_edge_on_a_combinational_arc_is_counted() {
-    use sc_db::library::{ArcKind, SdfEdges};
+    use craft_db::library::{ArcKind, SdfEdges};
     let go = |e: Option<SdfEdges>| {
         let lib = libs_edit(|l| {
             let m = l.masters.iter_mut().find(|m| m.name == "INV").unwrap();
@@ -1052,17 +1065,17 @@ fn a_start_edge_on_a_combinational_arc_is_counted() {
 struct Bytes(Option<sc_sdf::Writer<Vec<u8>>>);
 
 impl super::SdfSink for Bytes {
-    fn header(&mut self, h: &sc_sdf::Header) -> Result<(), sc_api::diag::Diagnostic> {
+    fn header(&mut self, h: &sc_sdf::Header) -> Result<(), craft_api::diag::Diagnostic> {
         self.0 = Some(sc_sdf::Writer::new(h, Vec::new()).map_err(sink_error)?);
         Ok(())
     }
-    fn cell(&mut self, c: Cell) -> Result<(), sc_api::diag::Diagnostic> {
+    fn cell(&mut self, c: Cell) -> Result<(), craft_api::diag::Diagnostic> {
         self.0.as_mut().unwrap().cell(&c).map_err(sink_error)
     }
 }
 
 #[allow(clippy::needless_pass_by_value, reason = "a map_err function")]
-fn sink_error(e: std::io::Error) -> sc_api::diag::Diagnostic {
+fn sink_error(e: std::io::Error) -> craft_api::diag::Diagnostic {
     crate::timer::invariant(e.to_string())
 }
 

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 /// The inventory file, relative to the workspace root.
-const OUT: &str = "crates/sc-equiv-rtl/data/slang-kinds.tsv";
+const OUT: &str = "crates/fc-rtl/data/slang-kinds.tsv";
 /// The header line of the file.
 const HEADER_LINE: &str = "enum\tvalue\theader\n";
 /// The prefix of the line that records the slang commit.

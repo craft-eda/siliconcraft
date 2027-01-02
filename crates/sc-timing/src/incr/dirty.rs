@@ -16,8 +16,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
-use sc_db::{Design, Dirty, LibSet, MasterRef};
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
+use craft_db::{Design, Dirty, LibSet, MasterRef};
 
 use crate::delay::PackedLib;
 
@@ -122,7 +122,7 @@ pub fn same_shape(libs: &LibSet, lib: &PackedLib, a: LibCellId, b: LibCellId) ->
     let (ma, mb) = (libs.master(a), libs.master(b));
     // The kind, the clock and the next state: `all_registers -clock_pins` and `-data_pins`
     // read the last two.
-    let seq = |m: &sc_db::library::Master| {
+    let seq = |m: &craft_db::library::Master| {
         m.seq
             .as_ref()
             .map(|s| (s.kind, s.clocked_on.clone(), s.next_state.clone()))
@@ -168,20 +168,20 @@ pub fn plain(libs: &LibSet, lib: &PackedLib, c: LibCellId) -> bool {
         && m.pins.iter().all(|p| {
             matches!(
                 p.use_,
-                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
             ) || matches!(
                 p.direction,
-                sc_db::library::PinDirection::Input | sc_db::library::PinDirection::Output
+                craft_db::library::PinDirection::Input | craft_db::library::PinDirection::Output
             )
         })
         && lib.pins_of(c).iter().all(|p| !p.tie)
         && lib.arcs[rec.arcs.start as usize..rec.arcs.end as usize]
             .iter()
-            .all(|a| a.kind == sc_db::library::ArcKind::Combinational)
+            .all(|a| a.kind == craft_db::library::ArcKind::Combinational)
 }
 
 /// The ports of a design by the net they are on, so a sync compares only the ports a change
-/// can have touched (`sc_db::Dirty` has no port field, but a connection or deletion of a
+/// can have touched (`craft_db::Dirty` has no port field, but a connection or deletion of a
 /// port that has a net marks that net, the old one and the new one).
 ///
 /// Memory: a tree entry per port. Time to make: the ports of the design, once at a build. A
@@ -241,7 +241,10 @@ impl PortIndex {
 
     /// The ports a sync with the dirty nets `nets` compares: the ports on those nets and the
     /// ports on none.
-    fn candidates<'a>(&'a self, nets: &'a [sc_core::id::NetId]) -> impl Iterator<Item = u32> + 'a {
+    fn candidates<'a>(
+        &'a self,
+        nets: &'a [craft_core::id::NetId],
+    ) -> impl Iterator<Item = u32> + 'a {
         self.loose
             .iter()
             .copied()
@@ -479,13 +482,13 @@ mod tests {
 
     use std::sync::Arc;
 
-    use sc_db::{LibSet, LoadedLib};
+    use craft_db::{LibSet, LoadedLib};
 
     use super::same_shape;
     use crate::delay::PackedLib;
 
     /// The sky130 set with `edit` applied to the master of `dfxtp_2`.
-    fn edited(edit: impl Fn(&mut sc_db::library::Master)) -> LibSet {
+    fn edited(edit: impl Fn(&mut craft_db::library::Master)) -> LibSet {
         let base = common::sky130();
         let mut library = (*base.libs[0].library).clone();
         let m = library

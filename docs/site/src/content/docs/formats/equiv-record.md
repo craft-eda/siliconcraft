@@ -5,7 +5,7 @@ description: The text file of register facts that synthesis writes and the netli
 
 ## Read and written
 
-`io.write_equiv_record` writes the file `equiv-record` from the register facts that `dce` stage applied: the registers its hold step proved constant, and the constant and merged registers of the register correspondence. `equiv.netlist` reads it through its `record` parameter. The format is our own. The writer is in `sc-app` and the reader is `sc_equiv_search::record`.
+`io.write_equiv_record` writes the file `equiv-record` from the register facts that `dce` stage applied: the registers its hold step proved constant, and the constant and merged registers of the register correspondence. `equiv.netlist` reads it through its `record` parameter. The format is our own. The writer is in `sc-app` and the reader is `fc_search::record`.
 
 The record is an untrusted input of the sign-off. An entry only proposes what stands for a register in the netlist, and the check proves it like any other claim. So a wrong or stale entry cannot make a wrong verdict. When claims fail, the check looks for wrong entries, starts again without them and names them (`EQV0039`). A missing entry costs time, or a proof when the samples do not show the relation. The hash of the file is one of the input hashes of the verdict.
 
@@ -13,7 +13,7 @@ The record is an untrusted input of the sign-off. An entry only proposes what st
 
 The file is text, one entry on each line. The first line is the version header `equiv-record 1`; a file with another first line is ignored as a whole and counted. A blank line is skipped and a line that starts with `#` is a comment. Every other line is one entry. Words are separated by white space.
 
-A name is the flat name of a register bit of the golden side, the register that synthesis removed or merged: the register bit as the source declares it (`q[3]`, `mem[2][7]`, or `q` for a one-bit register), with the path of its instance in the flat body before it, separated by `/` (`u_core/q[3]`). It is built and read with the hierarchical name API of `sc_core::hier_name` in its flat form. The reader spells the path as the golden names are spelled, with `.` between instances, and looks the name up among the register bits of the golden side. An entry with a name that no bit or more than one bit claims is not used.
+A name is the flat name of a register bit of the golden side, the register that synthesis removed or merged: the register bit as the source declares it (`q[3]`, `mem[2][7]`, or `q` for a one-bit register), with the path of its instance in the flat body before it, separated by `/` (`u_core/q[3]`). It is built and read with the hierarchical name API of `craft_core::hier_name` in its flat form. The reader spells the path as the golden names are spelled, with `.` between instances, and looks the name up among the register bits of the golden side. An entry with a name that no bit or more than one bit claims is not used.
 
 | Construct | Form | Meaning | Reader |
 |---|---|---|---|

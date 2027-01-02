@@ -6,7 +6,7 @@
     reason = "test code; the values compared are exact by construction"
 )]
 
-use sc_db::library::{DriverWaves, Library, Nldm, WaveAbsent, WaveSource};
+use craft_db::library::{DriverWaves, Library, Nldm, WaveAbsent, WaveSource};
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, build_with};
 
 const TECH: &str = "VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.2 ;\n WIDTH 0.1 ;\nEND m1\nSITE unit\n CLASS CORE ;\n SIZE 0.2 BY 1 ;\nEND unit\nEND LIBRARY\n";
@@ -370,5 +370,5 @@ fn no_nominal_voltage_leaves_the_edge_without_a_fit_and_says_so_once() {
         "{}",
         notes[0].message
     );
-    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(notes[0].severity(), craft_api::diag::Severity::Note);
 }

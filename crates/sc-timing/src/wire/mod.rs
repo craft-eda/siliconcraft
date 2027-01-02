@@ -26,8 +26,8 @@ pub mod sink;
 pub mod unit_rc;
 pub mod wave;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,

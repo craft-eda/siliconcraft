@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
-use sc_equiv::budget::Budget;
-use sc_equiv::model::blast::mul::MulArch;
-use sc_equiv::model::ir::Level;
-use sc_equiv::model::seq::ClockSpec;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
+use fc_equiv::budget::Budget;
+use fc_equiv::model::blast::mul::MulArch;
+use fc_equiv::model::ir::Level;
+use fc_equiv::model::seq::ClockSpec;
 use sc_synth::EquivPortKnobs;
 
 use crate::codes::EQUIV_KNOB_DEFAULT;
@@ -30,7 +30,7 @@ pub fn all_defs() -> Vec<KnobDef> {
     defs
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the equivalence commands.
     pub struct EquivKnobs in "equiv" {
         /// The guard against hangs, in seconds of wall time for the whole run and for each
@@ -136,7 +136,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         })
         .collect();
     let jobs = match usize::try_from(k.jobs).unwrap_or(0) {
-        0 => sc_kernel::threads(),
+        0 => craft_kernel::threads(),
         n => n,
     };
     let budget = Budget {
@@ -181,19 +181,19 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
 /// `APP1001` when neither gives a clock, `APP1011` for a clock source that is no port name.
 pub fn run_clocks(
     set: &Settings,
-    design: &sc_db::design::Design,
+    design: &craft_db::design::Design,
 ) -> Result<(ClockSpec, Vec<Diagnostic>), Diagnostic> {
-    let constraints = sc_db::scenarios::timed_constraints(design);
+    let constraints = craft_db::scenarios::timed_constraints(design);
     let found = super::clocks::clocks(set.clock.clone(), &constraints)?;
     // The reading of the empty knob is its error.
     found.map_or_else(|| clock(&[]).map(|c| (c, Vec::new())), Ok)
 }
 
 pub(crate) fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
-    sc_equiv::clock::parse(
+    fc_equiv::clock::parse(
         words,
-        sc_kernel::codes::EQUIV_CLOCK_MISSING,
-        sc_kernel::codes::EQUIV_CLOCK_BAD,
+        craft_kernel::codes::EQUIV_CLOCK_MISSING,
+        craft_kernel::codes::EQUIV_CLOCK_BAD,
     )
 }
 
@@ -232,8 +232,8 @@ fn note_text(def: &KnobDef) -> String {
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
-    use sc_equiv::model::ir::Edge;
-    use sc_equiv::model::seq::ClockPort;
+    use fc_equiv::model::ir::Edge;
+    use fc_equiv::model::seq::ClockPort;
 
     fn defaults() -> KnobValues {
         let mut v = KnobValues::new();
@@ -256,7 +256,7 @@ mod tests {
     fn missing_clock_is_an_error() {
         let set = settings(&defaults()).unwrap();
         assert_eq!(set.clock, None);
-        let design = sc_db::Db::new().snapshot();
+        let design = craft_db::Db::new().snapshot();
         let e = run_clocks(&set, &design.design).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1001");
         assert!(e.message.contains("equiv.clock"));
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn jobs_default_is_the_size_of_the_default_pool() {
-        let want = sc_kernel::run_at(0, sc_kernel::threads).unwrap();
+        let want = craft_kernel::run_at(0, craft_kernel::threads).unwrap();
         let s = settings(&with_clock(&["none"])).unwrap();
         assert_eq!(s.budget.jobs.get(), want);
         let mut v = with_clock(&["none"]);

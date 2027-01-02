@@ -1,17 +1,17 @@
 //! The command `place.trial`: the report of a trial placement (`sc_opt::trial`).
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use sc_opt::trial::trial_placement;
 use sc_synth::WireTrialKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, WireTrialKnobs::defs());
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, WireTrialKnobs::defs());
     reg.add(Box::new(PlaceTrialCmd));
 }
 

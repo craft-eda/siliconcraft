@@ -211,7 +211,7 @@ impl BufTable {
     #[must_use]
     pub fn on(nets: usize) -> BufTable {
         BufTable {
-            slot: sc_kernel::map_range(nets, |_| NO_ROW),
+            slot: craft_kernel::map_range(nets, |_| NO_ROW),
             ..BufTable::default()
         }
     }
@@ -244,7 +244,7 @@ impl BufTable {
     /// The nets with a row, ascending.
     #[must_use]
     pub fn nets(&self) -> Vec<u32> {
-        sc_kernel::compact(self.slot.len(), |n| self.slot[n] != NO_ROW)
+        craft_kernel::compact(self.slot.len(), |n| self.slot[n] != NO_ROW)
     }
 
     /// Replaces the whole table for `nets` nets with `pieces`, whose rows are in net order. One
@@ -262,8 +262,8 @@ impl BufTable {
         }
         row_at.push(r);
         sink_at.push(s);
-        let mut rows = sc_kernel::map_range(r, |_| BufRow::of_nothing());
-        sc_kernel::for_ranges_mut(&mut rows, &row_at, |k, out| {
+        let mut rows = craft_kernel::map_range(r, |_| BufRow::of_nothing());
+        craft_kernel::for_ranges_mut(&mut rows, &row_at, |k, out| {
             let base = u32::try_from(sink_at[k]).unwrap_or(NO_ROW);
             for (o, (_, row)) in out.iter_mut().zip(&pieces[k].rows) {
                 *o = BufRow {
@@ -272,20 +272,20 @@ impl BufTable {
                 };
             }
         });
-        let mut sinks = sc_kernel::map_range(s, |_| SinkEst::default());
-        sc_kernel::for_ranges_mut(&mut sinks, &sink_at, |k, out| {
+        let mut sinks = craft_kernel::map_range(s, |_| SinkEst::default());
+        craft_kernel::for_ranges_mut(&mut sinks, &sink_at, |k, out| {
             out.copy_from_slice(&pieces[k].sinks);
         });
         let net_of: Vec<u32> = {
-            let mut v = sc_kernel::map_range(r, |_| NO_ROW);
-            sc_kernel::for_ranges_mut(&mut v, &row_at, |k, out| {
+            let mut v = craft_kernel::map_range(r, |_| NO_ROW);
+            craft_kernel::for_ranges_mut(&mut v, &row_at, |k, out| {
                 for (o, (n, _)) in out.iter_mut().zip(&pieces[k].rows) {
                     *o = *n;
                 }
             });
             v
         };
-        self.slot = sc_kernel::scatter(nets, NO_ROW, r, |i| {
+        self.slot = craft_kernel::scatter(nets, NO_ROW, r, |i| {
             Some((net_of[i], u32::try_from(i).unwrap_or(NO_ROW)))
         });
         self.rows = rows;
@@ -325,7 +325,7 @@ impl BufTable {
     /// each net copies its own range), so the result does not depend on the thread count.
     pub fn compact(&mut self) {
         let live = self.nets();
-        let Some(offsets) = sc_kernel::row_offsets(live.len(), |i| {
+        let Some(offsets) = craft_kernel::row_offsets(live.len(), |i| {
             let r = &self.rows[self.slot[live[i] as usize] as usize];
             u32::try_from(r.span()).unwrap_or(NO_ROW)
         }) else {
@@ -333,16 +333,16 @@ impl BufTable {
             // live part. The garbage stays until the next rebuild.
             return;
         };
-        let sinks = sc_kernel::fill_rows(&offsets, SinkEst::default(), |i, out| {
+        let sinks = craft_kernel::fill_rows(&offsets, SinkEst::default(), |i, out| {
             let r = &self.rows[self.slot[live[i] as usize] as usize];
             let at = r.first as usize;
             out.copy_from_slice(&self.sinks[at..at + r.span()]);
         });
-        let rows = sc_kernel::map_range(live.len(), |i| BufRow {
+        let rows = craft_kernel::map_range(live.len(), |i| BufRow {
             first: offsets[i],
             ..self.rows[self.slot[live[i] as usize] as usize]
         });
-        self.slot = sc_kernel::scatter(self.slot.len(), NO_ROW, live.len(), |i| {
+        self.slot = craft_kernel::scatter(self.slot.len(), NO_ROW, live.len(), |i| {
             Some((live[i], u32::try_from(i).unwrap_or(NO_ROW)))
         });
         self.rows = rows;

@@ -1,25 +1,25 @@
-//! `elaborate` of a VHDL design with `sc-downto`, in this process: the sources read by `downto`,
+//! `elaborate` of a VHDL design with `craft-downto`, in this process: the sources read by `downto`,
 //! and what it says of them as diagnostics.
 //!
 //! No command calls it: the VHDL of a design is read by the GHDL worker.
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic, Location, text_index};
-use sc_downto::{
+use craft_api::diag::{Code, Diagnostic, Location, text_index};
+use craft_downto::{
     Failure, Finding, Library, Note, NoteKind, Options, Refused, Severity, Source, Unsupported,
     VhdlStd,
 };
-use sc_frontend::codes::{
+use craft_frontend::codes::{
     DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_SIZE, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
     DOWNTO_WARNING, RTL0301, VHDL_ARCHITECTURE, VHDL_DIVISION, VHDL_DRIVERS_MERGED,
     VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
 };
-use sc_frontend::exchange::bundle::SlangOptions;
-use sc_frontend::lower::{Lowered, Peaks};
-use sc_frontend::rtl::Rtl;
-use sc_frontend::vhdl::VhdlOptions;
-use sc_kernel::Ctx;
+use craft_frontend::exchange::bundle::SlangOptions;
+use craft_frontend::lower::{Lowered, Peaks};
+use craft_frontend::rtl::Rtl;
+use craft_frontend::vhdl::VhdlOptions;
+use craft_kernel::Ctx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -169,7 +169,7 @@ impl Request {
                            are accepted, some of them with a warning";
             diags.push(Diagnostic::new(VHDL_RELAXED, message));
         }
-        let read = sc_downto::word(&sources, of, entity, options);
+        let read = craft_downto::word(&sources, of, entity, options);
         let skipped = read
             .as_ref()
             .map_or_else(|r| r.skipped, |done| done.skipped);
@@ -230,7 +230,7 @@ impl Request {
     }
 }
 
-/// `elaborate` with the parameters `p` on the VHDL sources of the design, read by `sc-downto`.
+/// `elaborate` with the parameters `p` on the VHDL sources of the design, read by `craft-downto`.
 ///
 /// # Errors
 /// As [`Request::read`], the errors of the command for its parameters, of the cancellation, and of
@@ -397,7 +397,7 @@ impl<'a> Places<'a> {
 
 #[cfg(test)]
 mod tests {
-    use sc_downto::Failure;
+    use craft_downto::Failure;
 
     use super::*;
 
@@ -464,7 +464,7 @@ mod tests {
             ..SOURCES[0]
         }];
         let Err(Failure::Sources(mut all)) =
-            sc_downto::elaborate(&bad, "work", "t", Options::default())
+            craft_downto::elaborate(&bad, "work", "t", Options::default())
         else {
             panic!("an unknown name is no error");
         };

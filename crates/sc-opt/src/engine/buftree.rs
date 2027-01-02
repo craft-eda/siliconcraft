@@ -33,7 +33,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use super::elmore::{wire_rc, wire_slew};
 
@@ -180,7 +180,7 @@ pub struct Bn {
     pub buffers: u32,
 }
 
-pub(super) use sc_core::geom::manhattan as dist;
+pub(super) use craft_core::geom::manhattan as dist;
 
 impl Bn {
     /// The metrics of the node (`BufferedNet::Metrics`).

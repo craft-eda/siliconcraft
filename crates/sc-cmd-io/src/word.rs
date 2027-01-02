@@ -1,17 +1,17 @@
 //! `io.write_word` and `io.write_lean`: the frozen Word IR as text, and as Lean 4 for proofs.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_format::IO0002;
-use sc_kernel::Ctx;
-use sc_word::{WORD_GOLDEN, WordIr};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
+use craft_word::{WORD_GOLDEN, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::WORD_NO_GOLDEN;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteWordCmd));
     reg.add(Box::new(WriteLeanCmd));
 }
@@ -74,7 +74,7 @@ io.write_word -out out/help/unread_reg.sw -label word
                 "the design holds no frozen Word IR: run `elaborate` first",
             ));
         };
-        let text = sc_word::text::print(golden, &snap.design);
+        let text = craft_word::text::print(golden, &snap.design);
         write_file(&p.out, &text)?;
         Ok(WordWritten {
             out: p.out,
@@ -145,7 +145,7 @@ io.write_lean -top unread_reg -out out/help/unread_reg.lean -label lean
         let exported = if let Some(path) = &p.word {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {path}: {e}")))?;
-            sc_word_lean::export_text(&text, path, &p.top).map(|(lean, notes)| {
+            craft_lean::export_text(&text, path, &p.top).map(|(lean, notes)| {
                 for n in notes {
                     ctx.env.emit(n);
                 }
@@ -159,7 +159,7 @@ io.write_lean -top unread_reg -out out/help/unread_reg.lean -label lean
                     "the design holds no frozen Word IR: run `elaborate` first, or give `word`",
                 ));
             };
-            sc_word_lean::export(golden, &p.top)
+            craft_lean::export(golden, &p.top)
         };
         let text = exported.map_err(|mut ds| {
             let first = ds.remove(0);

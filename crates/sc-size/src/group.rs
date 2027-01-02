@@ -16,8 +16,8 @@
 //! form of the fits is max-affine on the logarithms (Magnani and Boyd, 2009; Hoburg, Kirschen and
 //! Abbeel, 2016), see [`crate::fit`].
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{ArcKind, Master, PinDirection, Sense, Table};
+use craft_api::diag::Diagnostic;
+use craft_db::library::{ArcKind, Master, PinDirection, Sense, Table};
 
 use crate::codes::{
     FIT_FAILED, GROUP_MISMATCH, NO_LIBRARY_DATA, NO_REFERENCE, NO_TRANSITION_LIMIT, TABLE_UNUSABLE,

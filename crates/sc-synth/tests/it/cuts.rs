@@ -10,9 +10,9 @@
 
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, is_cut_point};
-use sc_db::library::{Function, PinDirection};
-use sc_db::{LibSet, LoadedLib};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, NodeId, NodeKind, is_cut_point};
+use craft_db::library::{Function, PinDirection};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{
     Cut, CutMatcher, Cuts, DontUse, MatchLib, cut_matches, enumerate, enumerate_priced,
@@ -44,7 +44,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn sky130() -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -354,7 +354,7 @@ fn enumeration_is_reproducible() {
     let libs = sky130();
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
     // The same input gives the same cuts, with unit and with priced flow, at any pool size.
-    let dump = sc_kernel::pool::determinism_check(|| {
+    let dump = craft_kernel::pool::determinism_check(|| {
         format!(
             "{:?}{:?}",
             enumerate(&ir, m, 6, 8),
@@ -529,7 +529,7 @@ fn as_rows(cuts: &Cuts) -> Vec<(u32, Vec<u32>, u64)> {
         .collect()
 }
 
-fn commit_ir(db: &mut sc_db::Db, ir: &BitIr) {
+fn commit_ir(db: &mut craft_db::Db, ir: &BitIr) {
     let mut t = db.begin();
     t.set_extension(Arc::new(ir.clone())).unwrap();
     let _ = t.commit("ir");
@@ -537,12 +537,12 @@ fn commit_ir(db: &mut sc_db::Db, ir: &BitIr) {
 
 #[test]
 fn the_cut_store_serves_the_enumeration_and_follows_the_bit_extension() {
-    use sc_kernel::{Analyses, Env};
+    use craft_kernel::{Analyses, Env};
     use sc_synth::{CutKnobs, CutStore};
 
     let knobs = CutKnobs { k: 6, keep: 8 };
     let (ir, m) = random_circuit(3, 150);
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let (mut env, mut an) = (Env::default(), Analyses::new());
 
     // No Bit IR in the design: the code of the stage `map` for the same case.

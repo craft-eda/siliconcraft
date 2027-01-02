@@ -1,7 +1,7 @@
 //! What the pins of a netlist do: which constant a driver gives. Which pins drive a net is
-//! `sc_db::pin_role`.
+//! `craft_db::pin_role`.
 
-use sc_db::library::Master;
+use craft_db::library::Master;
 
 /// The constant that the output pin `pin` of `master` gives, when the cell is a tie cell
 /// ([`Master::tie_output`]).

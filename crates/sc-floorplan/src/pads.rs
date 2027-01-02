@@ -32,14 +32,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, sideways};
+use craft_core::id::{InstId, LibCellId, ModuleId, PortId};
+use craft_core::names::NameLookup as _;
+use craft_db::library::io::{IoRole, Role};
+use craft_db::library::{Library, Master, PinUse};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, sideways};
-use sc_core::id::{InstId, LibCellId, ModuleId, PortId};
-use sc_core::names::NameLookup as _;
-use sc_db::library::io::{IoRole, Role};
-use sc_db::library::{Library, Master, PinUse};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 use sc_pins::io::{GUIDES, IoSupply, Spacing, SupplyPlace, SupplyRole};
 use sc_pins::{IoRules, MadeKind, MadePad};
 

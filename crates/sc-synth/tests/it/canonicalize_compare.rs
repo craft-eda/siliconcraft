@@ -1,5 +1,5 @@
 //! The decoder groups of the canonicalization (issue #1618, rule 10): the groups that
-//! `sc_word::decoder_groups` finds. The pass `predecode` that builds them is a set of text cases
+//! `craft_word::decoder_groups` finds. The pass `predecode` that builds them is a set of text cases
 //! under `tests/passes/predecode/`.
 
 #![allow(
@@ -10,7 +10,7 @@
     reason = "tests; a, b, c are operands, w a width, k a constant"
 )]
 
-use sc_word::{Pred, ValueId, WordIr, decoder_groups};
+use craft_word::{Pred, ValueId, WordIr, decoder_groups};
 
 use crate::common::word_oracle::B;
 
@@ -35,7 +35,7 @@ fn eqs(b: &mut B, w: u32, ks: &[u64]) -> Vec<ValueId> {
         .collect()
 }
 
-fn groups(ir: &WordIr) -> Vec<sc_word::DecoderGroup> {
+fn groups(ir: &WordIr) -> Vec<craft_word::DecoderGroup> {
     decoder_groups(ir, &ir.ops_of(ir.modules()[0]))
 }
 

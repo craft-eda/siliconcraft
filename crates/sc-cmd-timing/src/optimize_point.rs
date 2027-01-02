@@ -5,9 +5,9 @@
 //! `sc_opt::pass_placer::design_is_legal`, which costs one model build and runs only when the
 //! answer decides something.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 use sc_ctree::ClockTreeRecord;
-use sc_db::Design;
 use sc_opt::codes::{STAGE_ROUTED, STAGE_TREE_STALE};
 
 use crate::optimize::Stage;

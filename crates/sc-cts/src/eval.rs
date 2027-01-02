@@ -235,7 +235,7 @@ fn timed(
             .collect()
     };
     for ds in &by_depth {
-        let got = sc_kernel::map_range(ds.len(), |q| {
+        let got = craft_kernel::map_range(ds.len(), |q| {
             let d = ds[q];
             let drive = match b.nodes[d].kind {
                 NodeKind::Buffer(c) => Drive::Cell(usize::from(c)),

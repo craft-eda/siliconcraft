@@ -3,7 +3,7 @@
 //!
 //! The RTL attribute `(* keep *)` is the flag `keep` of a register or latch in the Word IR and of
 //! a sequential element in the Bit IR; the mapper writes it onto the instance (`insts.keep`),
-//! where it is the same don't-touch mark as `set_dont_touch` (`sc_db::dont_touch::DontTouch`,
+//! where it is the same don't-touch mark as `set_dont_touch` (`craft_db::dont_touch::DontTouch`,
 //! read through `sc_timing::ctx::dont_touch_marks`). The rule:
 //!
 //! - a kept element is read: it is a root of the walk that finds unread logic, so it stays and
@@ -12,7 +12,7 @@
 //!
 //! [`kept_roots`] is the rule on the Bit IR.
 
-use sc_bit::{BitIr, NodeId};
+use craft_bit::{BitIr, NodeId};
 
 /// The live sequential nodes of `ir` that carry the keep flag, in node order: the roots that a
 /// removal of unread logic counts as read.

@@ -20,10 +20,11 @@
 
 use std::marker::PhantomData;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValues, Knobs as _};
-use sc_db::Design;
-use sc_db::journal::Dirty;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValues, Knobs as _};
+use craft_db::Design;
+use craft_db::journal::Dirty;
+use craft_kernel::Env;
 use sc_grid::ResourceModel;
 use sc_grid::congestion::{
     CongestionEstimator as _, CostClass, EstimatorMeta, LayerDetail, Need, PlacedView, admits,
@@ -31,7 +32,6 @@ use sc_grid::congestion::{
 use sc_grid::layers::RoutingLayer;
 use sc_grid::usable::{Capacity, Item, ReserveParams, UsableError, UsableParams};
 use sc_grid::{Host, Hosting, SourceFactory};
-use sc_kernel::Env;
 
 use crate::codes::{
     ESTIMATE_NEEDS, LAYER_NO_R, PIN_LAYER, RESERVE, RESERVE_ACCESS_LAYER, RESERVE_LAYER,
@@ -96,7 +96,7 @@ pub fn via_cost_dbu(via_gcells: f64, tile_um: f64, coarsen: i64, dbu_per_um: u32
 /// layers without a resistance. With such a layer, or with weight 0, the term is off.
 #[must_use]
 pub fn layer_extra(
-    all: &[sc_db::library::model::Layer],
+    all: &[craft_db::library::model::Layer],
     layers: &[RoutingLayer],
     weight: f64,
 ) -> (Vec<u32>, Vec<String>) {
@@ -330,7 +330,7 @@ pub fn pattern_provider_with(
     // estimate (below 0 when it is under `min_layer`).
     let all = libs.layers();
     let routing: Vec<usize> = (0..all.len())
-        .filter(|&i| all[i].kind == sc_db::library::model::LayerKind::Routing)
+        .filter(|&i| all[i].kind == craft_db::library::model::LayerKind::Routing)
         .collect();
     let first = layers[0].id.index();
     let below = routing.iter().take_while(|&&i| i < first).count();
@@ -423,7 +423,7 @@ impl<S: SourceFactory> Host for PatternHost<S> {
 
     fn open(
         scope: &PatternScope,
-        db: &sc_db::Db,
+        db: &craft_db::Db,
         env: &mut Env,
         _: &KnobValues,
     ) -> Result<Hosting<PatternEstimator, Self::Extra>, Diagnostic> {
@@ -471,9 +471,9 @@ impl<S: SourceFactory> Host for PatternHost<S> {
 }
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::Point;
-    use sc_core::id::LayerId;
-    use sc_db::library::model::{Layer, LayerKind};
+    use craft_core::geom::Point;
+    use craft_core::id::LayerId;
+    use craft_db::library::model::{Layer, LayerKind};
     use sc_grid::capacity::TrackLayer;
     use sc_grid::layers::RoutingLayer;
 

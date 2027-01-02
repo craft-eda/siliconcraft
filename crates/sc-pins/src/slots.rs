@@ -29,8 +29,8 @@
 //! right edge are the same positions), 16 bytes a position, and finds any slot from its index
 //! in constant time.
 
-use sc_core::geom::{Orient, Point, Rect, turn_rect};
-use sc_core::id::LayerId;
+use craft_core::geom::{Orient, Point, Rect, turn_rect};
+use craft_core::id::LayerId;
 use serde::{Deserialize, Serialize};
 
 /// One of the four edges of the boundary, in slot order.
@@ -449,7 +449,7 @@ pub fn pin_depth(width: i32, min_area: Option<i64>, grid: i32) -> i32 {
 
 /// The shape of a pin on `edge`, relative to its point: `size` along the edge, centred on the
 /// point (the odd DBU on the high side), and `depth` from the edge into the boundary. The shape
-/// of the bottom edge is turned to the other edges with `sc_core::geom::turn_rect`: mirrored
+/// of the bottom edge is turned to the other edges with `craft_core::geom::turn_rect`: mirrored
 /// about the x axis for the top edge (`FS`), turned by 90 degrees for the right edge (`W`) and
 /// mirrored about the diagonal for the left edge (`FW`). Negative sizes count as 0.
 ///

@@ -7,7 +7,7 @@
     reason = "test code; pins and groups are a, b, d, q, y and g as in the cells"
 )]
 
-use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Master};
+use craft_db::library::{FnVar, Function, InternalPowerArc, LeakageState, Master};
 use sc_power::counted::{CellParts, Item, Part, PartKind, SPLIT, Skip, Var, cell_parts};
 
 use crate::common::sky130;
@@ -359,7 +359,7 @@ fn an_inout_pin_and_a_condition_that_is_too_large_are_skipped_with_a_reason() {
     let mut m = master("sky130_fd_sc_hd__nand2_1");
     let (a, y) = (pin(&m, "A"), pin(&m, "Y"));
     m.pins[usize::from(y)].internal = vec![group(&[a], None)];
-    m.pins[usize::from(y)].direction = sc_db::library::PinDirection::Inout;
+    m.pins[usize::from(y)].direction = craft_db::library::PinDirection::Inout;
     let cp = cell_parts(&m);
     assert!(
         cp.skipped.contains(&(PartKind::Pin(y), Skip::Inout)),
@@ -371,7 +371,7 @@ fn an_inout_pin_and_a_condition_that_is_too_large_are_skipped_with_a_reason() {
     // A condition over 13 variables (an AIG, because a table has at most 6).
     let vars: Vec<FnVar> = (0..13).map(|_| FnVar::Pin(a)).collect();
     m.leakage_states = vec![LeakageState {
-        when: Function::Aig(sc_db::library::Aig {
+        when: Function::Aig(craft_db::library::Aig {
             vars,
             ands: vec![],
             output: 2,
@@ -694,7 +694,7 @@ fn the_buffers_and_inverters_of_the_library_have_pulse_parts_for_their_output_pi
         let out = m
             .pins
             .iter()
-            .position(|p| p.direction == sc_db::library::PinDirection::Output)
+            .position(|p| p.direction == craft_db::library::PinDirection::Output)
             .unwrap();
         assert!(
             cp.parts

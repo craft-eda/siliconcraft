@@ -12,9 +12,9 @@
 
 use crate::{Committed, common};
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, HierRecord, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, HierRecord, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 const SC: Scenario = Scenario(0);
@@ -33,7 +33,7 @@ fn design(blocks: bool, mark: bool) -> Db {
     let top = t.add_module("top");
     let blk = t.add_module("blk");
     t.set_top(Some(top)).unwrap();
-    let net = |t: &mut sc_db::Txn<'_>, n: &str| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+    let net = |t: &mut craft_db::Txn<'_>, n: &str| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
     let nets: Vec<_> = ["clk", "a", "n0", "q0", "m", "yn"]
         .iter()
         .map(|n| net(&mut t, n))
@@ -48,27 +48,30 @@ fn design(blocks: bool, mark: bool) -> Db {
     }
     // Inside the block: i -> buffer -> o.
     let (bi, bo) = (
-        t.add_net(sc_db::ROOT_SCOPE, "i", blk).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "o", blk).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "i", blk).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "o", blk).unwrap(),
     );
     for (name, dir, n) in [("i", PortDir::Input, bi), ("o", PortDir::Output, bo)] {
         let p = t.add_port(blk, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
     }
-    let leaf =
-        |t: &mut sc_db::Txn<'_>, m, name: &str, c: &str, pins: &[(&str, sc_core::id::NetId)]| {
-            let i = t
-                .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(cell(c)))
+    let leaf = |t: &mut craft_db::Txn<'_>,
+                m,
+                name: &str,
+                c: &str,
+                pins: &[(&str, craft_core::id::NetId)]| {
+        let i = t
+            .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(cell(c)))
+            .unwrap();
+        for (p, n) in pins {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(*n)).unwrap();
+        }
+        if m == top {
+            t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
-            for (p, n) in pins {
-                let pin = t.add_pin(i, p).unwrap();
-                t.connect(pin, Some(*n)).unwrap();
-            }
-            if m == top {
-                t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
-                    .unwrap();
-            }
-        };
+        }
+    };
     leaf(&mut t, blk, "g", "buf_1", &[("A", bi), ("X", bo)]);
     leaf(
         &mut t,
@@ -87,7 +90,7 @@ fn design(blocks: bool, mark: bool) -> Db {
     if blocks {
         for (name, i, o) in [("b1", nets[3], nets[4]), ("b2", nets[4], nets[5])] {
             let u = t
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(blk))
+                .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::Module(blk))
                 .unwrap();
             for (p, n) in [("i", i), ("o", o)] {
                 let pin = t.add_pin(u, p).unwrap();

@@ -11,7 +11,7 @@ workspace = true
 
 [[bin]]
 name = "sc-app-fake-slang"
-path = "../sc-frontend/src/bin/sc_fake_slang.rs"
+path = "../craft-frontend/src/bin/sc_fake_slang.rs"
 
 [features]
 default = ["parquet"]
@@ -27,14 +27,14 @@ nix = { version = "0.31.3", default-features = false, features = ["resource", "t
 parquet = { version = "60.0.0", default-features = false, optional = true }
 rayon = "1.12.0"
 
-sc-api = { path = "../sc-api" }
-sc-aiger = { path = "../sc-aiger" }
+craft-api = { path = "../craft-api" }
+craft-aiger = { path = "../craft-aiger" }
 sc-blif = { path = "../sc-blif" }
-sc-bit = { path = "../sc-bit" }
+craft-bit = { path = "../craft-bit" }
 sc-buffer = { path = "../sc-buffer" }
 sc-size = { path = "../sc-size" }
 sc-check = { path = "../sc-check" }
-sc-cmd-base = { path = "../sc-cmd-base" }
+craft-cmd-base = { path = "../craft-cmd-base" }
 sc-cmd-io = { path = "../sc-cmd-io" }
 sc-cmd-blocks = { path = "../sc-cmd-blocks" }
 sc-cmd-offload = { path = "../sc-cmd-offload" }
@@ -42,11 +42,11 @@ sc-cmd-pass = { path = "../sc-cmd-pass" }
 sc-cmd-synth = { path = "../sc-cmd-synth" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }
 sc-cmd-view = { path = "../sc-cmd-view" }
-sc-core = { path = "../sc-core", features = ["fuzzy"] }
-sc-db = { path = "../sc-db" }
-sc-mmap = { path = "../sc-mmap" }
+craft-core = { path = "../craft-core", features = ["fuzzy"] }
+craft-db = { path = "../craft-db" }
+craft-mmap = { path = "../craft-mmap" }
 sc-def = { path = "../sc-def" }
-sc-equiv = { path = "../sc-equiv" }
+fc-equiv = { path = "../fc-equiv" }
 sc-ctree = { path = "../sc-ctree" }
 sc-dft = { path = "../sc-dft" }
 sc-cts = { path = "../sc-cts" }
@@ -58,41 +58,42 @@ sc-bundle = { path = "../sc-bundle" }
 sc-grid = { path = "../sc-grid" }
 sc-place = { path = "../sc-place" }
 sc-extract = { path = "../sc-extract" }
+sc-rckit = { path = "../sc-rckit" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-route = { path = "../sc-route" }
-sc-frontend = { path = "../sc-frontend" }
-sc-format = { path = "../sc-format" }
+craft-frontend = { path = "../craft-frontend" }
+craft-format = { path = "../craft-format" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-routefmt = { path = "../sc-routefmt" }
 sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
-sc-verilog = { path = "../sc-verilog" }
-sc-kernel = { path = "../sc-kernel" }
-sc-lef = { path = "../sc-lef" }
-sc-pass = { path = "../sc-pass" }
+craft-verilog = { path = "../craft-verilog" }
+craft-kernel = { path = "../craft-kernel" }
+craft-lef = { path = "../craft-lef" }
+craft-pass = { path = "../craft-pass" }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-liberty = { path = "../sc-liberty" }
+craft-liberty = { path = "../craft-liberty" }
 sc-opt = { path = "../sc-opt" }
 sc-power = { path = "../sc-power" }
 sc-replay = { path = "../sc-replay" }
 sc-saif = { path = "../sc-saif" }
 sc-sdc = { path = "../sc-sdc" }
 sc-sdf = { path = "../sc-sdf" }
-sc-bv = { path = "../sc-bv" }
-sc-sat = { path = "../sc-sat" }
+craft-bv = { path = "../craft-bv" }
+craft-sat = { path = "../craft-sat" }
 sc-spef = { path = "../sc-spef" }
 sc-power-intent = { path = "../sc-power-intent" }
 sc-upf = { path = "../sc-upf" }
 sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
-sc-wave = { path = "../sc-wave" }
+craft-wave = { path = "../craft-wave" }
 sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }
-sc-text = { path = "../sc-text" }
+craft-text = { path = "../craft-text" }
 sc-timing = { path = "../sc-timing" }
-sc-word = { path = "../sc-word" }
-sc-word-lean = { path = "../sc-word-lean" }
-sc-worker = { path = "../sc-worker" }
+craft-word = { path = "../craft-word" }
+craft-lean = { path = "../craft-lean" }
+craft-worker = { path = "../craft-worker" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
@@ -112,22 +113,23 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 [dev-dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 # The random chips of `tests/it/pdn_ring.rs`, with the fixed seed of the run.
 proptest = "1.12.0"
-sc-alloc-probe = { path = "../sc-alloc-probe" }
-sc-api = { path = "../sc-api", features = ["testing"] }
-sc-equiv = { path = "../sc-equiv", features = ["testing"] }
+craft-alloc-probe = { path = "../craft-alloc-probe" }
+craft-api = { path = "../craft-api", features = ["testing"] }
+fc-equiv = { path = "../fc-equiv", features = ["testing"] }
 # The seeded rule mutations, for the ignored synthesis tests of `equiv/dont_care_real.rs`.
-sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }
-sc-equiv-rtl = { path = "../sc-equiv-rtl", features = ["mutation-controls"] }
-sc-frontend = { path = "../sc-frontend", features = ["testing"] }
+craft-model = { path = "../craft-model", features = ["mutation-controls"] }
+fc-rtl = { path = "../fc-rtl", features = ["mutation-controls"] }
+craft-frontend = { path = "../craft-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io" }
 # The scan model of `tests/it/pin_role_users.rs`.
 sc-netlist-logic = { path = "../sc-netlist-logic" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }
 # The test faults of the rewrite round (`sc_synth::rewrite::Hooks`).
 sc-synth = { path = "../sc-synth", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 # The compressed reference run of `tests/it/parasitics_commands.rs`.
 zstd = { version = "0.13.3", default-features = false }
 

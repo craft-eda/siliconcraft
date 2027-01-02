@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use sc_api::fact::FactSet;
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Db, SectionRegistry};
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Db, SectionRegistry};
 use sc_synth::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 
 fn row(kind: RecordKind, a: &str, b: &str) -> RecordRow {

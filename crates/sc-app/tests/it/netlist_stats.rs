@@ -2,16 +2,16 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use std::fmt::Write as _;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 use sc_synth::stats::*;
 
 fn run(
@@ -26,7 +26,7 @@ fn run(
 /// A session with the sky130 library loaded and the Verilog `text` read.
 fn session(dir: &std::path::Path, text: &str) -> (Registry, Ctx) {
     let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -185,8 +185,8 @@ fn flop_arrays_and_high_fanout_nets_are_counted() {
     assert_eq!(sh.nets, 3 + 74);
     near(sh.high_fanout_net_share, 2.0 / 77.0);
     // The same at one and eight threads.
-    let one = sc_kernel::run_at(1, || netlist_stats(&ctx.db)).unwrap();
-    let eight = sc_kernel::run_at(8, || netlist_stats(&ctx.db)).unwrap();
+    let one = craft_kernel::run_at(1, || netlist_stats(&ctx.db)).unwrap();
+    let eight = craft_kernel::run_at(8, || netlist_stats(&ctx.db)).unwrap();
     assert_eq!(one, eight);
 }
 
@@ -311,7 +311,7 @@ fn stats_do_not_depend_on_the_thread_count() {
     let dir = tempfile::tempdir().unwrap();
     let (_, ctx) = session(dir.path(), HIER);
     let snap = ctx.db.snapshot();
-    let (stats, area, share) = sc_kernel::determinism_check(|| {
+    let (stats, area, share) = craft_kernel::determinism_check(|| {
         let s = design_stats(&snap.design).unwrap();
         let (area, share) = (s.area_um2.to_bits(), s.shape.flop_area_share.to_bits());
         (

@@ -25,10 +25,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::SenseKind;
-use sc_db::library::ArcKind as LibArcKind;
-use sc_db::library::Sense;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::SenseKind;
+use craft_db::library::ArcKind as LibArcKind;
+use craft_db::library::Sense;
 
 use super::{Clock, Exact, GenSpec, Resolved};
 use crate::checks::{exact, to_ps};
@@ -68,7 +68,7 @@ impl BitSet {
     #[must_use]
     pub fn from_fn(n: usize, has: impl Fn(usize) -> bool + Sync) -> Self {
         let mut words = vec![0_u64; n.div_ceil(64)];
-        sc_kernel::for_chunks_mut(&mut words, sc_kernel::GRAIN / 64, |start, chunk| {
+        craft_kernel::for_chunks_mut(&mut words, craft_kernel::GRAIN / 64, |start, chunk| {
             for (k, w) in chunk.iter_mut().enumerate() {
                 let base = (start + k) * 64;
                 for b in 0..64.min(n - base) {
@@ -553,7 +553,7 @@ fn leads_to_data(t: &Found) -> Vec<Entry> {
 #[must_use]
 pub fn reaches_clock_pin(g: &Graph, lib: &PackedLib) -> BitSet {
     let n = g.vertices();
-    let seeds = sc_kernel::compact(n, |v| {
+    let seeds = craft_kernel::compact(n, |v| {
         g.is_live(u32::try_from(v).unwrap_or(NONE))
             && g.fanout.row(v).iter().any(|a| {
                 let ai = a.0 as usize;
@@ -568,7 +568,7 @@ pub fn reaches_clock_pin(g: &Graph, lib: &PackedLib) -> BitSet {
                     }
             })
     });
-    let words = sc_kernel::reach(n, seeds, |v, visit| {
+    let words = craft_kernel::reach(n, seeds, |v, visit| {
         for a in g.fanin.row(v as usize) {
             let ai = a.0 as usize;
             if !matches!(g.arcs.kind[ai], ArcKind::Check(_)) {

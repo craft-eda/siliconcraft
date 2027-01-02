@@ -135,7 +135,7 @@ fn write(cmds: Vec<Constraint>) -> String {
 
 #[test]
 fn every_command_and_option_reads_back() {
-    let a = read(sc_testdata::EXAMPLE_SDC);
+    let a = read(craft_testdata::EXAMPLE_SDC);
     let text = write(a.clone());
     assert_eq!(plain(&a), plain(&read(&text)), "{text}");
     for name in sdc::WRITTEN {

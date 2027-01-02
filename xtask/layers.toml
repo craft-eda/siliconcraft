@@ -1,54 +1,84 @@
 # Layer of every workspace crate (see AGENTS.md and docs). A crate may depend on crates
 # in lower layers, or on crates in its own layer listed under `same-layer`.
-# Crates not listed here (such as xtask) are tooling and are not checked.
+# Every workspace crate is listed here or in `[no-layer]`.
+
+# Workspace crates that have no layer, each with the reason.
+[no-layer]
+xtask = "repository tooling, the driver; depends on no platform crate"
+xtask-cloud = "repository tooling for the cloud runner"
+xtask-stack = "repository tooling that needs the platform crates"
+
+# The families: `craft-*` is shared, `sc-*` is implementation, `fc-*` is verification. A shared crate
+# uses shared crates only; implementation and verification never use each other. A name says what a
+# crate is, not who uses it. These edges are left, each with what removes it. The list only shrinks:
+# an entry whose edge is gone fails the check, and a new one needs the owner.
+[family-exceptions]
+"craft-cli -> sc-app" = "the session (registry, flow, store, stream) becomes a shared crate"
+"craft-cli -> sc-server" = "the subcommand `serve` moves to the product"
+"craft-cli -> sc-tiles" = "the subcommand `tiles` moves to the product"
+"craft-tcl -> sc-app" = "the session becomes a shared crate"
+"craft-db -> sc-rckit" = "the library keeps the bytes of the wire model, `sc-rckit` reads them"
+"craft-db -> sc-rcx-rules" = "the library keeps plain tables, the lookup stays in `sc-rcx-rules`"
+"craft-logic -> fc-cert" = "the test of the sweep certificate moves to the tooling"
+"sc-app -> fc-equiv" = "the equivalence commands get a crate of their own"
+"sc-app -> fc-rtl" = "its tests move with the equivalence commands"
+"sc-cmd-synth -> fc-equiv" = "the reader of clock settings moves to `craft-model`"
+
+# The crate with the seeded rule mutations and the feature that turns them on; the feature may be
+# turned on by a dev-dependency only.
+[mutation]
+crate = "craft-model"
+feature = "mutation-controls"
 
 [layers]
-"sc-api" = 0
-"sc-core" = 0
-"sc-alloc-probe" = 0
-"sc-text" = 0
-"sc-format" = 0
-"sc-testdata" = 0
-"sc-lit" = 0
-"sc-lrat" = 0
-"sc-blast" = 0
-"sc-bdd" = 0
-"sc-db" = 1
+"craft-api" = 0
+"craft-core" = 0
+"craft-alloc-probe" = 0
+"craft-text" = 0
+"craft-format" = 0
+"craft-testdata" = 0
+"craft-lit" = 0
+"craft-lrat" = 0
+"craft-blast" = 0
+"craft-bdd" = 0
+"craft-db" = 1
 "sc-def" = 1
-"sc-lef" = 1
+"craft-lef" = 1
 "sc-sdc" = 1
-"sc-liberty" = 1
-"sc-verilog" = 1
+"craft-liberty" = 1
+"craft-verilog" = 1
 "sc-bookshelf" = 1
 "sc-routefmt" = 1
 "sc-gds" = 1
-"sc-mmap" = 1
+"craft-mmap" = 1
 "sc-bundle" = 1
 "sc-gpu" = 1
-"sc-word" = 1
-"sc-aiger" = 1
+"craft-word" = 1
+"craft-aiger" = 1
 "sc-blif" = 1
-"sc-bit" = 1
-"sc-irtext" = 1
+"craft-bit" = 1
+"craft-irtext" = 1
 "sc-spef" = 1
 "sc-sdf" = 1
 "sc-stil" = 1
 "sc-saif" = 1
-"sc-tclcore" = 1
+"craft-tclcore" = 1
 "sc-upf" = 2
+"sc-rcmodel" = 0
+"sc-rckit" = 1
 "sc-rcx-rules" = 1
-"sc-wave" = 1
-"sc-kernel" = 2
-"sc-pass" = 2
-"sc-sim" = 2
+"craft-wave" = 1
+"craft-kernel" = 2
+"craft-pass" = 2
+"craft-sim" = 2
 "sc-io" = 2
-"sc-worker" = 2
+"craft-worker" = 2
 "sc-blocks" = 2
-"sc-slang" = 2
-"sc-ghdl" = 2
-"sc-downto" = 2
-"sc-astli" = 2
-"sc-frontend" = 2
+"craft-slang" = 2
+"craft-ghdl" = 2
+"craft-downto" = 2
+"craft-astli" = 2
+"craft-frontend" = 2
 "sc-libbuild" = 2
 "sc-steiner" = 2
 "sc-grid" = 2
@@ -56,10 +86,10 @@
 "sc-pins" = 2
 "sc-buffer" = 2
 "sc-size" = 2
-"sc-sat" = 2
+"craft-sat" = 2
 "sc-netlist-logic" = 2
-"sc-prove" = 2
-"sc-bv" = 3
+"craft-prove" = 2
+"craft-bv" = 3
 "sc-tiles" = 3
 "sc-check" = 3
 "sc-dft" = 3
@@ -76,17 +106,17 @@
 "sc-route" = 3
 "sc-drc" = 3
 "sc-cts" = 3
-"sc-logic" = 3
-"sc-equiv" = 3
-"sc-equiv-aig" = 3
-"sc-equiv-rtl" = 3
-"sc-equiv-word" = 3
-"sc-word-lean" = 3
-"sc-equiv-model" = 3
-"sc-equiv-net" = 3
-"sc-equiv-search" = 3
-"sc-equiv-cert" = 3
-"sc-cmd-base" = 4
+"craft-logic" = 3
+"fc-equiv" = 3
+"craft-model-aig" = 3
+"fc-rtl" = 3
+"craft-word-model" = 3
+"craft-lean" = 3
+"craft-model" = 3
+"fc-netlist" = 3
+"fc-search" = 3
+"fc-cert" = 3
+"craft-cmd-base" = 4
 "sc-cmd-blocks" = 4
 "sc-cmd-io" = 4
 "sc-cmd-offload" = 4
@@ -95,71 +125,79 @@
 "sc-cmd-timing" = 4
 "sc-cmd-view" = 4
 "sc-app" = 5
-"sc-cli" = 6
+"craft-cli" = 6
 "sc-server" = 6
-"sc-tcl" = 6
+"craft-tcl" = 6
 "sc-render" = 7
-"sc-craft-adapter" = 7
+"craft-ui-adapter" = 7
 "sc-ui" = 7
+"siliconcraft" = 7
 
 [same-layer]
-"sc-cli" = ["sc-server", "sc-tcl"]
-"sc-ui" = ["sc-render", "sc-craft-adapter"]
-"sc-api" = ["sc-core"]
-"sc-text" = ["sc-core"]
-"sc-format" = ["sc-api"]
-"sc-db" = ["sc-mmap", "sc-rcx-rules"]
-"sc-def" = ["sc-mmap"]
-"sc-word" = ["sc-db", "sc-irtext"]
-"sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
-"sc-blif" = ["sc-aiger"]
-# `sc-equiv-cert` is a dev-dependency of `sc-logic` only (the certificates of the sweeps in its tests)
-"sc-logic" = ["sc-equiv-cert"]
+"craft-cli" = ["sc-server", "craft-tcl"]
+"sc-ui" = ["sc-render", "craft-ui-adapter"]
+"craft-api" = ["craft-core"]
+"craft-text" = ["craft-core"]
+"craft-format" = ["craft-api"]
+"craft-db" = ["craft-mmap", "sc-rckit", "sc-rcx-rules"]
+"sc-def" = ["craft-mmap"]
+"craft-word" = ["craft-db", "craft-irtext"]
+"craft-bit" = ["craft-aiger", "craft-db", "craft-irtext"]
+"sc-blif" = ["craft-aiger"]
+# `fc-cert` is a dev-dependency of `craft-logic` only (the certificates of the sweeps in its tests)
+"craft-logic" = ["fc-cert"]
 "sc-dft" = ["sc-replay"]
 "sc-floorplan" = ["sc-drc"]
 "sc-macro" = ["sc-floorplan", "sc-place"]
-"sc-synth" = ["sc-check", "sc-dft", "sc-logic", "sc-power-intent", "sc-timing", "sc-equiv-word"]
+"sc-synth" = [
+  "sc-check",
+  "sc-dft",
+  "craft-logic",
+  "sc-power-intent",
+  "sc-timing",
+  "craft-word-model",
+]
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
-"sc-cmd-view" = ["sc-cmd-base"]
+"sc-cmd-view" = ["craft-cmd-base"]
 "sc-route" = ["sc-drc", "sc-gpu"]
 "sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan", "sc-check"]
 "sc-power" = ["sc-timing"]
 "sc-replay" = ["sc-power"]
-"sc-irtext" = ["sc-db"]
-"sc-worker" = ["sc-kernel"]
-"sc-blocks" = ["sc-kernel"]
-"sc-pass" = ["sc-kernel"]
-"sc-frontend" = ["sc-kernel", "sc-slang", "sc-ghdl", "sc-worker"]
-"sc-slang" = ["sc-worker"]
-"sc-ghdl" = ["sc-worker"]
-# `sc-astli` is a dev-dependency of `sc-downto` only (the same design in both languages)
-"sc-downto" = ["sc-frontend", "sc-astli"]
-"sc-astli" = ["sc-frontend", "sc-kernel"]
+"craft-irtext" = ["craft-db"]
+"craft-worker" = ["craft-kernel"]
+"sc-blocks" = ["craft-kernel"]
+"craft-pass" = ["craft-kernel"]
+"craft-frontend" = ["craft-kernel", "craft-slang", "craft-ghdl", "craft-worker"]
+"craft-slang" = ["craft-worker"]
+"craft-ghdl" = ["craft-worker"]
+# `craft-astli` is a dev-dependency of `craft-downto` only (the same design in both languages)
+"craft-downto" = ["craft-frontend", "craft-astli"]
+"craft-astli" = ["craft-frontend", "craft-kernel"]
 "sc-libbuild" = ["sc-io"]
-"sc-grid" = ["sc-kernel"]
-"sc-sim" = ["sc-core", "sc-kernel"]
-"sc-sat" = ["sc-core", "sc-kernel"]
-"sc-netlist-logic" = ["sc-kernel", "sc-sat"]
-"sc-prove" = ["sc-kernel", "sc-sat", "sc-sim"]
-"sc-ctree" = ["sc-kernel"]
-"sc-buffer" = ["sc-steiner", "sc-kernel"]
+"sc-grid" = ["craft-kernel"]
+"craft-sim" = ["craft-core", "craft-kernel"]
+"craft-sat" = ["craft-core", "craft-kernel"]
+"sc-netlist-logic" = ["craft-kernel", "craft-sat"]
+"craft-prove" = ["craft-kernel", "craft-sat", "craft-sim"]
+"sc-ctree" = ["craft-kernel"]
+"sc-buffer" = ["sc-steiner", "craft-kernel"]
 "sc-size" = ["sc-libbuild"]
-"sc-equiv" = [
-  "sc-equiv-aig",
-  "sc-equiv-cert",
-  "sc-equiv-model",
-  "sc-equiv-net",
-  "sc-equiv-rtl",
-  "sc-equiv-search",
-  "sc-equiv-word",
+"fc-equiv" = [
+  "craft-model-aig",
+  "fc-cert",
+  "craft-model",
+  "fc-netlist",
+  "fc-rtl",
+  "fc-search",
+  "craft-word-model",
 ]
-"sc-equiv-net" = ["sc-equiv-model"]
-"sc-equiv-rtl" = ["sc-equiv-model"]
-"sc-equiv-word" = ["sc-equiv-model"]
-"sc-equiv-model" = ["sc-equiv-aig"]
-"sc-equiv-search" = ["sc-equiv-aig"]
+"fc-netlist" = ["craft-model"]
+"fc-rtl" = ["craft-model"]
+"craft-word-model" = ["craft-model"]
+"craft-model" = ["craft-model-aig"]
+"fc-search" = ["craft-model-aig"]
 
 # The command layer and `sc-app` (see `src/layers/roles.rs`). Layer `command-layer` holds the
 # command crates (`sc-cmd-*`): command bodies, no passes. `sc-app` (layer 5) only holds the
@@ -167,13 +205,15 @@
 # Two checks. (1) The top-level files and folders of `crates/<crate>/src` must be named in
 # `modules` or `pending`; a name that does not exist is an error too, so a moved module leaves
 # the table in the commit that moves it. (2) A syntax scan of every workspace crate that has a
-# layer, outside `#[cfg(test)]` code and `tests/`: `impl Command`/`ErasedCommand` of `sc_api`
-# only in a crate of `command-layer`, in `sc-api` (its blanket impl) and in the files of
-# `commands` and `pending` of `sc-app`; `impl Pass`/`Subject`/`Check` of `sc_pass` only in crates
+# layer, outside `#[cfg(test)]` code and `tests/`: `impl Command`/`ErasedCommand` of `craft_api`
+# only in a crate of `command-layer`, in `craft-api` (its blanket impl) and in the files of
+# `commands` and `pending` of `sc-app`; `impl Pass`/`Subject`/`Check` of `craft_pass` only in crates
 # of `pass-layers`. `[app.pending]` names the slice that moves each module.
 [app]
 crate = "sc-app"
 command-layer = 4
+# A crate on the command layer must have a name that starts with one of these.
+command-prefixes = ["sc-cmd-", "craft-cmd-"]
 pass-layers = [2, 3]
 # The places in `sc-app/src` (a file or a folder) that stay in `sc-app`.
 modules = [
@@ -230,12 +270,12 @@ commands = ["builtin.rs"]
 "timing" = "RF20"
 
 # The equivalence checker owns the meaning of its verdict and shares only plumbing, except for
-# names: `sc_core::reg_name` is used by `sc-equiv-search` (`regpair`) and by `sc-equiv-model`
+# names: `craft_core::reg_name` is used by `fc-search` (`regpair`) and by `craft-model`
 # (`is_instance`), and gives names only. Default
-# deny: a crate whose name matches `match` may use only what its own list names, and a crate
+# deny: a crate of `members` may use only what its own list names, and a crate
 # that no list names is forbidden. The lists are per crate, and an edge is judged where it is
 # reached: a crate that is allowed for one group crate is not allowed for another by that.
-# `sc-api` (diagnostics, knobs, json) is plumbing that every group crate but `sc-equiv-cert`
+# `craft-api` (diagnostics, knobs, json) is plumbing that every group crate but `fc-cert`
 # may use, with no path rule.
 # The check has three parts (see `src/layers.rs`): the dependency edges of every group crate
 # (its own normal, build and dev edges against its `allow` list, a rename of a workspace crate
@@ -244,71 +284,99 @@ commands = ["builtin.rs"]
 # crate of the group is not entered, its own list judges it), the scan of every Rust file of
 # every group package for crate names, and the scan of the paths named in the partly allowed
 # crates (`paths`). A `closed` crate depends on no workspace crate but those of its list, which
-# depend on none: `sc-lrat` is the formally proved checker of the proofs of the solver.
+# depend on none: `craft-lrat` is the formally proved checker of the proofs of the solver.
 [isolated.equiv]
-match = "sc-equiv*"
+# The crates of the group, by name. A workspace crate that starts with an entry of `prefixes`
+# and is in neither `members` nor `not-members` is an error: list it here (with an allow
+# list, or in `closed`). A crate with another name is not caught.
+members = [
+  "fc-equiv",
+  "craft-model-aig",
+  "fc-cert",
+  "craft-model",
+  "fc-netlist",
+  "fc-rtl",
+  "fc-search",
+  "craft-word-model",
+]
+prefixes = ["fc-", "craft-model", "craft-word-model"]
 # Named for the message; every crate on `forbidden-layer` or above is forbidden as well, and
 # so is every crate that no list names.
-forbidden = ["sc-synth", "sc-libbuild", "sc-frontend", "sc-floorplan", "sc-place", "sc-io"]
+forbidden = ["sc-synth", "sc-libbuild", "craft-frontend", "sc-floorplan", "sc-place", "sc-io"]
 forbidden-layer = 4
-dev-allow = ["sc-alloc-probe"]
-closed = { "sc-equiv-cert" = ["sc-lrat"] }
+dev-allow = ["craft-alloc-probe"]
+closed = { "fc-cert" = ["craft-lrat"] }
 # Group crates that may have a build script or a proc-macro target. None today.
 build-allow = []
+
+# Look-alikes (a name that starts with an entry of `prefixes`) that are deliberately outside the
+# group: crate name = "reason". None today.
+[isolated.equiv.not-members]
 
 # Per group crate: the crates outside the group that it may depend on directly. The group
 # crates a crate may use are limited by `same-layer` above.
 [isolated.equiv.allow]
-"sc-equiv-aig" = ["sc-api", "sc-core", "sc-aiger"]
-"sc-equiv-model" = ["sc-api", "sc-core", "sc-aiger", "sc-format", "sc-liberty"]
-"sc-equiv-net" = ["sc-api", "sc-core", "sc-liberty", "sc-verilog"]
-"sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-word"]
-"sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
-"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-kernel", "sc-sim"]
-# `sc-prove` is the proof engine that synthesis uses too. The application asks it for a
-# proof, which the checker of `sc-equiv-cert` repeats with its own code; the crates that give the designs their
+"craft-model-aig" = ["craft-api", "craft-core", "craft-aiger"]
+"craft-model" = ["craft-api", "craft-core", "craft-aiger", "craft-format", "craft-liberty"]
+"fc-netlist" = ["craft-api", "craft-core", "craft-liberty", "craft-verilog"]
+"craft-word-model" = ["craft-api", "craft-core", "craft-aiger", "craft-word"]
+"fc-rtl" = ["craft-api", "craft-core", "craft-aiger", "craft-slang", "craft-worker"]
+"fc-search" = ["craft-api", "craft-core", "craft-aiger", "craft-sat", "craft-kernel", "craft-sim"]
+# `craft-prove` is the proof engine that synthesis uses too. The application asks it for a
+# proof, which the checker of `fc-cert` repeats with its own code; the crates that give the designs their
 # meaning (`-model`, `-rtl`, `-word`, `-net`) may not depend on it.
-"sc-equiv" = ["sc-api", "sc-lef", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
+"fc-equiv" = [
+  "craft-api",
+  "craft-lef",
+  "craft-liberty",
+  "craft-verilog",
+  "craft-worker",
+  "craft-kernel",
+  "craft-prove",
+]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
 # that the crate does not have. A group crate that is not listed may have none.
 [isolated.equiv.external]
-"sc-equiv" = ["blake3", "serde_json", "tempfile"]
-"sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd", "serde_json"]
-"sc-equiv-rtl" = ["serde", "serde_json"]
-"sc-equiv-cert" = ["rustc-hash", "serde_json", "tempfile"]
+"fc-equiv" = ["blake3", "serde_json", "tempfile"]
+"craft-model-aig" = ["flussab", "flussab-aiger", "vcd", "serde_json"]
+"fc-rtl" = ["serde", "serde_json"]
+"fc-cert" = ["rustc-hash", "serde_json", "tempfile"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
-# the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`). `sc-sim`, the shared simulation kernel, is on the `allow` list of
-# `sc-equiv-search` for its sequential simulation (the kernel runs registers, inputs and rows
+# the group. `craft-db` is reached through the crates that use it (`craft-kernel`, `craft-word`). `craft-sim`, the shared simulation kernel, is on the `allow` list of
+# `fc-search` for its sequential simulation (the kernel runs registers, inputs and rows
 # of words; the search chooses their semantics in its own model of the AIG), limited to the
-# paths of `[isolated.equiv.paths.sc-sim]`. See the design page
+# paths of `[isolated.equiv.paths.craft-sim]`. See the design page
 # `design/frontend-and-synthesis/simulation-kernel`.
 [isolated.equiv.shared]
-"sc-api" = ["sc-core"]
-"sc-core" = []
-"sc-mmap" = []
-"sc-db" = ["sc-api", "sc-core", "sc-mmap", "sc-rcx-rules"]
+"craft-api" = ["craft-core"]
+"craft-core" = []
+"craft-mmap" = []
+"craft-db" = ["craft-api", "craft-core", "craft-mmap", "sc-rckit", "sc-rcx-rules"]
 # The extraction tables the library stores (`Library::rcx_rules`); the reader crate is a leaf.
-"sc-rcx-rules" = ["sc-api", "sc-format"]
-"sc-kernel" = ["sc-api", "sc-core", "sc-db"]
-"sc-worker" = ["sc-api", "sc-kernel"]
-"sc-slang" = ["sc-api", "sc-worker"]
-"sc-aiger" = ["sc-api"]
-"sc-irtext" = ["sc-api", "sc-core", "sc-db"]
-"sc-word" = ["sc-api", "sc-core", "sc-db", "sc-irtext"]
-"sc-sat" = ["sc-api", "sc-core", "sc-kernel"]
-"sc-prove" = ["sc-api", "sc-kernel", "sc-sat", "sc-sim"]
-"sc-sim" = ["sc-core", "sc-kernel"]
-"sc-alloc-probe" = []
-"sc-lrat" = []
-"sc-blast" = []
-"sc-text" = ["sc-core"]
-"sc-format" = ["sc-api"]
-"sc-lef" = ["sc-api", "sc-format", "sc-text"]
-"sc-liberty" = ["sc-api", "sc-format", "sc-text"]
-"sc-verilog" = ["sc-api", "sc-format"]
+"sc-rcx-rules" = ["craft-api", "craft-format"]
+# The file and its rule know nothing of this tool; `sc-rckit` makes diagnostics of its faults.
+"sc-rcmodel" = []
+"sc-rckit" = ["craft-api", "sc-rcmodel"]
+"craft-kernel" = ["craft-api", "craft-core", "craft-db"]
+"craft-worker" = ["craft-api", "craft-kernel"]
+"craft-slang" = ["craft-api", "craft-worker"]
+"craft-aiger" = ["craft-api"]
+"craft-irtext" = ["craft-api", "craft-core", "craft-db"]
+"craft-word" = ["craft-api", "craft-core", "craft-db", "craft-irtext"]
+"craft-sat" = ["craft-api", "craft-core", "craft-kernel"]
+"craft-prove" = ["craft-api", "craft-kernel", "craft-sat", "craft-sim"]
+"craft-sim" = ["craft-core", "craft-kernel"]
+"craft-alloc-probe" = []
+"craft-lrat" = []
+"craft-blast" = []
+"craft-text" = ["craft-core"]
+"craft-format" = ["craft-api"]
+"craft-lef" = ["craft-api", "craft-format", "craft-text"]
+"craft-liberty" = ["craft-api", "craft-format", "craft-text"]
+"craft-verilog" = ["craft-api", "craft-format"]
 
 # Per crate outside the group that a group crate reaches (every such crate is a key of `shared`,
 # also one without workspace dependencies): the external (non-workspace) crates it may depend
@@ -316,10 +384,10 @@ build-allow = []
 # deny: a dependency that is not listed fails, and so does a listed one that the crate does not
 # have.
 [isolated.equiv.shared-external]
-"sc-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
-"sc-core" = ["blake3", "nucleo-matcher", "schemars", "serde"]
-"sc-mmap" = ["libmimalloc-sys", "memmap2", "tempfile"]
-"sc-db" = [
+"craft-api" = ["clap", "schemars", "serde", "serde_json", "tracing", "tracing-subscriber"]
+"craft-core" = ["blake3", "nucleo-matcher", "schemars", "serde"]
+"craft-mmap" = ["libmimalloc-sys", "memmap2", "tempfile"]
+"craft-db" = [
   "blake3",
   "bytemuck",
   "hashbrown",
@@ -332,28 +400,29 @@ build-allow = []
   "tempfile",
   "thiserror",
 ]
-"sc-lef" = ["serde_json"]
+"craft-lef" = ["serde_json"]
 "sc-rcx-rules" = ["schemars", "serde"]
-"sc-liberty" = ["winnow"]
-"sc-format" = ["serde_json"]
-"sc-kernel" = ["rayon", "serde_json"]
-"sc-worker" = ["blake3", "rustix", "serde", "serde_json"]
-"sc-slang" = ["schemars", "serde", "serde_json"]
-"sc-irtext" = ["proptest"]
-"sc-word" = ["num-bigint", "serde_json"]
-"sc-sat" = ["batsat"]
-"sc-prove" = ["hashbrown", "tracing"]
-"sc-sim" = ["multiversion"]
+"sc-rcmodel" = ["serde", "serde_json", "sha2"]
+"craft-liberty" = ["winnow"]
+"craft-format" = ["serde_json"]
+"craft-kernel" = ["rayon", "serde_json"]
+"craft-worker" = ["blake3", "rustix", "serde", "serde_json"]
+"craft-slang" = ["schemars", "serde", "serde_json"]
+"craft-irtext" = ["proptest"]
+"craft-word" = ["num-bigint", "serde_json"]
+"craft-sat" = ["batsat"]
+"craft-prove" = ["hashbrown", "tracing"]
+"craft-sim" = ["multiversion"]
 
 # Per crate that a group crate may name (or may not name at all): the only paths of it, after
 # `crate::`, that the sources may use. One scan on the syntax tree of every Rust file: each
 # mention of the crate (in a path, a `use` tree, an `extern crate`, a macro or an attribute
 # argument) must be followed by `::` and a listed path, so a glob, `self`, a rename
-# (`use sc_word as w;`, `extern crate`), the bare name, a root re-export that is not listed and
-# the import of a module that only leads to a listed path (`use sc_word::text;`) all fail. An
+# (`use craft_word as w;`, `extern crate`), the bare name, a root re-export that is not listed and
+# the import of a module that only leads to a listed path (`use craft_word::text;`) all fail. An
 # empty list bans the crate. The crate also has to be on the allow list of the group crate that
 # names it (the edge check).
-[isolated.equiv.paths.sc-word]
+[isolated.equiv.paths.craft-word]
 allow = [
   "Ext",
   "MemberOf",
@@ -374,15 +443,15 @@ allow = [
 ]
 why = "the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers"
 
-[isolated.equiv.paths.sc-frontend]
+[isolated.equiv.paths.craft-frontend]
 allow = []
 why = "the frontend is the code under check"
 
-[isolated.equiv.paths.sc-bit]
+[isolated.equiv.paths.craft-bit]
 allow = []
 why = "no equivalence crate reads the Bit IR"
 
-[isolated.equiv.paths.sc-sim]
+[isolated.equiv.paths.craft-sim]
 allow = [
   "Counter",
   "Edge",
@@ -403,11 +472,11 @@ allow = [
 ]
 why = "the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search"
 
-[isolated.equiv.paths.sc-db]
+[isolated.equiv.paths.craft-db]
 allow = []
-why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word"
+why = "no equivalence crate reads the database: it gets the Liberty parse model from craft-liberty, the Verilog one from craft-verilog and the Word IR text from craft-word"
 
-[isolated.equiv.paths.sc-prove]
+[isolated.equiv.paths.craft-prove]
 allow = [
   "Adder",
   "Budget",
@@ -435,7 +504,7 @@ allow = [
 ]
 why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question; the answers of a stopped run (`prove_shared_so_far`) only name the claims that are open; `Carries` is an option of `SharedOpts`; `Conflicts` and `Spent` are counts for the report; `add_low_sums` adds definitions to such a graph and changes no claim; the proof list only goes to the certificate, which the checker repeats"
 
-[isolated.equiv.paths.sc-sat]
+[isolated.equiv.paths.craft-sat]
 allow = [
   "BatSolver",
   "Budget",
@@ -453,7 +522,7 @@ allow = [
 ]
 why = "the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it"
 
-[isolated.equiv.paths.sc-kernel]
+[isolated.equiv.paths.craft-kernel]
 allow = [
   "Job",
   "Progress",
@@ -470,11 +539,11 @@ allow = [
 ]
 why = "the checker uses the job runner, the random streams and the ordered parallel maps (`map_range` in the search for chosen values, which the checker does not trust), the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
 
-[isolated.equiv.paths.sc-format]
+[isolated.equiv.paths.craft-format]
 allow = ["Span", "Spanned", "span"]
 why = "the checker uses the span of a parse model value, to read a Liberty expression in place"
 
-[isolated.equiv.paths.sc-liberty]
+[isolated.equiv.paths.craft-liberty]
 allow = [
   "Bus",
   "BusKind",
@@ -501,11 +570,11 @@ allow = [
 ]
 why = "the checker uses the Liberty reader and its parse model only, and the resolver for the files of `include_file` statements"
 
-[isolated.equiv.paths.sc-lef]
+[isolated.equiv.paths.craft-lef]
 allow = ["Lef", "Macro", "read"]
-why = "the netlist run reads the class and the pins of the cells that no Liberty file has, from the parse model; what such a cell is for the check is decided in sc-equiv"
+why = "the netlist run reads the class and the pins of the cells that no Liberty file has, from the parse model; what such a cell is for the check is decided in fc-equiv"
 
-[isolated.equiv.paths.sc-verilog]
+[isolated.equiv.paths.craft-verilog]
 allow = [
   "Assign",
   "Bit",
@@ -533,10 +602,10 @@ why = "the checker reads files through the format crates, never the database map
 crates = [
   "sc-io",
   "sc-def",
-  "sc-lef",
+  "craft-lef",
   "sc-sdc",
-  "sc-liberty",
-  "sc-verilog",
+  "craft-liberty",
+  "craft-verilog",
   "sc-bookshelf",
   "sc-routefmt",
   "sc-gds",
@@ -548,12 +617,12 @@ users = [
   "sc-cmd-io",
   "sc-cmd-synth",
   "sc-cmd-timing",
-  "sc-cli",
-  "sc-tcl",
+  "craft-cli",
+  "craft-tcl",
   "sc-server",
   "sc-libbuild",
   "xtask-stack",
-  "sc-equiv",
-  "sc-equiv-model",
-  "sc-equiv-net",
+  "fc-equiv",
+  "craft-model",
+  "fc-netlist",
 ]

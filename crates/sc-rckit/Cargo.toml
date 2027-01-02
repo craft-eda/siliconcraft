@@ -1,0 +1,26 @@
+[package]
+autotests = false
+name = "sc-rckit"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The made-up file that the tests of this crate and of its users read.
+testing = []
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+sc-rcmodel = { path = "../sc-rcmodel" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+sc-rckit = { path = ".", features = ["testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

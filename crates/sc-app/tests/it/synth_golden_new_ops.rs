@@ -11,13 +11,15 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_word::{
+    Anchor, Bits, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, UndefValue, WordIr,
+};
 use sc_app::Registry;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use sc_synth::Tops;
-use sc_word::{Anchor, Bits, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, UndefValue, WordIr};
 use serde_json::json;
 
 use crate::synth_check::{call, registry, sky130};
@@ -366,7 +368,7 @@ fn the_golden_side_reads_what_the_stage_lower_did_with_csa_merge() {
     assert!(walked(&mut c).abs() < f64::EPSILON);
 
     let mut c = design(&reg, SUM3, SUM3);
-    c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan::of_names(&[
+    c.env.pipeline = Some(Arc::new(craft_api::pipeline::PipelinePlan::of_names(&[
         "memory_map",
         "sroa",
         "expand_array_get",

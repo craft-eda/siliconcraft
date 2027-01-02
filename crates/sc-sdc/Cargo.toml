@@ -14,16 +14,16 @@ workspace = true
 testing = []
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-format = { path = "../sc-format" }
-sc-text = { path = "../sc-text" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-format = { path = "../craft-format" }
+craft-text = { path = "../craft-text" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 proptest = "1.12.0"
-sc-format = { path = "../sc-format", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
+craft-format = { path = "../craft-format", features = ["testing"] }
+craft-testdata = { path = "../craft-testdata" }
 
 [[test]]
 name = "it"

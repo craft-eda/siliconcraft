@@ -10,10 +10,10 @@
 
 use std::path::Path;
 
+use craft_core::id::{InstId, LibCellId, PinId};
+use craft_db::{Db, DesignPlacement, MasterRef, Snapshot};
+use craft_kernel::Job;
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink, evaluate};
-use sc_core::id::{InstId, LibCellId, PinId};
-use sc_db::{Db, DesignPlacement, MasterRef, Snapshot};
-use sc_kernel::Job;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_timing::stage::StageWire;
 use sc_timing::{El, Estimator, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
@@ -154,7 +154,7 @@ fn a_tree_timed_with_a_swapped_driver_cell_agrees_with_the_timer_after_the_resiz
         // Before: the tree with the driver as it is and with the other cell swapped in.
         let q_now = q_of(&mut tm, &snap, &at, inv_1);
         // The output pin of the other cell, at the place of the driver, as `rebuffer` puts it.
-        let place = sc_db::PlacementView::inst_place(&at, d).unwrap();
+        let place = craft_db::PlacementView::inst_place(&at, d).unwrap();
         let y = libs
             .master(to)
             .pins

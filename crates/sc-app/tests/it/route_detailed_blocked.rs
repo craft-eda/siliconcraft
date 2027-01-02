@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -20,7 +20,7 @@ fn blocked_def() -> String {
     text.replacen("\nNETS ", &format!("\n{block}NETS "), 1)
 }
 
-fn routed() -> (sc_kernel::Ctx, serde_json::Value, String) {
+fn routed() -> (craft_kernel::Ctx, serde_json::Value, String) {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -34,7 +34,7 @@ fn routed() -> (sc_kernel::Ctx, serde_json::Value, String) {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,

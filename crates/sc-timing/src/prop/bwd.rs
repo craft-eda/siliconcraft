@@ -12,8 +12,8 @@
 //! pass lays them out level by level), so the slots of the level are a disjoint mutable slice
 //! and `for_chunks_mut` computes them in parallel.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Job, for_chunks_mut};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Job, for_chunks_mut};
 
 use super::delays::ArcDelays;
 use super::exc::Stepper;

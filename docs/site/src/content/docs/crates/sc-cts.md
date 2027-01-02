@@ -14,6 +14,6 @@ Layer 3. It may use any crate of a lower layer.
 - the knobs `cts.*` and `cts.cluster.*`,
 - the codes (prefix `CTS`).
 
-It reads no design and no timer. `sc-app` traces the trees, characterises the clock cells through the timer, commits the buffers and writes the clock tree record of `sc-ctree`. It depends on `sc-api`, `sc-core`, `sc-kernel` and `rstar`.
+It reads no design and no timer. `sc-app` traces the trees, characterises the clock cells through the timer, commits the buffers and writes the clock tree record of `sc-ctree`. It depends on `craft-api`, `craft-core`, `craft-kernel` and `rstar`.
 
 Design page: [Tree building](/design/cts/tree-building/).

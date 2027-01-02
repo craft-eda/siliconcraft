@@ -1,7 +1,7 @@
 //! The checks of the model: `BLK0010` to `BLK0033` and the notes of the defaults, each with its
 //! message.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_blocks::Model;
 
 use crate::fixture::{AB, file, has, lacks};
@@ -39,7 +39,7 @@ fn a_good_file_has_no_error_and_its_tree() {
     ));
     assert!(
         d.iter()
-            .all(|d| d.severity() != sc_api::diag::Severity::Error),
+            .all(|d| d.severity() != craft_api::diag::Severity::Error),
         "{d:?}"
     );
     assert_eq!(m.blocks[2].parent, Some(0));

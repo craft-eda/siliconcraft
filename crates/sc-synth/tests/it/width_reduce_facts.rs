@@ -1,4 +1,4 @@
-//! The analysis of `narrow` (`sc_word::facts`): one unit test for each rule, with a positive
+//! The analysis of `narrow` (`craft_word::facts`): one unit test for each rule, with a positive
 //! case that shows what it knows, a negative case where it must know nothing, and a mutation of
 //! the rule that the oracle must reject.
 //!
@@ -19,8 +19,8 @@
     reason = "tests; a, b are operands, s a select, t a one-hot select, w a width, k a split"
 )]
 
-use sc_word::facts::forward::Fv;
-use sc_word::{
+use craft_word::facts::forward::Fv;
+use craft_word::{
     Bits, Evaluator, FactRule, Facts, FoldGraph, OpKind, OpSpec, Pred, ValueId, ValueRank, WordIr,
 };
 
@@ -1129,10 +1129,10 @@ fn a_value_on_a_cycle_has_no_facts_and_its_operands_are_demanded_whole() {
     let attr = [[0, 0]; 3];
     let width = [4, 4, 4];
     let args = vec![vec![1, 1], vec![0, 0], vec![]];
-    let konst = [sc_word::NONE; 3];
+    let konst = [craft_word::NONE; 3];
     let order: [u32; 0] = [];
     let sinks: [u32; 0] = [];
-    let d = sc_word::facts::Dense {
+    let d = craft_word::facts::Dense {
         kind: &kind,
         attr: &attr,
         width: &width,

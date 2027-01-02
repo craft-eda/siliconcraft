@@ -21,15 +21,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::dsu::Dsu;
+use craft_core::hier_name;
+use craft_core::id::{InstId, ModuleId, NetId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::library::{Master, MasterClass, PinDirection, PinUse};
+use craft_db::{Csr, Design, LibSet, MasterRef};
 use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
-use sc_core::dsu::Dsu;
-use sc_core::hier_name;
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
-use sc_core::names::NameLookup;
-use sc_db::library::{Master, MasterClass, PinDirection, PinUse};
-use sc_db::{Csr, Design, LibSet, MasterRef};
 
 use super::import::{CombFn, comb_fn, is_gate_name, table_lit, tie_outputs};
 use super::scope::{Region, is_buffer};
@@ -738,7 +738,7 @@ impl NetView {
     pub fn new(d: &Design) -> NetView {
         let mut port_nets = BTreeSet::new();
         for p in 0..d.ports.len() {
-            let id = sc_core::id::PortId::new(p);
+            let id = craft_core::id::PortId::new(p);
             if d.ports.is_alive(id)
                 && let Some(n) = d.ports.net_of(id)
             {
@@ -747,7 +747,7 @@ impl NetView {
         }
         let mut role_nets = BTreeSet::new();
         for r in 0..d.dp_regions.len() {
-            let id = sc_core::id::DpRegionId::new(r);
+            let id = craft_core::id::DpRegionId::new(r);
             role_nets.extend(
                 d.dp_regions
                     .ports(id)
@@ -836,7 +836,7 @@ impl NetView {
             return true;
         }
         let rd = d.insts.dp_region_of(driver);
-        let arith = |r: Option<sc_core::id::DpRegionId>| {
+        let arith = |r: Option<craft_core::id::DpRegionId>| {
             r.is_some_and(|r| d.dp_regions.record(r).is_some())
         };
         self.pins_on(n).iter().any(|p| {
@@ -867,7 +867,7 @@ pub struct NetRegion {
     pub output_nets: Vec<NetId>,
     /// The scope table row of each scope of the module of `ir` (the scope tree of the region),
     /// where a splice puts the cells of a cover.
-    pub scope_ids: Vec<sc_core::id::ScopeId>,
+    pub scope_ids: Vec<craft_core::id::ScopeId>,
 }
 
 /// The leaf inputs of a region in creation order.

@@ -1,6 +1,6 @@
 #![no_main]
 
-use sc_alloc_probe::Counting;
+use craft_alloc_probe::Counting;
 
 #[global_allocator]
 static ALLOC: Counting = Counting::new();
@@ -10,7 +10,7 @@ const LIMIT: usize = 1 << 20;
 
 libfuzzer_sys::fuzz_target!(|d: &[u8]| {
     ALLOC.reset();
-    sc_db::fuzz::checkpoint(d);
+    craft_db::fuzz::checkpoint(d);
     let largest = ALLOC.largest();
     assert!(largest < LIMIT, "one allocation of {largest} bytes");
 });

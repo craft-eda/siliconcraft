@@ -1,7 +1,7 @@
 //! The pass tests on IR text for the passes of this crate: one test for each case file under
 //! `tests/passes/`, named by its path (`datatest-stable`, its own process because of the
 //! harness). The case format, the checker and the blessing are the ones of `sc-synth`
-//! (`sc-lit`; page "Writing pass tests"); only the host differs: `sc_cmd_synth::host` runs the
+//! (`craft-lit`; page "Writing pass tests"); only the host differs: `sc_cmd_synth::host` runs the
 //! passes of this crate.
 //!
 //! A `.sn` case holds a `RUN:` line (`netlist(uniquify)`), the netlist text (`sc.netlist 1`, the
@@ -19,10 +19,10 @@
 mod case_checks;
 
 use case_checks::{failure, one_instance_each, read_failure};
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datatest_stable::Utf8Path;
 use sc_cmd_synth::host::run_netlist;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::Mutation;
 
 fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {

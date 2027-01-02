@@ -13,17 +13,17 @@
 
 use std::fmt::Write as _;
 
-use sc_api::command::CommandKind;
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValue, Knobs};
-use sc_kernel::Ctx;
+use craft_api::command::CommandKind;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValue, Knobs};
+use craft_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
 use crate::Registry;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 /// `(setup rise, setup fall, hold rise, hold fall)` of the endpoints of `small.v`, in the
 /// order `u_f3/D`, `u_f1/D`, `u_f2/D`, `y`, `z`, as in `sc-timing/tests/it/golden.rs`.
@@ -65,7 +65,7 @@ pub(crate) fn standard() -> Registry {
 }
 
 pub(crate) fn ctx() -> Ctx {
-    let mut ctx = Ctx::new(sc_db::Db::new());
+    let mut ctx = Ctx::new(craft_db::Db::new());
     for d in LibFitKnobs::defs()
         .into_iter()
         .chain(LibSyntheticKnobs::defs())
@@ -74,7 +74,7 @@ pub(crate) fn ctx() -> Ctx {
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
         .chain(sc_power::PowerKnobs::defs())
-        .chain([sc_kernel::backend_knob("sta")])
+        .chain([craft_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
@@ -105,7 +105,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, sdc: &str) -> Ctx {
 
 /// A session with sky130 loaded and the Verilog file `verilog` with the SDC file `sdc` read.
 pub(crate) fn session_of(reg: &Registry, dir: &std::path::Path, verilog: &str, sdc: &str) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -429,7 +429,7 @@ fn timing_report_meta_classifies_strings() {
     assert_eq!(p.requires, m.requires);
     // Every timing command is experimental.
     for c in [&m, &s, &p] {
-        assert_eq!(c.stability, sc_api::command::Stability::Experimental);
+        assert_eq!(c.stability, craft_api::command::Stability::Experimental);
     }
 }
 
@@ -697,7 +697,7 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
 
 /// [`spef_session`] with the netlist `netlist`.
 fn spef_session_of(reg: &Registry, dir: &std::path::Path, netlist: &str, place: bool) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -712,7 +712,7 @@ fn spef_session_of(reg: &Registry, dir: &std::path::Path, netlist: &str, place: 
         .chain(sc_place::knobs::PlaceMlgKnobs::defs())
         .chain(sc_place::knobs::PlaceRoutabilityKnobs::defs())
         .chain(sc_place::knobs::PlaceTimingKnobs::defs())
-        .chain([sc_kernel::backend_knob("place")])
+        .chain([craft_kernel::backend_knob("place")])
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
@@ -805,25 +805,25 @@ struct Stars;
 impl sc_timing::TableSource for Stars {
     fn table(
         &self,
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
         _: &TimingKnobs,
-        _: &sc_kernel::Job,
+        _: &craft_kernel::Job,
     ) -> Result<std::sync::Arc<sc_timing::para::TableWire>, Diagnostic> {
         use sc_grid::rates::{LayerOcc, LayerRate, RateField};
         let nets = crate::wire_table::pins_of(&snap.design)
             .into_iter()
             .zip(1_u32..)
             .map(|(pins, n)| {
-                let node = |p: &crate::wire_table::PinAt| sc_db::RcNode {
+                let node = |p: &crate::wire_table::PinAt| craft_db::RcNode {
                     pin: p.pin,
-                    at: sc_core::geom::Point {
+                    at: craft_core::geom::Point {
                         x: i32::try_from(p.x).unwrap(),
                         y: i32::try_from(p.y).unwrap(),
                     },
                     layer: None,
                 };
                 let count = u32::try_from(pins.len()).unwrap();
-                let star = sc_db::RcNet {
+                let star = craft_db::RcNet {
                     nodes: pins.iter().map(node).collect(),
                     res: (1..count).map(|k| (0, k, 0.5 * f64::from(n + k))).collect(),
                     gnd: (0..count)
@@ -841,6 +841,7 @@ impl sc_timing::TableSource for Stars {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         };
         let occ = || LayerOcc {
             signal: vec![1.0],
@@ -964,10 +965,14 @@ fn write_spef_matches_timer_trees() {
         ..TimingKnobs::default()
     };
     let snap = ctx.db.snapshot();
-    let (t, _) =
-        sc_timing::Timer::new(&snap, &k, &WireKnobs::default(), &sc_kernel::Job::new(None))
-            .unwrap();
-    let placed = sc_db::DesignPlacement::new(&snap);
+    let (t, _) = sc_timing::Timer::new(
+        &snap,
+        &k,
+        &WireKnobs::default(),
+        &craft_kernel::Job::new(None),
+    )
+    .unwrap();
+    let placed = craft_db::DesignPlacement::new(&snap);
     let p = t.net_parasitics(&placed).unwrap().unwrap();
     assert_eq!(p.nets.len(), 7);
     let (mut res, mut caps) = (0, 0);
@@ -1977,7 +1982,7 @@ fn timing_report_points_and_paths_per_endpoint() {
 /// The model of the buffer list of the session `ctx` under the knobs of `set`, with
 /// `timing.wire = none`.
 fn model_with(ctx: &mut Ctx, set: &[(&str, KnobValue)]) -> sc_timing::Buffered {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     for d in sc_opt::OptKnobs::defs()
         .into_iter()
         .chain(sc_opt::knobs::OptBufferKnobs::defs())
@@ -2312,7 +2317,7 @@ fn the_io_latency_is_the_same_at_1_and_8_threads() {
     let mut results = Vec::new();
     for threads in [1, 8] {
         let mut c = io_session(&reg, dir.path(), sdc, true);
-        let out = sc_kernel::run_at(threads, || {
+        let out = craft_kernel::run_at(threads, || {
             run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap()
         })
         .unwrap();
@@ -2535,7 +2540,7 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
     let reg = standard();
     let metas: Vec<_> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
         .collect();
     let servable: Vec<(&str, bool)> = metas
         .iter()
@@ -2573,7 +2578,7 @@ fn a_command_served_on_a_job_refuses_its_file_outputs_app1421() {
     let reg = standard();
     let jobs: Vec<_> = reg
         .commands()
-        .filter(|c| c.meta().serving == sc_api::command::Serving::Job)
+        .filter(|c| c.meta().serving == craft_api::command::Serving::Job)
         .filter(|c| !c.meta().outputs.is_empty())
         .collect();
     let ids: Vec<&str> = jobs.iter().map(|c| c.meta().id).collect();
@@ -2786,10 +2791,14 @@ fn the_served_timer_and_a_command_run_agree_on_the_wire_model() {
         let mut ctx = wire_session(&reg, dir.path(), place);
         let (m_run, w_run) = summary_wire(&reg, &mut ctx, None);
         let snap = ctx.db.snapshot();
-        let knobs = crate::served_timing::knobs_for(&sc_api::knob::KnobValues::new());
-        let model =
-            crate::served_timing::build(&snap, &knobs, &sc_kernel::Job::new(None), &|_: &str| {})
-                .unwrap();
+        let knobs = crate::served_timing::knobs_for(&craft_api::knob::KnobValues::new());
+        let model = crate::served_timing::build(
+            &snap,
+            &knobs,
+            &craft_kernel::Job::new(None),
+            &|_: &str| {},
+        )
+        .unwrap();
         assert_eq!(model.wire_model(), m_run, "placed {place}");
         assert_eq!(model.wire_model(), if place { "steiner" } else { "none" });
         let wns = model.summary().clocks[0].setup.wns.unwrap();

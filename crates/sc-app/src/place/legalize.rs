@@ -1,20 +1,20 @@
 //! `place.legalize`: Abacus legalisation of the committed placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::{Orient, Point};
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::{Orient, Point};
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_place::codes::{LG_TIMING_SCOPE, WINDOW_DEFAULTS, WINDOW_NOT_LEGAL, WINDOW_PARAMS};
 use sc_place::knobs::LgKnobs;
 use sc_place::{LgStats, ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize_weighted};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, LgKnobs::defs());
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, LgKnobs::defs());
     reg.add(Box::new(PlaceLegalizeCmd));
 }
 
@@ -238,7 +238,7 @@ place.legalize -scope all -label legalize
                         }
                     }
                 }
-                Ok::<(), sc_db::DbError>(())
+                Ok::<(), craft_db::DbError>(())
             })();
             if let Err(e) = applied {
                 drop(t);
@@ -399,19 +399,19 @@ fn window_of(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::CommandKind;
-    use sc_api::diag::Diagnostic;
-    use sc_api::fact::Fact;
-    use sc_api::knob::Knobs;
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::InstId;
-    use sc_db::{Db, PlaceStatus};
-    use sc_kernel::Ctx;
+    use craft_api::command::CommandKind;
+    use craft_api::diag::Diagnostic;
+    use craft_api::fact::Fact;
+    use craft_api::knob::Knobs;
+    use craft_core::geom::{Orient, Point};
+    use craft_core::id::InstId;
+    use craft_db::{Db, PlaceStatus};
+    use craft_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use serde_json::{Value, json};
 
     use crate::Registry;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -438,7 +438,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let f = |ext: &str| {
-            sc_testdata::bookshelf_tiny()
+            craft_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()
@@ -517,7 +517,7 @@ mod tests {
         }
         for i in 0..n {
             let c = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("s{i}"), top, master)
                 .unwrap();
             let at = Point {
                 x: (i % 10) * 2,
@@ -750,7 +750,7 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = crowded(&reg, 4100);
         let before = ctx.db.snapshot();
-        ctx.env.job = sc_kernel::Job::new(Some(4096));
+        ctx.env.job = craft_kernel::Job::new(Some(4096));
         let e = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap_err();
         assert_eq!(e.code().as_str(), "KRN0002");
         // The first batch was charged, then the rest was refused.
@@ -760,7 +760,7 @@ mod tests {
         assert!(before.design.content_eq(&after.design));
         assert_eq!(events(&mut ctx).1, []);
         // With room in the budget the same design legalises.
-        ctx.env.job = sc_kernel::Job::new(None);
+        ctx.env.job = craft_kernel::Job::new(None);
         let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
         assert_eq!(out["cells"], 4108);
     }
@@ -803,7 +803,7 @@ mod tests {
         let top = t.design().top.unwrap();
         for i in 0..400 {
             let c = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("s{i}"), top, master)
                 .unwrap();
             t.place(c, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();

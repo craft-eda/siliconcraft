@@ -41,7 +41,7 @@ pub enum Format {
         #[arg(long = "input")]
         inputs: Vec<String>,
     },
-    /// Grade the native script of `sc-logic` (`RECIPE_A` and the `&fraig -x` sweep of the
+    /// Grade the native script of `craft-logic` (`RECIPE_A` and the `&fraig -x` sweep of the
     /// worker of the stage `logic_opt`) against ABC on AIG files: isomorphism, AND count, depth, wall
     /// time and peak memory of both sides, `&dc2` as the remaining gap of ABC alone, and the
     /// first command where a job diverges. Stores nothing in the repository: the rows go to the
@@ -523,10 +523,10 @@ row\t459\t12\t1\t1\t459\t10692\n";
         assert!(bad_dir.to_string().contains("bad direction"));
     }
 
-    fn span<T>(value: T) -> sc_format::Spanned<T> {
-        sc_format::Spanned {
+    fn span<T>(value: T) -> craft_format::Spanned<T> {
+        craft_format::Spanned {
             value,
-            span: sc_format::Span::from_range(0, 0),
+            span: craft_format::Span::from_range(0, 0),
         }
     }
 

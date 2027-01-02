@@ -1,10 +1,10 @@
 //! Rectangles of shapes, pins and instances, and an index for overlap queries.
 
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::{InstId, LibCellId};
+use craft_db::library::{LayerKind, MasterClass};
+use craft_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus};
 use rayon::prelude::*;
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::{InstId, LibCellId};
-use sc_db::library::{LayerKind, MasterClass};
-use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus};
 
 /// The overlap of two rectangles with a positive area.
 #[must_use]
@@ -28,8 +28,8 @@ pub fn touch(a: &Rect, b: &Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
-pub use sc_core::geom::place_rect;
-pub use sc_db::seg_rect;
+pub use craft_core::geom::place_rect;
+pub use craft_db::seg_rect;
 
 /// The routing blockers of each layer: routing blockages of the design and the obstruction
 /// and pin shapes of placed block instances (macros). Indexed by layer.
@@ -351,7 +351,7 @@ pub fn cut_interval(lo: Dbu, hi: Dbu, mut cuts: Vec<(Dbu, Dbu)>) -> Vec<(Dbu, Db
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Orient;
+    use craft_core::geom::Orient;
 
     fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })

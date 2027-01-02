@@ -3,31 +3,31 @@
 //! The command is a query. It lowers the frozen copy of the Word IR, reads the netlist back as
 //! a Bit IR and compares the two on the snapshot. It changes nothing.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::knob::Knobs;
-use sc_bit::{BIT, BitIr};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::knob::Knobs;
+use craft_bit::{BIT, BitIr};
+use craft_kernel::{Ctx, TaskKey};
+use craft_sat::{Budget, SatKnobs};
+use craft_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Ctx, TaskKey};
-use sc_sat::{Budget, SatKnobs};
 use sc_synth::LiveProgress;
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     DontUse, LIT_NETS, LowerOpts, MatchLib, StoredLitNets, SynthKnobs, check_golden_inlined,
 };
-use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::remove_unread::hold_inputs;
 use super::rtl::contract;
-use sc_kernel::fail;
+use craft_kernel::fail;
 
 /// What the stage `lower` of the netlist side did with the pass `csa_merge` (`Tops::csa`): the
 /// golden side runs the same merge with the same pattern sets. A design with no record was not
 /// lowered by the stage: nothing was merged.
-pub(super) fn csa_record(design: &sc_db::Design) -> sc_synth::CsaRecord {
+pub(super) fn csa_record(design: &craft_db::Design) -> sc_synth::CsaRecord {
     design
         .ext::<sc_synth::Tops>(&sc_synth::TOPS)
         .and_then(sc_synth::Tops::csa)
@@ -35,13 +35,13 @@ pub(super) fn csa_record(design: &sc_db::Design) -> sc_synth::CsaRecord {
 }
 
 /// Sets the options of the merge on the golden side from the record of the stage `lower`.
-pub(super) fn csa_opts(design: &sc_db::Design, o: &mut sc_synth::lower::LowerOpts) {
+pub(super) fn csa_opts(design: &craft_db::Design, o: &mut sc_synth::lower::LowerOpts) {
     let rec = csa_record(design);
     o.csa_trees = rec.merges();
     o.csa_exact = rec.exact_extensions;
 }
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(CheckCmd));
 }
 
@@ -94,8 +94,8 @@ pub(crate) struct Checking {
 }
 
 /// The modules of the netlist below the top and their occurrences.
-fn content_counts(design: &sc_db::Design) -> (u32, u64) {
-    let counts = sc_db::occurrence::occurrence_counts(&design.hier());
+fn content_counts(design: &craft_db::Design) -> (u32, u64) {
+    let counts = craft_db::occurrence::occurrence_counts(&design.hier());
     let contents = counts.values().filter(|&&n| n > 0).count();
     let occurrences = counts.values().fold(0u64, |a, &n| a.saturating_add(n));
     (u32::try_from(contents).unwrap_or(u32::MAX), occurrences)

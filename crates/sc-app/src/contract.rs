@@ -4,8 +4,8 @@
 //! run started at a later step still checks the same contracts. Within a step the order is
 //! pre hooks, the command, then post hooks.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, FactSet};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, FactSet};
 use serde_json::json;
 
 use crate::codes;
@@ -91,7 +91,7 @@ pub(crate) fn is_query(reg: &Registry, step: &Step) -> bool {
     !python
         && parts(step).into_iter().all(|p| {
             reg.command(p.command)
-                .is_some_and(|c| c.meta().kind == sc_api::command::CommandKind::Query)
+                .is_some_and(|c| c.meta().kind == craft_api::command::CommandKind::Query)
         })
 }
 
@@ -243,8 +243,8 @@ pub(crate) fn check_contracts_seeded(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_kernel::Ctx;
+    use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use craft_kernel::Ctx;
     use serde::Deserialize;
 
     use super::*;

@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_db::library::PinDirection;
+use craft_db::library::PinDirection;
 use sc_libbuild::{
     LibInputs, SourceFile, SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin,
     SyntheticSource, build, build_synthetic,
@@ -224,7 +224,7 @@ fn liberty_library_has_fixed_sclib_bytes() {
     let errors: Vec<_> = b
         .diags
         .iter()
-        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+        .filter(|d| d.severity() == craft_api::diag::Severity::Error)
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(b.library.masters.len(), 4);
@@ -252,7 +252,7 @@ fn liberty_library_has_fixed_sclib_bytes() {
     assert!(!Arc::ptr_eq(&n0.tables, &arc("nor2", 0).tables));
     assert!(!Arc::ptr_eq(&ia.tables, &n0.tables));
     // Decoding gives an equal library with the same sharing.
-    let (decoded, _, _) = sc_db::library::decode(&b.bytes).unwrap();
+    let (decoded, _, _) = craft_db::library::decode(&b.bytes).unwrap();
     assert_eq!(decoded, b.library);
     let d0 = &decoded.masters[0].arcs[0];
     let d1 = &decoded.masters[1].arcs[0];

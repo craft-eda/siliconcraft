@@ -10,18 +10,18 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind};
+use craft_core::id::DpRegionId;
+use craft_db::{Db, Role};
+use craft_logic::frozen::{ACTIVE_EDIT, EDIT};
+use craft_logic::rwr::RewriteParams;
+use craft_logic::{AigOps as _, KernelPar, Network, Storage};
+use craft_pass::Pass;
+use craft_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
+use craft_pass::rewrite::{RoundCfg, RoundOut, run_round};
 use sc_check::{ConeSim, Patterns};
-use sc_core::id::DpRegionId;
-use sc_db::{Db, Role};
-use sc_logic::frozen::{ACTIVE_EDIT, EDIT};
-use sc_logic::rwr::RewriteParams;
-use sc_logic::{AigOps as _, KernelPar, Network, Storage};
-use sc_pass::Pass;
-use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
-use sc_pass::rewrite::{RoundCfg, RoundOut, run_round};
 use sc_synth::rewrite::{BitCfg, BitTarget, RewriteGen};
 use sc_synth::rewrite::{BitRepl, BitWindow};
 use sc_synth::{LogicCommand, ScriptCommand, StepFaults, StepReport};
@@ -77,7 +77,7 @@ pub(crate) fn truth(ir: &BitIr, m: BModuleId) -> Vec<Vec<u64>> {
 }
 
 fn text(ir: &BitIr) -> String {
-    sc_bit::text::print(ir, &Db::new().snapshot().design)
+    craft_bit::text::print(ir, &Db::new().snapshot().design)
 }
 
 fn run_host(ir: &BitIr, command: ScriptCommand) -> (BitIr, StepReport) {
@@ -108,7 +108,7 @@ fn the_result_is_the_same_text_at_1_8_and_16_threads() {
         // more roots than one wave (256), so there are several waves and retried decisions
         let (ir, _, _) = random_module(seed, 12, 900, 8);
         let at = |threads: usize| {
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 let (after, rep) = run_host(&ir, ScriptCommand::Rewrite);
                 (text(&after), rep.spliced, rep.conflicts)
             })
@@ -239,7 +239,7 @@ fn a_frozen_region_is_left_alone_by_the_host_and_rewritten_without_the_guards() 
     assert_eq!(live_gates(&run(thaw).ir, m), 2);
     // the layers of the guard (the rule of the port that skips a frozen root, the barrier of the
     // cuts, the walks of the MFFC, the rules of the merges) each have a fault and a test in
-    // `sc-logic` `tests/it/frozen.rs`; the host adds no layer of its own that a result shows
+    // `craft-logic` `tests/it/frozen.rs`; the host adds no layer of its own that a result shows
 }
 
 /// The value of `n` over the assignment of the leaves: the cone of the node ends at the leaves.
@@ -263,8 +263,8 @@ fn cone_value(
         .unwrap_or_else(|| panic!("node {n} is no gate and no leaf of the cut"));
     let [a, b] = f.map(|l| cone_value(net, l.node(), leaves, memo) ^ l.is_compl());
     let v = match kind {
-        sc_logic::Kind::And => a & b,
-        sc_logic::Kind::Xor => a ^ b,
+        craft_logic::Kind::And => a & b,
+        craft_logic::Kind::Xor => a ^ b,
     };
     memo.insert(n, v);
     v
@@ -310,7 +310,7 @@ impl<'a> Generator<BitTarget<'a>> for SetsAreSound {
             let Some(set) = bank.get(w.root) else {
                 panic!("the root {} has no set when it is decided", w.root);
             };
-            let fresh = sc_logic::rwr::Scratch::new(net)
+            let fresh = craft_logic::rwr::Scratch::new(net)
                 .cut_set(net, w.root)
                 .map(|c| c.to_vec());
             assert_eq!(
@@ -411,7 +411,7 @@ fn every_cut_of_a_decided_root_with_live_leaves_has_the_function_of_the_root() {
         let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
         t.net_mut().start_reverse_levels();
         t.net_mut().set_frozen_active(ACTIVE_EDIT);
-        let tag = sc_bit::hash::tag_of(Some(DpRegionId::new(0)));
+        let tag = craft_bit::hash::tag_of(Some(DpRegionId::new(0)));
         t.net_mut().freeze_marks(&KernelPar, &[(tag, EDIT)]);
         let mut t = t.without_cuts().with_cut_bank();
         let g = SetsAreSound {
@@ -446,7 +446,7 @@ fn a_replacement_by_an_existing_gate_leaves_no_cut_that_names_it_in_use() {
     let mut t = BitTarget::open(&mut ir, m, BitCfg::default(), &[]).unwrap();
     t.net_mut().start_reverse_levels();
     t.net_mut().set_frozen_active(ACTIVE_EDIT);
-    let tag = sc_bit::hash::tag_of(Some(DpRegionId::new(0)));
+    let tag = craft_bit::hash::tag_of(Some(DpRegionId::new(0)));
     t.net_mut().freeze_marks(&KernelPar, &[(tag, EDIT)]);
     let mut t = t.without_cuts().with_cut_bank();
     let g = SetsAreSound {
@@ -462,7 +462,7 @@ fn a_replacement_by_an_existing_gate_leaves_no_cut_that_names_it_in_use() {
 /// The counters of a bank land in the fields of the step report that carry their names.
 #[test]
 fn the_bank_counters_are_added_to_the_step_report_under_their_names() {
-    let st = sc_logic::cut_bank::BankStats {
+    let st = craft_logic::cut_bank::BankStats {
         made: 1,
         made_again: 2,
         made_after_free: 3,
@@ -470,11 +470,11 @@ fn the_bank_counters_are_added_to_the_step_report_under_their_names() {
         made_stale: 5,
         freed: 6,
         held_peak: 7,
-        ..sc_logic::cut_bank::BankStats::default()
+        ..craft_logic::cut_bank::BankStats::default()
     };
     let mut rep = StepReport::default();
     rep.add_bank(st);
-    rep.add_bank(sc_logic::cut_bank::BankStats { held_peak: 4, ..st });
+    rep.add_bank(craft_logic::cut_bank::BankStats { held_peak: 4, ..st });
     assert_eq!(
         (
             rep.cut_sets_made,

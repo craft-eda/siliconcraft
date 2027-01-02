@@ -7,8 +7,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Rect;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Rect;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, standard};
@@ -45,7 +45,7 @@ fn cell(name: &str, width: i32, layer: &str, bars: &[i32], property: &str, obs: 
 /// A library of the invented cells: `two` (li1), `four` (li1), `bars` (two ports on met1) and
 /// `shut`, whose second port lies under an obstruction on met1.
 fn library(dir: &Path, name: &str, property: &str) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let obs = " OBS\n  LAYER met1 ;\n   RECT 2.000 0.200 2.760 2.500 ;\n END\n";
     let cells = [
         cell("two", 3220, "li1", &BARS2, property, ""),
@@ -81,11 +81,11 @@ fn ports() -> Vec<(&'static str, &'static str, Rect)> {
             // `FS` mirrors in y inside the cell box, which the bars are symmetric in but for
             // 20 DBU.
             let r = Rect::new(
-                sc_core::geom::Point {
+                craft_core::geom::Point {
                     x: at.0 + x,
                     y: at.1 + 420,
                 },
-                sc_core::geom::Point {
+                craft_core::geom::Point {
                     x: at.0 + x + 170,
                     y: at.1 + 2320,
                 },
@@ -99,7 +99,7 @@ fn ports() -> Vec<(&'static str, &'static str, Rect)> {
     out
 }
 
-pub(crate) fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
+pub(crate) fn ctx_of(lib: &str, def: &Path) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -113,7 +113,7 @@ pub(crate) fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,
@@ -133,11 +133,11 @@ pub(crate) fn ctx_of(lib: &str, def: &Path) -> sc_kernel::Ctx {
     ctx
 }
 
-pub(crate) fn step(ctx: &mut sc_kernel::Ctx, command: &str, params: Value) -> Value {
+pub(crate) fn step(ctx: &mut craft_kernel::Ctx, command: &str, params: Value) -> Value {
     run(&standard(), command, ctx, params).unwrap()
 }
 
-pub(crate) fn global(ctx: &mut sc_kernel::Ctx) {
+pub(crate) fn global(ctx: &mut craft_kernel::Ctx) {
     step(ctx, "floorplan.tracks", json!({}));
     step(
         ctx,
@@ -148,7 +148,11 @@ pub(crate) fn global(ctx: &mut sc_kernel::Ctx) {
 
 /// [`DESIGN`] routed with `lib` at `threads` threads: the session, the output of the step, the
 /// warnings and notes of it and the DEF text.
-fn routed(dir: &Path, lib: &str, threads: usize) -> (sc_kernel::Ctx, Value, Vec<String>, PathBuf) {
+fn routed(
+    dir: &Path,
+    lib: &str,
+    threads: usize,
+) -> (craft_kernel::Ctx, Value, Vec<String>, PathBuf) {
     let placed = dir.join("placed.def");
     std::fs::write(&placed, DESIGN).unwrap();
     rayon::ThreadPoolBuilder::new()
@@ -176,7 +180,7 @@ fn routed(dir: &Path, lib: &str, threads: usize) -> (sc_kernel::Ctx, Value, Vec<
 }
 
 /// The violations of `route.check` by code.
-pub(crate) fn check(ctx: &mut sc_kernel::Ctx, code: &str) -> u64 {
+pub(crate) fn check(ctx: &mut craft_kernel::Ctx, code: &str) -> u64 {
     let out = step(
         ctx,
         "route.check",
@@ -191,7 +195,7 @@ pub(crate) fn check(ctx: &mut sc_kernel::Ctx, code: &str) -> u64 {
 }
 
 /// Per port of [`ports`], whether a routed shape of its net meets it on its layer.
-fn reached(ctx: &sc_kernel::Ctx) -> Vec<bool> {
+fn reached(ctx: &craft_kernel::Ctx) -> Vec<bool> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
@@ -204,7 +208,7 @@ fn reached(ctx: &sc_kernel::Ctx) -> Vec<bool> {
                     return false;
                 };
                 s.class == sc_drc::Class::Routed
-                    && sc_io::def::write::net_name(d, sc_core::id::NetId::new(n)).unwrap() == net
+                    && sc_io::def::write::net_name(d, craft_core::id::NetId::new(n)).unwrap() == net
                     && libs.layers()[usize::from(s.layer)].name == layer
                     && sc_drc::antenna::union::touches(s.rect, rect)
             })

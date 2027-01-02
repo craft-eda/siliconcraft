@@ -38,11 +38,11 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft_core::id::NetId;
+use craft_db::{Design, MasterRef};
 use fst::Map;
 use fst::MapBuilder;
 use rayon::prelude::*;
-use sc_core::id::NetId;
-use sc_db::{Design, MasterRef};
 
 use super::model::{KINDS, live};
 use super::{Error, ErrorKind, Kind, instance_live};
@@ -290,7 +290,7 @@ impl ObjectIndex {
 fn prefixes(d: &Design) -> Result<Vec<Vec<String>>, Error> {
     let modules = d.modules.len() as usize;
     let mut out: Vec<Vec<String>> = vec![Vec::new(); modules];
-    let Some(top) = d.top.map(sc_core::id::ModuleId::raw) else {
+    let Some(top) = d.top.map(craft_core::id::ModuleId::raw) else {
         return Ok(out);
     };
     if top as usize >= modules {
@@ -338,7 +338,7 @@ fn prefixes(d: &Design) -> Result<Vec<Vec<String>>, Error> {
         for &(child, inst) in &kids[m as usize] {
             let name = d.inst_name(inst);
             for p in &mine {
-                out[child as usize].push(sc_core::hier_name::scope_prefix(p, &name));
+                out[child as usize].push(craft_core::hier_name::scope_prefix(p, &name));
             }
             total += mine.len();
             if out[child as usize].len() > MAX_PREFIXES || total as u64 > MAX_KEYS {
@@ -387,7 +387,7 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
             let inst = d.pins.inst.get(row).raw();
             let name = d.inst_name(inst);
             for part in
-                sc_core::hier_name::object_parts(&name, d.names.get(d.pins.port.get(row).raw()))
+                craft_core::hier_name::object_parts(&name, d.names.get(d.pins.port.get(row).raw()))
             {
                 out.extend_from_slice(part.as_bytes());
             }

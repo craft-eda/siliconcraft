@@ -5,7 +5,7 @@ description: How the tool reads a VCD or FST file for activity and for the sampl
 
 ## Decision
 
-The crate `sc-wave` reads a VCD [@ieee1364-2005, clause 18] with a reader of its own and an FST file with a pinned copy of `fst-reader` [@fst-reader] whose read path we changed (`third-party/fst-reader`, every change listed in its `UPSTREAM.md`). It never holds the whole trace in memory. The crate has no database and no other library for waveforms.
+The crate `craft-wave` reads a VCD [@ieee1364-2005, clause 18] with a reader of its own and an FST file with a pinned copy of `fst-reader` [@fst-reader] whose read path we changed (`third-party/fst-reader`, every change listed in its `UPSTREAM.md`). It never holds the whole trace in memory. The crate has no database and no other library for waveforms.
 
 Both readers are ours because the libraries cannot meet the rules of the repo for readers (never panic on file content, never allocate by a number of the file, never print, nothing skipped without a code) without a patch of most of their read path. For VCD the patch is larger than a new reader. For FST the decoding is sound and kept, and the read path around it is changed. The evidence is below.
 
@@ -142,7 +142,7 @@ A patch would touch the tokenizer, the id table, the signal model and the names,
 
 The decoding itself (the blocks, the varints, the chains, the three packings, the frame) is sound and is what the tests of the upstream crate check against the C library. So the copy keeps the decoding and rewrites the read path around it: the checks above, the sharing of the header between passes, chains sized by the selected signals, and the blackouts. A guard that catches the panics of a library is not enough: it cannot catch the allocations, it prints the panic to standard error, and it reports a fault with no message of its own. No other maintained Rust reader of FST was found; the licence of the copy (BSD-3-Clause) passes `cargo deny`.
 
-**Tests**, `crates/sc-wave/tests/it/`:
+**Tests**, `crates/craft-wave/tests/it/`:
 
 - `activity.rs`, `semantics.rs`: hand-written files with counts worked out from the definitions: buses with X and Z, toggles and excursions across X and Z, a toggle that began before the window, changes at the begin and at the end of the window, a window end when the end of the file is unknown, `$dumpoff` (a value that ends it, a value after X that follows it), codes like time stamps, split bits, values before the first stamp, type words of later standards, time scale faults. Each is read whole and cut into byte ranges of 1 to 150 bytes at 2 and 5 threads.
 - `generated.rs`: a generated file of 9000 bits whose codes include `#0` to `#9` on vectors, and one with dump offs (the dump goes off and on again with the values the bits had), read at 1, 2, 3 and 8 threads and seven range sizes up to 150,000 bytes (so a range holds a dump off and the changes after it) in four to five windows, against an oracle that shares no code with the reader.

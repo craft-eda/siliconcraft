@@ -8,12 +8,12 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::TrackDir;
-use sc_db::library::{Direction, Layer, LayerKind};
-use sc_db::tracks::TrackPattern;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::TrackDir;
+use craft_db::library::{Direction, Layer, LayerKind};
+use craft_db::tracks::TrackPattern;
 
 use crate::rules::{PinBoundary, PinRequest, PinRules, PinTech, resolve};
 

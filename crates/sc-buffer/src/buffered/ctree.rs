@@ -19,9 +19,9 @@
               loops over the two edges index several arrays"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, manhattan};
-use sc_core::id::LibCellId;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, manhattan};
+use craft_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs, steiner};
 
 use super::characterise::{Characterised, Group};

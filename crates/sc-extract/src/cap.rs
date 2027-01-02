@@ -18,10 +18,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_core::geom::{Dbu, Rect};
+use craft_core::id::NetId;
+use craft_db::{Design, RouteKind, SegsByLayer};
 use rstar::{AABB, RTree, RTreeObject};
-use sc_core::geom::{Dbu, Rect};
-use sc_core::id::NetId;
-use sc_db::{Design, RouteKind, SegsByLayer};
 use sc_drc::extract::seg_rect_at;
 use sc_rcx_rules::{Context, Rules};
 
@@ -38,6 +38,13 @@ pub(crate) struct Shape {
     pub supply: bool,
 }
 
+impl Shape {
+    /// True when the shape is at least as long along x as along y.
+    pub(crate) fn horiz(&self) -> bool {
+        self.rect.hi.x - self.rect.lo.x >= self.rect.hi.y - self.rect.lo.y
+    }
+}
+
 impl RTreeObject for Shape {
     type Envelope = AABB<[i64; 2]>;
 
@@ -52,6 +59,11 @@ impl RTreeObject for Shape {
 /// The routed shapes of every metal layer, one tree per layer, indexed by layer number.
 pub(crate) struct Index {
     pub trees: Vec<Option<RTree<Shape>>>,
+}
+
+/// A mask as a number, 0 for none.
+pub(crate) fn mask_no(mask: craft_core::mask::Mask) -> u8 {
+    mask.map_or(0, std::num::NonZeroU8::get)
 }
 
 /// The shapes of the layer with the position `slot` of `by_layer`.
@@ -71,7 +83,7 @@ pub(crate) fn shapes_of(d: &Design, by_layer: &SegsByLayer, slot: usize) -> Vec<
         .collect()
 }
 
-fn side_of(horiz: bool, r: Rect) -> ((Dbu, Dbu), (Dbu, Dbu)) {
+pub(crate) fn side_of(horiz: bool, r: Rect) -> ((Dbu, Dbu), (Dbu, Dbu)) {
     // (along, across)
     if horiz {
         ((r.lo.x, r.hi.x), (r.lo.y, r.hi.y))
@@ -80,7 +92,7 @@ fn side_of(horiz: bool, r: Rect) -> ((Dbu, Dbu), (Dbu, Dbu)) {
     }
 }
 
-fn window(horiz: bool, along: (i64, i64), across: (i64, i64)) -> AABB<[i64; 2]> {
+pub(crate) fn window(horiz: bool, along: (i64, i64), across: (i64, i64)) -> AABB<[i64; 2]> {
     if horiz {
         AABB::from_corners([along.0, across.0], [along.1, across.1])
     } else {
@@ -397,7 +409,7 @@ struct LowN {
 
 /// A sweep along a wire over spans with a key: the smallest key among the spans that cover the
 /// position, for positions that only grow. `O(h log h)` for `h` spans.
-struct Sweep<K: Ord + Copy> {
+pub(crate) struct Sweep<K: Ord + Copy> {
     items: Vec<(Dbu, Dbu, K)>,
     starts: Vec<usize>,
     ends: Vec<usize>,
@@ -407,7 +419,7 @@ struct Sweep<K: Ord + Copy> {
 }
 
 impl<K: Ord + Copy> Sweep<K> {
-    fn new(items: Vec<(Dbu, Dbu, K)>) -> Self {
+    pub(crate) fn new(items: Vec<(Dbu, Dbu, K)>) -> Self {
         let mut starts: Vec<usize> = (0..items.len()).collect();
         starts.sort_by_key(|&i| items[i].0);
         let mut ends = starts.clone();
@@ -424,7 +436,7 @@ impl<K: Ord + Copy> Sweep<K> {
 
     /// The smallest key of the spans that cover `t..` up to the next cut: the spans that start
     /// at or before `t` and end after it.
-    fn at(&mut self, t: Dbu) -> Option<K> {
+    pub(crate) fn at(&mut self, t: Dbu) -> Option<K> {
         while let Some(&i) = self.starts.get(self.next_start)
             && self.items[i].0 <= t
         {
@@ -489,7 +501,7 @@ fn cut_wire(
         let q = window(horiz, along, (across.0 - far, across.1 + far));
         for s in tree.locate_in_envelope_intersecting(q) {
             let same = s.net == net;
-            if same && (s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y) != horiz {
+            if same && s.horiz() != horiz {
                 continue;
             }
             let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);
@@ -669,8 +681,7 @@ pub(crate) fn cover_runs(
     let k0 = row_of(across.0);
     let mut runs: Vec<(i64, i64)> = Vec::new();
     for s in tree.locate_in_envelope_intersecting(q) {
-        let shape_horiz = s.rect.hi.x - s.rect.lo.x >= s.rect.hi.y - s.rect.lo.y;
-        if !s.supply && shape_horiz == horiz {
+        if !s.supply && s.horiz() == horiz {
             continue;
         }
         let ((s0, s1), (c0, c1)) = side_of(horiz, s.rect);

@@ -1,5 +1,5 @@
-//! Lint table check: the lint tables of the crates with an unsafe exception (sc-mmap,
-//! sc-alloc-probe for the counting allocator of reader tests, and sc-gpu for the device calls)
+//! Lint table check: the lint tables of the crates with an unsafe exception (craft-mmap,
+//! craft-alloc-probe for the counting allocator of reader tests, and sc-gpu for the device calls)
 //! equal the workspace table, except for that exception.
 
 use std::path::Path;
@@ -16,7 +16,7 @@ const EXTRA: [(&str, &str); 3] = [
 ];
 
 /// The crates with the unsafe exception.
-const CRATES: [&str; 3] = ["sc-mmap", "sc-alloc-probe", "sc-gpu"];
+const CRATES: [&str; 3] = ["craft-mmap", "craft-alloc-probe", "sc-gpu"];
 
 pub fn check(root: &Path) -> Result<()> {
     test_targets(root)?;
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn matching_tables_have_no_drift() {
-        let d = drift("sc-mmap", &parse(WS), &parse(GOOD));
+        let d = drift("craft-mmap", &parse(WS), &parse(GOOD));
         assert_eq!(d, Vec::<String>::new());
     }
 
@@ -295,14 +295,14 @@ mod tests {
             undocumented_unsafe_blocks = "deny"
             multiple_unsafe_ops_per_block = "deny"
         "#;
-        let d = drift("sc-mmap", &parse(WS), &parse(bad));
+        let d = drift("craft-mmap", &parse(WS), &parse(bad));
         assert_eq!(
             d,
             [
-                r#"rust.unsafe_code is "forbid" in sc-mmap, want "deny""#,
-                r#"rust.unused is { level = "warn", priority = -1 } in sc-mmap, want { level = "deny", priority = -1 }"#,
-                "clippy.unwrap_used is missing in sc-mmap",
-                "clippy.todo is only in sc-mmap",
+                r#"rust.unsafe_code is "forbid" in craft-mmap, want "deny""#,
+                r#"rust.unused is { level = "warn", priority = -1 } in craft-mmap, want { level = "deny", priority = -1 }"#,
+                "clippy.unwrap_used is missing in craft-mmap",
+                "clippy.todo is only in craft-mmap",
             ]
         );
     }
@@ -315,12 +315,12 @@ mod tests {
                 "multiple_unsafe_ops_per_block = \"deny\"",
                 "multiple_unsafe_ops_per_block = \"warn\"",
             );
-        let d = drift("sc-mmap", &parse(WS), &parse(&missing));
+        let d = drift("craft-mmap", &parse(WS), &parse(&missing));
         assert_eq!(
             d,
             [
-                r#"rust.unsafe_op_in_unsafe_fn must be "deny" in sc-mmap"#,
-                r#"clippy.multiple_unsafe_ops_per_block must be "deny" in sc-mmap"#,
+                r#"rust.unsafe_op_in_unsafe_fn must be "deny" in craft-mmap"#,
+                r#"clippy.multiple_unsafe_ops_per_block must be "deny" in craft-mmap"#,
             ]
         );
     }

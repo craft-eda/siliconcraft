@@ -149,7 +149,7 @@ pub fn sinks(net: &SpefNet, pin_ff: f64) -> std::result::Result<Sinks, Skip> {
         sink_nodes.push((name.clone(), node));
     }
     // The Elmore delay of the tree: the one rule of the workspace.
-    let (_, delay) = sc_core::rc::elmore(parent, r, &c);
+    let (_, delay) = craft_core::rc::elmore(parent, r, &c);
     for (name, node) in sink_nodes {
         let mut path = 0.0;
         let mut k = node;

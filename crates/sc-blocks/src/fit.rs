@@ -9,7 +9,7 @@
 //! columns squared times the rows, bounded by the rectangles of a shape (`shape::MAX_RECTS`); a
 //! shape is computed once, before the node pass.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 
 use crate::shape::covered;
 
@@ -73,7 +73,7 @@ pub fn frontier(rects: &[Rect]) -> Vec<(i64, i64)> {
 
 fn cell_rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Option<Rect> {
     let p = |x: i64, y: i64| {
-        Some(sc_core::geom::Point {
+        Some(craft_core::geom::Point {
             x: i32::try_from(x).ok()?,
             y: i32::try_from(y).ok()?,
         })
@@ -93,7 +93,7 @@ pub fn fits(f: &[(i64, i64)], w: i64, h: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })

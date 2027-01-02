@@ -1,4 +1,4 @@
-use sc_db::Design;
+use craft_db::Design;
 
 use super::{Entry, Error, Kind, Limits, Page, instance_live, invalid, net_live, page_limit, text};
 
@@ -43,7 +43,7 @@ pub fn search(
                 instance_live(d, id),
                 d.inst_local_id(id).raw(),
                 d.insts.parent.get(id).raw(),
-                matches!(*d.insts.master.get(id), sc_db::MasterRef::Module(_)),
+                matches!(*d.insts.master.get(id), craft_db::MasterRef::Module(_)),
             ),
             _ => (
                 net_live(d, id),

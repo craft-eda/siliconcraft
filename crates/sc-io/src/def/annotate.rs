@@ -7,13 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::hier_name::{Form, respell};
-use sc_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
-use sc_core::names::bus_bit_readings;
-use sc_db::library::{MasterClass, PinUse};
-use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::hier_name::{Form, respell};
+use craft_core::id::{InstId, LibCellId, ModuleId, NameId, NetId, PinId, PortId};
+use craft_core::names::bus_bit_readings;
+use craft_db::library::{MasterClass, PinUse};
+use craft_db::{Design, MasterRef, PlaceStatus, PortDir};
 
 use crate::Span;
 use crate::codes::{
@@ -61,7 +61,7 @@ fn is_supply(use_: Option<&NetUse>) -> bool {
 
 fn show(n: &NameBit) -> String {
     match n.bit {
-        Some(b) => sc_core::names::bus_bit_name(&n.name, b),
+        Some(b) => craft_core::names::bus_bit_name(&n.name, b),
         None => n.name.clone(),
     }
 }
@@ -784,7 +784,7 @@ impl Loader<'_> {
     pub(super) fn annotate(
         &mut self,
         plan: &Plan<'_>,
-        txn: &mut sc_db::Txn<'_>,
+        txn: &mut craft_db::Txn<'_>,
     ) -> Step<DefSummary> {
         let def = self.def;
         let libs = self.libs.clone();
@@ -814,7 +814,7 @@ impl Loader<'_> {
             } else {
                 let (cell, _) = plan.comps[i];
                 let r = txn.add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &self.nl_name(&c.name.value),
                     ann.top,
                     MasterRef::LibCell(cell),
@@ -853,10 +853,10 @@ impl Loader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Code, Diagnostic, Severity};
-    use sc_core::geom::Orient;
-    use sc_core::id::{InstId, NetId, PortId};
-    use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
+    use craft_api::diag::{Code, Diagnostic, Severity};
+    use craft_core::geom::Orient;
+    use craft_core::id::{InstId, NetId, PortId};
+    use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0111, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122,
@@ -875,7 +875,7 @@ mod tests {
         txn.set_top(Some(top)).unwrap();
         let nets: Vec<NetId> = ["n1", "n2", "n3"]
             .iter()
-            .map(|x| txn.add_net(sc_db::ROOT_SCOPE, x, top).unwrap())
+            .map(|x| txn.add_net(craft_db::ROOT_SCOPE, x, top).unwrap())
             .collect();
         let pa = txn.add_port(top, "a", None, PortDir::Input).unwrap();
         txn.connect_port(pa, Some(nets[0])).unwrap();
@@ -884,7 +884,12 @@ mod tests {
         let mut cell = |name: &str, master: &str, which: [usize; 2]| {
             let lib_cell = libs.cell(master).unwrap();
             let inst = txn
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(lib_cell))
+                .add_inst(
+                    craft_db::ROOT_SCOPE,
+                    name,
+                    top,
+                    MasterRef::LibCell(lib_cell),
+                )
                 .unwrap();
             for (pin, net) in ["A", "Y"].iter().zip(which) {
                 let p = txn.add_pin(inst, pin).unwrap();
@@ -985,7 +990,7 @@ mod tests {
             .iter()
             .map(|&io| {
                 (
-                    d.io_pins.layer_of(io).map(sc_core::id::LayerId::raw),
+                    d.io_pins.layer_of(io).map(craft_core::id::LayerId::raw),
                     d.io_pins.at.get(io.raw()).x,
                     *d.io_pins.status.get(io.raw()),
                 )
@@ -1038,7 +1043,7 @@ mod tests {
         // The nets it changed, by name, in the order of the file.
         assert_eq!(n[0].payload["nets"], serde_json::json!(["n2", "n3"]));
         assert!(n[0].message.contains("n2, n3"), "{}", n[0].message);
-        assert_eq!(n[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(n[0].severity(), craft_api::diag::Severity::Warning);
         // The port is on n3 now; the pins of n2 are as the file has them.
         let des = db.snapshot().design;
         let y = PortId::new(1);
@@ -1048,8 +1053,8 @@ mod tests {
     }
 
     /// The net of the pin `pin` of the instance `i` (creation order: u1, u2).
-    fn pin_net(des: &sc_db::Design, i: u32, pin: &str) -> Option<String> {
-        let inst = sc_core::id::InstId::new(i);
+    fn pin_net(des: &craft_db::Design, i: u32, pin: &str) -> Option<String> {
+        let inst = craft_core::id::InstId::new(i);
         let p = des
             .pins_of(inst)
             .into_iter()
@@ -1216,7 +1221,7 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
         let sub = txn.add_module("sub");
-        txn.add_inst(sc_db::ROOT_SCOPE, "h1", top, MasterRef::Module(sub))
+        txn.add_inst(craft_db::ROOT_SCOPE, "h1", top, MasterRef::Module(sub))
             .unwrap();
         let _ = txn.commit("hier");
         let e = annotate_with(&mut db, &body(NETLIST), opts())
@@ -1475,7 +1480,7 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
-        let net = txn.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+        let net = txn.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
         let port = txn.add_port(top, "n1", None, PortDir::Input).unwrap();
         txn.connect_port(port, Some(net)).unwrap();
         let _ = txn.commit("netlist");
@@ -1527,10 +1532,10 @@ mod tests {
         let top = txn.design().top.unwrap();
         let libs = txn.design().libs.clone().unwrap();
         let c0 = txn.add_const_net(top, false).unwrap();
-        txn.add_net(sc_db::ROOT_SCOPE, "unused", top).unwrap();
+        txn.add_net(craft_db::ROOT_SCOPE, "unused", top).unwrap();
         let buf = libs.cell("BUF").unwrap();
         let u3 = txn
-            .add_inst(sc_db::ROOT_SCOPE, "u3", top, MasterRef::LibCell(buf))
+            .add_inst(craft_db::ROOT_SCOPE, "u3", top, MasterRef::LibCell(buf))
             .unwrap();
         let pin = txn.add_pin(u3, "A").unwrap();
         txn.connect(pin, Some(c0)).unwrap();
@@ -1565,7 +1570,7 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
         for (port, value) in [("z0", false), ("z1", false), ("o1", true)] {
-            let net = txn.add_net(sc_db::ROOT_SCOPE, port, top).unwrap();
+            let net = txn.add_net(craft_db::ROOT_SCOPE, port, top).unwrap();
             txn.set_net_constant(net, Some(value)).unwrap();
             let p = txn.add_port(top, port, None, PortDir::Output).unwrap();
             txn.connect_port(p, Some(net)).unwrap();
@@ -1673,14 +1678,16 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
         let libs = txn.design().libs.clone().unwrap();
-        let tie_net = txn.add_net(sc_db::ROOT_SCOPE, "tie_lo_0_net", top).unwrap();
+        let tie_net = txn
+            .add_net(craft_db::ROOT_SCOPE, "tie_lo_0_net", top)
+            .unwrap();
         let z0 = txn.add_port(top, "z0", None, PortDir::Output).unwrap();
         txn.connect_port(z0, Some(tie_net)).unwrap();
         // Any cell stands in for the tie cell: the loader does not look at its function.
         let cell = libs.cell("BUF").unwrap();
         for (name, pin) in [("u3", "A"), ("tie_lo_0", "Y")] {
             let inst = txn
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+                .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
                 .unwrap();
             let p = txn.add_pin(inst, pin).unwrap();
             txn.connect(p, Some(tie_net)).unwrap();
@@ -1726,8 +1733,8 @@ mod tests {
         let mut txn = db.begin();
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
-        let m = txn.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
-        txn.add_net(sc_db::ROOT_SCOPE, "a/b", top).unwrap();
+        let m = txn.add_net(craft_db::ROOT_SCOPE, "m", top).unwrap();
+        txn.add_net(craft_db::ROOT_SCOPE, "a/b", top).unwrap();
         let port = txn.add_port(top, "p/q", None, PortDir::Input).unwrap();
         txn.connect_port(port, Some(m)).unwrap();
         let _ = txn.commit("netlist");
@@ -1748,9 +1755,9 @@ mod tests {
             let mut txn = db.begin();
             let top = txn.add_module("top");
             txn.set_top(Some(top)).unwrap();
-            txn.add_net(sc_db::ROOT_SCOPE, "a/b", top).unwrap();
+            txn.add_net(craft_db::ROOT_SCOPE, "a/b", top).unwrap();
             if let Some(n) = extra {
-                txn.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+                txn.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
             }
             let _ = txn.commit("netlist");
             db
@@ -1780,7 +1787,7 @@ mod tests {
         let mut db = netlist_db();
         let mut txn = db.begin();
         let top = txn.design().top.unwrap();
-        txn.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+        txn.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
         let _ = txn.commit("dup");
         let e = annotate_with(&mut db, &body(NETLIST), opts())
             .err()
@@ -1795,7 +1802,7 @@ mod tests {
         let mut txn = db.begin();
         txn.place(
             InstId::new(0),
-            sc_core::geom::Point { x: 5, y: 5 },
+            craft_core::geom::Point { x: 5, y: 5 },
             Orient::N,
             PlaceStatus::Placed,
         )
@@ -1819,7 +1826,7 @@ mod tests {
         let top = txn.add_module("top");
         txn.set_top(Some(top)).unwrap();
         let buf = txn.design().libs.clone().unwrap().cell("BUF").unwrap();
-        txn.add_inst(sc_db::ROOT_SCOPE, "h/u1", top, MasterRef::LibCell(buf))
+        txn.add_inst(craft_db::ROOT_SCOPE, "h/u1", top, MasterRef::LibCell(buf))
             .unwrap();
         let _ = txn.commit("netlist");
         let src = body("COMPONENTS 1 ;\n - h|u1 BUF + PLACED ( 0 0 ) N ;\nEND COMPONENTS\n")
@@ -1841,7 +1848,12 @@ mod tests {
         txn.set_top(Some(top)).unwrap();
         let buf = txn.design().libs.clone().unwrap().cell("BUF").unwrap();
         let h = txn
-            .add_scope(sc_db::ROOT_SCOPE, top, "h", &sc_db::ScopeInfo::default())
+            .add_scope(
+                craft_db::ROOT_SCOPE,
+                top,
+                "h",
+                &craft_db::ScopeInfo::default(),
+            )
             .unwrap();
         txn.add_inst(h, "u1", top, MasterRef::LibCell(buf)).unwrap();
         let _ = txn.commit("netlist");

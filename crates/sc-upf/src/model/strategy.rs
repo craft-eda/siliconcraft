@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use super::supply::{Real, Ref};
 use super::{CommandKind, Model};

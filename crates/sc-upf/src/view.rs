@@ -5,7 +5,7 @@
 //! interpreter context is `'static`. Names are sorted, so a lookup bisects. Scope ids are dense
 //! from 0 to [`DesignView::scope_count`], so a table per scope is a vector.
 
-use sc_core::hier_name::{self, Form, HierPath};
+use craft_core::hier_name::{self, Form, HierPath};
 
 use crate::model::Direction;
 

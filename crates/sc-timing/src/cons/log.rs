@@ -41,9 +41,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_text::glob::Pattern;
 
 use super::fault::fault;
 use super::topo::{Filter, ObjAttrs, Topo, direction, holds, parse_filter};

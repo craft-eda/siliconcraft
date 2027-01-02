@@ -9,9 +9,9 @@
 //! its library cell merged) runs over the rows of the block that it reads, in a scratch of
 //! `ops x W` words that one task owns, and the ones of each output, times its weight, are added
 //! to the counters of the instance. A `prev` reads the row of a net or a state and the last
-//! cycle of the block before (`sc_sim::Values::carry`), so the first lane of a block follows the
+//! cycle of the block before (`craft_sim::Values::carry`), so the first lane of a block follows the
 //! last lane of the one before. Instances are cut into tasks by the cost of their programs
-//! (`sc_kernel::cost_ranges_by`); each instance is in one task, and the counters are integer
+//! (`craft_kernel::cost_ranges_by`); each instance is in one task, and the counters are integer
 //! sums, so they are equal at any thread count and for any `W`.
 //!
 //! Memory: 8 bytes per counter and, in each task, `ops x W x 8` bytes of scratch, so at most
@@ -23,10 +23,10 @@
     reason = "the words of two or three rows are combined by index, as in the kernel"
 )]
 
-use sc_kernel::{TASK_COST, cost_ranges_by, csr_by_rows, for_ranges_mut, map_range};
+use craft_kernel::{TASK_COST, cost_ranges_by, csr_by_rows, for_ranges_mut, map_range};
+use craft_sim::Values;
 use sc_power::annotation::CellRows;
 use sc_power::counted::{CellCounts, Item, Node, Op, Program, Ref};
-use sc_sim::Values;
 
 use crate::netlist::Netlist;
 use crate::plan::Plan;
@@ -226,8 +226,8 @@ fn run(
 }
 
 /// The error for counts that do not fit 32 bit offsets.
-fn too_many_words(instances: usize) -> sc_api::diag::Diagnostic {
-    sc_api::diag::Diagnostic::new(
+fn too_many_words(instances: usize) -> craft_api::diag::Diagnostic {
+    craft_api::diag::Diagnostic::new(
         crate::codes::RPL0060,
         format!(
             "the counts of {instances} instances need more than {} words, which 32 bit offsets \
@@ -294,7 +294,7 @@ impl Replay {
     ///
     /// # Errors
     /// `RPL0060` when the words do not fit 32 bit offsets.
-    pub fn cell_words(&self, nl: &Netlist<'_>) -> Result<CellWords, sc_api::diag::Diagnostic> {
+    pub fn cell_words(&self, nl: &Netlist<'_>) -> Result<CellWords, craft_api::diag::Diagnostic> {
         let cp = &self.plan.counted;
         let n = cp.inst.len();
         let csr = csr_by_rows(
@@ -320,7 +320,7 @@ impl Replay {
     ///
     /// # Errors
     /// As [`Replay::cell_words`].
-    pub fn cell_counts(&self, nl: &Netlist<'_>) -> Result<CellCounts, sc_api::diag::Diagnostic> {
+    pub fn cell_counts(&self, nl: &Netlist<'_>) -> Result<CellCounts, craft_api::diag::Diagnostic> {
         let w = self.cell_words(nl)?;
         #[allow(
             clippy::cast_precision_loss,
@@ -340,7 +340,7 @@ impl Replay {
     ///
     /// # Errors
     /// As [`Replay::cell_words`].
-    pub fn cell_rows(&self, nl: &Netlist<'_>) -> Result<CellRows, sc_api::diag::Diagnostic> {
+    pub fn cell_rows(&self, nl: &Netlist<'_>) -> Result<CellRows, craft_api::diag::Diagnostic> {
         let w = self.cell_words(nl)?;
         Ok(CellRows {
             cycles: self.cycles,
@@ -355,9 +355,9 @@ impl Replay {
     pub fn counted_report(&self, nl: &Netlist<'_>) -> CountedReport {
         let cp = &self.plan.counted;
         let n = cp.inst.len();
-        let parts: Vec<CountedReport> = map_range(n.div_ceil(sc_kernel::GRAIN), |c| {
+        let parts: Vec<CountedReport> = map_range(n.div_ceil(craft_kernel::GRAIN), |c| {
             let mut r = CountedReport::default();
-            for j in c * sc_kernel::GRAIN..((c + 1) * sc_kernel::GRAIN).min(n) {
+            for j in c * craft_kernel::GRAIN..((c + 1) * craft_kernel::GRAIN).min(n) {
                 let k = cp.inst[j];
                 let lc = nl.insts[k as usize].lc.index();
                 let parts = &self.plan.cell_parts[lc].parts;

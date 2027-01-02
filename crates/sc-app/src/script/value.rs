@@ -1,7 +1,7 @@
 //! The values a script call returns and takes.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
 use serde_json::Value as Json;
 
 use crate::codes;

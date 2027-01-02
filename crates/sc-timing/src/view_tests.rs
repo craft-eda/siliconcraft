@@ -20,15 +20,15 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     ArcKind, DelayKind, Fit, FittedDelay, FnVar, Footprint, Function, Library, Master, MasterClass,
     MasterPin, Nldm, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SlewFit,
     Symmetry, Table, TableVar, Thresholds, TimingArc,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
-use sc_kernel::Ctx;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PortDir, Txn};
+use craft_kernel::Ctx;
 
 use crate::view::State;
 use crate::{GainView, Timing};
@@ -52,13 +52,13 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         shapes: vec![],
         thresholds: PinThresholds::default(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -177,10 +177,10 @@ fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -265,7 +265,9 @@ fn libs_with(inv4: bool) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "lib".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
@@ -278,8 +280,8 @@ fn libs_with(inv4: bool) -> LibSet {
         families: vec![],
         footprints: vec![Footprint { members }],
         thresholds: Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -313,7 +315,7 @@ struct Fixture {
 fn leaf(t: &mut Txn<'_>, top: ModuleId, name: &str, cell: &str, pins: &[(&str, NetId)]) -> InstId {
     let c = t.design().libs.as_ref().unwrap().cell(cell).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
         .unwrap();
     for &(p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -336,7 +338,7 @@ fn fixture_with(sdc: &str) -> Fixture {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let net = |t: &mut Txn<'_>, name: &str, dir: Option<PortDir>| {
-        let n = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = dir {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(n)).unwrap();
@@ -372,10 +374,10 @@ fn fixture_with(sdc: &str) -> Fixture {
 }
 
 /// An environment with the timer knobs at their defaults.
-fn env() -> sc_kernel::Env {
-    use sc_api::knob::Knobs as _;
+fn env() -> craft_kernel::Env {
+    use craft_api::knob::Knobs as _;
     let mut c = Ctx::new(Db::new());
-    let mut knobs = sc_api::knob::KnobValues::new();
+    let mut knobs = craft_api::knob::KnobValues::new();
     for d in crate::TimingKnobs::defs()
         .into_iter()
         .chain(crate::WireKnobs::defs())
@@ -490,7 +492,7 @@ fn sync_patches_tables_without_rebuild() {
     let before = p.net_slack(&[n1, y], &env.job).unwrap();
     // Move the sink `u2/A` to a new net driven by a new buffer: the rows of `n1` change.
     let mut t = f.db.begin();
-    let nb = t.add_net(sc_db::ROOT_SCOPE, "nb", f.top).unwrap();
+    let nb = t.add_net(craft_db::ROOT_SCOPE, "nb", f.top).unwrap();
     leaf(&mut t, f.top, "ub", "BUF", &[("A", n1), ("Y", nb)]);
     let pin = t.design().pins_of(f.insts[1])[0];
     t.connect(pin, Some(nb)).unwrap();
@@ -547,7 +549,7 @@ fn late_reads_skip_a_scenario_without_a_setup_check() {
     let mut two = fixture();
     tight(&mut two.db);
     let corner = two.db.snapshot().design.corners[0].name.clone();
-    let scenario = |name: &str, setup: bool| sc_db::ScenarioDef {
+    let scenario = |name: &str, setup: bool| craft_db::ScenarioDef {
         name: name.to_owned(),
         corner: corner.clone(),
         mode: "default".to_owned(),
@@ -599,12 +601,12 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     assert!(p.notes().iter().all(|n| n.code().as_str() != "APP1439"));
     e.knobs.insert(
         "timing.wire".into(),
-        sc_api::knob::KnobValue::Str("none".into()),
+        craft_api::knob::KnobValue::Str("none".into()),
     );
     e.knobs.mark_given("timing.wire");
     e.knobs.insert(
         "timing.buffered".into(),
-        sc_api::knob::KnobValue::Str("on".into()),
+        craft_api::knob::KnobValue::Str("on".into()),
     );
     e.knobs.mark_given("timing.buffered");
     let mut p_t = Timing::new(&f.db, &e).unwrap();
@@ -623,7 +625,7 @@ fn a_given_knob_the_regime_fixes_is_app1439_of_every_view() {
     assert_eq!(p.model_notes().len(), 1, "the regime notes alone");
     let mut t = f.db.begin();
     let top = f.top;
-    t.add_net(sc_db::ROOT_SCOPE, "extra", top).unwrap();
+    t.add_net(craft_db::ROOT_SCOPE, "extra", top).unwrap();
     let _ = t.commit("edit");
     p.sync(&f.db, &e.job).unwrap();
     assert_eq!(fixes(p), want, "the notes survive a sync");
@@ -642,7 +644,7 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
     t.set_top(Some(top)).unwrap();
     let sub = t.add_module("sub");
     let port = |t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir| {
-        let n = t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap();
         let p = t.add_port(m, name, None, dir).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         n
@@ -654,10 +656,10 @@ fn a_root_net_read_by_a_module_instance_has_the_sinks_behind_it() {
     port(&mut t, top, "b", PortDir::Input);
     port(&mut t, top, "clk", PortDir::Input);
     let y = port(&mut t, top, "y", PortDir::Output);
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
     let u1 = leaf(&mut t, top, "u1", "INV", &[("A", a), ("Y", n1)]);
     let s = t
-        .add_inst(sc_db::ROOT_SCOPE, "s", top, MasterRef::Module(sub))
+        .add_inst(craft_db::ROOT_SCOPE, "s", top, MasterRef::Module(sub))
         .unwrap();
     for (pin, net) in [("i", n1), ("o", y)] {
         let q = t.add_pin(s, pin).unwrap();
@@ -696,7 +698,7 @@ fn values_are_bit_identical_at_1_8_and_16_threads() {
     let env = env();
     let all = f.nets;
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut p_t = Timing::new(&f.db, &env).unwrap();
             let p = p_t.gain(&f.db, &env).unwrap();
             let s = bits(&p.net_slack(&all, &env.job).unwrap());
@@ -709,11 +711,11 @@ fn values_are_bit_identical_at_1_8_and_16_threads() {
 }
 
 /// A trial overlay with `u1` placed: the one cell of the fixture that has a position.
-fn overlay_of(f: &Fixture) -> sc_db::PlacementOverlay {
-    use sc_core::geom::Rect;
+fn overlay_of(f: &Fixture) -> craft_db::PlacementOverlay {
+    use craft_core::geom::Rect;
     let snap = f.db.snapshot();
     let die = Rect::new(Point { x: 0, y: 0 }, Point { x: 1000, y: 1000 });
-    let mut o = sc_db::PlacementOverlay::new(
+    let mut o = craft_db::PlacementOverlay::new(
         die,
         die,
         Vec::new(),
@@ -721,7 +723,11 @@ fn overlay_of(f: &Fixture) -> sc_db::PlacementOverlay {
         usize::try_from(snap.design.insts.len()).unwrap(),
         snap.design.generation,
     );
-    o.place(f.insts[0], Point { x: 10, y: 10 }, sc_core::geom::Orient::N);
+    o.place(
+        f.insts[0],
+        Point { x: 10, y: 10 },
+        craft_core::geom::Orient::N,
+    );
     o
 }
 
@@ -731,7 +737,7 @@ fn regime_follows_the_positions_read() {
     let f = fixture();
     let snap = f.db.snapshot();
     // No cell has a position at the committed placement: the gain regime.
-    let committed = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    let committed = craft_db::DesignPlacement::of(f.db.id(), &snap);
     assert_eq!(regime(&snap.design, &committed), Regime::Gain);
     // A trial overlay with one placed cell: the placed regime.
     assert_eq!(regime(&snap.design, &overlay_of(&f)), Regime::Placed);
@@ -777,7 +783,7 @@ fn a_view_read_in_the_other_state_is_built_again() {
 /// step are those of its env.
 #[test]
 fn a_gain_value_is_not_reused_across_a_step() {
-    use sc_kernel::Analyses;
+    use craft_kernel::Analyses;
     let f = fixture();
     let (mut an, mut env) = (Analyses::new(), env());
     let key = crate::TimingKey::of(&env).unwrap();
@@ -792,7 +798,7 @@ fn a_gain_value_is_not_reused_across_a_step() {
     // of the key.
     env.knobs.insert(
         "timing.buffered".into(),
-        sc_api::knob::KnobValue::Str("on".into()),
+        craft_api::knob::KnobValue::Str("on".into()),
     );
     env.knobs.mark_given("timing.buffered");
     an.begin_step(&f.db);
@@ -815,7 +821,7 @@ fn a_rules_read_on_an_unplaced_netlist_times_with_the_tables_not_the_gain_model(
     let f = fixture();
     let env = env();
     let snap = f.db.snapshot();
-    let at = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(f.db.id(), &snap);
     let wns = |t: &mut crate::Timer| {
         let guard = t.timing_ready(Scenario(0)).unwrap();
         guard.ready().wns_tns(El::Late).0
@@ -874,7 +880,7 @@ fn the_late_times_of_a_vertex_are_its_latest_arrival_and_its_earliest_required_t
     let env = env();
     let mut t = Timing::new(&f.db, &env).unwrap();
     let snap = f.db.snapshot();
-    let at = sc_db::DesignPlacement::of(f.db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(f.db.id(), &snap);
     let (view, _) = t.placed(&f.db, &at, rules(), &env.job).unwrap();
     let guard = view.timer().timing_ready(Scenario(0)).unwrap();
     let tr = guard.ready();
@@ -937,9 +943,9 @@ fn the_late_times_of_a_vertex_are_its_latest_arrival_and_its_earliest_required_t
 /// of `incr::tests` (needs `SC_SKY130_HD`).
 mod placed_reads {
     #![allow(clippy::unwrap_used, reason = "test code")]
-    use sc_core::id::LibCellId;
-    use sc_db::{Db, DesignPlacement, MasterRef};
-    use sc_kernel::{Analyses, Env};
+    use craft_core::id::LibCellId;
+    use craft_db::{Db, DesignPlacement, MasterRef};
+    use craft_kernel::{Analyses, Env};
 
     use crate::drc::LimitMargin;
     use crate::incr::SKIP_DIRTY_NET;
@@ -1091,12 +1097,12 @@ mod placed_reads {
             let mut env = super::env();
             env.knobs.insert(
                 "run.self_check".to_owned(),
-                sc_api::knob::KnobValue::Bool(on),
+                craft_api::knob::KnobValue::Bool(on),
             );
             // The fixture has no port locations, so it is timed without wires.
             env.knobs.insert(
                 "timing.wire".into(),
-                sc_api::knob::KnobValue::Str("none".into()),
+                craft_api::knob::KnobValue::Str("none".into()),
             );
             env.knobs.mark_given("timing.wire");
             let key = TimingKey::of(&env).unwrap();
@@ -1155,11 +1161,11 @@ mod placed_reads {
             let mut env = super::env();
             env.knobs.insert(
                 "run.self_check".to_owned(),
-                sc_api::knob::KnobValue::Bool(on),
+                craft_api::knob::KnobValue::Bool(on),
             );
             env.knobs.insert(
                 "timing.wire".into(),
-                sc_api::knob::KnobValue::Str("none".into()),
+                craft_api::knob::KnobValue::Str("none".into()),
             );
             env.knobs.mark_given("timing.wire");
             let key = TimingKey::of(&env).unwrap();

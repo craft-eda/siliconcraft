@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use sc_bit::{BitIr, Lit};
-use sc_kernel::{Job, determinism_check};
+use craft_bit::{BitIr, Lit};
+use craft_kernel::{Job, determinism_check};
 use sc_synth::exact::windows::{Known, WindowOpts, analyse, cone_size, sample_roots};
 use sc_synth::exact::{
     Breaks, ExactOpts, Optimum, Verdict, class_of, has_circuit, input_table, optimum, reduce,
@@ -228,7 +228,7 @@ fn the_class_is_the_same_for_a_negated_and_permuted_function() {
 
 /// `o0 = (a & b) & (a & c)`, with `g1`, `g2` read only by the root: three gates for a function
 /// of two gates (`a & b & c`).
-fn redundant() -> (BitIr, sc_bit::BModuleId, Lit) {
+fn redundant() -> (BitIr, craft_bit::BModuleId, Lit) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "i", 0).unwrap();
@@ -288,7 +288,7 @@ fn the_cone_stops_at_the_leaves() {
     assert_eq!(cone_size(&ir, &|_| 1, root.node(), &l), 1);
 }
 
-fn random_module(seed: u64) -> (BitIr, sc_bit::BModuleId) {
+fn random_module(seed: u64) -> (BitIr, craft_bit::BModuleId) {
     let mut s = seed;
     let mut next = move || {
         s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);

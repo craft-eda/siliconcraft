@@ -1,7 +1,7 @@
 //! Object queries: resolving the stored `ObjSpec` of a command against the clocks defined so
 //! far and the names of the timing source.
 //!
-//! Wildcards are `*` and `?` (SDC 2.2 p12), matched by `sc_text::glob`. Without `-hierarchical` a
+//! Wildcards are `*` and `?` (SDC 2.2 p12), matched by `craft_text::glob`. Without `-hierarchical` a
 //! pattern is matched as text against the full flat name, so `u1*` matches `u1/u2/x`; with it,
 //! the pattern is matched against the last level of the name, at any level. SDC 2.2 lists
 //! `-hierarchical` (Table 4, p16 and p17) without saying how it searches, so this rule is the
@@ -13,12 +13,12 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::constraints::{ObjSpec, Query, QueryKind as Qk, RegisterResult, SrcSpan};
-use sc_db::library::{FnVar, Function, PinDirection};
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::constraints::{ObjSpec, Query, QueryKind as Qk, RegisterResult, SrcSpan};
+use craft_db::library::{FnVar, Function, PinDirection};
+use craft_text::glob::Pattern;
 
 use super::Cx;
 use super::clocks::lib_kind;
@@ -34,7 +34,7 @@ use crate::graph::ArcKind;
 use crate::source::PinKind::{InOutPort, InPort, OutPort};
 use crate::source::{HierPin, ObjRef, ObjectIndex, QueryKind, SrcPin};
 use crate::types::{ClockId, Rf, VertexId};
-use sc_db::library::ArcKind as LibArcKind;
+use craft_db::library::ArcKind as LibArcKind;
 
 /// A kind of object a command accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,13 +154,13 @@ pub struct PinPatterns {
 /// a hierarchy pin ([`crate::source::ObjectIndex::hier_pins`]) can find, taken from the text of
 /// the commands before any netlist exists.
 #[must_use]
-pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
+pub fn pin_patterns(cons: &craft_db::constraints::Constraints) -> PinPatterns {
     let mut out = PinPatterns::default();
     let mut add = |text: &str, hier: bool| {
         out.patterns.push(text.to_owned());
-        if hier && !sc_core::hier_name::has_sep(text) {
+        if hier && !craft_core::hier_name::has_sep(text) {
             out.patterns
-                .push(sc_core::hier_name::object_parts("*", text).concat());
+                .push(craft_core::hier_name::object_parts("*", text).concat());
         }
     };
     let mut skipped = 0u32;
@@ -178,7 +178,7 @@ pub fn pin_patterns(cons: &sc_db::constraints::Constraints) -> PinPatterns {
             }
         });
         c.cmd.for_each_name(&mut |n| {
-            if sc_core::hier_name::has_sep(n) {
+            if craft_core::hier_name::has_sep(n) {
                 // A name with `*` or `?` is a pattern, as `Cx::bare` reads it.
                 add(
                     &if n.contains(['*', '?']) {
@@ -273,7 +273,7 @@ fn spec_key(spec: &ObjSpec, tiers: &[&[Want]], hier_use: HierUse) -> Option<Stri
 }
 
 impl Cx<'_> {
-    pub(super) fn loc(&self, file: u32, at: SrcSpan) -> sc_api::diag::Location {
+    pub(super) fn loc(&self, file: u32, at: SrcSpan) -> craft_api::diag::Location {
         span(self.cons, file, at)
     }
 
@@ -370,17 +370,17 @@ impl Cx<'_> {
             }
         }
         if hier {
-            let below = sc_core::hier_name::object_parts("*", text).concat();
+            let below = craft_core::hier_name::object_parts("*", text).concat();
             hits.extend(self.find(kind, &below, file, at)?);
             hits.sort_unstable();
             hits.dedup();
             // Without a `/` in the pattern it must match the last level of a name.
-            if !sc_core::hier_name::has_sep(text) {
+            if !craft_core::hier_name::has_sep(text) {
                 let mut kept = Vec::new();
                 for o in hits {
                     let mut hit = false;
                     for n in self.src.all_names(o) {
-                        let last = sc_core::hier_name::split_leaf(&n).1;
+                        let last = craft_core::hier_name::split_leaf(&n).1;
                         match pat.matches(last, &mut self.budget) {
                             Some(true) => {
                                 hit = true;
@@ -400,7 +400,7 @@ impl Cx<'_> {
                 hits = kept;
                 let mut kept = Vec::new();
                 for h in hier_hits {
-                    let last = sc_core::hier_name::split_leaf(&h.name).1;
+                    let last = craft_core::hier_name::split_leaf(&h.name).1;
                     match pat.matches(last, &mut self.budget) {
                         Some(true) => kept.push(h),
                         Some(false) => {}
@@ -531,7 +531,7 @@ impl Cx<'_> {
         h: &HierPin,
         why: &str,
         what: &str,
-        loc: sc_api::diag::Location,
+        loc: craft_api::diag::Location,
     ) {
         self.diags.push(
             Diagnostic::new(

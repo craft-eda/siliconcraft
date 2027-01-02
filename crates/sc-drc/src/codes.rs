@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `DRC00xx` one code per rule kind (a violation
 //! found), `DRC01xx` the rules and shapes the checker reads, `DRC0090` the report note.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// Metal of two owners overlaps or abuts on a routing layer.
 pub const SHORT: Code = Code::error("DRC0001");

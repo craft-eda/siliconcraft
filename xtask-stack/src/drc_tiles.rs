@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 /// The most markers per type the report of the checker holds.
 pub(crate) const CAP: u64 = 10_000;

@@ -17,11 +17,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, NetId};
-use sc_db::{Db, Design, Epoch, MasterRef, PlacementView};
-use sc_kernel::{Job, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, NetId};
+use craft_db::{Db, Design, Epoch, MasterRef, PlacementView};
+use craft_kernel::{Job, try_map};
 use sc_steiner::Lut;
 
 use sc_buffer::buffered::{BufNetIn, BufSink, BufWire, BufferedModel};
@@ -374,7 +374,7 @@ impl Estimator {
         let here = (placement.id(), placement.version());
         // The committed placement of this database must be of its latest snapshot: its moves
         // are the change log, which is read to the latest epoch.
-        if here.0 == sc_db::DesignPlacement::id_of(db.id()) && here.1 != snap.epoch.0 {
+        if here.0 == craft_db::DesignPlacement::id_of(db.id()) && here.1 != snap.epoch.0 {
             return Err(Diagnostic::new(
                 crate::codes::INVARIANT,
                 format!(
@@ -652,7 +652,7 @@ impl Estimator {
         let same_ctx = self.ctx.as_ref() == Some(ctx)
             && self.model == Some((req.model.fingerprint(), req.wire));
         let env = ctx.env(lut);
-        let prefix = sc_kernel::row_offsets(nets.len(), |i| {
+        let prefix = craft_kernel::row_offsets(nets.len(), |i| {
             pins_of(nets[i]).saturating_mul(COST_PER_PIN)
         })
         .ok_or_else(|| {
@@ -661,7 +661,7 @@ impl Estimator {
                 "the pins of the nets of one request do not fit 32 bits",
             )
         })?;
-        let tasks = sc_kernel::cost_ranges(&prefix);
+        let tasks = craft_kernel::cost_ranges(&prefix);
         try_map(&tasks, |_, r| {
             let mut t = TaskOut {
                 answers: Vec::with_capacity(r.len()),
@@ -914,9 +914,9 @@ pub fn fingerprint(spec: &NetSpec) -> Fingerprint {
                 1_u8.hash(&mut h);
                 rc.nodes.len().hash(&mut h);
                 for nd in &rc.nodes {
-                    nd.pin.map(sc_core::id::PinId::raw).hash(&mut h);
+                    nd.pin.map(craft_core::id::PinId::raw).hash(&mut h);
                     (nd.at.x, nd.at.y).hash(&mut h);
-                    nd.layer.map(sc_core::id::LayerId::raw).hash(&mut h);
+                    nd.layer.map(craft_core::id::LayerId::raw).hash(&mut h);
                 }
                 rc.res.len().hash(&mut h);
                 for &(a, b, r) in &rc.res {

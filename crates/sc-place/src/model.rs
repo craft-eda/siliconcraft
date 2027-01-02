@@ -16,16 +16,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LibCellId, PinId, PortId};
-use sc_db::hier::{block_flags, join_nets, module_prefixes_cut_or_diagnostic};
-use sc_db::library::model::PinUse;
-use sc_db::row_fit::{RowFit, fixed_class, row_fit, row_rail};
-use sc_db::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::{InstId, LibCellId, PinId, PortId};
+use craft_db::hier::{block_flags, join_nets, module_prefixes_cut_or_diagnostic};
+use craft_db::library::model::PinUse;
+use craft_db::row_fit::{RowFit, fixed_class, row_fit, row_rail};
+use craft_db::{
     BlockFrames, BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot,
 };
-use sc_kernel::Job;
+use craft_kernel::Job;
 
 use crate::codes::{
     BLOCK_NO_FRAME, BLOCKAGE_IGNORED, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_BLOCKAGES,
@@ -197,7 +197,7 @@ pub struct PlaceModel {
 
 const NONE: u32 = u32::MAX;
 
-use sc_core::geom::{centre2, oriented2, sideways};
+use craft_core::geom::{centre2, oriented2, sideways};
 
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(NONE)
@@ -232,7 +232,7 @@ struct RowIn {
 }
 
 /// The live rows with sites of the design, in table order.
-fn design_rows(d: &sc_db::Design) -> Vec<RowIn> {
+fn design_rows(d: &craft_db::Design) -> Vec<RowIn> {
     (0..d.rows.len())
         .filter(|&r| *d.rows.alive.get(r) && *d.rows.count.get(r) != 0)
         .map(|r| RowIn {
@@ -422,7 +422,7 @@ fn cut_rows(rows: &[Segment], height: Dbu, blockers: &[Blk]) -> Vec<Segment> {
 }
 
 /// The signal and clock pins of a master (every pin that is not power or ground).
-fn signal_pins(master: &sc_db::library::Master) -> u32 {
+fn signal_pins(master: &craft_db::library::Master) -> u32 {
     to_u32(
         master
             .pins
@@ -435,8 +435,8 @@ fn signal_pins(master: &sc_db::library::Master) -> u32 {
 /// The pin slots of instance `inst` of `master` as the build makes them: its pins on a live net,
 /// in pin-ID order, each at the doubled centre of its master pin shapes.
 fn slots_of(
-    design: &sc_db::Design,
-    master: &sc_db::library::Master,
+    design: &craft_db::Design,
+    master: &craft_db::library::Master,
     inst: InstId,
     name: &str,
 ) -> Result<Vec<([i32; 2], PinId)>, Diagnostic> {
@@ -753,7 +753,7 @@ impl PlaceModel {
             let shape = io.shape;
             let name = d.names.get(d.ports.name.get(p).raw());
             let name: Arc<str> = match d.ports.bit_of(id) {
-                Some(b) => Arc::from(sc_core::names::bus_bit_name(name, b)),
+                Some(b) => Arc::from(craft_core::names::bus_bit_name(name, b)),
                 None => name.clone(),
             };
             let Some(c2) = centre2(std::iter::once(shape)) else {
@@ -1059,7 +1059,7 @@ impl PlaceModel {
             .src
             .partition_point(|s| matches!(s, ObjSrc::Inst(_)));
         let n = to_u32(n_inst);
-        let at = sc_kernel::map_range(self.nets.items.len().div_ceil(PORT_SCAN), |c| {
+        let at = craft_kernel::map_range(self.nets.items.len().div_ceil(PORT_SCAN), |c| {
             let lo = c * PORT_SCAN;
             (lo..self.nets.items.len().min(lo + PORT_SCAN))
                 .filter(|&i| self.nets.items[i].obj >= n)

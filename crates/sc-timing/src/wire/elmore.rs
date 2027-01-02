@@ -11,10 +11,10 @@
 //! downstream capacitance of every node in reverse preorder, then the delay in preorder
 //! (`T_i = T_parent + R_i C_down(i)`).
 
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 
-use super::unit_rc::{UnitRc, Vias};
+use super::unit_rc::UnitRc;
 use crate::delay::PackedLib;
 use crate::types::Rf;
 use sc_steiner::Tree;
@@ -102,7 +102,7 @@ impl RcTree {
         unit: &UnitRc,
         dbu_per_um: f64,
         pin_caps_ff: &[f64],
-        rate: Option<&dyn Fn(sc_core::geom::Point, sc_core::geom::Point) -> (f64, f64)>,
+        rate: Option<&dyn Fn(craft_core::geom::Point, craft_core::geom::Point) -> (f64, f64)>,
     ) -> RcTree {
         let n = tree.nodes.len();
         let mut t = RcTree {
@@ -134,7 +134,7 @@ impl RcTree {
             assert!(pp != u32::MAX, "edge from a node that no edge reached");
             let (a, b) = (tree.nodes[p as usize], tree.nodes[ch as usize]);
             let (dx, dy) = lengths_um(a, b, dbu_per_um);
-            let (mut er, ec) = match rate {
+            let (mut er, mut ec) = match rate {
                 Some(f) => f(a, b),
                 None => (unit.h.0 * dx + unit.v.0 * dy, unit.h.1 * dx + unit.v.1 * dy),
             };
@@ -146,13 +146,24 @@ impl RcTree {
                     // every such wire starts from.
                     let (at, dir) = *top.get_or_insert_with(|| {
                         let first = u8::from(dx <= 0.0);
-                        (t.add(0, unit.via.pin[usize::from(first)], 0.0), first)
+                        {
+                            let k = usize::from(first);
+                            (t.add(0, unit.via.pin[k], unit.via.pin_c[k]), first)
+                        }
                     });
                     pp = at;
                     from = dir;
                 }
-                let (stacks, to) = edge_vias(&unit.via, from, dx, dy);
-                er += stacks;
+                let (branch, bend, to) = bends(from, dx, dy);
+                if branch {
+                    // The wire that arrives goes on past the branch.
+                    er += unit.via.bend;
+                    ec += unit.via.bend_c - unit.via.end_c[usize::from(from)];
+                }
+                if bend {
+                    er += unit.via.bend;
+                    ec += unit.via.bend_c;
+                }
                 arrives[ch as usize] = to;
             }
             let id = t.add(pp, er, ec);
@@ -162,16 +173,26 @@ impl RcTree {
         // The place stays a node of the tree (a sink that is also a branch point keeps its
         // branches there), so the stack down to a pin is only on the path to that pin.
         if vias || unit.sink_c != 0.0 {
+            // The wire of a pin with a wire out of its place goes on there.
+            let mut on = vec![false; if vias { n } else { 0 }];
+            for &(from, _) in tree.edges.iter().filter(|_| vias) {
+                on[from as usize] = true;
+            }
             for i in 1..pin_caps_ff.len().min(n) {
                 let at = t.node[i];
                 if at == u32::MAX {
                     continue;
                 }
-                let sr = match arrives.get(i) {
-                    Some(&d) if d != NO_DIR => unit.via.pin[usize::from(d)],
-                    _ => 0.0,
+                let (sr, sc) = match arrives.get(i) {
+                    Some(&d) if d != NO_DIR => {
+                        let k = usize::from(d);
+                        let goes_on = on.get(i).is_some_and(|on| *on);
+                        let end = if goes_on { unit.via.end_c[k] } else { 0.0 };
+                        (unit.via.pin[k], unit.via.pin_c[k] - end)
+                    }
+                    _ => (0.0, 0.0),
                 };
-                let id = t.add(at, sr, unit.sink_c);
+                let id = t.add(at, sr, unit.sink_c + sc);
                 t.node[i] = id;
             }
         }
@@ -239,37 +260,29 @@ pub fn pin_caps_ff(
 /// No direction of arrival: the driver, or a node that no wire with a length reaches.
 const NO_DIR: u8 = u8::MAX;
 
-/// The via stacks on a tree edge with a horizontal part `dx` and a vertical part `dy` (um),
-/// which leaves a node where the wire arrives in the direction `from` (0 horizontal, 1
-/// vertical, [`NO_DIR`] for none): their resistance in kOhm and the direction the edge arrives
-/// in at its end.
+/// Whether there is a stack between the two layers at the start of a tree edge (a branch) and within
+/// it (a bend), for an edge with a horizontal part `dx` and a vertical part
+/// `dy` (um), which leaves a node where the wire arrives in the direction `from` (0 horizontal, 1
+/// vertical, [`NO_DIR`] for none), and the direction the edge arrives in at its end.
 ///
-/// The edge runs the part in the direction of arrival first. It pays the stack between the two
-/// layers when it leaves in the other direction and when it has both parts (a bend). An edge
-/// with no length has no via and keeps `from`; an edge with a length has a direction of
-/// arrival (the caller gives a wire out of the driver the direction of the driver stack).
-fn edge_vias(via: &Vias, from: u8, dx: f64, dy: f64) -> (f64, u8) {
+/// The edge runs the part in the direction of arrival first. An edge with no length has no via and keeps
+/// `from`; an edge with a length has a direction of arrival (the caller gives a wire out of the
+/// driver the direction of the driver stack).
+fn bends(from: u8, dx: f64, dy: f64) -> (bool, bool, u8) {
     let (across, up) = (dx > 0.0, dy > 0.0);
     if !across && !up {
-        return (0.0, from);
+        return (false, false, from);
     }
     debug_assert!(
         from != NO_DIR,
         "a wire with a length and no direction of arrival"
     );
-    let mut r = 0.0;
     let (first, bend) = match (across, up) {
         (true, true) => (from, true),
         (true, false) => (0, false),
         _ => (1, false),
     };
-    if first != from {
-        r += via.bend;
-    }
-    if bend {
-        r += via.bend;
-    }
-    (r, if bend { 1 - first } else { first })
+    (first != from, bend, if bend { 1 - first } else { first })
 }
 
 /// The horizontal and vertical length in microns between two points.
@@ -283,7 +296,7 @@ fn lengths_um(a: Point, b: Point, dbu_per_um: f64) -> (f64, f64) {
 /// The Elmore delay in ps of every node of `t` (kOhm times fF is ps).
 #[must_use]
 pub fn elmore(t: &RcTree) -> Vec<f64> {
-    sc_core::rc::elmore(&t.parent, &t.r, &t.c).1
+    craft_core::rc::elmore(&t.parent, &t.r, &t.c).1
 }
 
 #[cfg(test)]
@@ -399,7 +412,7 @@ mod tests {
     #[test]
     fn pin_cap_uses_driver_edge() {
         use crate::delay::testlib::{a_y, master, one, pin};
-        use sc_db::library::PinDirection;
+        use craft_db::library::PinDirection;
         let m = master(
             "INV",
             vec![
@@ -448,6 +461,7 @@ mod tests {
             via: crate::wire::unit_rc::Vias {
                 pin: [0.03, 0.01],
                 bend: 0.02,
+                ..crate::wire::unit_rc::NO_VIA
             },
             ..unit()
         }
@@ -527,6 +541,41 @@ mod tests {
         close(path_r(&rc, 3), 0.16);
         // The capacitance is that of the two parts, as without vias.
         close(rc.total_c(), 0.1 * 10.0 + 0.3 * 20.0 + 1.0);
+    }
+
+    /// Breaks when the capacitance of a stack is at the wrong place, or when a wire that goes on past a
+    /// pin or a branch has an end there.
+    #[test]
+    fn stacks_have_capacitance_at_pins_bends_and_branches() {
+        let unit = UnitRc {
+            via: crate::wire::unit_rc::Vias {
+                pin_c: [0.5, 0.7],
+                bend_c: 0.4,
+                end_c: [0.1, 0.2],
+                ..via_unit().via
+            },
+            ..via_unit()
+        };
+        let extra = |tree: &Tree, pins: &[f64]| {
+            let with = RcTree::build(tree, &unit, 1000.0, pins);
+            let without = RcTree::build(tree, &via_unit(), 1000.0, pins);
+            assert_eq!(with.r, without.r);
+            with.total_c() - without.total_c()
+        };
+        let bend = Tree {
+            nodes: vec![p(0, 0), p(10_000, 20_000)],
+            edges: vec![(0, 1)],
+        };
+        // Up to the horizontal wire, the bend, and down from the vertical one.
+        close(extra(&bend, &[0.0, 1.0]), 0.5 + 0.4 + 0.7);
+        // A trunk past the pin in the middle, with a branch up from there.
+        let trunk = Tree {
+            nodes: vec![p(0, 0), p(50_000, 0), p(100_000, 0), p(50_000, 20_000)],
+            edges: vec![(0, 1), (1, 2), (1, 3)],
+        };
+        let branch = 0.4 - 0.1;
+        let pins = (0.5 - 0.1) + 0.5 + 0.7;
+        close(extra(&trunk, &[0.0, 1.0, 1.0, 1.0]), 0.5 + branch + pins);
     }
 
     #[test]

@@ -5,10 +5,10 @@
 //! in which a late leaf is near the output. There are two such forms ([`Form`]):
 //!
 //! - [`Form::Balanced`]: the AND supergates of the region are rebuilt, the two earliest leaves
-//!   paired first, by the balancing of `sc_logic::balance` (the port of `Abc_NtkBalance`, ABC
+//!   paired first, by the balancing of `craft_logic::balance` (the port of `Abc_NtkBalance`, ABC
 //!   `src/base/abci/abcBalance.c`; its module names the sources). A supergate stops at a
 //!   complemented edge, so a chain that alternates AND and OR keeps its depth.
-//! - [`Form::Sop`]: the SOP balancing of `sc_logic::sop_balance` (Mishchenko, Brayton, Jang and
+//! - [`Form::Sop`]: the SOP balancing of `craft_logic::sop_balance` (Mishchenko, Brayton, Jang and
 //!   Kravets, ICCAD 2011; its module names the source and the departures). A node on a late
 //!   path is built again as the sum of products of a cut of at most six leaves, each product
 //!   and the sum a tree with the two earliest inputs first, so it looks through complemented
@@ -32,12 +32,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::flat::Serial;
-use sc_bit::{BitIr, BitPortDir, Lit, NodeId, NodeKind};
-use sc_db::LibSet;
-use sc_db::library::{PinDirection, PinUse};
-use sc_logic::{
+use craft_api::diag::Diagnostic;
+use craft_bit::flat::Serial;
+use craft_bit::{BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_db::LibSet;
+use craft_db::library::{PinDirection, PinUse};
+use craft_logic::{
     AigOps, BalanceParams, BitNet, Fanouts, Network, SopBalanceParams, Storage, balance_in,
     sop_balance_in,
 };
@@ -306,7 +306,7 @@ fn rebuilt(
 fn remake(
     scratch: &BitIr,
     ir: &mut BitIr,
-    m: sc_bit::BModuleId,
+    m: craft_bit::BModuleId,
     map: &mut BTreeMap<u32, Lit>,
     outs: &[(Lit, Lit)],
 ) -> Result<(), Diagnostic> {
@@ -414,10 +414,10 @@ pub fn decompose(
         new_root.insert(o.raw(), x);
     }
     let moved = |l: Lit| new_root.get(&l.raw()).copied().unwrap_or(l);
-    let mut gates: Vec<(Lit, sc_core::id::InstId)> =
+    let mut gates: Vec<(Lit, craft_core::id::InstId)> =
         r.region.gates.iter().map(|g| (moved(g.0), g.1)).collect();
     gates.sort_by_key(|g| g.0.raw());
-    let mut nets: Vec<(Lit, sc_core::id::NetId)> =
+    let mut nets: Vec<(Lit, craft_core::id::NetId)> =
         r.nets.nets.iter().map(|e| (moved(e.0), e.1)).collect();
     nets.sort_by_key(|e| e.0.raw());
     let mut outputs: Vec<Lit> = r.outputs.iter().map(|&o| moved(o)).collect();

@@ -17,6 +17,6 @@ Layer 3. It may use any crate of a lower layer.
 - the search kernel over a graph trait (`search.rs`) and detailed routing (`detailed/`: the guide of a net, the clip graph, the search of a clip, row 0, the repair and its ECO start),
 - the knobs `route.estimate.*`, `route.global.*`, `route.maze.*`, `route.pin_access.*` and `route.detailed.*` and the codes (prefix `RTE`).
 
-It depends on `sc-api`, `sc-core`, `sc-db` (the track patterns), `sc-drc`, `sc-grid`, `sc-kernel`, `sc-sat` and `sc-steiner`, not on the timer or the placement crate. The commands `route.estimate`, `route.global` and `io.write_guides` in `sc-app` read the design through `PlacedView`; `route.pin_access` fills `AccessInput`; `sc-app` stores the global route as the `groute` extension.
+It depends on `craft-api`, `craft-core`, `craft-db` (the track patterns), `sc-drc`, `sc-grid`, `craft-kernel`, `craft-sat` and `sc-steiner`, not on the timer or the placement crate. The commands `route.estimate`, `route.global` and `io.write_guides` in `sc-app` read the design through `PlacedView`; `route.pin_access` fills `AccessInput`; `sc-app` stores the global route as the `groute` extension.
 
 Design pages: [Routing estimate](/design/routing/estimate/), [Global routing](/design/routing/global-routing/).

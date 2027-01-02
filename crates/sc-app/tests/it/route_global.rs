@@ -3,12 +3,12 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-pub(crate) fn placed() -> sc_kernel::Ctx {
+pub(crate) fn placed() -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -119,7 +119,7 @@ fn global_routing_does_not_depend_on_the_thread_count() {
     for threads in [1, 8] {
         let mut ctx = placed();
         let guide = dir.path().join(format!("g{threads}.guide"));
-        let out = sc_kernel::run_at(threads, || {
+        let out = craft_kernel::run_at(threads, || {
             run(&standard(), "route.global", &mut ctx, params())
         })
         .unwrap()

@@ -1,17 +1,17 @@
-//! `oracle logic-script`: the native ports of `sc-logic` against ABC on the script of the `abc`
+//! `oracle logic-script`: the native ports of `craft-logic` against ABC on the script of the `abc`
 //! worker of the stage `logic_opt`, on real job inputs.
 //!
 //! The script is `RECIPE_A` (`strash; balance; rewrite; ...; resub -K 6 -N 2`), then
 //! `&get -n; &fraig -x -C <conflicts>; &dc2; &put`. The command compares, for each input AIG:
 //!
-//! - `recipe`: ABC `RECIPE_A` against `sc_logic::recipe::command_in` for each command, in one
+//! - `recipe`: ABC `RECIPE_A` against `craft_logic::recipe::command_in` for each command, in one
 //!   scratch session of a Bit IR module;
 //! - `sweep`: ABC `RECIPE_A; &get -n; &fraig -x -C n; &put` against the same session continued by
 //!   `&get -n` and `fraig_in`;
 //! - `dc2`: the same script with `&dc2` against the session continued by `dc2_in`.
 //!
 //! A row has the AND count and depth of both sides, whether the two networks are isomorphic
-//! (node for node from the outputs, `sc_logic::isomorphic`), and the wall time and peak resident
+//! (node for node from the outputs, `craft_logic::isomorphic`), and the wall time and peak resident
 //! set of each side. Both sides are processes that read and write an AIGER file (ours is the
 //! hidden `logic-script-one`), so the times count the same work. The peak is the `VmHWM` of the
 //! process, polled every millisecond until it exits.
@@ -36,16 +36,16 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use sc_aiger::{Aig, Format};
-use sc_bit::BitIr;
-use sc_bit::aiger::aig_to_module;
-use sc_bit::flat::Serial;
-use sc_kernel::Job;
-use sc_logic::plain::{abc_read_order, aig_of};
-use sc_logic::recipe::{
+use craft_aiger::{Aig, Format};
+use craft_bit::BitIr;
+use craft_bit::aiger::aig_to_module;
+use craft_bit::flat::Serial;
+use craft_kernel::Job;
+use craft_logic::plain::{abc_read_order, aig_of};
+use craft_logic::recipe::{
     RECIPE_A_COMMANDS, ScriptError, command_in, current_in, fraig_script_in, sweep_in,
 };
-use sc_logic::{BitNet, Faults, OpenReport, depth, isomorphic, reachable_gates};
+use craft_logic::{BitNet, Faults, OpenReport, depth, isomorphic, reachable_gates};
 
 /// The conflicts of `&fraig -C`, as `logic_opt.conflicts` defaults (3000).
 pub const CONFLICTS: u64 = 3000;
@@ -82,7 +82,7 @@ pub struct Row {
     pub sweep_iso: bool,
     /// ABC with `&dc2` after the sweep.
     pub dc2_abc: Side,
-    /// Ours with `&dc2` after the sweep (`sc_logic::recipe::sweep_in`).
+    /// Ours with `&dc2` after the sweep (`craft_logic::recipe::sweep_in`).
     pub dc2_ours: Side,
     pub dc2_iso: bool,
     /// The first command after which the two differ, for `recipe` and for `sweep`.
@@ -139,7 +139,7 @@ fn measure(mut cmd: Command, log: &Path) -> Result<(Run, String)> {
 
 fn load(path: &Path) -> Result<Aig> {
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-    sc_aiger::read(&bytes, &path.display().to_string())
+    craft_aiger::read(&bytes, &path.display().to_string())
         .map_err(|d| anyhow::anyhow!("{}: {}", path.display(), d[0].message))
 }
 
@@ -168,7 +168,7 @@ fn counts(aig: &Aig) -> Result<(u32, u32)> {
 }
 
 /// Whether two models are the same network from the outputs, node for node
-/// ([`sc_logic::isomorphic`] on two scratch sessions).
+/// ([`craft_logic::isomorphic`] on two scratch sessions).
 fn same(a: &Aig, b: &Aig) -> Result<bool> {
     let (mut ia, mut ib) = (BitIr::new(), BitIr::new());
     let (ma, _) = aig_to_module(a, &mut ia, "a").map_err(|d| anyhow::anyhow!("{d:?}"))?;
@@ -255,7 +255,7 @@ fn ours(
     Ok((load(out)?, run))
 }
 
-/// The hidden child: the script of `sc-logic` on one file.
+/// The hidden child: the script of `craft-logic` on one file.
 pub fn one(
     input: &Path,
     output: &Path,
@@ -287,7 +287,7 @@ pub fn one(
             }
         })?
     };
-    let bytes = sc_aiger::write(&out, Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let bytes = craft_aiger::write(&out, Format::Binary).map_err(|d| anyhow::anyhow!("{d:?}"))?;
     std::fs::write(output, bytes)?;
     Ok(())
 }
@@ -635,9 +635,9 @@ mod tests {
     }
 
     /// `a & b & c` built two ways and read by two outputs: the script merges the copies.
-    fn redundant() -> sc_logic::inc::IncAig {
-        use sc_logic::prelude::*;
-        let mut x = sc_logic::inc::IncAig::new(3);
+    fn redundant() -> craft_logic::inc::IncAig {
+        use craft_logic::prelude::*;
+        let mut x = craft_logic::inc::IncAig::new(3);
         let (a, b, c) = (x.input(0), x.input(1), x.input(2));
         let ab = x.and(a, b);
         let left = x.and(ab, c);
@@ -649,10 +649,14 @@ mod tests {
     }
 
     /// The child on `x` with the flags, read back.
-    fn child(x: &sc_logic::inc::IncAig, sweep: bool, dc2: bool) -> Result<Aig> {
+    fn child(x: &craft_logic::inc::IncAig, sweep: bool, dc2: bool) -> Result<Aig> {
         let dir = tempfile::tempdir().unwrap();
         let inp = dir.path().join("in.aig");
-        std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
+        std::fs::write(
+            &inp,
+            craft_aiger::write(&x.to_aig(), Format::Binary).unwrap(),
+        )
+        .unwrap();
         let out = dir.path().join("out.aig");
         one(&inp, &out, sweep, 100, false, dc2)?;
         load(&out)
@@ -662,8 +666,8 @@ mod tests {
     fn the_child_writes_the_recipe_that_the_networks_in_memory_give() {
         let x = redundant();
         let y = child(&x, false, false).unwrap();
-        let want = sc_logic::parity::via_inc(&x, &RECIPE_A_COMMANDS).unwrap();
-        assert!(isomorphic(&sc_logic::from_aig(&y).unwrap(), &want));
+        let want = craft_logic::parity::via_inc(&x, &RECIPE_A_COMMANDS).unwrap();
+        assert!(isomorphic(&craft_logic::from_aig(&y).unwrap(), &want));
         let n = counts(&y).unwrap().0;
         assert!(n < x.num_gates(), "{n} gates");
     }
@@ -673,10 +677,10 @@ mod tests {
         let x = redundant();
         let y = child(&x, true, true).unwrap();
         let (_, last) =
-            sc_logic::parity::script_via_inc(&x.to_aig(), 2, 100, &Job::default()).unwrap();
+            craft_logic::parity::script_via_inc(&x.to_aig(), 2, 100, &Job::default()).unwrap();
         assert!(isomorphic(
-            &sc_logic::from_aig(&y).unwrap(),
-            &sc_logic::from_aig(&last).unwrap()
+            &craft_logic::from_aig(&y).unwrap(),
+            &craft_logic::from_aig(&last).unwrap()
         ));
         let n = counts(&y).unwrap().0;
         assert!(n < x.num_gates(), "{n} gates");
@@ -687,7 +691,11 @@ mod tests {
         let x = redundant();
         let dir = tempfile::tempdir().unwrap();
         let inp = dir.path().join("in.aig");
-        std::fs::write(&inp, sc_aiger::write(&x.to_aig(), Format::Binary).unwrap()).unwrap();
+        std::fs::write(
+            &inp,
+            craft_aiger::write(&x.to_aig(), Format::Binary).unwrap(),
+        )
+        .unwrap();
         let out = dir.path().join("out.aig");
         let e = one(&inp, &out, true, 100, true, false).unwrap_err();
         assert!(e.to_string().contains("--renumber"), "{e}");

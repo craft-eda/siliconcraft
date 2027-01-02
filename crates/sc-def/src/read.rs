@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::ops::Range;
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
@@ -172,7 +172,7 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
             // the bit 0 a sign, and two nets would take one key. (The Verilog reader reads
             // `-0` as 0 in an index, but a DEF name is compared as written.)
             // A bit with a leading zero (`a[03]`) is not a bit either: a bit has one written
-            // form, as `sc_core::names::split_bus_bit` reads it, so the text is a scalar name
+            // form, as `craft_core::names::split_bus_bit` reads it, so the text is a scalar name
             // (an escaped identifier `\a[03] `) and is looked up with the file's own text.
             if bit.to_string() == digits {
                 return Ok(NameBit {
@@ -2515,14 +2515,14 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Location, Severity};
+    use craft_api::diag::{Location, Severity};
 
     use super::*;
     use crate::codes::{
         DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0011, DEF0012, DEF0013,
     };
     use crate::constructs::CONSTRUCTS;
-    use sc_core::mask::Mask;
+    use craft_core::mask::Mask;
 
     use crate::model::{Wire, WireItem, WireStatus};
 
@@ -2550,8 +2550,8 @@ mod tests {
     fn span_of(d: &Diagnostic) -> (usize, usize) {
         match &d.locations[0] {
             Location::Span { start, end, .. } => (
-                sc_api::diag::text_index(*start),
-                sc_api::diag::text_index(*end),
+                craft_api::diag::text_index(*start),
+                craft_api::diag::text_index(*end),
             ),
             Location::Object { .. } => panic!("not a span"),
         }
@@ -3584,7 +3584,7 @@ END NETS
 
     #[test]
     fn orfs_pins_read_with_every_shape() {
-        let (d, diags) = ok(sc_testdata::ORFS_PINS_DEF);
+        let (d, diags) = ok(craft_testdata::ORFS_PINS_DEF);
         assert!(diags.is_empty(), "{diags:#?}");
         let names: Vec<_> = d.pins.iter().map(|p| p.name.value.name.as_str()).collect();
         assert_eq!(names, ["VDD", "VSS", "apb_req_i", "clk_i"]);
@@ -3786,7 +3786,7 @@ END NETS
 
     #[test]
     fn hand_written_6_0_design_reads() {
-        let src = sc_testdata::SKY130_60_DEF;
+        let src = craft_testdata::SKY130_60_DEF;
         let (d, diags) = ok(src);
         assert_eq!(d.version.map(|v| v.value), Some(Version::V6_0));
         assert!(

@@ -14,8 +14,8 @@
 //! `PORT`, `COND`, `IOPATH`, `cond_expr`, `LEAKAGE`, `LIBRARY`, `MODULE`, `PORT declaration`,
 //! `COND directive`, `IOPATH directive`, `LEAKAGE declaration`, `RTL instance` or `lexical`.
 
-use sc_api::construct_table;
-use sc_api::coverage::Construct;
+use craft_api::construct_table;
+use craft_api::coverage::Construct;
 
 /// The versions of the reference that inventory entries cite.
 pub const VERSIONS: &[&str] = &["ieee1801-2018"];

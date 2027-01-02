@@ -4,8 +4,8 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::intent::{AttrSource, AttrTarget, ConnClass, DesignAttr, Intent, PortAttr, PortSel};
 use sc_upf::model::{CommandKind, Direction, Granularity, Model, PortDir, StrategyKind};
 use sc_upf::{DesignView, resolve};
@@ -395,7 +395,7 @@ fn liberty_supply_pins_are_implicit_supply_ports() {
     let run = run_in("", &[], design_cells());
     let m = run.ok().0.clone();
     let (i, notes) = resolve(&m, &design_cells(), 1).unwrap();
-    assert_eq!(notes, [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes, [] as [craft_api::diag::Diagnostic; 0]);
     // Once per cell the design uses, sorted by cell, pins sorted by name; a cell without a
     // supply pin and a cell no instance has are not there (8.3.1).
     let got: Vec<_> = i

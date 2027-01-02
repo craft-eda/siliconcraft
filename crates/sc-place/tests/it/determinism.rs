@@ -9,7 +9,7 @@
 use crate::common;
 
 use common::{design, model, synthetic, synthetic_at};
-use sc_kernel::{Env, run_at};
+use craft_kernel::{Env, run_at};
 use sc_place::gp::{GpResult, Init, global};
 use sc_place::knobs::GlobalKnobs;
 use sc_place::{GpState, PlaceModel};

@@ -3,8 +3,8 @@ use super::super::build::SourceBuildPlan;
 use super::*;
 use crate::source::{TimingSource, netlist::NetlistSource};
 use crate::testdb::leaf;
-use sc_db::Snapshot;
-use sc_db::library::PinDirection;
+use craft_db::Snapshot;
+use craft_db::library::PinDirection;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -54,10 +54,10 @@ pub(super) fn fail_reserve(site: &'static str) -> bool {
 
 /// A net with a long name and a bit at the edge of the range, and a net after it.
 fn late_nets(
-    t: &mut sc_db::Txn,
-    top: sc_core::id::ModuleId,
-) -> (sc_core::id::NetId, sc_core::id::NetId) {
-    let root = sc_db::ROOT_SCOPE;
+    t: &mut craft_db::Txn,
+    top: craft_core::id::ModuleId,
+) -> (craft_core::id::NetId, craft_core::id::NetId) {
+    let root = craft_db::ROOT_SCOPE;
     let first = t
         .add_net_bit(root, &"长网".repeat(256), Some(-2_147_483_647), top)
         .unwrap();
@@ -168,7 +168,7 @@ fn late_missing_internal_and_driver_messages_preserve_first_error_and_full_text(
 #[test]
 fn packing_failure_keeps_priority_over_late_source_errors() {
     use crate::delay::testlib::*;
-    use sc_db::library::{Nldm, Sense};
+    use craft_db::library::{Nldm, Sense};
     let mut snap = fanout(7, 4, true, 7, true);
     let libs = Arc::make_mut(snap.design.libs.as_mut().unwrap());
     let master = &mut Arc::make_mut(&mut libs.libs[0].library).masters[0];
@@ -216,7 +216,7 @@ fn cancelled_after_outer_admission_retains_only_fallible_charged_text() {
         let job = Job::default();
         let source_live = Cell::new(true);
         let held = Cell::new(0);
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let pair = InputBuildPlan::inspect(&prepared, &job)
                 .unwrap()
                 .materialize(&job, |n| {
@@ -266,7 +266,7 @@ fn budget_and_interior_cancel_message_reservations_can_fail_without_diagnostics(
         }
         let source_live = Cell::new(true);
         let held = Cell::new(0);
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let pair = InputBuildPlan::inspect(&prepared, &job)
                 .unwrap()
                 .materialize(&job, |n| {
@@ -309,7 +309,7 @@ fn isolated_term(kind: usize) {
         b.error_text,
         b.master_maps,
     ][kind];
-    let ((), seen) = sc_alloc_probe::measure_peak(|| match kind {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| match kind {
         0 => drop(a.vector::<SrcPin>(b.counts.pins, "sinks").ok().unwrap()),
         1 => drop(a.vector::<SrcNet>(b.counts.nets, "nets").ok().unwrap()),
         2 => drop(
@@ -434,7 +434,7 @@ fn underestimated_map_and_fanout_capacity_refuse_before_any_growth() {
     let a = Allocation {
         bounds: Some(plan.bounds()),
     };
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let mut sinks = a.vector::<SrcPin>(1, "sinks").ok().unwrap();
         a.push(&mut sinks, SrcPin(0), "sinks").ok().unwrap();
         assert!(matches!(
@@ -468,7 +468,7 @@ fn both_payloads_and_failure_text_drop_before_credit_during_unwind() {
     struct UnwindCredit<'a>(&'a Cell<Option<usize>>);
     impl Drop for UnwindCredit<'_> {
         fn drop(&mut self) {
-            self.0.set(sc_alloc_probe::current_live_bytes());
+            self.0.set(craft_alloc_probe::current_live_bytes());
         }
     }
     for bad in [false, true] {
@@ -483,7 +483,7 @@ fn both_payloads_and_failure_text_drop_before_credit_during_unwind() {
             let live = Cell::new(None);
             let payload: Box<dyn std::any::Any + Send> = Box::new(1u8);
             let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sc_alloc_probe::measure_peak(|| {
+                craft_alloc_probe::measure_peak(|| {
                     let guard = UnwindCredit(&live);
                     if admitted {
                         let pair = InputBuildPlan::inspect(&prepared, &job)
@@ -550,7 +550,7 @@ fn hierarchy_matches_complete_legacy_input_and_work() {
 
 fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) -> Snapshot {
     use crate::delay::testlib::*;
-    use sc_db::library::{DelayKind, Thresholds};
+    use craft_db::library::{DelayKind, Thresholds};
     let mut cells = Vec::new();
     for i in 0..masters.max(1) {
         cells.push(master(
@@ -561,7 +561,7 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
                 pin("Y", PinDirection::Output, 0.0, None, None),
             ],
             vec![arc(
-                sc_db::library::Sense::Positive,
+                craft_db::library::Sense::Positive,
                 None,
                 nldm(constant(3.0), constant(4.0)),
                 None,
@@ -574,13 +574,13 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
         Thresholds::default(),
         cells,
     )]);
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut tx = db.begin();
     tx.set_libs(libs).unwrap();
     let top = tx.add_module("top");
     tx.set_top(Some(top)).unwrap();
-    let net = tx.add_net(sc_db::ROOT_SCOPE, "fanout", top).unwrap();
-    let other = tx.add_net(sc_db::ROOT_SCOPE, "other", top).unwrap();
+    let net = tx.add_net(craft_db::ROOT_SCOPE, "fanout", top).unwrap();
+    let other = tx.add_net(craft_db::ROOT_SCOPE, "other", top).unwrap();
     for i in 0..width {
         let name = format!("leaf_{i}");
         let cell = LibCellId::new(u32::try_from(i % masters.max(1)).unwrap());
@@ -606,7 +606,7 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
     tx.connect_port(p, Some(other)).unwrap();
     let disconnected = tx
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "disconnected",
             top,
             MasterRef::LibCell(LibCellId::new(0)),
@@ -618,7 +618,7 @@ fn fanout(width: usize, weak: usize, strong: bool, masters: usize, bad: bool) ->
     if bad {
         let late = tx
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &"错误".repeat(512),
                 top,
                 MasterRef::LibCell(LibCellId::new(0)),
@@ -818,9 +818,9 @@ fn set_pin_use(snap: &mut Snapshot, supply: bool) {
     let pin = &mut Arc::make_mut(&mut libs.libs[0].library).masters[0].pins[0];
     pin.direction = PinDirection::Inout;
     pin.use_ = if supply {
-        sc_db::library::PinUse::Power
+        craft_db::library::PinUse::Power
     } else {
-        sc_db::library::PinUse::Signal
+        craft_db::library::PinUse::Signal
     };
 }
 
@@ -884,7 +884,7 @@ fn borrowed_prior_failure_is_identical_and_inspection_allocates_nothing() {
         let Err(SourceFailureRef::Diagnostic(expected)) = prepared.outcome() else {
             panic!("expected source error");
         };
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let Err(InputPlanError::Source(SourceFailureRef::Diagnostic(actual))) =
                 InputBuildPlan::inspect(&prepared, &job)
             else {
@@ -925,7 +925,7 @@ impl Drop for Credit<'_> {
         if !std::thread::panicking() {
             assert!(self.source.get(), "prepared source credit released early");
             assert_eq!(
-                sc_alloc_probe::current_live_bytes(),
+                craft_alloc_probe::current_live_bytes(),
                 Some(0),
                 "paired payload outlived outer credit"
             );
@@ -950,14 +950,14 @@ fn combined_peak_and_retained_measurements_keep_source_credit_live() {
             .unwrap()
             .materialize(&job, |_| Ok::<_, ()>(SourceCredit(&source_live)))
             .unwrap();
-        let (bounds, inspection) = sc_alloc_probe::measure_peak(|| {
+        let (bounds, inspection) = craft_alloc_probe::measure_peak(|| {
             InputBuildPlan::inspect(&prepared, &job).unwrap().bounds()
         });
         assert!(inspection.valid);
         assert_eq!(inspection.peak_bytes, 0);
         let held = Cell::new(0);
         let mut retained = 0;
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let pair = InputBuildPlan::inspect(&prepared, &job)
                 .unwrap()
                 .materialize(&job, |n| {
@@ -973,7 +973,7 @@ fn combined_peak_and_retained_measurements_keep_source_credit_live() {
             assert_eq!(held.get(), bounds.peak);
             retained = pair.retained_bytes();
             assert!(retained <= bounds.retained);
-            assert_eq!(sc_alloc_probe::current_live_bytes(), Some(retained));
+            assert_eq!(craft_alloc_probe::current_live_bytes(), Some(retained));
             assert_eq!(pair.outcome().is_ok(), !bad);
             drop(pair);
             assert_eq!(held.get(), 0);
@@ -1012,7 +1012,7 @@ fn every_fresh_input_and_packed_reservation_failure_drops_before_outer_credit() 
                 }
                 let held = Cell::new(0);
                 let mut failed = None;
-                let ((), seen) = sc_alloc_probe::measure_peak(|| {
+                let ((), seen) = craft_alloc_probe::measure_peak(|| {
                     let pair = InputBuildPlan::inspect(&prepared, &job)
                         .unwrap()
                         .materialize(&job, |n| {
@@ -1118,7 +1118,7 @@ fn original_budget_charges_and_interior_cancel_boundaries_keep_exact_errors() {
         CHECK_CANCEL.with(|v| *v.borrow_mut() = Some((stage, 1, job.clone())));
         let source_live = Cell::new(true);
         let held = Cell::new(0);
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let pair = InputBuildPlan::inspect(&prepared, &job)
                 .unwrap()
                 .materialize(&job, |n| {
@@ -1189,7 +1189,7 @@ fn admitted_checks_stop_at_the_exact_original_interior_visit() {
 #[test]
 fn packed_error_message_and_all_notes_remain_under_the_outer_guard() {
     use crate::delay::testlib::*;
-    use sc_db::library::{ArcKind, Nldm, Sense};
+    use craft_db::library::{ArcKind, Nldm, Sense};
     for malformed in [false, true] {
         let mut snap = fanout(7, 4, true, 7, false);
         let libs = Arc::make_mut(snap.design.libs.as_mut().unwrap());
@@ -1232,7 +1232,7 @@ fn packed_error_message_and_all_notes_remain_under_the_outer_guard() {
             crate::delay::inject_packed_reserve_failure(Some(at));
             let held = Cell::new(0);
             let mut failed = None;
-            let ((), seen) = sc_alloc_probe::measure_peak(|| {
+            let ((), seen) = craft_alloc_probe::measure_peak(|| {
                 let pair = InputBuildPlan::inspect(&prepared, &job)
                     .unwrap()
                     .materialize(&job, |n| {
@@ -1267,7 +1267,7 @@ fn packed_error_message_and_all_notes_remain_under_the_outer_guard() {
                     (e, _) => panic!("unexpected packed result {e:?}"),
                 }
                 assert_eq!(
-                    sc_alloc_probe::current_live_bytes(),
+                    craft_alloc_probe::current_live_bytes(),
                     Some(pair.retained_bytes())
                 );
                 drop(pair);

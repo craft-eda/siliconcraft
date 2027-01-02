@@ -8,13 +8,13 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_bit::{BIT, BitIr, DffSpec, Lit, SeqId};
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, DffSpec, Lit, SeqId};
-use sc_db::Db;
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call as call_any, emitted, flow_with, rig, stage};
@@ -27,7 +27,10 @@ fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>, on: bool) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     knobs.insert("synth.clock_gating.enable".into(), KnobValue::Bool(on));
     knobs.insert("synth.clock_gating.min_width".into(), KnobValue::Int(3));
     knobs.insert(
@@ -150,9 +153,9 @@ fn the_step_gates_registers_and_commits() {
 }
 
 /// The plan of a step that names `clock_gate` with these options.
-fn plan(options: &[(&str, KnobValue)]) -> Arc<sc_api::pipeline::PipelinePlan> {
-    Arc::new(sc_api::pipeline::PipelinePlan {
-        passes: vec![sc_api::pipeline::PassPlan {
+fn plan(options: &[(&str, KnobValue)]) -> Arc<craft_api::pipeline::PipelinePlan> {
+    Arc::new(craft_api::pipeline::PipelinePlan {
+        passes: vec![craft_api::pipeline::PassPlan {
             name: "clock_gating".to_owned(),
             options: options
                 .iter()
@@ -491,7 +494,7 @@ fn an_ungated_register_keeps_its_enable_as_a_mux_in_front_of_d() {
 }
 
 /// The low `n` bits of `x * y` as shifted rows added one after the other.
-fn product(ir: &mut BitIr, m: sc_bit::BModuleId, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+fn product(ir: &mut BitIr, m: craft_bit::BModuleId, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
     let n = x.len();
     let mut acc = vec![Lit::FALSE; n];
     for (j, &yj) in y.iter().enumerate() {

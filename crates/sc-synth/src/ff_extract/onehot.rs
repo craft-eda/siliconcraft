@@ -5,7 +5,7 @@
 //! a `mux` with `q` as an arm, so such an entry hides it. [`normalise_module`] splits the entry
 //! off: for a `onehot_mux` of the data of a register (reached through the holds and constant
 //! branches as `ff_extract` peels them) whose select is proved exclusive by its decode
-//! (`sc_word::select_decode_under`) and whose entry `k` is `q`,
+//! (`craft_word::select_decode_under`) and whose entry `k` is `q`,
 //!
 //! ```text
 //! onehot_mux(sel, d0, .., q, .., dn)  =  mux(sel[k], q, onehot_mux(sel without bit k, d without k))
@@ -32,7 +32,7 @@
 //! the enable of the register is set, and each multiplexer of the peeled chain (an earlier
 //! split `mux(sel[j], q, rest)` or a hold) picks the arm on the path to the `onehot_mux`. Those
 //! conditions hold wherever the value of the `onehot_mux` is read, so the select needs to be
-//! total only there (`sc_word::select_decode_under` with the conditions as assumptions). The
+//! total only there (`craft_word::select_decode_under` with the conditions as assumptions). The
 //! argument for the entry that is left alone: at a point where the conditions hold and a bit
 //! of the select is set, the exclusive select has one bit, so `mux(sel[k], q, e)` is `q` when
 //! that bit is `k` and `e` when it is the other; at a point where the conditions do not hold
@@ -104,7 +104,7 @@
 //!
 //! Cost. Take a register file of `R` rows written from `K` paths: `R` registers read one wide
 //! `onehot_mux` of `K` entries, each a `concat` of `R` parts. The walk of at most [`MAX_DEPTH`]
-//! multiplexers of each register is one task (`sc_kernel::try_map`, read-only); the part of the
+//! multiplexers of each register is one task (`craft_kernel::try_map`, read-only); the part of the
 //! row of each entry is found by `part_at` on the index of the large `concat` ops of the module
 //! (`Concats`, made once for the module, `R log R` to look up the rows of one entry), so one
 //! register costs `K log R`. The decode of a select is made once for each select (`Decodes`,
@@ -128,8 +128,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use sc_api::diag::Diagnostic;
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_word::{
     OpId, OpKind, OpSpec, ResetKind, SelectDecode, ValueId, WModuleId, WordIr, select_decode_under,
 };
 
@@ -626,7 +626,7 @@ fn add(
     reads: &mut Option<Reads>,
     m: WModuleId,
     spec: OpSpec<'_>,
-    region: Option<sc_core::id::DpRegionId>,
+    region: Option<craft_core::id::DpRegionId>,
 ) -> Result<ValueId, Diagnostic> {
     let op = ir.add_op(m, spec, region, None)?;
     if let Some(r) = reads {
@@ -642,7 +642,7 @@ struct Cx<'a> {
     reads: &'a mut Option<Reads>,
     nots: &'a mut BTreeMap<u32, ValueId>,
     m: WModuleId,
-    region: Option<sc_core::id::DpRegionId>,
+    region: Option<craft_core::id::DpRegionId>,
 }
 
 impl Cx<'_> {
@@ -991,7 +991,7 @@ pub(super) fn normalise_module(
         }
         let found = {
             let r: &WordIr = ir;
-            sc_kernel::try_map(&active, |_, op| {
+            craft_kernel::try_map(&active, |_, op| {
                 let walk = Walk {
                     ir: r,
                     idx: &idx,

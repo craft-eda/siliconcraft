@@ -39,8 +39,8 @@ fn an_archive_of_another_format_version_is_refused_by_the_version_check() {
 }
 
 fn sc_tiles_test_archive() -> Vec<u8> {
-    use sc_core::geom::{Point, Rect};
-    let mut db = sc_db::Db::new();
+    use craft_core::geom::{Point, Rect};
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_die(Some(Rect::new(
         Point { x: 0, y: 0 },

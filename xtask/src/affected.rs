@@ -18,7 +18,7 @@ use crate::cmd;
 
 /// The crates of the native workstation. Nothing else depends on them, and the default members
 /// of the workspace leave them out.
-pub const GUI_CRATES: [&str; 3] = ["sc-ui", "sc-render", "sc-craft-adapter"];
+pub const GUI_CRATES: [&str; 3] = ["sc-ui", "sc-render", "craft-ui-adapter"];
 
 /// Files and folders whose change selects the full run: they change every build, the toolchain
 /// or the CI itself.
@@ -121,7 +121,11 @@ const KIT_PREFIX: &str = "example-kit/";
 
 /// The crate whose command registry the generated reference pages, the guide examples and the
 /// help examples print.
-const CLI_CRATE: &str = "sc-cli";
+const CLI_CRATE: &str = "craft-cli";
+
+/// The package of the program (`main` of `craft-cli`): the process tests of the command line are
+/// here, so a change of `CLI_CRATE` tests it too.
+const PROGRAM_CRATE: &str = "siliconcraft";
 
 /// One workspace package.
 #[derive(Debug, Clone)]
@@ -319,7 +323,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
         );
         tested.clone_from(&crates);
     }
-    let cli = crates.contains(CLI_CRATE);
+    let cli = crates.contains(CLI_CRATE) || crates.contains(PROGRAM_CRATE);
     Selection {
         full,
         changed: seeds,
@@ -344,6 +348,11 @@ pub fn quick_select(ws: &Workspace, changed: &[String]) -> Selection {
         .collect();
     let mut sel = select(ws, &own);
     sel.tested.clone_from(&sel.changed);
+    // The process tests of the command line are in the program package, which no other crate
+    // pulls in as a dependent, so a change of the command line tests it by name.
+    if sel.changed.contains(CLI_CRATE) && ws.packages.iter().any(|p| p.name == PROGRAM_CRATE) {
+        sel.tested.insert(PROGRAM_CRATE.to_owned());
+    }
     sel.docs = false;
     sel.guide = false;
     sel.help = false;
@@ -747,17 +756,17 @@ mod tests {
     fn small() -> Workspace {
         Workspace {
             packages: vec![
-                pkg("sc-word", "crates/sc-word", &[]),
-                pkg("sc-app", "crates/sc-app", &["sc-word"]),
-                pkg("sc-cli", "crates/sc-cli", &["sc-app"]),
-                pkg("sc-fmt", "crates/sc-fmt", &["sc-word"]),
+                pkg("craft-word", "crates/craft-word", &[]),
+                pkg("sc-app", "crates/sc-app", &["craft-word"]),
+                pkg("craft-cli", "crates/craft-cli", &["sc-app"]),
+                pkg("sc-fmt", "crates/sc-fmt", &["craft-word"]),
                 pkg("sc-render", "crates/sc-render", &[]),
                 pkg("sc-ui", "crates/sc-ui", &["sc-render"]),
-                pkg("xtask-stack", "xtask-stack", &["sc-cli"]),
+                pkg("xtask-stack", "xtask-stack", &["craft-cli"]),
             ],
             external_inputs: vec![(
                 "docs/site/src/content/docs/formats/word-text.md".to_owned(),
-                "sc-word".to_owned(),
+                "craft-word".to_owned(),
             )],
         }
     }
@@ -776,17 +785,17 @@ mod tests {
     #[test]
     fn the_closure_adds_every_dependent_and_only_dependents() {
         let ws = small();
-        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        let s = sel(&ws, &["crates/craft-word/src/lib.rs"]);
         assert_eq!(
             names(&s),
-            ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask-stack"]
+            ["craft-cli", "craft-word", "sc-app", "sc-fmt", "xtask-stack"]
         );
         assert!(!s.is_full());
         // A leaf selects itself only; the middle of the chain selects the chain above it.
         assert_eq!(names(&sel(&ws, &["crates/sc-fmt/src/a.rs"])), ["sc-fmt"]);
         assert_eq!(
             names(&sel(&ws, &["crates/sc-app/Cargo.toml"])),
-            ["sc-app", "sc-cli", "xtask-stack"]
+            ["craft-cli", "sc-app", "xtask-stack"]
         );
     }
 
@@ -845,7 +854,7 @@ mod tests {
         // xtask includes the root manifest (the default-members test) and the lock.
         let ws = Workspace {
             packages: vec![
-                pkg("sc-word", "crates/sc-word", &[]),
+                pkg("craft-word", "crates/craft-word", &[]),
                 pkg("xtask", "xtask", &[]),
             ],
             external_inputs: vec![
@@ -853,20 +862,23 @@ mod tests {
                 ("Cargo.lock".to_owned(), "xtask".to_owned()),
             ],
         };
-        let lock = format!("{LOCK_MEMBERS_PREFIX}sc-word)");
+        let lock = format!("{LOCK_MEMBERS_PREFIX}craft-word)");
         for f in [CARGO_TOML_MEMBERS, CARGO_TOML_METADATA, lock.as_str()] {
             let s = sel(&ws, &[f]);
             assert!(!s.is_full(), "{f}");
             assert!(s.changed.contains("xtask"), "{f}");
         }
         let s = sel(&ws, &[CARGO_TOML_MEMBERS, &lock]);
-        assert_eq!(names(&s), ["sc-word", "xtask"]);
+        assert_eq!(names(&s), ["craft-word", "xtask"]);
     }
 
     #[test]
     fn a_lock_that_adds_a_member_names_it() {
-        let old = lock(&[&member("sc-word", &[])]);
-        let new = lock(&[&member("sc-new", &["sc-word"]), &member("sc-word", &[])]);
+        let old = lock(&[&member("craft-word", &[])]);
+        let new = lock(&[
+            &member("sc-new", &["craft-word"]),
+            &member("craft-word", &[]),
+        ]);
         assert_eq!(
             lock_members_only(&old, &new, &any),
             Some(vec!["sc-new".into()])
@@ -874,8 +886,8 @@ mod tests {
         // The selection takes the name as a changed crate and adds its dependents.
         let ws = Workspace {
             packages: vec![
-                pkg("sc-word", "crates/sc-word", &[]),
-                pkg("sc-new", "crates/sc-new", &["sc-word"]),
+                pkg("craft-word", "crates/craft-word", &[]),
+                pkg("sc-new", "crates/sc-new", &["craft-word"]),
                 pkg("sc-top", "crates/sc-top", &["sc-new"]),
             ],
             external_inputs: Vec::new(),
@@ -887,23 +899,26 @@ mod tests {
 
     #[test]
     fn a_lock_that_changes_a_member_dependency_list_names_the_member() {
-        let old = lock(&[&member("sc-app", &[]), &member("sc-word", &[])]);
-        let new = lock(&[&member("sc-app", &["sc-word"]), &member("sc-word", &[])]);
+        let old = lock(&[&member("sc-app", &[]), &member("craft-word", &[])]);
+        let new = lock(&[
+            &member("sc-app", &["craft-word"]),
+            &member("craft-word", &[]),
+        ]);
         assert_eq!(
             lock_members_only(&old, &new, &any),
             Some(vec!["sc-app".into()])
         );
         let ws = small();
         let s = sel(&ws, &[&format!("{LOCK_MEMBERS_PREFIX}sc-app)")]);
-        assert_eq!(names(&s), ["sc-app", "sc-cli", "xtask-stack"]);
+        assert_eq!(names(&s), ["craft-cli", "sc-app", "xtask-stack"]);
     }
 
     #[test]
     fn a_lock_with_a_registry_change_stays_full() {
-        let base = lock(&[&member("sc-word", &[])]);
-        let added = lock(&[&member("sc-word", &["serde"]), REG]);
+        let base = lock(&[&member("craft-word", &[])]);
+        let added = lock(&[&member("craft-word", &["serde"]), REG]);
         assert_eq!(lock_members_only(&base, &added, &any), None);
-        let v1 = lock(&[&member("sc-word", &["serde"]), REG]);
+        let v1 = lock(&[&member("craft-word", &["serde"]), REG]);
         let v2 = v1.replace("1.0.0", "1.0.1");
         assert_eq!(lock_members_only(&v1, &v2, &any), None);
         let sum = v1.replace("\"aa\"", "\"bb\"");
@@ -913,8 +928,8 @@ mod tests {
 
     #[test]
     fn a_lock_that_removes_a_member_names_it_and_a_non_member_stays_full() {
-        let old = lock(&[&member("sc-gone", &[]), &member("sc-word", &[])]);
-        let new = lock(&[&member("sc-word", &[])]);
+        let old = lock(&[&member("sc-gone", &[]), &member("craft-word", &[])]);
+        let new = lock(&[&member("craft-word", &[])]);
         let removed_member = |n: &str, removed: bool| n == "sc-gone" && removed;
         assert_eq!(
             lock_members_only(&old, &new, &removed_member),
@@ -922,8 +937,8 @@ mod tests {
         );
         // An excluded path package has no `source` either: it is no member, so the lock is full.
         assert_eq!(lock_members_only(&old, &new, &|_, _| false), None);
-        let add = lock(&[&member("rayon-core", &[]), &member("sc-word", &[])]);
-        let only_word = |n: &str, _: bool| n == "sc-word";
+        let add = lock(&[&member("rayon-core", &[]), &member("craft-word", &[])]);
+        let only_word = |n: &str, _: bool| n == "craft-word";
         assert_eq!(lock_members_only(&new, &add, &only_word), None);
         // A removed package is judged as removed, not as a current member.
         assert_eq!(lock_members_only(&old, &new, &|_, removed| !removed), None);
@@ -931,15 +946,15 @@ mod tests {
 
     #[test]
     fn a_lock_with_a_package_listed_twice_stays_full() {
-        let dup = lock(&[&member("sc-word", &[]), &member("sc-word", &["x"])]);
-        let ok = lock(&[&member("sc-word", &[])]);
+        let dup = lock(&[&member("craft-word", &[]), &member("craft-word", &["x"])]);
+        let ok = lock(&[&member("craft-word", &[])]);
         assert_eq!(lock_members_only(&ok, &dup, &any), None);
         assert_eq!(lock_members_only(&dup, &ok, &any), None);
     }
 
     #[test]
     fn an_unreadable_lock_stays_full() {
-        let ok = lock(&[&member("sc-word", &[])]);
+        let ok = lock(&[&member("craft-word", &[])]);
         assert_eq!(lock_members_only("not [ toml", &ok, &any), None);
         assert_eq!(lock_members_only(&ok, "= = =", &any), None);
         assert_eq!(
@@ -965,11 +980,11 @@ mod tests {
         // The selection of a seed alone differs from the closure: the dependents are the
         // difference a mutated `closure` that returns its seeds would lose.
         let ws = small();
-        let seeds: BTreeSet<String> = ["sc-word".to_owned()].into();
+        let seeds: BTreeSet<String> = ["craft-word".to_owned()].into();
         assert_ne!(closure(&ws, &seeds), seeds);
         assert!(closure(&ws, &seeds).contains("xtask-stack"));
-        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
-        assert!(s.crates.contains("sc-cli") && s.crates.contains("sc-fmt"));
+        let s = sel(&ws, &["crates/craft-word/src/lib.rs"]);
+        assert!(s.crates.contains("craft-cli") && s.crates.contains("sc-fmt"));
     }
 
     fn set(s: &BTreeSet<String>) -> Vec<&str> {
@@ -990,6 +1005,41 @@ mod tests {
 
     /// The quick gate tests the crates that own a changed file and no dependents, also when the
     /// change is workspace-wide or a tooling file.
+    fn with_program() -> Workspace {
+        Workspace {
+            packages: vec![
+                pkg("craft-cli", "crates/craft-cli", &[]),
+                pkg("siliconcraft", "crates/siliconcraft", &["craft-cli"]),
+                pkg("sc-other", "crates/sc-other", &[]),
+            ],
+            external_inputs: vec![],
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_command_line_tests_the_program_in_the_quick_gate() {
+        let ws = with_program();
+        let q = quick_select(&ws, &["crates/craft-cli/src/lib.rs".into()]);
+        assert_eq!(names(&q), ["craft-cli", "siliconcraft"]);
+        assert_eq!(
+            q.tested.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["craft-cli", "siliconcraft"]
+        );
+        let other = quick_select(&ws, &["crates/sc-other/src/lib.rs".into()]);
+        assert!(!other.tested.contains("siliconcraft"));
+        let own = quick_select(&ws, &["crates/siliconcraft/src/main.rs".into()]);
+        assert!(!own.tested.contains("craft-cli"));
+    }
+
+    #[test]
+    fn a_change_only_in_the_program_package_selects_the_guide_and_help_examples() {
+        let ws = with_program();
+        let s = sel(&ws, &["crates/siliconcraft/src/main.rs"]);
+        assert!(s.guide && s.help && s.docs, "{s:?}");
+        let other = sel(&ws, &["crates/sc-other/src/lib.rs"]);
+        assert!(!other.guide && !other.help, "{other:?}");
+    }
+
     #[test]
     fn the_quick_selection_tests_the_changed_crates_only() {
         let ws = chain();
@@ -1136,7 +1186,7 @@ mod tests {
             assert!(!s.is_full(), "{path}");
             assert_eq!(
                 names(&s),
-                ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask-stack"],
+                ["craft-cli", "craft-word", "sc-app", "sc-fmt", "xtask-stack"],
                 "{path}"
             );
             assert!(s.docs && s.guide && s.help);
@@ -1227,7 +1277,7 @@ mod tests {
     #[test]
     fn the_docs_steps_follow_the_cli_closure() {
         let ws = small();
-        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        let s = sel(&ws, &["crates/craft-word/src/lib.rs"]);
         assert!(s.docs && s.guide && s.help);
         let s = sel(&ws, &["crates/sc-fmt/src/a.rs"]);
         assert!(!s.docs && !s.guide && !s.help);
@@ -1237,7 +1287,7 @@ mod tests {
     fn an_included_file_outside_its_crate_selects_the_crate() {
         let ws = small();
         let s = sel(&ws, &["docs/site/src/content/docs/formats/word-text.md"]);
-        assert!(s.crates.contains("sc-word") && s.docs);
+        assert!(s.crates.contains("craft-word") && s.docs);
     }
 
     #[test]
@@ -1275,41 +1325,44 @@ mod tests {
     #[test]
     fn the_real_workspace_selection() {
         let ws = real();
-        let word = sel(&ws, &["crates/sc-word/src/lib.rs"]);
-        assert!(word.crates.contains("sc-word"));
-        assert!(word.crates.contains("sc-app"), "a dependent of sc-word");
+        let word = sel(&ws, &["crates/craft-word/src/lib.rs"]);
+        assert!(word.crates.contains("craft-word"));
+        assert!(word.crates.contains("sc-app"), "a dependent of craft-word");
         assert!(word.crates.contains("xtask-stack"));
         // sc-ui tests run a real server, so sc-ui follows what the server depends on.
         for g in GUI_CRATES.iter().filter(|g| **g != "sc-ui") {
-            assert!(!word.crates.contains(*g), "{g} must not follow sc-word");
+            assert!(!word.crates.contains(*g), "{g} must not follow craft-word");
         }
         assert!(word.crates.contains("sc-ui"), "sc-ui tests use sc-server");
         let kit = sel(&ws, &["example-kit/designs/counter/counter.sv"]);
         assert!(!kit.is_full() && kit.guide && kit.tested.contains("xtask"));
-        let text = sel(&ws, &["crates/sc-text/src/glob.rs"]);
-        assert!(!text.is_full(), "a change in sc-text is not a full run");
-        for c in ["sc-text", "sc-timing", "sc-synth", "sc-io"] {
-            assert!(text.crates.contains(c), "{c} follows sc-text");
+        let text = sel(&ws, &["crates/craft-text/src/glob.rs"]);
+        assert!(!text.is_full(), "a change in craft-text is not a full run");
+        for c in ["craft-text", "sc-timing", "sc-synth", "sc-io"] {
+            assert!(text.crates.contains(c), "{c} follows craft-text");
         }
-        let format = sel(&ws, &["crates/sc-format/src/coverage.rs"]);
-        assert!(!format.is_full(), "a change in sc-format is not a full run");
-        for c in ["sc-format", "sc-io", "sc-libbuild", "sc-equiv-model"] {
-            assert!(format.crates.contains(c), "{c} follows sc-format");
+        let format = sel(&ws, &["crates/craft-format/src/coverage.rs"]);
+        assert!(
+            !format.is_full(),
+            "a change in craft-format is not a full run"
+        );
+        for c in ["craft-format", "sc-io", "sc-libbuild", "craft-model"] {
+            assert!(format.crates.contains(c), "{c} follows craft-format");
         }
         // Nobody builds the dev-dependencies of a dependency: a test or fixture of sc-io does
-        // not reach the checker through the dev edge of sc-liberty to sc-testdata.
+        // not reach the checker through the dev edge of craft-liberty to craft-testdata.
         for file in [
             "crates/sc-io/tests/it/def_scanchains.rs",
             "crates/sc-io/testdata/def/sky130_flat.def",
         ] {
             let s = sel(&ws, &[file]);
-            for c in ["sc-equiv-net", "sc-equiv-model", "sc-equiv"] {
+            for c in ["fc-netlist", "craft-model", "fc-equiv"] {
                 assert!(!s.crates.contains(c), "{c} does not follow {file}");
             }
         }
         let fixture = sel(&ws, &["crates/sc-io/testdata/def/sky130_flat.def"]);
         assert!(!fixture.is_full(), "a fixture is not a full run");
-        for c in ["sc-testdata", "sc-io"] {
+        for c in ["craft-testdata", "sc-io"] {
             assert!(fixture.crates.contains(c), "{c} follows a fixture of sc-io");
         }
         // sc-steiner uses the Bookshelf reader in a test, so a change of the database mapping
@@ -1347,14 +1400,14 @@ mod tests {
                 .iter()
                 .all(|c| GUI_CRATES.contains(&c.as_str()))
         );
-        let core = sel(&ws, &["crates/sc-core/src/lib.rs"]);
+        let core = sel(&ws, &["crates/craft-core/src/lib.rs"]);
         let native: Vec<&str> = names(&core)
             .into_iter()
             .filter(|n| GUI_CRATES.contains(n))
             .collect();
         assert_eq!(native, ["sc-ui"]);
-        let craft = sel(&ws, &["crates/sc-craft-adapter/src/lib.rs"]);
-        assert_eq!(names(&craft), ["sc-craft-adapter", "sc-ui"]);
+        let craft = sel(&ws, &["crates/craft-ui-adapter/src/lib.rs"]);
+        assert_eq!(names(&craft), ["craft-ui-adapter", "sc-ui"]);
         let tiles = sel(&ws, &["crates/sc-tiles/src/lib.rs"]);
         let native: Vec<&str> = names(&tiles)
             .into_iter()
@@ -1366,7 +1419,7 @@ mod tests {
             .into_iter()
             .filter(|n| GUI_CRATES.contains(n))
             .collect();
-        assert_eq!(native, ["sc-craft-adapter", "sc-ui"]);
+        assert_eq!(native, ["craft-ui-adapter", "sc-ui"]);
         // The limits of the viewer gate select xtask-stack, which `ci` runs the gate for.
         assert!(
             sel(&ws, &["bench/view.toml"])
@@ -1381,19 +1434,14 @@ mod tests {
     #[test]
     fn lef_and_sdc_changes_do_not_select_unrelated_crates() {
         let ws = real();
-        let lef = sel(&ws, &["crates/sc-lef/src/read.rs"]);
-        for c in [
-            "sc-steiner",
-            "sc-floorplan",
-            "sc-equiv-net",
-            "sc-equiv-model",
-        ] {
-            assert!(!lef.crates.contains(c), "{c} does not follow sc-lef");
+        let lef = sel(&ws, &["crates/craft-lef/src/read.rs"]);
+        for c in ["sc-steiner", "sc-floorplan", "fc-netlist", "craft-model"] {
+            assert!(!lef.crates.contains(c), "{c} does not follow craft-lef");
         }
         // The netlist run reads the LEF of the cells that no Liberty file has.
-        assert!(lef.crates.contains("sc-equiv"));
+        assert!(lef.crates.contains("fc-equiv"));
         let sdc = sel(&ws, &["crates/sc-sdc/src/read.rs"]);
-        for c in ["sc-steiner", "sc-floorplan", "sc-equiv-net", "sc-equiv"] {
+        for c in ["sc-steiner", "sc-floorplan", "fc-netlist", "fc-equiv"] {
             assert!(!sdc.crates.contains(c), "{c} does not follow sc-sdc");
         }
     }

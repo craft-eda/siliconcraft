@@ -42,10 +42,10 @@
 //!   pass; each is solved in parallel and is one proposal that claims its sites, nets and
 //!   cells (see the module `dp`).
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use pathfinding::kuhn_munkres::kuhn_munkres;
 use pathfinding::matrix::Matrix;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
 
 use super::{Move, Prop, Sh};
 use crate::codes::ISM_SET_TOO_LARGE;

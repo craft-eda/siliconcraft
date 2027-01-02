@@ -9,14 +9,14 @@
 
 use std::io::{BufWriter, Write as _};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::{InstId, PortId};
-use sc_db::library::Master;
-use sc_db::{Design, MasterRef};
-use sc_kernel::{Backend, Ctx};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, PortId};
+use craft_db::library::Master;
+use craft_db::{Design, MasterRef};
+use craft_kernel::{Backend, Ctx};
 use sc_sdf::{Cell, Header, WriteError, Writer};
 use sc_timing::sdf::{Names, NetSource, SdfOpts, SdfSink, sdf_to};
 use sc_timing::{SdfKnobs, Timer, TimingKnobs, WireKnobs};
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codes::SDF_WRITE_MODES;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteSdfCmd));
 }
 
@@ -150,7 +150,7 @@ fn written(name: &str) -> String {
 /// the select as it is.
 fn with_select(name: &str) -> String {
     // The select stays as written (`a[01]` stays padded), so the suffix is copied, not rebuilt.
-    if let Some((base, bit)) = sc_core::names::split_padded_bus_bit(name, ('[', ']'))
+    if let Some((base, bit)) = craft_core::names::split_padded_bus_bit(name, ('[', ']'))
         && bit >= 0
     {
         return format!(
@@ -205,7 +205,7 @@ impl Names for SdfNames {
     fn port(&self, d: &Design, port: PortId) -> String {
         let name = d.names.get(d.ports.name.get(port.raw()).raw());
         match d.ports.bit_of(port) {
-            Some(b) => sc_core::names::bus_bit_name(&sc_sdf::escape_name(&written(name)), b),
+            Some(b) => craft_core::names::bus_bit_name(&sc_sdf::escape_name(&written(name)), b),
             None => sc_sdf::escape_name(&written(name)),
         }
     }
@@ -215,7 +215,7 @@ impl Names for SdfNames {
 fn file_error(e: &std::io::Error, path: &str) -> Diagnostic {
     match e.get_ref().and_then(|r| r.downcast_ref::<WriteError>()) {
         Some(w) => Diagnostic::new(w.code.clone(), w.message.clone()),
-        None => Diagnostic::new(sc_format::IO0002, format!("cannot write {path}: {e}")),
+        None => Diagnostic::new(craft_format::IO0002, format!("cannot write {path}: {e}")),
     }
 }
 
@@ -319,7 +319,7 @@ io.write_sdf -path out/help/flat.sdf -min_corner tt -max_corner tt -label sdf
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         if p.mode.is_none() {
-            let scen = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+            let scen = craft_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
             let mut modes: Vec<&str> = Vec::new();
             for s in &scen {
                 if !modes.contains(&s.mode.as_str()) {
@@ -387,7 +387,7 @@ io.write_sdf -path out/help/flat.sdf -min_corner tt -max_corner tt -label sdf
             writer: None,
         };
         let _write = ctx.env.live.phase("write");
-        let threads = sc_kernel::threads();
+        let threads = craft_kernel::threads();
         let done = sdf_to(&mut timer, d, libs, &opts, &names, threads, &mut sink)
             .and_then(|r| sink.finish().map(|()| r));
         let report = match done {

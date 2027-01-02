@@ -113,16 +113,16 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PinId};
+use craft_db::library::PinDirection;
+use craft_db::{DesignPlacement, InstOrigin, LibSet, MasterRef, PlaceStatus, Snapshot};
+use craft_kernel::{Analyses, Cx, Env, fail_in, map_range, try_map};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_buffer::{Sizes, StageDetail, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PinId};
-use sc_db::library::PinDirection;
-use sc_db::{DesignPlacement, InstOrigin, LibSet, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{Analyses, Cx, Env, fail_in, map_range, try_map};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::path::TNS_SCALE;
 use sc_timing::stage::StageCalc;
@@ -395,7 +395,7 @@ fn run_sizing(
     legalize: bool,
     band: bool,
 ) -> Result<SizeOut, Diagnostic> {
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let start = an.mark(subject.db_mut(), &mut []);
     let mut cx = Cx {
         db: subject.db_mut(),
@@ -414,7 +414,7 @@ fn run_sizing(
             Err(e)
         }
     };
-    sc_kernel::put_back(cx.env, an, r)
+    craft_kernel::put_back(cx.env, an, r)
 }
 
 impl SizeSetup {
@@ -1678,7 +1678,7 @@ fn refused(
 type CellRead = (Vec<Offer>, u64, u64, u64);
 
 /// The library cell of instance `i`; `None` for an instance of a module.
-pub(crate) fn lib_cell(d: &sc_db::Design, i: InstId) -> Option<LibCellId> {
+pub(crate) fn lib_cell(d: &craft_db::Design, i: InstId) -> Option<LibCellId> {
     match *d.insts.master.get(i.raw()) {
         MasterRef::LibCell(c) => Some(c),
         MasterRef::Module(_) => None,
@@ -1690,7 +1690,7 @@ pub(crate) fn lib_cell(d: &sc_db::Design, i: InstId) -> Option<LibCellId> {
 /// One unit per path vertex, merged by a sort. Work: the pins of the nets of the paths.
 fn path_cells(
     tm: &sc_timing::Timer,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     libs: &LibSet,
     mu: &Multipliers,
 ) -> Vec<(InstId, bool)> {
@@ -1808,7 +1808,7 @@ fn ranked_offers(
     ox: &Offers<'_, '_>,
     cells: &[(InstId, bool)],
     st: &St,
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
     row: &mut SizePass,
 ) -> Result<(Vec<Offer>, Vec<PinId>), Diagnostic> {
     let faults = ox.faults;
@@ -2101,7 +2101,7 @@ struct SplitCx<'a, 'b> {
     target: f64,
     /// The least number of sinks of a net that is offered a split.
     min: usize,
-    marks: &'a sc_db::dont_touch::DontTouch,
+    marks: &'a craft_db::dont_touch::DontTouch,
     tabu: &'a BTreeSet<NetId>,
     /// A test fault: every sink that can move goes behind the buffer, whatever its slack.
     all: bool,
@@ -2748,7 +2748,7 @@ fn place_kept(
     hs: Option<&mut HierState>,
     libs: &LibSet,
     st: &mut St,
-    all: sc_kernel::Mark,
+    all: craft_kernel::Mark,
 ) -> Result<Option<(u64, u64)>, Diagnostic> {
     let _p = cx.env.live.phase("place");
     let start = st.start;

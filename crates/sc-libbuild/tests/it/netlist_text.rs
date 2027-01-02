@@ -17,7 +17,7 @@ cell_lef sky130_fd_sc_hd__and2_1.lef\ncell_lef sky130_fd_sc_hd__dfxtp_1.lef\n";
 const BODY: &str = "module top (clk, a, y);\n  input clk, a;\n  output y;\n  \
 sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));\nendmodule\n";
 
-fn read(extra: &str) -> Result<NetlistText, Vec<sc_api::diag::Diagnostic>> {
+fn read(extra: &str) -> Result<NetlistText, Vec<craft_api::diag::Diagnostic>> {
     NetlistText::read(&format!("{HEAD}{extra}{BODY}"), "t.sn", &libs())
 }
 
@@ -25,7 +25,7 @@ fn first_error(extra: &str) -> (String, String) {
     let ds = read(extra).err().unwrap();
     let d = ds
         .iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
         .unwrap();
     (d.code().as_str().to_owned(), d.message.clone())
 }
@@ -157,16 +157,16 @@ fn a_placed_instance_of_a_module_with_two_instances_is_lb0155() {
     let inst = {
         let d = t.db().snapshot().design;
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == "g0")
             .unwrap()
     };
     let mut x = t.db_mut().begin();
     x.place(
         inst,
-        sc_core::geom::Point { x: 1, y: 2 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 1, y: 2 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("t");
@@ -201,23 +201,23 @@ fn an_escaped_name_with_a_slash_makes_a_path_that_two_instances_have() {
         )
     );
     let mut t = NetlistText::read(&text, "t.sn", &libs()).unwrap();
-    let ids: Vec<sc_core::id::InstId> = {
+    let ids: Vec<craft_core::id::InstId> = {
         let d = t.db().snapshot().design;
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
-            .filter(|&i| matches!(d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(_)))
+            .map(craft_core::id::InstId::new)
+            .filter(|&i| matches!(d.insts.master.get(i.raw()), craft_db::MasterRef::LibCell(_)))
             .collect()
     };
     let mut x = t.db_mut().begin();
     for (k, &i) in ids.iter().enumerate() {
         x.place(
             i,
-            sc_core::geom::Point {
+            craft_core::geom::Point {
                 x: i32::try_from(k).unwrap() + 1,
                 y: 2,
             },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
     }

@@ -1,7 +1,7 @@
 //! `io.read_waveform`: the switching activity of a simulation, read from a VCD or FST file and
 //! matched to the nets of the netlist.
 //!
-//! The reader is `sc_wave`, the matching and the stored annotation are `sc_power::annotation`,
+//! The reader is `craft_wave`, the matching and the stored annotation are `sc_power::annotation`,
 //! the same matcher as `io.read_saif` (the rules and their order are in its module comment; the
 //! waveform input is `annotation/wave.rs`). This module is the command: it opens the file,
 //! reads the counted signals under the scope over the window, runs the match, reports every
@@ -11,17 +11,17 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_power::annotation::{Class, Flag, Report, SourceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::saif::{ClassOut, NetsOut, class_out, flag_out, fold_out};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadWaveformCmd));
 }
 
@@ -340,10 +340,10 @@ io.read_waveform -path crates/sc-app/help/data/flat.vcd \
                 format!("min_annotated_share {m} is not a number from 0 to 1"),
             ));
         }
-        let wave = sc_wave::Wave::open(&p.path)?;
+        let wave = craft_wave::Wave::open(&p.path)?;
         let format = match wave.format() {
-            sc_wave::Format::Vcd => "vcd",
-            sc_wave::Format::Fst => "fst",
+            craft_wave::Format::Vcd => "vcd",
+            craft_wave::Format::Fst => "fst",
         };
         let snap = ctx.db.snapshot();
         let m = sc_power::annotation::annotate_wave(

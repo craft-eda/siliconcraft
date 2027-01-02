@@ -21,9 +21,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, NodeId, NodeKind};
-use sc_kernel::{Job, map_range};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, NodeId, NodeKind};
+use craft_kernel::{Job, map_range};
 
 use super::{Class, ExactOpts, Optimum, class_of, optimum};
 use crate::map::{Cuts, enumerate};
@@ -126,7 +126,7 @@ pub fn sample_roots(ir: &BitIr, m: BModuleId, count: usize, seed: u64) -> Vec<No
     let mut state = seed;
     let mut chosen: BTreeSet<usize> = BTreeSet::new();
     for j in logic.len() - count..logic.len() {
-        let t = (sc_core::rng::step(&mut state) % (j as u64 + 1)) as usize;
+        let t = (craft_core::rng::step(&mut state) % (j as u64 + 1)) as usize;
         if !chosen.insert(t) {
             chosen.insert(j);
         }

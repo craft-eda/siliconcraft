@@ -15,17 +15,17 @@
 
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use craft_core::id::DpRegionId;
+use craft_db::{Db, DpRegionTable, Role};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
-use sc_core::id::DpRegionId;
-use sc_db::{Db, DpRegionTable, Role};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use sc_synth::codes::{SYN0435, SYN1401, SYN1413, SYN1414};
 use sc_synth::datapath::{Pick, RebuildFaults, Skip, adder_sites, rebuild, rebuild_with};
 use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{LowerOpts, lower};
-use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 use crate::common::fixture::{libs, match_lib};
 
@@ -88,7 +88,7 @@ fn marked(width: u32, kinds: &[OpKind]) -> BitIr {
     };
     let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let table = regions(l.regions.len() as u32);
-    assert_eq!(sc_bit::verify(&l.bit, &table).diags.len(), 0);
+    assert_eq!(craft_bit::verify(&l.bit, &table).diags.len(), 0);
     l.bit
 }
 
@@ -172,7 +172,7 @@ fn every_architecture_replaces_an_add_a_sub_and_a_neg_with_the_same_function() {
             rebuild(&mut ir, &sites, &picks, 1, true)
                 .unwrap_or_else(|d| panic!("{kind:?} {arch:?}: {d:?}"));
             assert!(
-                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                craft_bit::verify(&ir, &regions(1)).diags.is_empty(),
                 "{kind:?} {}",
                 arch.name()
             );
@@ -203,7 +203,7 @@ fn a_pick_with_a_graph_rebuilds_the_region_over_that_graph() {
             rebuild(&mut ir, &sites, &pick(Some(graph)), 1, true)
                 .unwrap_or_else(|d| panic!("{kind:?}: {d:?}"));
             assert!(
-                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                craft_bit::verify(&ir, &regions(1)).diags.is_empty(),
                 "{kind:?}"
             );
             assert!(same(&bit, &ir), "{kind:?}");
@@ -381,7 +381,7 @@ fn without_carry(low: impl Fn(&mut BitIr, BModuleId, [Lit; 3]) -> (Lit, Lit)) ->
         (Role::Sum(1), s1),
     ];
     ir.set_arith_ports(m, r, roles);
-    assert_eq!(sc_bit::verify(&ir, &regions(1)).diags.len(), 0);
+    assert_eq!(craft_bit::verify(&ir, &regions(1)).diags.len(), 0);
     ir
 }
 
@@ -583,7 +583,7 @@ fn a_region_rebuilt_as_a_min_size_graph_keeps_the_function_and_the_regions() {
             rebuild(&mut ir, &sites, &picks, 1, true)
                 .unwrap_or_else(|d| panic!("{}: {d:?}", arch.name()));
             assert!(
-                sc_bit::verify(&ir, &regions(1)).diags.is_empty(),
+                craft_bit::verify(&ir, &regions(1)).diags.is_empty(),
                 "{}",
                 arch.name()
             );
@@ -616,7 +616,7 @@ fn a_region_past_the_largest_tag_is_not_opened() {
         ir.add_op(m, out, None, None).unwrap();
     }
     let opts = LowerOpts {
-        arith_regions: Some(sc_bit::hash::MAX_TAG - 1),
+        arith_regions: Some(craft_bit::hash::MAX_TAG - 1),
         ..LowerOpts::default()
     };
     let l = lower(&ir, libs(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));

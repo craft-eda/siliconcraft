@@ -25,14 +25,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use craft_api::diag::Diagnostic;
+use craft_db::Snapshot;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use sc_api::diag::Diagnostic;
 use sc_app::codes::{SERVE_ACCEPT_RETRY, SERVE_IO, SERVE_START, SERVE_STOPPED};
 use sc_cmd_view::inspect::Limits;
-use sc_db::Snapshot;
 use sc_tiles::Archive;
 use tokio::sync::{Notify, Semaphore};
 
@@ -71,7 +71,7 @@ pub struct Config {
     pub on_demand: OnDemandLimits,
     /// The knob values of `siliconcraft serve --set`, checked by the caller: on top of the defaults of a
     /// view, for its timer and its commands.
-    pub knobs: sc_api::knob::KnobValues,
+    pub knobs: craft_api::knob::KnobValues,
 }
 
 impl Default for Config {
@@ -92,7 +92,7 @@ impl Default for Config {
             max_work: 200_000_000,
             max_timing_bytes: 4 << 20,
             on_demand: OnDemandLimits::default(),
-            knobs: sc_api::knob::KnobValues::new(),
+            knobs: craft_api::knob::KnobValues::new(),
         }
     }
 }
@@ -141,7 +141,7 @@ impl State {
         self.registry
             .get_or_init(|| {
                 let build =
-                    sc_cmd_base::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+                    craft_cmd_base::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
                 sc_app::Registry::standard(&build).ok().map(Arc::new)
             })
             .clone()
@@ -335,7 +335,7 @@ impl Ready {
 /// The checkpoint, loaded for reading or as the input of a live session.
 struct Loaded {
     snapshot: Arc<Snapshot>,
-    hash: sc_db::checkpoint::CheckpointHash,
+    hash: craft_db::checkpoint::CheckpointHash,
     notes: Vec<Diagnostic>,
     session: Option<(
         sc_app::session::Session,
@@ -395,7 +395,7 @@ fn tiles_on_demand(
     snapshot: &Arc<Snapshot>,
     source: &[u8],
 ) -> Result<on_demand::OnDemand, Diagnostic> {
-    let pool = sc_kernel::pool::pool(opts.build_threads)?;
+    let pool = craft_kernel::pool::pool(opts.build_threads)?;
     let survey = pool.install(|| {
         sc_tiles::Survey::of(&snapshot.design, source, &sc_tiles::BuildOptions::default())
     });

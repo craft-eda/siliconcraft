@@ -50,9 +50,9 @@ pub use rules::{AccessRules, DrcRules, Hit, Item};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_kernel::{Job, try_map, try_map_costed};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_kernel::{Job, try_map, try_map_costed};
 
 use crate::codes;
 use cluster::{
@@ -506,7 +506,7 @@ impl AccessResult {
 #[cfg(test)]
 mod tests {
     use super::Phased;
-    use sc_api::live::Live;
+    use craft_api::live::Live;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
@@ -532,7 +532,7 @@ mod tests {
         };
         let live = Live::none();
         let phases = Phased(&live);
-        let out = sc_kernel::run_at(threads, || {
+        let out = craft_kernel::run_at(threads, || {
             if costed {
                 phases.map_costed("t", &items, |k| u64::from(k >= HEAVY), work)
             } else {

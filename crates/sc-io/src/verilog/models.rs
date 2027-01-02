@@ -59,13 +59,13 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::library::{
     Aig, ClearPresetValue, ClockGate, FnVar, Function, GateEdge, GateTest, Master, MasterPin,
     PinDirection, PinUse, SeqKind, Sequential,
 };
-use sc_db::{Design, LibSet};
+use craft_db::{Design, LibSet};
 
 use super::write::ident;
 use crate::codes::{
@@ -1031,12 +1031,12 @@ pub fn write_models(d: &Design, sel: &Selection) -> Res<Written> {
 mod tests {
     use std::sync::Arc;
 
-    use sc_core::geom::Point;
-    use sc_core::id::{FootprintId, SiteId};
-    use sc_db::library::{
+    use craft_core::geom::Point;
+    use craft_core::id::{FootprintId, SiteId};
+    use craft_db::library::{
         DelayKind, Footprint, Library, MasterBus, MasterClass, Site, SiteClass, Symmetry,
     };
-    use sc_db::{Db, LoadedLib};
+    use craft_db::{Db, LoadedLib};
 
     use super::*;
     use crate::verilog::load;
@@ -1058,16 +1058,16 @@ mod tests {
             fanout_load: None,
             function: f,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes: vec![],
             pad: None,
-            antenna: sc_db::library::PinAntenna::default(),
+            antenna: craft_db::library::PinAntenna::default(),
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         }
     }
 
@@ -1095,10 +1095,10 @@ mod tests {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         }
     }
 
@@ -1570,7 +1570,7 @@ mod tests {
         let mut lib: Library = (*base.libs[0].library).clone();
         lib.footprints = vec![Footprint {
             members: (0..u32::try_from(masters.len()).unwrap())
-                .map(sc_core::id::LibCellId::new)
+                .map(craft_core::id::LibCellId::new)
                 .collect(),
         }];
         lib.sites = vec![Site {

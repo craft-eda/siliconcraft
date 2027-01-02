@@ -19,11 +19,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_tiles::hier::{DIMMED, SELECTED};
 
 use super::index::{HierIndex, Sort};
-use sc_cmd_base::codes::INSPECT_INVALID;
+use craft_cmd_base::codes::INSPECT_INVALID;
 
 /// The hues of the palette.
 pub const SLOTS: u8 = 12;
@@ -353,7 +353,7 @@ impl Summary {
     /// one pass over the colours and the selection.
     fn of(h: &HierIndex, state: &ColourState, classes: &[u8]) -> Summary {
         let n = classes.len();
-        let uncoloured_cells = sc_kernel::map_range(n.div_ceil(SUMMARY_CHUNK), |c| {
+        let uncoloured_cells = craft_kernel::map_range(n.div_ceil(SUMMARY_CHUNK), |c| {
             (c * SUMMARY_CHUNK..n.min((c + 1) * SUMMARY_CHUNK))
                 .filter(|&i| classes[i] & HUE == 0)
                 .map(|i| u64::from(h.own(i as u32).cells))

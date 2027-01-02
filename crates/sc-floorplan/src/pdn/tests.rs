@@ -15,15 +15,15 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId, SegId, SiteId};
-use sc_core::names::NameLookup;
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId, SegId, SiteId};
+use craft_core::names::NameLookup;
+use craft_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
     PinDirection, PinThresholds, PinUse, RouteRules, Shape, Site, SiteClass, Symmetry, ViaRule,
     ViaRuleLayer,
 };
-use sc_db::{
+use craft_db::{
     BlockageKind, Db, LibSet, LoadedLib, MasterRef, PlaceStatus, RouteKind, RouteShape,
     RouteStatus, Via, ViaRef,
 };
@@ -80,13 +80,13 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
         shapes,
         thresholds: PinThresholds::default(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -132,10 +132,10 @@ fn master(name: &str, class: MasterClass, width: i32) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -182,7 +182,7 @@ fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
 fn libset_full(
     extra: Vec<Master>,
     via_rules: Vec<ViaRule>,
-    layers: Vec<sc_db::library::LayerRules>,
+    layers: Vec<craft_db::library::LayerRules>,
 ) -> LibSet {
     libset_grid(extra, via_rules, layers, 1)
 }
@@ -191,7 +191,7 @@ fn libset_full(
 fn libset_grid(
     extra: Vec<Master>,
     via_rules: Vec<ViaRule>,
-    layers: Vec<sc_db::library::LayerRules>,
+    layers: Vec<craft_db::library::LayerRules>,
     grid: i32,
 ) -> LibSet {
     let mut masters = vec![
@@ -209,6 +209,8 @@ fn libset_grid(
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules {
             vias: Vec::new(),
             via_rules,
@@ -220,9 +222,9 @@ fn libset_grid(
         manufacturing_grid: grid,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -272,7 +274,7 @@ fn design_on(cells: usize, libs: LibSet) -> Db {
     for i in 0..cells {
         let u = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{i}"),
                 top,
                 MasterRef::LibCell(c),
@@ -316,7 +318,7 @@ fn apply_supply(db: &mut Db, nets: &[Supply]) {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     for n in &plan.add_nets {
-        t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+        t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
     }
     t.set_extension(Arc::new(plan.data)).unwrap();
     let _ = t.commit("supply");
@@ -376,7 +378,7 @@ fn apply_build(db: &mut Db, plan: &BuildPlan) {
                 d.top,
                 d.rects
                     .iter()
-                    .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))
+                    .map(|&(l, r)| craft_db::library::Shape::unmasked(l, r))
                     .collect(),
                 d.params.as_ref(),
             )
@@ -392,7 +394,7 @@ fn apply_build(db: &mut Db, plan: &BuildPlan) {
             DefRef::New(i) => ids[i],
         };
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net: v.net,
             via: ViaRef::Design(def),
             at: v.at,
@@ -426,7 +428,7 @@ fn built(cells: usize) -> Db {
     db
 }
 
-fn code(d: &sc_api::diag::Diagnostic) -> &str {
+fn code(d: &craft_api::diag::Diagnostic) -> &str {
     d.code().as_str()
 }
 
@@ -457,7 +459,7 @@ fn vias(db: &Db) -> Vec<(String, Point, u32, u32)> {
     (0..d.vias.len())
         .filter(|&i| *d.vias.alive.get(i))
         .map(|i| {
-            let v = d.vias.row(sc_core::id::ViaId::new(i));
+            let v = d.vias.row(craft_core::id::ViaId::new(i));
             let ViaRef::Design(def) = v.via else { panic!() };
             (
                 d.net_name(v.net).into_owned(),
@@ -742,7 +744,7 @@ fn macro_pins_are_made_only_for_pins_that_match_a_supply_net() {
         let top = db.snapshot().design.top.unwrap();
         let mut t = db.begin();
         let m = t
-            .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+            .add_inst(craft_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
             .unwrap();
         t.place(m, p(3000, 0), Orient::N, status).unwrap();
         let _ = t.commit("macro");
@@ -786,12 +788,12 @@ fn a_strategy_blockage_and_a_macro_cut_the_rails() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
         .unwrap();
     t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
     // The block's VDD pin spans y 900 to 1100 across its 1000 DBU at x 3000.
     let m = t
-        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .add_inst(craft_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
         .unwrap();
     t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
         .unwrap();
@@ -827,7 +829,7 @@ fn grid_with_placement_covers(covers: &[[i32; 4]], straps: bool) -> Db {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(c))
         .unwrap();
     t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
     for cover in covers {
@@ -918,7 +920,7 @@ fn a_strap_over_a_placement_blockage_meets_the_rail_there() {
 /// The rails of the macro test with the spacing the layer `m1` asks for, as a table of the width
 /// of the wire: 100 DBU for narrow wires and `wide` for wires of 150 DBU and more.
 fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {
-    use sc_db::library::{LayerRules, Spacing, SpacingRule, SpacingTable};
+    use craft_db::library::{LayerRules, Spacing, SpacingRule, SpacingTable};
     let mut rules = vec![LayerRules::default(); 5];
     if tables {
         rules[0].spacing_tables = vec![SpacingTable::ParallelRunLength {
@@ -937,7 +939,7 @@ fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {
 
 /// The rails at the height of the pin of a macro placed across them, with the layer rules
 /// `rules`.
-fn rails_around_the_macro_of(rules: Vec<sc_db::library::LayerRules>) -> Vec<(i32, i32)> {
+fn rails_around_the_macro_of(rules: Vec<craft_db::library::LayerRules>) -> Vec<(i32, i32)> {
     let libs = libset_full(
         Vec::new(),
         vec![rule("V12", 0, 1, 2), rule("V23", 2, 3, 4)],
@@ -949,7 +951,7 @@ fn rails_around_the_macro_of(rules: Vec<sc_db::library::LayerRules>) -> Vec<(i32
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let m = t
-        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .add_inst(craft_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
         .unwrap();
     t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
         .unwrap();
@@ -986,7 +988,7 @@ fn a_rail_stops_the_spacing_for_its_width_from_a_macro_pin() {
 
 #[test]
 fn a_rail_stops_the_spacing_of_a_lef58_table_from_a_macro_pin() {
-    use sc_db::library::{LayerRules, RoutingSpacingTable, RoutingTableKind};
+    use craft_db::library::{LayerRules, RoutingSpacingTable, RoutingTableKind};
     let mut rules = vec![LayerRules::default(); 5];
     rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
         wrong_direction: false,
@@ -1190,7 +1192,7 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
     // A cell half a row up: its rail pins sit between the rails.
     let u = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "off",
             top,
             MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1202,10 +1204,10 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
     let k = (0..snap.design.vias.len())
         .find(|&i| *snap.design.vias.at.get(i) == p(500, 1000))
         .unwrap();
-    t.delete_via(sc_core::id::ViaId::new(k)).unwrap();
+    t.delete_via(craft_core::id::ViaId::new(k)).unwrap();
     // A piece of VSS wiring on m3 that touches nothing.
     let vss = super::supply::top_net(&snap.design, top, "VSS").unwrap();
-    t.add_seg(sc_db::Seg {
+    t.add_seg(craft_db::Seg {
         mask: None,
         net: vss,
         layer: LayerId::new(4),
@@ -1217,7 +1219,7 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
         kind: RouteKind::Special,
         status: RouteStatus::Fixed,
         shape: RouteShape::Stripe,
-        form: sc_db::SegForm::Path,
+        form: craft_db::SegForm::Path,
     })
     .unwrap();
     let _ = t.commit("break");
@@ -1246,7 +1248,7 @@ fn a_pin_on_a_rail_that_is_not_joined_to_the_grid_is_disjoint_not_unreached() {
     // touch wires of their nets, but not wires of the grid.
     let u = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "off",
             top,
             MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1256,7 +1258,7 @@ fn a_pin_on_a_rail_that_is_not_joined_to_the_grid_is_disjoint_not_unreached() {
         .unwrap();
     for (net, y) in [("VDD", 1500), ("VSS", 500)] {
         let net = super::supply::top_net(&snap.design, top, net).unwrap();
-        t.add_seg(sc_db::Seg {
+        t.add_seg(craft_db::Seg {
             mask: None,
             net,
             layer: LayerId::new(0),
@@ -1268,7 +1270,7 @@ fn a_pin_on_a_rail_that_is_not_joined_to_the_grid_is_disjoint_not_unreached() {
             kind: RouteKind::Special,
             status: RouteStatus::Fixed,
             shape: RouteShape::FollowPin,
-            form: sc_db::SegForm::Path,
+            form: craft_db::SegForm::Path,
         })
         .unwrap();
     }
@@ -1296,7 +1298,7 @@ fn the_pins_of_a_macro_with_no_strap_over_it_are_disjoint() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let m = t
-        .add_inst(sc_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
+        .add_inst(craft_db::ROOT_SCOPE, "m0", top, MasterRef::LibCell(blk))
         .unwrap();
     t.place(m, p(3000, 10_000), Orient::N, PlaceStatus::Fixed)
         .unwrap();
@@ -1353,7 +1355,7 @@ fn the_check_ignores_the_blockages_of_strategies() {
         .find(|&i| *snap.design.vias.at.get(i) == p(500, 1000))
         .unwrap();
     let mut t = db.begin();
-    t.delete_via(sc_core::id::ViaId::new(k)).unwrap();
+    t.delete_via(craft_core::id::ViaId::new(k)).unwrap();
     let _ = t.commit("break");
     let rep = check(&db.snapshot()).unwrap();
     assert_eq!((rep.missing, rep.blocked), (1, 0), "{rep:?}");
@@ -1414,9 +1416,9 @@ fn masters_that_disagree_on_a_rail_are_flp0026() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "b", top, MasterRef::LibCell(c2))
+    t.add_inst(craft_db::ROOT_SCOPE, "b", top, MasterRef::LibCell(c2))
         .unwrap();
     t.add_row("ROW_0", "core", p(0, 0), Orient::N, 10, p(100, 0));
     let _ = t.commit("d");
@@ -1503,7 +1505,7 @@ fn a_macro_pin_the_grid_does_not_reach_is_an_unreached_pin() {
     let mut t = db.begin();
     let m = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "m0",
             top,
             MasterRef::LibCell(libs.cell("blk").unwrap()),
@@ -1531,7 +1533,7 @@ fn build_needs_rows_and_a_plan() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "a", top, MasterRef::LibCell(c))
         .unwrap();
     let _ = t.commit("d");
     apply_supply(&mut db, &supplies());
@@ -1572,7 +1574,7 @@ fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
     assert_eq!(plan.data.built.len(), 1);
     let w = plan.dropped.unwrap();
     assert_eq!(code(&w), "FLP0043");
-    assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(w.severity(), craft_api::diag::Severity::Warning);
     assert_eq!(
         w.message,
         "2 strategies name supply nets that are no longer declared and are dropped: `rails` (`VSS`), `straps` (`VSS`); declare them again with `floorplan.pdn_plan`"
@@ -1628,7 +1630,12 @@ fn def_supply_pins_skips_pin_names_used_as_signal_pins_on_another_master() {
     let top = db.snapshot().design.top.unwrap();
     let mut t = db.begin();
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "usig", top, MasterRef::LibCell(sig_id))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            "usig",
+            top,
+            MasterRef::LibCell(sig_id),
+        )
         .unwrap();
     t.place(u, p(400, 0), Orient::N, PlaceStatus::Placed)
         .unwrap();
@@ -1694,14 +1701,14 @@ fn tap_params(distance_um: f64, endcap: bool) -> TapParams {
 }
 
 /// The rows of `db` as a trial floorplan lists them.
-fn overlay_rows(db: &Db) -> Vec<sc_db::OverlayRow> {
-    use sc_core::names::NameLookup as _;
+fn overlay_rows(db: &Db) -> Vec<craft_db::OverlayRow> {
+    use craft_core::names::NameLookup as _;
     let snap = db.snapshot();
     let d = &snap.design;
     let t = &d.rows;
     (0..t.len())
         .filter(|&i| *t.alive.get(i))
-        .map(|i| sc_db::OverlayRow {
+        .map(|i| craft_db::OverlayRow {
             name: d.name(*t.name.get(i)).to_owned(),
             site: d.name(*t.site.get(i)).to_owned(),
             origin: *t.origin.get(i),
@@ -1761,7 +1768,7 @@ fn taps_move_past_cells_and_end_caps_go_to_row_ends() {
     let mut t = db.begin();
     let u = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "x",
             top,
             MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1803,7 +1810,7 @@ fn with_fixed_covers_a_tap_lands_on_a_movable_cell() {
         let mut t = db.begin();
         let u = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "x",
                 top,
                 MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1892,7 +1899,7 @@ fn tap_parameters_and_names_are_checked() {
     let libs = db.snapshot().design.libs.clone().unwrap();
     let mut t = db.begin();
     t.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "TAP_ROW_2_1",
         top,
         MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1918,7 +1925,7 @@ fn tap_covers_are_matched_to_the_rows_they_meet_only() {
     let mut t = db.begin();
     let u = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "x",
             top,
             MasterRef::LibCell(libs.cell("c").unwrap()),
@@ -1982,7 +1989,12 @@ fn taps_and_rails_check_clean() {
     let mut t = db.begin();
     for i in &plan.insts {
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(i.cell))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                &i.name,
+                top,
+                MasterRef::LibCell(i.cell),
+            )
             .unwrap();
         t.place(u, i.at, i.orient, PlaceStatus::Fixed).unwrap();
     }
@@ -2363,12 +2375,12 @@ fn a_via_with_nothing_on_one_layer_is_flp0053() {
     let t = &snap.design.via_defs;
     let def = (0..t.len())
         .find(|&i| snap.design.name(*t.name.get(i)) == "A23")
-        .map(sc_core::id::ViaDefId::new)
+        .map(craft_core::id::ViaDefId::new)
         .unwrap();
     let mut x = db.begin();
     // On the VSS rail at y 0, far from every strap of VSS: the upper metal touches nothing.
     x.add_via(Via {
-        mask: sc_core::mask::ViaMask::NONE,
+        mask: craft_core::mask::ViaMask::NONE,
         net: vss,
         via: ViaRef::Design(def),
         at: p(4000, 0),
@@ -2408,10 +2420,10 @@ fn vias_that_only_touch_each_other_are_flp0053_and_a_regular_via_is_not_checked(
     let t = &snap.design.via_defs;
     let def = (0..t.len())
         .find(|&i| snap.design.name(*t.name.get(i)) == "A23")
-        .map(sc_core::id::ViaDefId::new)
+        .map(craft_core::id::ViaDefId::new)
         .unwrap();
     let via = |at: Point, kind: RouteKind| Via {
-        mask: sc_core::mask::ViaMask::NONE,
+        mask: craft_core::mask::ViaMask::NONE,
         net: vss,
         via: ViaRef::Design(def),
         at,
@@ -2457,7 +2469,7 @@ fn vias_join_through_their_metal_not_their_origin() {
     let snap = db.snapshot();
     let top = snap.design.top.unwrap();
     let vdd = super::supply::top_net(&snap.design, top, "VDD").unwrap();
-    let seg = |layer: u32, a: Point, b: Point| sc_db::Seg {
+    let seg = |layer: u32, a: Point, b: Point| craft_db::Seg {
         mask: None,
         net: vdd,
         layer: LayerId::new(layer),
@@ -2469,7 +2481,7 @@ fn vias_join_through_their_metal_not_their_origin() {
         kind: RouteKind::Special,
         status: RouteStatus::Fixed,
         shape: RouteShape::Stripe,
-        form: sc_db::SegForm::Path,
+        form: craft_db::SegForm::Path,
     };
     let rects = vec![
         (LayerId::new(2), r(-100, -50, 100, 50)),
@@ -2477,7 +2489,7 @@ fn vias_join_through_their_metal_not_their_origin() {
         (LayerId::new(3), r(-25, -25, 25, 25)),
     ]
     .into_iter()
-    .map(|(l, r)| sc_db::library::Shape::unmasked(l, r))
+    .map(|(l, r)| craft_db::library::Shape::unmasked(l, r))
     .collect();
     let mut t = db.begin();
     let def = t
@@ -2493,7 +2505,7 @@ fn vias_join_through_their_metal_not_their_origin() {
     t.add_seg(seg(2, p(0, 0), p(100, 0))).unwrap();
     t.add_seg(seg(4, p(400, 0), p(800, 0))).unwrap();
     let via = |at: Point| Via {
-        mask: sc_core::mask::ViaMask::NONE,
+        mask: craft_core::mask::ViaMask::NONE,
         net: vdd,
         via: ViaRef::Design(def),
         at,
@@ -2528,7 +2540,7 @@ fn the_build_and_the_check_are_the_same_at_any_thread_count() {
             apply_build(&mut db, &b);
             let mut t = db.begin();
             t.place(
-                sc_core::id::InstId::new(1),
+                craft_core::id::InstId::new(1),
                 p(400, 500),
                 Orient::N,
                 PlaceStatus::Placed,
@@ -2793,7 +2805,7 @@ fn ruled_libs(v23_min: i32) -> LibSet {
 
 /// `ruled_libs` with more masters.
 fn ruled_libs_with(v23_min: i32, extra: Vec<Master>) -> LibSet {
-    use sc_db::library::{LayerRules, Spacing, SpacingRule};
+    use craft_db::library::{LayerRules, Spacing, SpacingRule};
     let mut rules = vec![LayerRules::default(); 5];
     for l in [0, 2] {
         rules[l].spacing = vec![Spacing {
@@ -2819,7 +2831,7 @@ fn gap_design_in(g: Gap) -> Db {
     for (i, y) in [0, 2000].into_iter().enumerate() {
         let u = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("g{i}"),
                 top,
                 MasterRef::LibCell(c),
@@ -3220,7 +3232,7 @@ fn two_shapes_of_one_macro_pin_need_no_via_where_none_fits() {
     let mut t = db.begin();
     let m = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "m0",
             top,
             MasterRef::LibCell(libs.cell("blk2").unwrap()),
@@ -3351,7 +3363,7 @@ fn a_stack_next_to_a_macro_pin_keeps_the_spacing_of_the_layer() {
     let mut t = db.begin();
     let m = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "m0",
             top,
             MasterRef::LibCell(libs.cell("blk3").unwrap()),

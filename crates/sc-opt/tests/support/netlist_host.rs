@@ -1,5 +1,5 @@
 //! The host of the netlist cases (`.sn`) of the passes of this crate: it reads the netlist
-//! text, runs the pass `repair_design` on it through the runner of `sc-pass`
+//! text, runs the pass `repair_design` on it through the runner of `craft-pass`
 //! (`run_pass`, the way a pipeline runs a pass) and prints the result with the diagnostics.
 //!
 //! A `RUN:` line that starts with `netlist(` is a pipeline (`netlist(repair_design{legalize=true})`)
@@ -13,19 +13,19 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_lit::{Case, Failure, Outcome};
+use craft_pass::{NoCheck, run_pass};
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, JointFault, LogicalFault,
     RebufferFault, RecoverBuffersFault, RecoverFault, RemapFault, RemapUnitFault, RemoveFault,
     RestructureFault, SizeFault, TreesFault, TrialFault, arm, arm_remap,
 };
-use sc_pass::{NoCheck, run_pass};
 
 #[path = "../../../sc-cmd-timing/tests/passes_support/function.rs"]
 mod function;
@@ -58,8 +58,8 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(sc_synth::knobs::SynthKnobs::defs());
     k.extend(sc_synth::MapKnobs::defs());
     k.extend(sc_check::CheckKnobs::defs());
-    k.extend(sc_sat::SatKnobs::defs());
-    k.push(sc_kernel::backend_knob("sta"));
+    k.extend(craft_sat::SatKnobs::defs());
+    k.push(craft_kernel::backend_knob("sta"));
     k
 }
 
@@ -432,7 +432,8 @@ fn mark_blocks(text: &mut NetlistText, run: &str) -> Result<(), Failure> {
         .filter_map(|w| w.strip_prefix("block="))
     {
         let mut t = text.db_mut().begin();
-        sc_db::set_block(&mut t, name).map_err(|e| bad_request(format!("block `{name}`: {e}")))?;
+        craft_db::set_block(&mut t, name)
+            .map_err(|e| bad_request(format!("block `{name}`: {e}")))?;
         let _ = t.commit("block");
     }
     Ok(())
@@ -450,7 +451,7 @@ fn resize_block(text: &mut NetlistText, inst: &str) -> Result<(), Failure> {
         .ok_or_else(|| bad_request("no library".to_owned()))?;
     let id = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| d.inst_name(i) == inst)
         .ok_or_else(|| bad_request(format!("no instance `{inst}`")))?;
     let cell = |n: &str| {
@@ -473,8 +474,8 @@ fn resize_block(text: &mut NetlistText, inst: &str) -> Result<(), Failure> {
         &mut names,
         &[],
         &[plan],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .map_err(|e| failure(&e))?;
     let _ = t.commit("resize");
@@ -522,7 +523,7 @@ fn execute_pass(
             None => (run.trim(), 1),
         };
         let rc = text.wire_rc();
-        let r = sc_kernel::run_at(threads, || {
+        let r = craft_kernel::run_at(threads, || {
             let _armed = fault.map(arm);
             let _remap = remap_fault.map(arm_remap);
             sc_opt::host::run_netlist(text.db_mut(), run, rc)
@@ -577,7 +578,7 @@ fn execute_pass(
     let mut pass =
         RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, legalize).map_err(|d| failure(&d))?;
     pass.serial = serial;
-    let r = sc_kernel::run_at(threads, || {
+    let r = craft_kernel::run_at(threads, || {
         let _armed = fault.map(arm);
         let mut r = sc_synth::with_subject(&mut ctx.db, |s| {
             run_pass(&mut ctx.env, &mut pass, s, &NoCheck)
@@ -623,7 +624,7 @@ pub(crate) fn run_netlist(
     let read = || {
         NetlistText::read(&case.input, path, base).map_err(|ds| {
             ds.iter()
-                .find(|d| d.severity() == sc_api::diag::Severity::Error)
+                .find(|d| d.severity() == craft_api::diag::Severity::Error)
                 .map_or_else(|| bad_request("the text does not read".to_owned()), failure)
         })
     };
@@ -648,11 +649,11 @@ pub(crate) fn run_netlist(
 /// The latest snapshot of `db`, with a module of several instances given a copy for each (in a
 /// fork: `db` is not changed). A uniquify that fails fails the case: the check would read a design
 /// that still shares a module.
-fn uniquified(db: &Db) -> Result<sc_db::Snapshot, Failure> {
+fn uniquified(db: &Db) -> Result<craft_db::Snapshot, Failure> {
     let mut f = db.fork();
     if sc_synth::needs_copies(&f.snapshot().design) {
         let mut t = f.begin();
-        sc_db::uniquify(&mut t).map_err(|e| {
+        craft_db::uniquify(&mut t).map_err(|e| {
             bad_request(format!(
                 "the function check could not give each instance of a shared module a copy: {e}"
             ))
@@ -709,6 +710,6 @@ pub(crate) fn legality_after(
         }
     }
     let snap = text.db().snapshot();
-    let (model, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    let (model, _) = sc_place::PlaceModel::build(&snap, &craft_kernel::Job::new(None)).unwrap();
     sc_place::check(&model, &model.objs.at, &model.objs.orient)
 }

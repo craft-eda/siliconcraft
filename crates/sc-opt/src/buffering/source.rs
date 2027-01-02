@@ -6,12 +6,12 @@ use std::collections::HashMap;
 
 use crate::buffers::Buf;
 use crate::{Entry, Hier, Link, NetInput, SegError, SegInput, Segments};
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::NetId;
+use craft_core::names::NameLookup;
+use craft_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
 use sc_buffer::{BufferCell, BuildKnobs, DriverIn, Src, StageModel, Term};
-use sc_core::geom::Point;
-use sc_core::id::NetId;
-use sc_core::names::NameLookup;
-use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
 use sc_timing::codes::PIN_UNPLACED;
 use sc_timing::drc::{GenericLimits, NetKind, NetLimits};
 
@@ -91,7 +91,7 @@ pub struct Source<'a> {
     /// The timer, its forward pass up to date for every read.
     pub timer: Ready<'a>,
     /// The positions the timer was built at: the trial overlay or the committed placement.
-    pub at: &'a dyn sc_db::PlacementView,
+    pub at: &'a dyn craft_db::PlacementView,
     pub hier: &'a Hier<'a>,
     pub design: &'a Design,
     pub libs: &'a LibSet,
@@ -114,7 +114,7 @@ pub struct Source<'a> {
     /// stays (`Fixed`).
     pub movable_ports: bool,
     /// The objects `set_dont_touch` marks.
-    pub dont_touch: &'a sc_db::dont_touch::DontTouch,
+    pub dont_touch: &'a craft_db::dont_touch::DontTouch,
 }
 
 /// What the builder reads of a pin of a net.
@@ -125,9 +125,9 @@ struct Terminal {
     vertex: u32,
 }
 
-fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
+fn guarded(d: &Design, module: craft_core::id::ModuleId) -> bool {
     d.extensions
-        .get(sc_db::HIER.name)
+        .get(craft_db::HIER.name)
         .and_then(|e| e.downcast_ref::<HierRecord>())
         .is_some_and(|r| {
             r.guard_of(d.name(*d.modules.name.get(module.raw())))
@@ -188,7 +188,7 @@ impl Source<'_> {
             if *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed {
                 return Err(Skip::Fixed);
             }
-            if let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) {
+            if let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) {
                 let name = d.name(*d.pins.port.get(pin.raw()));
                 let m = self.libs.master(c);
                 if m.pins
@@ -258,7 +258,7 @@ impl Source<'_> {
             if skip(s.src_pin) {
                 continue;
             }
-            let pin_id = sc_core::id::PinId::new(s.src_pin);
+            let pin_id = craft_core::id::PinId::new(s.src_pin);
             let (at, cap_ff, fanout) = if let Some(pin) = self.terminal(pin_id) {
                 let at = if self.logical {
                     Some(origin)
@@ -383,7 +383,7 @@ impl Source<'_> {
     /// The pin `p` as a terminal of a net: a pin of a leaf cell, or a pin of an instance of a
     /// cut block (a load has the capacitance of the seeded block input and its place, a driver
     /// is a fixed root).
-    fn terminal(&self, p: sc_core::id::PinId) -> Option<Terminal> {
+    fn terminal(&self, p: craft_core::id::PinId) -> Option<Terminal> {
         let t = self.timer;
         // A source pin from the pin base of the timer on is a port of the top, which is no pin of
         // an instance.
@@ -409,8 +409,8 @@ impl Source<'_> {
 
     /// The output port of the top with the name and bit of the net of the root segment of
     /// `job`, when the net has one segment in the top and a cell pin drives it.
-    fn keep_port_of(&self, job: &NetJob) -> Option<sc_core::id::PortId> {
-        use sc_core::names::NameLookup as _;
+    fn keep_port_of(&self, job: &NetJob) -> Option<craft_core::id::PortId> {
+        use craft_core::names::NameLookup as _;
         let d = self.design;
         let [seg] = job.segs.segs.as_slice() else {
             return None;

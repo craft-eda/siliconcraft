@@ -14,8 +14,8 @@
 use crate::common;
 
 use common::{Parts, design, model, nets, nodes, obj, pl, scl, synthetic, synthetic_at};
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, Job, Rng, TaskKey};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, Job, Rng, TaskKey};
 use sc_place::codes::{
     BAD_SOLVER_KNOB, BAD_WEIGHTS, INCREMENTAL_MACRO, INCREMENTAL_START, MAX_BACKTRACKS, MAX_ITERS,
     NO_DBU_PER_UM, NON_FINITE_STATE, START_SPREAD, WORK_BUDGET,
@@ -45,7 +45,7 @@ fn run(
 ) -> (
     Result<GpResult, Diagnostic>,
     Vec<Diagnostic>,
-    Vec<sc_api::event::Metric>,
+    Vec<craft_api::event::Metric>,
     Env,
 ) {
     let mut e = env();
@@ -399,8 +399,8 @@ fn committed(m: &PlaceModel, r: &GpResult) -> PlaceModel {
     let mut p = m.clone();
     for i in 0..p.objs.len() {
         if p.objs.movable[i] {
-            p.objs.at[i].x = sc_kernel::round_dbu(r.x[i]).unwrap();
-            p.objs.at[i].y = sc_kernel::round_dbu(r.y[i]).unwrap();
+            p.objs.at[i].x = craft_kernel::round_dbu(r.x[i]).unwrap();
+            p.objs.at[i].y = craft_kernel::round_dbu(r.y[i]).unwrap();
         }
     }
     p
@@ -528,8 +528,8 @@ fn an_incremental_start_spreads_an_over_full_block() {
         if p.objs.movable[i] && within(&before, i, 0.15) {
             let x = cx + (f64::from(p.objs.at[i].x) - cx) / 2.0;
             let y = cy + (f64::from(p.objs.at[i].y) - cy) / 2.0;
-            p.objs.at[i].x = sc_kernel::round_dbu(x).unwrap();
-            p.objs.at[i].y = sc_kernel::round_dbu(y).unwrap();
+            p.objs.at[i].x = craft_kernel::round_dbu(x).unwrap();
+            p.objs.at[i].y = craft_kernel::round_dbu(y).unwrap();
             block.push(i);
         }
     }
@@ -653,8 +653,8 @@ fn an_incremental_start_spreads_a_block_of_cells_of_two_rows() {
         if p.objs.movable[i] && within(&before, i, 0.15) {
             let x = cx + (f64::from(p.objs.at[i].x) - cx) / 2.0;
             let y = cy + (f64::from(p.objs.at[i].y) - cy) / 2.0;
-            p.objs.at[i].x = sc_kernel::round_dbu(x).unwrap();
-            p.objs.at[i].y = sc_kernel::round_dbu(y).unwrap();
+            p.objs.at[i].x = craft_kernel::round_dbu(x).unwrap();
+            p.objs.at[i].y = craft_kernel::round_dbu(y).unwrap();
             block.push(i);
         }
     }
@@ -1221,7 +1221,7 @@ fn work_budget_run_is_identical_at_any_thread_count() {
         ..GlobalKnobs::default()
     };
     let bits = |threads: usize| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (r, diags, met, _) = run(&m, Init::Center, &k, None);
             let r = r.unwrap();
             let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();

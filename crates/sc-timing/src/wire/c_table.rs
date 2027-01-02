@@ -18,8 +18,10 @@
 //! The rows are data (`data/wire_c_<kit>.json`, written by `cargo xtask wire-fit`, with the
 //! runs each row was fitted on). The design page "Extraction" gives the decision and when to
 //! refit. The table is for the data nets only; the estimate of the clock nets never reads it.
+//! The nets of the clock network have one rate per micron of Steiner length for every length,
+//! the clock row of the file (key `clock`), read by [`clock_c_for_library`].
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde_json::Value;
 
 use super::detour::Detour;
@@ -108,7 +110,7 @@ impl CTable {
             .and_then(|k| k.detour.as_ref()))
     }
 
-    /// Reads a table from its JSON text: `library` and `rows`, each row with `anchor_um` and
+    /// Reads a table from its JSON text (without the clock row, [`clock_c_for_library`]): `library` and `rows`, each row with `anchor_um` and
     /// `c_ff_per_um`; other fields (the sources of the row) are ignored.
     ///
     /// # Errors
@@ -152,12 +154,38 @@ impl CTable {
     }
 }
 
-/// The file of one kit: its table and, when fitted, its detour factors.
+/// The capacitance per um of Steiner length in fF of the nets of the clock network from the kit
+/// of a library named `library`, if its file has a clock row.
+///
+/// # Errors
+/// As [`CTable::for_library`].
+pub fn clock_c_for_library(library: &str) -> Result<Option<f64>, Diagnostic> {
+    Ok(stored()?
+        .iter()
+        .find(|k| library.starts_with(&k.table.library))
+        .and_then(|k| k.clock_c))
+}
+
+/// The rate of the clock row of a kit file, `None` for a file without the key `clock`.
+fn clock_c(file: &Value) -> Result<Option<f64>, String> {
+    let Some(row) = file.get("clock") else {
+        return Ok(None);
+    };
+    row.get("c_ff_per_um")
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite() && *x > 0.0)
+        .map(Some)
+        .ok_or_else(|| "clock: `c_ff_per_um` is not a finite number above 0".to_owned())
+}
+
+/// The file of one kit: its table and, when fitted, its detour factors and its clock row.
 struct Kit {
     /// The capacitance by length.
     table: CTable,
     /// The detour factors by sink count.
     detour: Option<Detour>,
+    /// The capacitance per um of Steiner length of clock nets in fF.
+    clock_c: Option<f64>,
 }
 
 /// Reads the file of a kit.
@@ -166,6 +194,7 @@ fn kit(text: &str) -> Result<Kit, String> {
     Ok(Kit {
         table: CTable::parse(text)?,
         detour: Detour::parse(&v)?,
+        clock_c: clock_c(&v)?,
     })
 }
 
@@ -278,6 +307,38 @@ mod tests {
                 assert_eq!(r.anchor_um.to_bits(), a.to_bits());
                 assert_eq!(r.rate.to_bits(), c.to_bits());
             }
+        }
+    }
+
+    /// The clock row of each stored file is the pooled sum of its runs, and a file without one
+    /// or with a bad one is told apart.
+    #[test]
+    fn the_stored_clock_rows_are_the_pool_of_their_runs() {
+        for (text, library) in TABLES
+            .iter()
+            .zip(["sky130_fd_sc_hd__tt_025C_1v80", "asap7sc7p5t_INVBUF_RVT_TT"])
+        {
+            let v: Value = serde_json::from_str(text).unwrap();
+            let row = &v["clock"];
+            let runs = row["runs"].as_array().unwrap();
+            let sum = |k: &str| runs.iter().map(|r| r[k].as_f64().unwrap()).sum::<f64>();
+            assert_eq!(row["nets"], sum("nets"), "{library}");
+            let pooled = sum("extracted_c_ff") / sum("steiner_um");
+            let c = clock_c_for_library(library).unwrap().unwrap();
+            assert!((c - pooled).abs() < 1e-12, "{library}: {c} {pooled}");
+            assert!(
+                runs.iter()
+                    .all(|r| r["commit"].is_string() && r["design"].is_string())
+            );
+        }
+        assert_eq!(clock_c_for_library("another_kit").unwrap(), None);
+        assert_eq!(clock_c(&serde_json::json!({"rows": []})), Ok(None));
+        for bad in ["{\"clock\": {}}", "{\"clock\": {\"c_ff_per_um\": 0}}"] {
+            let e = clock_c(&serde_json::from_str(bad).unwrap()).unwrap_err();
+            assert!(
+                e.contains("clock: `c_ff_per_um` is not a finite number above 0"),
+                "{e}"
+            );
         }
     }
 

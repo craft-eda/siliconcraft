@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use sc_db::Snapshot;
+use craft_db::Snapshot;
 use sc_tiles::{Archive, Meta, TileId};
 use tokio::sync::watch;
 
@@ -82,7 +82,7 @@ pub(crate) struct View {
     /// when the view stops being the current one.
     pub(crate) jobs: crate::job::Jobs,
     /// The knobs of the view: its timer is built with them and its commands run with them.
-    pub(crate) knobs: Arc<sc_api::knob::KnobValues>,
+    pub(crate) knobs: Arc<craft_api::knob::KnobValues>,
 }
 
 impl View {
@@ -92,7 +92,7 @@ impl View {
         epoch: u64,
         changed: Option<Vec<TileId>>,
         file: Option<Arc<OwnedFile>>,
-        set: &sc_api::knob::KnobValues,
+        set: &craft_api::knob::KnobValues,
     ) -> Self {
         let cid = sc_tiles::hex(&tiles.meta().content_id);
         let world = tiles.meta().world;
@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     /// The snapshot of `db` and its pyramid, built in `dir`.
-    fn pyramid(db: &sc_db::Db, dir: &std::path::Path) -> (Arc<Snapshot>, Arc<Archive>) {
+    fn pyramid(db: &craft_db::Db, dir: &std::path::Path) -> (Arc<Snapshot>, Arc<Archive>) {
         let snap = Arc::new(db.snapshot());
         let p = crate::pyramid::build_by_content(dir, &snap.design, 1).unwrap();
         (snap, Arc::new(p.archive))
@@ -302,10 +302,10 @@ mod tests {
         assert!(!old.hier.retired());
         let mut t = db.begin();
         t.place(
-            sc_core::id::InstId::new(0),
-            sc_core::geom::Point { x: 3000, y: 200 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_core::id::InstId::new(0),
+            craft_core::geom::Point { x: 3000, y: 200 },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
         let _ = t.commit("move");

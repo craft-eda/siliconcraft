@@ -1,7 +1,7 @@
-//! The registered passes against the table of pass names (`sc_pass::names`): the id is in the
+//! The registered passes against the table of pass names (`craft_pass::names`): the id is in the
 //! table and the Rust type is the `UpperCamelCase` form of the id.
 
-use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
+use craft_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
     Canonicalize, ClockGating, Dce, DissolveAdders, ExpandArrayGet, ExpandMul, ExpandShiftx,
     ExpandXor, FfExtract, Gvn, InsertTies, LegalizeBooth, LogicCommand, Lower, MarkArrayReads,

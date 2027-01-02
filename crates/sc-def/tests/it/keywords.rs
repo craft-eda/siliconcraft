@@ -3,8 +3,8 @@
 //! match the `new in 5.8`, `new in 6.0` and `removed in 6.0` notes.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_format::coverage::{EXTRA, parse_inventory, report};
-use sc_format::lefdef::{Version, range};
+use craft_format::coverage::{EXTRA, parse_inventory, report};
+use craft_format::lefdef::{Version, range};
 
 #[test]
 fn the_inventory_and_the_table_match() {

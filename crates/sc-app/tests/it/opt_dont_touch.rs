@@ -6,8 +6,8 @@
 
 use std::fmt::Write as _;
 
-use sc_core::id::{InstId, NetId};
-use sc_db::{Design, MasterRef};
+use craft_core::id::{InstId, NetId};
+use craft_db::{Design, MasterRef};
 use serde_json::json;
 
 use super::opt_buffer::{BUF, setup_with};
@@ -61,7 +61,7 @@ fn run(
 ) -> (
     Design,
     Design,
-    Vec<sc_api::diag::Diagnostic>,
+    Vec<craft_api::diag::Diagnostic>,
     serde_json::Value,
 ) {
     let dir = tempfile::tempdir().unwrap();

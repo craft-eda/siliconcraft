@@ -8,12 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::library::PinDirection;
+use craft_db::{Design, LibSet, MasterRef, Txn};
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, MasterRef, Txn};
 use sc_synth::net_region::NetView;
 
 /// The smallest member of `family` (in area order, with the input gain capacitance of each)
@@ -95,7 +95,7 @@ pub struct RoundView<'a> {
 }
 
 /// The pins of `d` of instance `i` with their net, direction and name.
-fn pins_of_inst(d: &Design, i: InstId) -> Vec<(sc_core::id::PinId, Option<NetId>, String)> {
+fn pins_of_inst(d: &Design, i: InstId) -> Vec<(craft_core::id::PinId, Option<NetId>, String)> {
     d.pins_of(i)
         .into_iter()
         .map(|p| {
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(pick_drive(&[], 1.0, 4.0), None);
     }
 
-    use sc_db::Db;
+    use craft_db::Db;
 
     #[test]
     fn sizing_follows_reverse_topological_order_and_updates_loads() {
@@ -440,13 +440,15 @@ mod tests {
         t.set_libs(libs.clone()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let mut prev = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+        let mut prev = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
         let mut out = Vec::new();
         for k in 0..n {
-            let y = t.add_net(sc_db::ROOT_SCOPE, &format!("y{k}"), top).unwrap();
+            let y = t
+                .add_net(craft_db::ROOT_SCOPE, &format!("y{k}"), top)
+                .unwrap();
             let i = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("g{k}"),
                     top,
                     MasterRef::LibCell(cell),
@@ -590,14 +592,14 @@ mod tests {
 pub mod fixtures {
     use std::sync::{Arc, OnceLock};
 
-    use sc_core::id::{InstId, NetId};
-    use sc_db::{Db, LibSet, LoadedLib, MasterRef, Txn};
+    use craft_core::id::{InstId, NetId};
+    use craft_db::{Db, LibSet, LoadedLib, MasterRef, Txn};
     use sc_libbuild::{LibInputs, SourceFile, build};
 
     pub fn sky130() -> &'static LibSet {
         static S: OnceLock<LibSet> = OnceLock::new();
         S.get_or_init(|| {
-            let dir = sc_testdata::sky130_hd();
+            let dir = craft_testdata::sky130_hd();
             let file = |p: &std::path::Path| SourceFile {
                 bytes: std::fs::read(p).unwrap(),
                 path: p.display().to_string(),
@@ -633,13 +635,13 @@ pub mod fixtures {
         t.set_libs(libs.clone()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
-        let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
-        let n2 = t.add_net(sc_db::ROOT_SCOPE, "n2", top).unwrap();
+        let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(craft_db::ROOT_SCOPE, "b", top).unwrap();
+        let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
+        let n2 = t.add_net(craft_db::ROOT_SCOPE, "n2", top).unwrap();
         let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
             let i = t
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+                .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
                 .unwrap();
             for &(p, n) in pins {
                 let pin = t.add_pin(i, p).unwrap();
@@ -650,7 +652,9 @@ pub mod fixtures {
         let u1 = put(&mut t, "g0", "nand2_1", &[("A", a), ("B", b), ("Y", n1)]);
         let u2 = put(&mut t, "g1", "inv_1", &[("A", n1), ("Y", n2)]);
         for k in 0..fanout {
-            let o = t.add_net(sc_db::ROOT_SCOPE, &format!("o{k}"), top).unwrap();
+            let o = t
+                .add_net(craft_db::ROOT_SCOPE, &format!("o{k}"), top)
+                .unwrap();
             put(&mut t, &format!("s{k}"), "inv_4", &[("A", n2), ("Y", o)]);
         }
         let _ = t.commit("chain");

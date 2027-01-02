@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::{BKS0110, BKS0111, BKS0112};
 use crate::model::{Bookshelf, NodeKind, PinDir};
@@ -171,12 +171,12 @@ pub fn masters(b: &Bookshelf) -> Result<Masters, Vec<Diagnostic>> {
 mod tests {
     use super::*;
     use crate::model::{Net, NetPin, Node};
-    use sc_format::Spanned;
+    use craft_format::Spanned;
 
     fn sp(s: &str) -> Spanned<String> {
         Spanned {
             value: s.to_owned(),
-            span: sc_format::Span::from_range(0, 0),
+            span: craft_format::Span::from_range(0, 0),
         }
     }
 

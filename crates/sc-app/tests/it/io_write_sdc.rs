@@ -18,14 +18,14 @@ fn strip(v: &mut Value) {
     }
 }
 
-fn plain(ctx: &mut sc_kernel::Ctx) -> Value {
+fn plain(ctx: &mut craft_kernel::Ctx) -> Value {
     let snap = ctx.db.snapshot();
     let mut v = serde_json::to_value(&snap.design.constraints.cmds).unwrap();
     strip(&mut v);
     v
 }
 
-fn read(sdc: &str) -> sc_kernel::Ctx {
+fn read(sdc: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(

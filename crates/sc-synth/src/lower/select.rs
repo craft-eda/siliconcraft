@@ -1,8 +1,8 @@
 //! Selects: `mux` and `onehot_mux`.
 
-use sc_bit::Lit;
-use sc_db::{ArithKind, Role};
-use sc_word::OpId;
+use craft_bit::Lit;
+use craft_db::{ArithKind, Role};
+use craft_word::OpId;
 
 use super::logic::Gate;
 use super::{Lowerer, ModState, R};

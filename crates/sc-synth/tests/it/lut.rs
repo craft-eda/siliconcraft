@@ -11,8 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_kernel::determinism_check;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_kernel::determinism_check;
 use sc_synth::enumerate;
 use sc_synth::map::lut::{LutCover, LutMode, LutOpts, lut_check, lut_cover};
 

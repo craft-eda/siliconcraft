@@ -1,19 +1,19 @@
 //! `io.write_cell_models`: race-free Verilog models of the library cells.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_format::IO0002;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_io::gds::used_masters;
 use sc_io::verilog::{Selection, VLG0218, VLG0219, VLG0223, VLG0224, write_models};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The rows of instances that one chunk of the scan for the cells in use covers.
 const SCAN_ROWS: u32 = 1 << 16;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteCellModelsCmd));
 }
 
@@ -109,7 +109,7 @@ io.write_cell_models -path out/help/cells.v -label models
                 // The cells in use, from chunks of instance rows in parallel.
                 let d = &snap.design;
                 let chunks = d.insts.len().div_ceil(SCAN_ROWS) as usize;
-                let lists = sc_kernel::map_range(chunks, |c| {
+                let lists = craft_kernel::map_range(chunks, |c| {
                     let lo = u32::try_from(c).unwrap_or(u32::MAX) * SCAN_ROWS;
                     used_masters(d, lo..(lo + SCAN_ROWS).min(d.insts.len()))
                 });

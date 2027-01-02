@@ -29,12 +29,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{Bits, OpId, OpKind, OpSpec, Stage, ValueId, WModuleId, WordIr, check_stage};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{Bits, OpId, OpKind, OpSpec, Stage, ValueId, WModuleId, WordIr, check_stage};
 
 use crate::codes::SYN1729;
 use crate::lower::{ConstForm, const_digits};

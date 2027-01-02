@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The input is not UTF-8.
 pub const BLF0001: Code = Code::error("BLF0001");

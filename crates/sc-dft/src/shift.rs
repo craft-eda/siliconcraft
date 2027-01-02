@@ -46,13 +46,13 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::library::{FnVar, Function, Master, MasterClass, SeqKind};
-use sc_db::{Design, LibSet};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::library::{FnVar, Function, Master, MasterClass, SeqKind};
+use craft_db::{Design, LibSet};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
 use serde_json::json;
 
 use crate::codes::{NO_LIBRARY, NO_TOP, SHIFT_CELL_REFUTED, SHIFT_LINK_REFUTED, SHIFT_UNDECIDED};
@@ -147,7 +147,12 @@ impl ShiftReport {
 }
 
 /// One diagnostic per chain for the links of `part` (all parts for the undecided list).
-fn group(code: &sc_api::diag::Code, what: &str, list: &[LinkRef], part: Part) -> Vec<Diagnostic> {
+fn group(
+    code: &craft_api::diag::Code,
+    what: &str,
+    list: &[LinkRef],
+    part: Part,
+) -> Vec<Diagnostic> {
     let undecided = code.as_str() == SHIFT_UNDECIDED.as_str();
     let mut chains: Vec<&str> = list.iter().map(|l| l.chain.as_str()).collect();
     chains.dedup();
@@ -231,7 +236,7 @@ pub fn prove(
     if threads == 0 {
         run(design, libs, rec, conflicts)
     } else {
-        sc_kernel::run_at(threads, || run(design, libs, rec, conflicts))?
+        craft_kernel::run_at(threads, || run(design, libs, rec, conflicts))?
     }
 }
 
@@ -266,7 +271,7 @@ fn run(
             });
         }
     }
-    let outcomes = sc_kernel::try_map_costed(
+    let outcomes = craft_kernel::try_map_costed(
         &units,
         |u| u.cost,
         |_, u| prove_unit(&m, &vals, rec, u, conflicts),

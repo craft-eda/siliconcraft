@@ -1,7 +1,7 @@
 //! `resub -K 6 -N 2` on the whole stored body through the rewrite driver (`LogicCommand` for
 //! `resub`, `ResubGen` on `BitTarget`): the function is kept, the result is the same
 //! at any thread count, a decision that loses a claim is made again in a later wave, and the
-//! decisions are those of the port (`sc_logic::resub::evaluate`).
+//! decisions are those of the port (`craft_logic::resub::evaluate`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -9,13 +9,13 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr};
-use sc_db::Db;
-use sc_logic::AigOps as _;
-use sc_logic::resub::ResubParams;
-use sc_pass::Pass;
-use sc_pass::rewrite::{RoundCfg, RoundOut, run_round};
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr};
+use craft_db::Db;
+use craft_logic::AigOps as _;
+use craft_logic::resub::ResubParams;
+use craft_pass::Pass;
+use craft_pass::rewrite::{RoundCfg, RoundOut, run_round};
 use sc_synth::rewrite::{BitCfg, BitFaults, BitTarget, ResubGen};
 use sc_synth::{LogicCommand, ScriptCommand, StepReport};
 
@@ -23,7 +23,7 @@ use super::logic_command::{env, live_gates, random_module, subject};
 use super::rewrite_host::truth;
 
 fn text(ir: &BitIr) -> String {
-    sc_bit::text::print(ir, &Db::new().snapshot().design)
+    craft_bit::text::print(ir, &Db::new().snapshot().design)
 }
 
 fn run_with(ir: &BitIr, mut pass: LogicCommand) -> (BitIr, StepReport) {
@@ -83,7 +83,7 @@ fn the_result_is_the_same_text_at_1_8_and_16_threads() {
         // more roots than one wave (256), so there are several waves and retried decisions
         let (ir, _, _) = random_module(seed, 14, 3000, 8);
         let at = |threads: usize| {
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 let (after, rep) = run_host(&ir, ScriptCommand::Resub);
                 (text(&after), rep.spliced, rep.conflicts)
             })
@@ -137,9 +137,9 @@ fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
 /// `x & c` (the divisors `x` and `c`, one gate, one gate saved); region 0 holds the three gates
 /// and an array read on the gate `w` of its own freezes the region.
 fn frozen_region() -> (BitIr, BModuleId) {
-    use sc_bit::Lit;
-    use sc_core::id::DpRegionId;
-    use sc_db::Role;
+    use craft_bit::Lit;
+    use craft_core::id::DpRegionId;
+    use craft_db::Role;
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let r = Some(DpRegionId::new(0));
@@ -175,9 +175,9 @@ fn a_frozen_region_is_left_alone_by_the_host_and_resubstituted_without_the_guard
 /// Only that check refuses it: with `skip_fanout_limit` the splice applies it.
 #[test]
 fn a_decision_on_a_root_that_got_more_than_1000_readers_is_dropped_at_its_splice() {
-    use sc_logic::resub::{ResubParams, Scratch, evaluate};
-    use sc_logic::{AigOps as _, Fanouts as _, LocalLit, Prov};
-    use sc_pass::rewrite::Target as _;
+    use craft_logic::resub::{ResubParams, Scratch, evaluate};
+    use craft_logic::{AigOps as _, Fanouts as _, LocalLit, Prov};
+    use craft_pass::rewrite::Target as _;
     use sc_synth::rewrite::{BitRepl, BitWindow};
     let build = || {
         let mut ir = BitIr::new();

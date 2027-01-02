@@ -1,7 +1,7 @@
 //! The advice that goes with a length the database units cannot hold exactly.
 
-use sc_core::units::{DbuPerMicron, MAX_SCALE, UnitError};
-use sc_core::work::Probe;
+use craft_core::units::{DbuPerMicron, MAX_SCALE, UnitError};
+use craft_core::work::Probe;
 
 /// What to do about a length that is not whole DBU: the scale to use, or that none up to
 /// [`MAX_SCALE`] works. Empty for an error that a scale cannot fix. Starts with `; `.

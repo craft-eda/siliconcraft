@@ -6,10 +6,10 @@
 //! stage, sets the record of the copy and reports the counts, so one undo takes back the
 //! lowering and the copy together.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_core::id::DpRegionId;
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_core::id::DpRegionId;
+use craft_kernel::Env;
 use sc_synth::codes::{SYN0001, SYN1017};
 use sc_synth::{BoundaryPins, InlineOut, MatchLib, PlanRegions, boundary_pins};
 use sc_timing::cons::{LOOKUP_STEPS, LOOKUP_STEPS_PER_VERTEX};
@@ -50,8 +50,8 @@ fn n32(n: usize) -> u32 {
 /// one module stay two regions, named by the path and the old name. Returns the first id (none
 /// without a tag) and the count; the ids follow each other.
 fn add_regions(
-    t: &mut sc_db::Txn<'_>,
-    regions: &sc_db::DpRegionTable,
+    t: &mut craft_db::Txn<'_>,
+    regions: &craft_db::DpRegionTable,
     plan: &PlanRegions,
     hwm: u32,
 ) -> Result<(Option<u32>, u32), Diagnostic> {
@@ -67,7 +67,7 @@ fn add_regions(
             ));
         }
         let region = t.name(*regions.name.get(old.raw())).to_owned();
-        names.push(sc_core::hier_name::object_parts(path, &region).concat());
+        names.push(craft_core::hier_name::object_parts(path, &region).concat());
     }
     // The record of an arithmetic region goes to each copy of it; the parent is the copy of the
     // parent region in the same occurrence, when it has one.
@@ -89,7 +89,7 @@ fn add_regions(
                 let parent_id = parent.map(|i| DpRegionId::new(base + i));
                 t.add_dp_region_with(
                     name,
-                    sc_db::ArithRecord {
+                    craft_db::ArithRecord {
                         parent: parent_id,
                         ..*rec
                     },
@@ -126,9 +126,9 @@ fn add_regions(
 pub(super) fn find_boundary_pins(
     env: &mut Env,
     bit: &BitIr,
-    tops: &[sc_bit::BModuleId],
-    design: &sc_db::Design,
-    kept: &[sc_bit::BModuleId],
+    tops: &[craft_bit::BModuleId],
+    design: &craft_db::Design,
+    kept: &[craft_bit::BModuleId],
     lib: &MatchLib,
 ) -> Result<Option<BoundaryPins>, Diagnostic> {
     let wanted = sc_timing::cons::pin_patterns(&design.constraints);
@@ -172,9 +172,9 @@ pub(super) fn find_boundary_pins(
 /// when the matching ran over its budget.
 pub(super) fn find_surviving_pins(
     bit: &BitIr,
-    tops: &[sc_bit::BModuleId],
-    design: &sc_db::Design,
-    kept: &[sc_bit::BModuleId],
+    tops: &[craft_bit::BModuleId],
+    design: &craft_db::Design,
+    kept: &[craft_bit::BModuleId],
 ) -> Result<sc_synth::PinKeep, Diagnostic> {
     let wanted = sc_timing::cons::pin_patterns(&design.constraints);
     if wanted.patterns.is_empty() || kept.is_empty() {
@@ -194,7 +194,7 @@ pub(super) fn find_surviving_pins(
 /// `SYN0001` for a region tag that the design does not have or regions that do not follow each
 /// other.
 pub(super) fn add_copy_regions(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     out: &InlineOut,
     hwm: u32,
 ) -> Result<u32, Diagnostic> {
@@ -226,7 +226,7 @@ pub(super) fn add_copy_regions(
 /// # Errors
 /// The refusal of the dissolve.
 pub(super) fn finish_inline(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     ir: &BitIr,
     out: &InlineOut,
     regions_made: u32,

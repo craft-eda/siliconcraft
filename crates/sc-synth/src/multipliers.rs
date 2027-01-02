@@ -16,10 +16,10 @@
 //! Lowering has no choices ([`crate::arch`]); this module is how the tests reach the forms and
 //! nothing in the flow calls it.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_db::LibSet;
-use sc_word::WordIr;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_db::LibSet;
+use craft_word::WordIr;
 
 use crate::adders::{patterns, simulate};
 use crate::codes::SYN0434;

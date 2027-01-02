@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -57,7 +57,7 @@ fn session(dir: &Path) -> Ctx {
     ctx
 }
 
-fn write_sdf(ctx: &mut Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn write_sdf(ctx: &mut Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "io.write_sdf", ctx, p)
 }
 
@@ -103,7 +103,7 @@ fn every_sdf_instance_is_an_instance_of_the_written_netlist() {
     for divider in ["/", "."] {
         ctx.env.knobs.insert(
             "sdf.divider".to_owned(),
-            sc_api::knob::KnobValue::Str(divider.to_owned()),
+            craft_api::knob::KnobValue::Str(divider.to_owned()),
         );
         let sfile = dir.path().join("out.sdf");
         let out = write_sdf(&mut ctx, json!({"path": sfile})).unwrap();
@@ -112,8 +112,8 @@ fn every_sdf_instance_is_an_instance_of_the_written_netlist() {
         let text = std::fs::read_to_string(&sfile).unwrap();
         let sdf = sc_sdf::testing::parse(&text).unwrap();
         let bytes = std::fs::read(&vfile).unwrap();
-        let (net, _) = sc_verilog::read(&bytes, "out.v").unwrap();
-        let modules: BTreeMap<&str, &sc_verilog::model::Module> =
+        let (net, _) = craft_verilog::read(&bytes, "out.v").unwrap();
+        let modules: BTreeMap<&str, &craft_verilog::model::Module> =
             net.modules.iter().map(|m| (m.text(m.name), m)).collect();
         let sep = divider.chars().next().unwrap();
         let mut seen = Vec::new();
@@ -271,7 +271,7 @@ fn the_file_does_not_depend_on_the_threads() {
     )
     .unwrap();
     let b = dir.path().join("b.sdf");
-    sc_kernel::run_at(8, || {
+    craft_kernel::run_at(8, || {
         write_sdf(
             &mut ctx,
             json!({"path": b, "min_corner": "tt", "max_corner": "tt"}),

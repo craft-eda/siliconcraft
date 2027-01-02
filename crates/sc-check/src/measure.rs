@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use sc_kernel::run_at;
+use craft_kernel::run_at;
 
 use crate::cut::comb_cut;
 use crate::index::LocalIndex;

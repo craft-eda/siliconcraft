@@ -5,7 +5,7 @@
     reason = "tests: a failed unwrap is a failed test"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
 use sc_check::{ConeSim, LocalIndex, comb_cut, keyed, simulate};
 
 /// 40 inputs and a chain of gates over them; returns the module, the inputs and every node.

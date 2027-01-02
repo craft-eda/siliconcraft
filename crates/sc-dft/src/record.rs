@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{DpRegionId, InstId, PinId, PortId};
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef, Remap};
+use craft_core::id::{DpRegionId, InstId, PinId, PortId};
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef, Remap};
 use serde::{Deserialize, Serialize};
 
 /// The format byte of the section `scan.record`. A change of the layout of an existing field
@@ -220,7 +220,7 @@ fn end_of(e: &EndBody) -> ScanEnd {
 impl ScanRecord {
     /// The record of `design`, if it has one.
     #[must_use]
-    pub fn of(design: &sc_db::Design) -> Option<&ScanRecord> {
+    pub fn of(design: &craft_db::Design) -> Option<&ScanRecord> {
         design.ext::<ScanRecord>(&SCAN)
     }
 
@@ -513,7 +513,7 @@ impl Extension for ScanRecord {
         !self.chains.is_empty() || !self.inserted.is_empty()
     }
 
-    fn absorb(&self, cx: &sc_db::CommitCx<'_>) -> sc_db::Absorbed {
+    fn absorb(&self, cx: &craft_db::CommitCx<'_>) -> craft_db::Absorbed {
         crate::hook::absorb(self, cx)
     }
 

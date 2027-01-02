@@ -14,10 +14,10 @@
     reason = "a measurement: wall-clock time is its result, and nothing reads it back"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_kernel::{Job, run_at};
+use craft_sat::{BatSolver, Budget};
 use sc_check::{CheckOpts, Pairs, check_comb, comb_cut, id_key, pair, patterns, simulate};
-use sc_kernel::{Job, run_at};
-use sc_sat::{BatSolver, Budget};
 
 struct Rng(u64);
 

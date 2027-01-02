@@ -17,15 +17,15 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PinId};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PinId};
+use craft_db::{LibSet, MasterRef, Txn};
 use sc_ctree::{Obj, Role};
 use sc_cts::codes::{GATES_DRIVE_TREE, GATES_OVER_SLEW, GATES_SIZED};
 use sc_cts::dme::NONE;
 use sc_cts::model::Drive;
 use sc_cts::{DelayModel as _, NodeKind};
-use sc_db::{LibSet, MasterRef, Txn};
 use sc_opt::ResizePlan;
 use sc_timing::stage::StageSink;
 
@@ -96,7 +96,7 @@ pub(super) fn larger(libs: &LibSet, cell: LibCellId) -> Vec<LibCellId> {
     reason = "the loads, the choice and the edit of one step; short names of the transaction and its design"
 )]
 pub(super) fn size(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     t: &mut Txn<'_>,
     libs: &LibSet,
     e: &Edit<'_>,
@@ -206,7 +206,7 @@ pub(super) fn size(
                 }
                 _ => continue,
             };
-            wire += e.cells.model.wire.cap(sc_core::geom::manhattan(at, pt));
+            wire += e.cells.model.wire.cap(craft_core::geom::manhattan(at, pt));
             loads.push(StageSink {
                 at: pt,
                 cap_ff: cap,
@@ -243,7 +243,7 @@ pub(super) fn size(
             .or_insert_with(|| larger(libs, g.start));
     }
     let limit = e.lim.share * e.lim.max_slew_ps;
-    let chosen = sc_kernel::try_map(&gates, |_, g| {
+    let chosen = craft_kernel::try_map(&gates, |_, g| {
         let est = |c: LibCellId| {
             if let Some(h) = e.model.roots.get(g.input, c)
                 && let Some(d) = e
@@ -378,7 +378,7 @@ pub(super) fn size(
             &mut names,
             &[],
             &resizes,
-            sc_db::InstOrigin::Netlist,
+            craft_db::InstOrigin::Netlist,
             &e.marks,
         )?;
     }

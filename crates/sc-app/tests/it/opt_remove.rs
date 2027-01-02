@@ -17,13 +17,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
-use sc_core::id::{InstId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::library::MasterIo;
-use sc_db::view::{ViewOpts, view};
-use sc_db::{Design, InstOrigin};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::id::{InstId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::library::MasterIo;
+use craft_db::view::{ViewOpts, view};
+use craft_db::{Design, InstOrigin};
+use craft_kernel::Ctx;
 use sc_opt::Hier;
 use sc_opt::codes::REMOVAL_CHECK_ALL;
 use sc_opt::remove::{Guard, Named, Scope, verify};
@@ -50,7 +50,7 @@ fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
 }
 
 fn remove(reg: &sc_app::Registry, c: &mut Ctx, params: Value, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || call(reg, c, "remove_buffers", params))
+    craft_kernel::run_at(threads, || call(reg, c, "remove_buffers", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message))
 }
@@ -365,10 +365,10 @@ fn the_check_rejects_a_deleted_clock_buffer_under_scope_all() {
         .collect();
     fn edit<'a>(
         c: &'a mut Ctx,
-        moved: &[sc_core::id::PinId],
+        moved: &[craft_core::id::PinId],
         clk: NetId,
         cb: InstId,
-    ) -> sc_db::Txn<'a> {
+    ) -> craft_db::Txn<'a> {
         let mut txn = c.db.begin();
         for &p in moved {
             txn.connect(p, Some(clk)).unwrap();
@@ -483,7 +483,7 @@ fn a_buffer_in_an_arithmetic_region_leaves_the_other_tags() {
     // The region keeps the cell that stays, and the other region is unchanged.
     assert_eq!(d.insts.dp_region_of(inst(&d, "f0")), Some(r));
     assert_eq!(d.insts.dp_region_of(inst(&d, "f1")), Some(other));
-    let members = |reg: sc_core::id::DpRegionId| {
+    let members = |reg: craft_core::id::DpRegionId| {
         (0..d.insts.len())
             .map(InstId::new)
             .filter(|&i| d.insts.is_alive(i) && d.insts.dp_region_of(i) == Some(reg))

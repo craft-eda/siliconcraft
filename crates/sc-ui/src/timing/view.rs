@@ -15,8 +15,8 @@
     reason = "layout and geometry code with short coordinates; one function per panel"
 )]
 
+use craft_ui_adapter::docking::Panel;
 use egui::{Color32, Pos2, Rect, RichText, Ui, Vec2};
-use sc_craft_adapter::docking::Panel;
 
 use super::path::{self, Row, RowKind};
 use super::{Check, Timing, bin_label, bin_note};

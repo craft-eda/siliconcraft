@@ -38,10 +38,10 @@
     reason = "a module has fewer than MAX_NODES nodes, a cut has at most six leaves, and every node a lookup asks for is in the sorted ID list that the cuts and the demands built"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::LibCellId;
 use sc_check::comb_cut;
-use sc_core::id::LibCellId;
 
 use super::delay::Fs;
 use super::engine::CoverInput;
@@ -351,7 +351,7 @@ pub fn cover_groups_counted(
         flop_qn: &[],
         timed: None,
         live: None,
-        chunk_cost: sc_kernel::TASK_COST,
+        chunk_cost: craft_kernel::TASK_COST,
     };
     let r = area_mapper(lib).cover(&input)?;
     Ok((r.cover, r.stats.ties))
@@ -433,7 +433,7 @@ pub fn cover_timed_groups(
         flop_qn: &[],
         timed: Some(timed),
         live: None,
-        chunk_cost: sc_kernel::TASK_COST,
+        chunk_cost: craft_kernel::TASK_COST,
     };
     Ok(area_mapper(lib).cover(&input)?.cover)
 }

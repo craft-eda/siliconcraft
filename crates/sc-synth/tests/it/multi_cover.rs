@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
 use sc_check::comb_cut;
 use sc_synth::map::multi::{Group, find};
 use sc_synth::map::{enumerate_priced_nodes, enumerate_slot_nodes};
@@ -57,7 +57,7 @@ fn cover_of(ir: &BitIr, m: BModuleId, on: bool) -> (Cover, Vec<Group>) {
     }
 }
 
-fn name(cell: sc_core::id::LibCellId) -> String {
+fn name(cell: craft_core::id::LibCellId) -> String {
     libs()
         .master(cell)
         .name
@@ -241,7 +241,12 @@ fn only(keep: &[&str]) -> sc_synth::MatchLib {
         .map(|k| format!("sky130_fd_sc_hd__{k}"))
         .collect();
     let patterns: Vec<String> = (0..libs().cell_count())
-        .map(|i| libs().master(sc_core::id::LibCellId::new(i)).name.clone())
+        .map(|i| {
+            libs()
+                .master(craft_core::id::LibCellId::new(i))
+                .name
+                .clone()
+        })
         .filter(|n| !keep.contains(n))
         .collect();
     sc_synth::MatchLib::new(libs(), &sc_synth::DontUse::new(&patterns).unwrap()).unwrap()
@@ -309,12 +314,12 @@ fn the_netlist_does_not_depend_on_the_thread_count() {
         let out = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap();
         (out.pairs, out.stats.clone())
     };
-    let first = sc_kernel::determinism_check(run);
+    let first = craft_kernel::determinism_check(run);
     assert_eq!((first.0.taken, first.0.taken_pairs), (21, 21));
     assert_eq!(first.1.gates, 21);
     for threads in [1, 8] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads}"
         );
@@ -346,7 +351,7 @@ fn the_rounds_of_the_flow_are_the_same_at_2_and_8_threads_and_absent_at_1() {
         ..MapOpts::default()
     };
     let run = |threads: usize| {
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let mut db = new_db();
             let mut t = db.begin();
             let out = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap();

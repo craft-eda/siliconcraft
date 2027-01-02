@@ -16,10 +16,10 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, LibCellId, NetId, PinId};
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, LibCellId, NetId, PinId};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
@@ -36,7 +36,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -101,7 +101,7 @@ pub fn knobs(wire: &str) -> TimingKnobs {
 /// A timer of `db`, up to date.
 pub fn timer(db: &Db, wire: &str) -> Timer {
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let (mut t, _) = Timer::from_db(
         db,
         &at,
@@ -151,12 +151,12 @@ impl Shape {
 
 struct Build<'a, 't> {
     t: &'a mut Txn<'t>,
-    top: sc_core::id::ModuleId,
+    top: craft_core::id::ModuleId,
     r: Rng,
     n_inst: usize,
     n_net: usize,
     clk: NetId,
-    ports: Vec<(sc_core::id::PortId, i32, i32)>,
+    ports: Vec<(craft_core::id::PortId, i32, i32)>,
     n_port: usize,
 }
 
@@ -164,7 +164,7 @@ impl Build<'_, '_> {
     fn net(&mut self) -> NetId {
         self.n_net += 1;
         self.t
-            .add_net(sc_db::ROOT_SCOPE, &format!("n{}", self.n_net), self.top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("n{}", self.n_net), self.top)
             .unwrap()
     }
 
@@ -173,7 +173,7 @@ impl Build<'_, '_> {
         let i = self
             .t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{}", self.n_inst),
                 self.top,
                 MasterRef::LibCell(cell(cell_name)),
@@ -290,7 +290,7 @@ pub fn design(seed: u64) -> Db {
     t.set_libs(sky130().clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
+    let clk = t.add_net(craft_db::ROOT_SCOPE, "clk", top).unwrap();
     let cp = t.add_port(top, "clk", None, PortDir::Input).unwrap();
     t.connect_port(cp, Some(clk)).unwrap();
     let mut b = Build {
@@ -387,7 +387,7 @@ pub fn pin_of(db: &Db, i: InstId, pin: &str) -> PinId {
 /// The change of the slack the timer's cone trial gives for `mv`.
 pub fn trial(t: &mut Timer, db: &Db, mv: &sc_timing::Move) -> sc_timing::Delta {
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     t.evaluate(
         mv,
         SC,

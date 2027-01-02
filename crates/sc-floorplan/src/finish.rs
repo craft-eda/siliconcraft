@@ -15,13 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, centre2, place_rect, sideways};
+use craft_core::id::{InstId, IoPinId, LayerId, LibCellId, ModuleId, PortId};
+use craft_db::library::io::IoRole;
+use craft_db::library::{Library, Master};
+use craft_db::{Design, LibSet};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, centre2, place_rect, sideways};
-use sc_core::id::{InstId, IoPinId, LayerId, LibCellId, ModuleId, PortId};
-use sc_db::library::io::IoRole;
-use sc_db::library::{Library, Master};
-use sc_db::{Design, LibSet};
 use sc_pins::io::GUIDES;
 use sc_pins::{IoRules, MadeKind, MadePad, RingPin, RingRun};
 
@@ -147,7 +147,7 @@ fn turned(side: Side, o: Orient) -> Side {
     reason = "the cell size and the side bits"
 )]
 pub(crate) fn abut_sides(m: &Master) -> Result<[Side; 2], String> {
-    use sc_db::library::io::ClassSub::{
+    use craft_db::library::io::ClassSub::{
         EndcapBottomLeft, EndcapBottomRight, EndcapTopLeft, EndcapTopRight,
     };
     match m.io.as_ref().and_then(|i| i.sub) {

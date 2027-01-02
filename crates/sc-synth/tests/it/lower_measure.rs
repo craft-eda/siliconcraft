@@ -15,11 +15,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
+use craft_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
 use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
-use sc_word::{OpId, OpKind, OpSpec, ValueId, WModuleId, WordIr};
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -29,7 +29,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 }
 
 fn sky130() -> LibSet {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())

@@ -7,13 +7,13 @@
     reason = "test code"
 )]
 
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 use sc_opt::usable_buffers;
 use sc_synth::DontUse;
 
 use crate::common::{cell, libset};
 
-fn names(libs: &sc_db::LibSet, ids: &[LibCellId]) -> Vec<String> {
+fn names(libs: &craft_db::LibSet, ids: &[LibCellId]) -> Vec<String> {
     ids.iter().map(|&i| libs.master(i).name.clone()).collect()
 }
 
@@ -79,9 +79,9 @@ fn a_list_that_the_filters_empty_is_opt0001() {
 
 #[test]
 fn the_width_in_sites_is_exact_or_none() {
-    use sc_core::geom::Point;
-    use sc_core::id::SiteId;
-    use sc_db::library::{Site, SiteClass, Symmetry};
+    use craft_core::geom::Point;
+    use craft_core::id::SiteId;
+    use craft_db::library::{Site, SiteClass, Symmetry};
     use sc_opt::width_in_sites;
 
     let libs = libset();

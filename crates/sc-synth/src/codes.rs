@@ -5,7 +5,7 @@
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the trial placement knobs, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
 //! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner and `SYN17xx` the expansion of array ops. The tie codes keep their `APP09xx` numbers.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The result of a pass fails the IR verifier.
 pub const SYN0001: Code = Code::error("SYN0001");

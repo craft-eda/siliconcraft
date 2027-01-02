@@ -3,11 +3,11 @@
 //!
 //! Every pass over the rows of the design runs in parallel (see [`Netlist::new`]).
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::library::{PinDirection, SeqKind};
-use sc_db::{Design, LibSet, MasterRef, PortDir};
-use sc_kernel::{compact, map_range, min_into, row_offsets, scatter};
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::library::{PinDirection, SeqKind};
+use craft_db::{Design, LibSet, MasterRef, PortDir};
+use craft_kernel::{compact, map_range, min_into, row_offsets, scatter};
 
 use crate::codes::{RPL0002, RPL0004};
 use crate::mapping::{Class, FIRST, OtherSeq};
@@ -68,7 +68,7 @@ pub struct Netlist<'a> {
 /// the other kinds. `None` for a combinational cell. The one rule of what a flop is: an
 /// edge-triggered cell with a next-state function that is no clock gate.
 #[must_use]
-pub fn seq_class(m: &sc_db::library::Master) -> Option<Result<(), &'static str>> {
+pub fn seq_class(m: &craft_db::library::Master) -> Option<Result<(), &'static str>> {
     let seq = m.seq.as_ref()?;
     Some(if seq.kind == SeqKind::Latch {
         Err("latch")
@@ -83,7 +83,7 @@ pub fn seq_class(m: &sc_db::library::Master) -> Option<Result<(), &'static str>>
 
 /// Whether the library cell is a flop ([`seq_class`]).
 #[must_use]
-pub fn is_flop(m: &sc_db::library::Master) -> bool {
+pub fn is_flop(m: &craft_db::library::Master) -> bool {
     matches!(seq_class(m), Some(Ok(())))
 }
 
@@ -199,7 +199,7 @@ impl<'a> Netlist<'a> {
         unknown_pins.n = unknown.len();
         for &p in unknown.iter().take(FIRST) {
             let inst = inst_of_row[design.pins.inst.get(p).index()] as usize;
-            unknown_pins.first.push(sc_core::hier_name::object(
+            unknown_pins.first.push(craft_core::hier_name::object(
                 &design.inst_name(insts[inst].row),
                 design.names.get(design.pins.port.get(p).raw()),
             ));
@@ -214,13 +214,13 @@ impl<'a> Netlist<'a> {
             let bit = *design.ports.bit.get(i);
             let net = design
                 .ports
-                .net_of(sc_core::id::PortId::new(i))
+                .net_of(craft_core::id::PortId::new(i))
                 .map_or(NONE, |n| pos[n.index()]);
             PortRec {
                 name: if bit == i32::MIN {
                     name
                 } else {
-                    sc_core::names::bus_bit_name(&name, bit)
+                    craft_core::names::bus_bit_name(&name, bit)
                 },
                 input: *design.ports.dir.get(i) == PortDir::Input,
                 net,
@@ -267,7 +267,7 @@ impl<'a> Netlist<'a> {
 
     /// The library cell master of instance `k`.
     #[must_use]
-    pub fn master(&self, k: usize) -> &sc_db::library::Master {
+    pub fn master(&self, k: usize) -> &craft_db::library::Master {
         self.libs.master(self.insts[k].lc)
     }
 
@@ -328,7 +328,7 @@ impl<'a> Netlist<'a> {
                 matches!(p.direction, PinDirection::Output)
                     && !matches!(
                         p.use_,
-                        sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                        craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
                     )
             })
             .map(|(i, _)| i)
@@ -341,10 +341,10 @@ impl<'a> Netlist<'a> {
         let m = self.master(k);
         self.outputs(k).find_map(|o| {
             let f = m.pins[o].function.as_ref()?;
-            let sc_db::library::Function::TruthTable { vars, bits } = f else {
+            let craft_db::library::Function::TruthTable { vars, bits } = f else {
                 return None;
             };
-            if vars.as_slice() != [sc_db::library::FnVar::State(0)] || bits & 3 != 0b10 {
+            if vars.as_slice() != [craft_db::library::FnVar::State(0)] || bits & 3 != 0b10 {
                 return None;
             }
             let n = self.pins(k)[o];

@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The share of nets whose activity is a default.
 pub const DEFAULTED: Code = Code::note("PWR0001");

@@ -10,7 +10,7 @@
 //! (the reference writes some examples so and asks for a space only inside a point, Preface
 //! p. 9); `a(1)` stays one word.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::Span;
 use crate::codes::DEF0001;
@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(d.code(), DEF0001);
         assert_eq!(
             d.locations,
-            vec![sc_api::diag::Location::Span {
+            vec![craft_api::diag::Location::Span {
                 file: "t.def".into(),
                 start: 2,
                 end: 6

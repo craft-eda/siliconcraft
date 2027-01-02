@@ -18,13 +18,13 @@
 //! reference pin placer, see `sc_pins`. The routing tracks follow the reference floorplanner,
 //! see [`crate::tracks`]; the pins take their slots on the tracks the plan makes.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LayerId, PortId};
-use sc_core::names::NameLookup;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{MasterClass, Site, SiteClass};
-use sc_db::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::{InstId, LayerId, PortId};
+use craft_core::names::NameLookup;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{MasterClass, Site, SiteClass};
+use craft_db::{
     BlockFrames, Design, MasterRef, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, Snapshot,
 };
 
@@ -446,7 +446,7 @@ fn committed_slots(
             index.get(t.port.get(i)).map(|&port| PinAt {
                 port,
                 at: *t.at.get(i),
-                layer: t.layer_of(sc_core::id::IoPinId::new(i)),
+                layer: t.layer_of(craft_core::id::IoPinId::new(i)),
                 shape: Some(*t.shape.get(i)),
             })
         })
@@ -876,14 +876,14 @@ fn blocks_pack_in(
     skyline_pack_order(blocks, &by_side, (core_w, core_h), (site_w, row_h))
 }
 
-fn routing_layer_id(libs: &sc_db::LibSet, name: &str) -> Option<LayerId> {
+fn routing_layer_id(libs: &craft_db::LibSet, name: &str) -> Option<LayerId> {
     let id = libs.layer(name)?;
-    (libs.layers()[id.index()].kind == sc_db::library::LayerKind::Routing).then_some(id)
+    (libs.layers()[id.index()].kind == craft_db::library::LayerKind::Routing).then_some(id)
 }
 
 /// True when every layer requested by `pins` has a valid default track rule in `track_rules`.
 fn all_pin_layers_have_rules(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     track_rules: &tracks::Rules,
     pins: &PinRequest,
 ) -> bool {
@@ -902,7 +902,7 @@ fn all_pin_layers_have_rules(
     reason = "analytical perimeter seed refined by exact binary search"
 )]
 fn pad_limited_seed(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     track_rules: &tracks::Rules,
     pins: &PinRequest,
     need: usize,
@@ -941,7 +941,7 @@ fn pad_limited_seed(
 }
 
 struct FlatAreaSpec<'a> {
-    libs: &'a sc_db::LibSet,
+    libs: &'a craft_db::LibSet,
     site: &'a Site,
     site_name: &'a str,
     track_rules: &'a tracks::Rules,
@@ -1454,17 +1454,17 @@ struct Areas {
 )]
 fn cell_area(
     d: &Design,
-    libs: &sc_db::LibSet,
-    top: sc_core::id::ModuleId,
+    libs: &craft_db::LibSet,
+    top: craft_core::id::ModuleId,
     macros: Option<MacroMode>,
     scope: Scope,
     frames: Option<&BlockFrames>,
 ) -> Result<Areas, Diagnostic> {
     // The modules whose instances count: the top module, or every module it reaches (the blocks
     // of `frames` are not entered).
-    let cut = frames.and_then(|_| sc_db::hier::block_flags(d));
+    let cut = frames.and_then(|_| craft_db::hier::block_flags(d));
     let reached: Option<Vec<Option<String>>> = if scope == Scope::Flat {
-        Some(sc_db::hier::module_prefixes_cut_or_diagnostic(
+        Some(craft_db::hier::module_prefixes_cut_or_diagnostic(
             d,
             cut.as_deref(),
         )?)
@@ -1479,7 +1479,7 @@ fn cell_area(
     let mut modules: Vec<String> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
     let mut unframed: Vec<String> = Vec::new();
-    let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let record = d.ext::<craft_db::HierRecord>(&craft_db::HIER);
     let mut blocks: Vec<Block> = Vec::new();
     for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) {
@@ -1616,8 +1616,8 @@ fn cell_area(
 #[allow(clippy::many_single_char_names, reason = "box corners")]
 fn check_pads(
     d: &Design,
-    libs: &sc_db::LibSet,
-    top: sc_core::id::ModuleId,
+    libs: &craft_db::LibSet,
+    top: craft_core::id::ModuleId,
     scope: Scope,
     die: Rect,
     core: Rect,
@@ -1641,7 +1641,7 @@ fn check_pads(
         if m.class != MasterClass::Pad {
             continue;
         }
-        let (w, h) = if sc_core::geom::sideways(*d.insts.orient.get(i)) {
+        let (w, h) = if craft_core::geom::sideways(*d.insts.orient.get(i)) {
             (m.size.y, m.size.x)
         } else {
             (m.size.x, m.size.y)
@@ -1751,7 +1751,7 @@ fn place_macros(
 }
 
 /// The live ports of the top module in port ID order.
-fn top_ports(d: &Design, top: sc_core::id::ModuleId) -> Vec<PortId> {
+fn top_ports(d: &Design, top: craft_core::id::ModuleId) -> Vec<PortId> {
     (0..d.ports.len())
         .filter(|&i| *d.ports.alive.get(i) && *d.ports.module.get(i) == top)
         .map(PortId::new)

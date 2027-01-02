@@ -14,8 +14,8 @@
 //! Every mask is a pure function of the design and the position, so the marks, the check of the
 //! repair and the written wiring agree and no thread count changes it.
 
-use sc_core::geom::Point;
-use sc_core::mask::{Mask, ViaMask};
+use craft_core::geom::Point;
+use craft_core::mask::{Mask, ViaMask};
 
 /// The masks of one layer that the router reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

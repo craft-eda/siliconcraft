@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{ErasedCommand, Registry};
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::command::{ErasedCommand, Registry};
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::netlist_text::NetlistText;
 
 #[derive(Default)]
@@ -28,7 +28,7 @@ impl Registry<Ctx> for Collect {
         self.knobs.extend(defs);
     }
 
-    fn add_codes(&mut self, _: &[sc_api::diag::CodeInfo]) {}
+    fn add_codes(&mut self, _: &[craft_api::diag::CodeInfo]) {}
 }
 
 fn collect() -> Collect {
@@ -40,8 +40,8 @@ fn collect() -> Collect {
     c.knobs.extend(sc_synth::knobs::SynthKnobs::defs());
     c.knobs.extend(sc_synth::MapKnobs::defs());
     c.knobs.extend(sc_check::CheckKnobs::defs());
-    c.knobs.extend(sc_sat::SatKnobs::defs());
-    c.knobs.push(sc_kernel::backend_knob("sta"));
+    c.knobs.extend(craft_sat::SatKnobs::defs());
+    c.knobs.push(craft_kernel::backend_knob("sta"));
     c
 }
 
@@ -54,11 +54,11 @@ fn run(
 ) -> (
     String,
     String,
-    Result<serde_json::Value, sc_api::diag::Diagnostic>,
+    Result<serde_json::Value, craft_api::diag::Diagnostic>,
 ) {
     let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(CASE);
     let file = std::fs::read_to_string(&path).unwrap();
-    let case = sc_lit::Case::parse(&file).unwrap();
+    let case = craft_lit::Case::parse(&file).unwrap();
     let base = path.parent().unwrap();
     let read = || NetlistText::read(&case.input, path.to_str().unwrap(), base).unwrap();
     let before = read().print().unwrap();
@@ -83,7 +83,7 @@ fn run(
         ctx.env.knobs.insert(k.to_owned(), KnobValue::Bool(true));
     }
     let cmd = reg.commands.get("optimize").unwrap();
-    let (r, ctx) = sc_kernel::run_at(1, || {
+    let (r, ctx) = craft_kernel::run_at(1, || {
         let r = cmd.run_json(&mut ctx, serde_json::json!({}));
         (r, ctx)
     })

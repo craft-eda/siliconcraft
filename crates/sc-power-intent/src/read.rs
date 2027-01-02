@@ -5,8 +5,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::Design;
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::Design;
 use sc_upf::{DesignView, FileError, Files, Intent, ReadOpts};
 
 use crate::codes::{FILE_TOO_BIG, INPUT_TOO_BIG, NOT_REGULAR, RECORD_EXISTS};

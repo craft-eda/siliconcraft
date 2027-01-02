@@ -31,13 +31,13 @@
     reason = "short names of bins and rectangles; bins are below 256 and coordinates are checked against the tile"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_tiles::hier::{HBin, HCell, HUE_MASK, HierTile, MACRO, MAX_FEATURES, SELECTED, encode};
 use sc_tiles::{TileId, World};
 
 use super::cover::{Far, TILE_BINS};
 use super::index::HierIndex;
-use sc_cmd_base::codes::INSPECT_INVALID;
+use craft_cmd_base::codes::INSPECT_INVALID;
 
 /// Tiles of the cell path with more cells than this are drawn as bins.
 pub const VECTOR_MAX: usize = 24_000;

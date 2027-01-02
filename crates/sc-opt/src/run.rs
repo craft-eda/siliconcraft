@@ -61,14 +61,14 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, manhattan};
+use craft_core::id::{LibCellId, ModuleId};
+use craft_kernel::try_map_costed;
 use sc_buffer::choose::{Stage, by_area, largest, pick, pick_timed};
 use sc_buffer::cluster::{Cx, Over, centroid};
 use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len};
 use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
-use sc_core::geom::{Point, manhattan};
-use sc_core::id::{LibCellId, ModuleId};
-use sc_kernel::try_map_costed;
 use sc_steiner::Lut;
 
 use crate::codes::{
@@ -294,9 +294,9 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         (input.keep_port, input.segs.segs.first().map(|s| s.entry))
     {
         let seg = &input.segs.segs[0];
-        let moved: std::collections::BTreeSet<sc_core::id::PinId> =
+        let moved: std::collections::BTreeSet<craft_core::id::PinId> =
             b.plan.moves.iter().map(|m| m.pin).collect();
-        let stay_pins: Vec<sc_core::id::PinId> = seg
+        let stay_pins: Vec<craft_core::id::PinId> = seg
             .sinks
             .iter()
             .copied()
@@ -1256,7 +1256,7 @@ impl Builder<'_> {
     fn drive_far(
         &mut self,
         module: ModuleId,
-        net: sc_core::id::NetId,
+        net: craft_core::id::NetId,
         fixed: &[Fixed],
     ) -> Result<Result<Term, String>, Diagnostic> {
         let at = centroid(fixed.iter().map(|f| f.at));

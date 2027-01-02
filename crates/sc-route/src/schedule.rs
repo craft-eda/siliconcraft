@@ -32,7 +32,7 @@
     reason = "short names for nets, boxes and sides"
 )]
 
-use sc_kernel::sort_by_key;
+use craft_kernel::sort_by_key;
 
 use crate::maze::MazeBox;
 

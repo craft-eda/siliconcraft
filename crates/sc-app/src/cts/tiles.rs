@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_ctree::ClockTreeRecord;
 use sc_ctree::record::{Role, Tree};
 use sc_tiles::ctree::{CtreeTile, MAX_FEATURES, Point, Segment};
@@ -156,7 +156,7 @@ pub(crate) fn render_capped(
         // parallel and join in order, so a tile that covers a whole big tree is not a serial
         // pass over it.
         let chunks: Vec<&[u32]> = cand.chunks(CHUNK).collect();
-        let kept = sc_kernel::try_map(&chunks, |_, ch| {
+        let kept = craft_kernel::try_map(&chunks, |_, ch| {
             Ok(ch
                 .iter()
                 .copied()
@@ -164,10 +164,10 @@ pub(crate) fn render_capped(
                 .collect::<Vec<u32>>())
         })?;
         let mut cand: Vec<u32> = kept.concat();
-        sc_kernel::sort_by_key(&mut cand, |&i| i);
+        craft_kernel::sort_by_key(&mut cand, |&i| i);
         cand.dedup();
         let chunks: Vec<&[u32]> = cand.chunks(CHUNK).collect();
-        let counts = sc_kernel::try_map(&chunks, |_, ch| {
+        let counts = craft_kernel::try_map(&chunks, |_, ch| {
             Ok(ch.iter().filter(|&&i| tree.role(i) == Role::Sink).count())
         })?;
         let n: usize = counts.iter().sum();
@@ -187,7 +187,7 @@ pub(crate) fn render_capped(
             p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3]
         };
         let chunks: Vec<&[u32]> = cand.chunks(CHUNK).collect();
-        let rows = sc_kernel::try_map(&chunks, |_, ch| {
+        let rows = craft_kernel::try_map(&chunks, |_, ch| {
             let mut segs = Vec::new();
             let mut pts = Vec::new();
             for &i in *ch {
@@ -234,11 +234,11 @@ pub(crate) fn render_capped(
 /// # Errors
 /// The errors of the timer, of the parallel map, and `APP1412` for a busy timer.
 pub fn tile(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     model: &Arc<TimerModel>,
     world: &World,
     id: TileId,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
     let Some(rec) = ClockTreeRecord::of(&snap.design).filter(|r| r.is_live()) else {
         return Ok(None);
@@ -249,7 +249,7 @@ pub fn tile(
         aggs.push(model.cached(&format!("ctree-agg-{k}"), || {
             let mut lease = TimerModel::lease(Arc::clone(model)).map_err(|_| {
                 Diagnostic::new(
-                    sc_cmd_base::codes::SERVED_TIMER_BUSY,
+                    craft_cmd_base::codes::SERVED_TIMER_BUSY,
                     "the timer of the served view is in use by another request; ask again",
                 )
             })?;

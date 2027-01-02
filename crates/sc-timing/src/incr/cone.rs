@@ -47,12 +47,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{DpRegionId, InstId, LibCellId, NetId, PinId};
-use sc_db::MasterRef;
-use sc_db::library::{ArcKind as LibArcKind, Sense};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{DpRegionId, InstId, LibCellId, NetId, PinId};
+use craft_db::MasterRef;
+use craft_db::library::{ArcKind as LibArcKind, Sense};
+use craft_kernel::Job;
 
 use crate::checks::flop::required_at;
 use crate::codes::{
@@ -78,7 +78,7 @@ use crate::wire::Fallback;
 use crate::wire::ceff::arc_resistance;
 use crate::wire::pi::Pi;
 use crate::wire::shape_cache::arc_shape;
-use sc_db::PlacementView;
+use craft_db::PlacementView;
 use sc_steiner::Lut;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -359,7 +359,7 @@ thread_local! {
 /// it takes 2.0 s on one thread and 2.2 s on 16.
 ///
 /// Why this value: it is the threshold of the kernel for a wave on the calling thread
-/// (`sc_kernel::INLINE_WAVE`, 1024 vertices), tuned in one place. For the cone it is the
+/// (`craft_kernel::INLINE_WAVE`, 1024 vertices), tuned in one place. For the cone it is the
 /// smallest bound of the sweep (256, 512, 1024, 2048, 4096, never) at which the CPU time of the
 /// recovery is level on both designs, so a wider level, whose work is worth the wake, stays on
 /// the pool. The numbers are on the design page "Incremental timing".
@@ -368,7 +368,7 @@ thread_local! {
 /// on the split. The serial part is bounded by the constant times the work of one vertex for
 /// each level. The forward pass of the local update has no such bound (`eval_reusing`): its
 /// levels are worth the pool in the delay modes with wires.
-const POOL_FROM: usize = sc_kernel::INLINE_WAVE;
+const POOL_FROM: usize = craft_kernel::INLINE_WAVE;
 
 /// [`POOL_FROM`] for a timer with a wire model (`wired`): there a vertex that computes in full
 /// solves its stage on the wire (the effective capacitance, the driver waveform, the sink
@@ -1673,8 +1673,8 @@ impl Timer {
     /// evaluated moves are then forgotten. Costs one pass over the evaluated moves.
     pub(crate) fn take_cone_check(
         &mut self,
-        snap: &sc_db::Snapshot,
-        dirty: Option<&sc_db::Dirty>,
+        snap: &craft_db::Snapshot,
+        dirty: Option<&craft_db::Dirty>,
     ) -> Vec<(usize, ConeCheck)> {
         let evaluated = std::mem::take(&mut self.last_eval);
         let Some(dirty) = dirty else {
@@ -1761,7 +1761,7 @@ impl Timer {
 }
 
 /// Whether the design already has the cell `mv` gives an instance: nothing will commit it.
-fn holds(mv: &Move, design: &sc_db::Design) -> bool {
+fn holds(mv: &Move, design: &craft_db::Design) -> bool {
     match mv {
         Move::Resize { inst, to } => {
             inst.raw() < design.insts.len()
@@ -1776,7 +1776,7 @@ fn holds(mv: &Move, design: &sc_db::Design) -> bool {
 /// else: for a resize, the one instance has the new cell and is the only record changed; for
 /// a buffer, a new instance of the cell drives the net the sinks moved to, and the records
 /// changed are that instance, the owners of the sinks, the net and the new net.
-fn committed(mv: &Move, design: &sc_db::Design, dirty: &sc_db::Dirty) -> bool {
+fn committed(mv: &Move, design: &craft_db::Design, dirty: &craft_db::Dirty) -> bool {
     let quiet = dirty.dp_regions.is_empty()
         && dirty.extensions.is_empty()
         && !dirty.all_placement

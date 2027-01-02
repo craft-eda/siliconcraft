@@ -8,21 +8,21 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LayerId, ModuleId, PortId};
-use sc_core::units::DbuPerMicron;
-use sc_db::library::LayerKind;
-use sc_db::tracks::{Tracks, tracks_of};
-use sc_db::{Design, LibSet, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{LayerId, ModuleId, PortId};
+use craft_core::units::DbuPerMicron;
+use craft_db::library::LayerKind;
+use craft_db::tracks::{Tracks, tracks_of};
+use craft_db::{Design, LibSet, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_pins::{PinAt, PinBoundary, PinRecord, PinRequest, PinRules, codes};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PinRulesCmd));
     reg.add(Box::new(PlacePinCmd));
     reg.add(Box::new(RemovePinsCmd));
@@ -119,7 +119,7 @@ fn placed_pins(d: &Design, ids: &[PortId]) -> Vec<PinAt> {
             index.get(t.port.get(i)).map(|&port| PinAt {
                 port,
                 at: *t.at.get(i),
-                layer: t.layer_of(sc_core::id::IoPinId::new(i)),
+                layer: t.layer_of(craft_core::id::IoPinId::new(i)),
                 shape: Some(*t.shape.get(i)),
             })
         })
@@ -230,7 +230,10 @@ floorplan.pin_rules -file crates/sc-app/help/data/pins.toml -label rules
 
     fn run(&self, ctx: &mut Ctx, p: PinRulesParams) -> Result<PinRulesOut, Diagnostic> {
         let text = std::fs::read_to_string(&p.file).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot read `{}`: {e}", p.file))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot read `{}`: {e}", p.file),
+            )
         })?;
         let file = sc_pins::file::parse(&text, &p.file)?;
         let snap = ctx.db.snapshot();
@@ -249,7 +252,7 @@ floorplan.pin_rules -file crates/sc-app/help/data/pins.toml -label rules
             .into_iter()
             .filter(|n| !ours.contains(n))
             .collect();
-        let lib_refs: Vec<&sc_db::library::Library> =
+        let lib_refs: Vec<&craft_db::library::Library> =
             libs.libs.iter().map(|l| &*l.library).collect();
         let io = sc_pins::io::build(
             &file,
@@ -530,7 +533,7 @@ floorplan.place_pin -port clk -layer met2 -at_um {10.35 0.0} -label clk
             let pin = t.add_io_pin(port)?;
             t.set_io_pin_shape(pin, Some(layer), shape)?;
             t.place_io_pin(pin, at, Orient::N, PlaceStatus::Fixed)?;
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);
@@ -622,12 +625,12 @@ floorplan.remove_pins -status placed -label remove
         let snap = ctx.db.snapshot();
         let t = &snap.design.io_pins;
         let live: Vec<u32> = (0..t.len()).filter(|&i| *t.alive.get(i)).collect();
-        let gone: Vec<sc_core::id::IoPinId> = live
+        let gone: Vec<craft_core::id::IoPinId> = live
             .iter()
             .filter(|&&i| {
                 p.status == RemoveStatusParam::All || *t.status.get(i) != PlaceStatus::Fixed
             })
-            .map(|&i| sc_core::id::IoPinId::new(i))
+            .map(|&i| craft_core::id::IoPinId::new(i))
             .collect();
         let kept = count(live.len() - gone.len());
         drop(snap);
@@ -637,7 +640,7 @@ floorplan.remove_pins -status placed -label remove
                 for &pin in &gone {
                     t.delete_io_pin(pin)?;
                 }
-                Ok::<(), sc_db::DbError>(())
+                Ok::<(), craft_db::DbError>(())
             })();
             if let Err(e) = applied {
                 drop(t);
@@ -798,7 +801,7 @@ floorplan.pin_check -require report -label check
                 }
             }
         }
-        let violation = |code: &sc_api::diag::Code, count: u64| PinViolations {
+        let violation = |code: &craft_api::diag::Code, count: u64| PinViolations {
             code: code.as_str().to_owned(),
             count,
         };

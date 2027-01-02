@@ -1,7 +1,7 @@
 //! The edit of the engine: a closed set of plans an existing writer takes.
 
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
 
 use crate::plan::{BufferPlan, ResizePlan};
 use crate::swap::SwapPlan;

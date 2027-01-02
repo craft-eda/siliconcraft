@@ -2,7 +2,7 @@
 //!
 //! The design has no such index (a net does not know its pins), so a query that starts from a
 //! net would read every pin, segment and via row. The index is built once per design state, in
-//! parallel (`sc_kernel::csr_from_pairs`, a counting sort), and gives the rows of one net in
+//! parallel (`craft_kernel::csr_from_pairs`, a counting sort), and gives the rows of one net in
 //! time proportional to the rows themselves. The rows of a net are in ascending row order, the
 //! order of the scan they replace, and the result is the same at any thread count.
 //!
@@ -15,8 +15,8 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use craft_db::{Csr, Design};
 use rayon::prelude::*;
-use sc_db::{Csr, Design};
 
 use super::{instance_live, module_live};
 
@@ -44,7 +44,7 @@ fn pairs(rows: u32, nets: u32, f: impl Fn(u32) -> Option<u32> + Sync) -> Vec<(u3
 fn table(nets: u32, pairs: &[(u32, u32)]) -> Csr<u32> {
     // Fails only for more than u32::MAX pairs; every pair is a distinct u32 row of one table, so
     // that cannot happen and the empty table below is never returned for a valid design.
-    sc_kernel::csr_from_pairs(nets as usize, pairs).unwrap_or_default()
+    craft_kernel::csr_from_pairs(nets as usize, pairs).unwrap_or_default()
 }
 
 fn row_of(csr: &Csr<u32>, net: u32) -> &[u32] {
@@ -68,7 +68,7 @@ impl NetIndex {
                     .net
                     .get(row)
                     .filter(|_| live)
-                    .map(sc_core::id::NetId::raw)
+                    .map(craft_core::id::NetId::raw)
             });
             table(nets, &rows)
         };
@@ -76,9 +76,9 @@ impl NetIndex {
             let rows = pairs(d.ports.len(), nets, |row| {
                 let live = *d.ports.alive.get(row) && module_live(d, d.ports.module.get(row).raw());
                 d.ports
-                    .net_of(sc_core::id::PortId::new(row))
+                    .net_of(craft_core::id::PortId::new(row))
                     .filter(|_| live)
-                    .map(sc_core::id::NetId::raw)
+                    .map(craft_core::id::NetId::raw)
             });
             table(nets, &rows)
         };

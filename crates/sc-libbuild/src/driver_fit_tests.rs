@@ -8,7 +8,7 @@
 
 use super::{Ecs, FitFail, Marks, STEPS, Solved, fit, fit_point, fit_tables, slope, solve_x_steps};
 use crate::ccs::{Edge, marks};
-use sc_db::library::{Table, TableVar, Thresholds, WaveSource};
+use craft_db::library::{Table, TableVar, Thresholds, WaveSource};
 
 const LOADS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 const SLEWS: [f64; 3] = [10.0, 20.0, 40.0];
@@ -338,7 +338,7 @@ fn the_fit_is_the_same_at_any_thread_count() {
             .install(|| fit(&th, Edge::Rise, &d, &t, 0.7).unwrap())
     };
     let (one, four) = (run(1), run(4));
-    let bits = |w: &sc_db::library::DriverWaves| -> Vec<u64> {
+    let bits = |w: &craft_db::library::DriverWaves| -> Vec<u64> {
         w.time
             .iter()
             .chain(&w.current)

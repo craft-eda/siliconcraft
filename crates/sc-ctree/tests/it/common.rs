@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, InstId, LayerId, LibCellId, ModuleId, NetId, PinId, PortId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, InstId, LayerId, LibCellId, ModuleId, NetId, PinId, PortId};
+use craft_db::library::{
     ArcKind, ClockGate, DelayKind, FnVar, Footprint, Function, GateEdge, GateTest, Library, Master,
     MasterClass, MasterPin, Nldm, PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential,
     Shape, Symmetry, TimingArc,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir, Txn};
 
 fn pin(
     name: &str,
@@ -44,13 +44,13 @@ fn pin(
             },
         }],
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -100,10 +100,10 @@ fn master(name: &str, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -290,15 +290,17 @@ pub fn libset() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "ctree".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -306,13 +308,13 @@ pub fn libset() -> LibSet {
         inputs: Vec::new(),
         layers: ["m1", "via1", "m2"]
             .iter()
-            .map(|n| sc_db::library::Layer {
+            .map(|n| craft_db::library::Layer {
                 masks: None,
                 name: (*n).into(),
                 kind: if *n == "via1" {
-                    sc_db::library::LayerKind::Cut
+                    craft_db::library::LayerKind::Cut
                 } else {
-                    sc_db::library::LayerKind::Routing
+                    craft_db::library::LayerKind::Routing
                 },
                 direction: None,
                 pitch: Point { x: 10, y: 10 },
@@ -355,7 +357,7 @@ impl World {
         t.set_libs(libset()).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
+        let clk = t.add_net(craft_db::ROOT_SCOPE, "clk", top).unwrap();
         let clk_port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(clk_port, Some(clk)).unwrap();
         let _ = t.commit("world");
@@ -379,7 +381,7 @@ pub fn cell(
 ) -> InstId {
     let c = t.design().libs.as_deref().unwrap().cell(cellname).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
         .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -407,9 +409,9 @@ pub fn pin_of(db: &Db, inst: InstId, port: &str) -> PinId {
 /// The flat names of the cells of the design and their nets: a sorted text view.
 pub fn view(db: &Db) -> Vec<String> {
     let d = db.snapshot().design;
-    let v = sc_db::view::view(
+    let v = craft_db::view::view(
         &d,
-        sc_db::view::ViewOpts {
+        craft_db::view::ViewOpts {
             sorted: true,
             connected_only: false,
         },

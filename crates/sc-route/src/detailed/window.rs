@@ -28,8 +28,8 @@
     reason = "the notation of the graph: layers, lines, coordinates, states; indexes below 2^31 inside one window; costs below 2^63"
 )]
 
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
 use sc_drc::{Class, Engine, Owner};
 
 use super::counters::Counters;
@@ -1415,7 +1415,7 @@ pub(super) struct Search {
 impl Search {
     /// Ends the searches of this window soon after `job` is cancelled (see
     /// [`SearchWork::watch`]).
-    pub(super) fn watch(&mut self, job: &sc_kernel::Job) {
+    pub(super) fn watch(&mut self, job: &craft_kernel::Job) {
         self.work.watch(Some(job.clone()));
     }
 
@@ -2635,8 +2635,8 @@ mod tests {
         }
     }
 
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
 
     use super::super::graph::{EMPTY, LayerInfo, LayerUse, PairVia, WindowGraph};
@@ -2773,22 +2773,22 @@ mod tests {
             l(
                 "m1",
                 LayerKind::Routing,
-                Some(sc_db::library::Direction::Horizontal),
+                Some(craft_db::library::Direction::Horizontal),
             ),
             l("v1", LayerKind::Cut, None),
             l(
                 "m2",
                 LayerKind::Routing,
-                Some(sc_db::library::Direction::Vertical),
+                Some(craft_db::library::Direction::Vertical),
             ),
         ];
         let mut rules = vec![LayerRules::default(); 3];
         for k in [0, 2] {
             let r = &mut rules[k];
             if spacing {
-                r.spacing.push(sc_db::library::Spacing {
+                r.spacing.push(craft_db::library::Spacing {
                     min: 100,
-                    rule: sc_db::library::SpacingRule::Plain,
+                    rule: craft_db::library::SpacingRule::Plain,
                 });
             }
             r.eol_spacing.push(EolSpacing {
@@ -2813,11 +2813,11 @@ mod tests {
             });
         }
         if let Some(default) = cut {
-            let c = sc_db::library::CutClassRef {
+            let c = craft_db::library::CutClassRef {
                 class: 0,
                 edge: None,
             };
-            rules[1].cut_classes = vec![sc_db::library::CutClass {
+            rules[1].cut_classes = vec![craft_db::library::CutClass {
                 name: "c".to_owned(),
                 width: 60,
                 length: None,
@@ -2825,7 +2825,7 @@ mod tests {
             }];
             rules[1]
                 .cut_spacing_tables
-                .push(sc_db::library::CutSpacingTable {
+                .push(craft_db::library::CutSpacingTable {
                     same_mask: false,
                     default: Some(default),
                     same: None,
@@ -2835,7 +2835,7 @@ mod tests {
                     prl: None,
                     cols: vec![c],
                     rows: vec![c],
-                    entries: vec![sc_db::library::CutTableEntry {
+                    entries: vec![craft_db::library::CutTableEntry {
                         spacing1: None,
                         spacing2: None,
                     }],
@@ -3244,7 +3244,7 @@ mod tests {
 
     /// `m1`, `v1`, `m2`, `v2`, `m3`, with a `SAMENET` table of 200 between `v2` and `v1`.
     fn tech_cut_layers() -> Tech {
-        use sc_db::library::{
+        use craft_db::library::{
             CutClassRef, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, Direction,
         };
         let l = |name: &str, kind, direction| Layer {
@@ -3276,7 +3276,7 @@ mod tests {
             same: Some(CutSameKind::Net),
             same_mask: false,
             layer: Some(CutTableLayer {
-                layer: sc_core::id::LayerId::new(1),
+                layer: craft_core::id::LayerId::new(1),
                 no_stack: false,
                 non_zero_enclosure: false,
                 except_enclosure: None,
@@ -3694,7 +3694,7 @@ mod tests {
         let probe = |on_grid: bool| {
             let mut fix = Fix::new();
             fix.tech.layers[0].right_way_on_grid =
-                on_grid.then_some(sc_db::library::RightWayOnGridOnly { check_mask: false });
+                on_grid.then_some(craft_db::library::RightWayOnGridOnly { check_mask: false });
             let kit = fix.kit();
             let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
             super::force_point(&kit, &mut uses, 0, at);
@@ -4408,7 +4408,7 @@ mod tests {
         access: Option<u32>,
         prep: impl FnOnce(&Kit<'_>, &mut WindowGraph),
     ) -> (u64, Vec<RoutedWire>) {
-        use sc_db::library::Direction;
+        use craft_db::library::Direction;
 
         use super::super::{DetailedInput, DetailedLayer, DetailedNet, Terminal};
         use super::{RoutedVia, Router, fix_min_area};
@@ -4711,7 +4711,9 @@ mod tests {
 
     /// The polygons of rectangles by the plain method: a flood fill over every pair, the groups
     /// in the order of their least member.
-    fn polygons_by_flood_fill(rects: &[(sc_core::geom::Rect, Option<usize>)]) -> Vec<Vec<usize>> {
+    fn polygons_by_flood_fill(
+        rects: &[(craft_core::geom::Rect, Option<usize>)],
+    ) -> Vec<Vec<usize>> {
         let mut seen = vec![false; rects.len()];
         let mut out = Vec::new();
         for first in 0..rects.len() {
@@ -4755,7 +4757,7 @@ mod tests {
 
     #[test]
     fn many_polygons_group_as_a_flood_fill_over_every_pair_does() {
-        use sc_core::geom::{Point, Rect};
+        use craft_core::geom::{Point, Rect};
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = |m: u64| {
             seed ^= seed << 13;

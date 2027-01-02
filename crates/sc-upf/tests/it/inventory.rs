@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::coverage::Support;
-use sc_format::coverage::{EXTRA, parse_inventory, report};
+use craft_api::coverage::Support;
+use craft_format::coverage::{EXTRA, parse_inventory, report};
 use sc_upf::{CONSTRUCTS, INVENTORY, VERSIONS, command_names};
 
 use crate::{codes, run};

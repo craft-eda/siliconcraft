@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_core::names::NameLookup as _;
-use sc_db::{Db, LibSet};
-use sc_pass::{IrKind, Item, PassSpec, Pipeline, run_pass_at};
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_core::names::NameLookup as _;
+use craft_db::{Db, LibSet};
+use craft_pass::{IrKind, Item, PassSpec, Pipeline, run_pass_at};
 use sc_synth::codes::{SYN1501, SYN1503, SYN1504, SYN1507};
 use sc_synth::host::WordText;
 use sc_synth::rewrite::RewriteRefinement;
@@ -35,7 +35,7 @@ pub(crate) struct Relaxed {
 impl Relaxed {
     /// The canonical text of the Bit IR after the pass, then the lines of the run as comments.
     pub(crate) fn print(&self) -> String {
-        let mut out = sc_bit::text::print(&self.after, &self.db.snapshot().design);
+        let mut out = craft_bit::text::print(&self.after, &self.db.snapshot().design);
         for l in &self.lines {
             out.push_str("// ");
             out.push_str(l);
@@ -45,7 +45,7 @@ impl Relaxed {
     }
 }
 
-fn bad(code: sc_api::diag::Code, msg: String) -> Diagnostic {
+fn bad(code: craft_api::diag::Code, msg: String) -> Diagnostic {
     Diagnostic::new(code, msg)
 }
 
@@ -97,7 +97,7 @@ fn specs(pipeline: &str) -> Result<Vec<PassSpec>, Diagnostic> {
 
 /// The entries of the first run as steps: each command built from the knobs of `env`, numbered by
 /// its place among the entries of its name, as the stage numbers them.
-fn steps_of(env: &sc_kernel::Env, names: &[&str]) -> Result<Vec<Step>, Diagnostic> {
+fn steps_of(env: &craft_kernel::Env, names: &[&str]) -> Result<Vec<Step>, Diagnostic> {
     let mut seen: Vec<(&str, u32)> = Vec::new();
     let mut out = Vec::new();
     for &name in names {
@@ -126,7 +126,7 @@ fn steps_of(env: &sc_kernel::Env, names: &[&str]) -> Result<Vec<Step>, Diagnosti
 /// The lines of the report of the pass: the gate with its counts, then the regions with slack
 /// of their own, the names of the regions that ended and whether the don't-care step was turned
 /// on.
-fn report_lines(r: &sc_opt::relax_area::RelaxReport, design: &sc_db::Design) -> [String; 2] {
+fn report_lines(r: &sc_opt::relax_area::RelaxReport, design: &craft_db::Design) -> [String; 2] {
     let ended: Vec<String> = r
         .ended
         .iter()
@@ -208,11 +208,11 @@ pub(crate) fn run_relax(
             }
         }
     }
-    let first_run = sc_bit::text::print(&subject.ir, &snap.design);
+    let first_run = craft_bit::text::print(&subject.ir, &snap.design);
     let dont_use = DontUse::from_knobs(&env.knobs)
-        .map_err(|d| sc_kernel::fail_in(&mut env, d, "reading synth.dont_use"))?;
+        .map_err(|d| craft_kernel::fail_in(&mut env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
-        .map_err(|d| sc_kernel::fail_in(&mut env, d, "reading the usable library"))?;
+        .map_err(|d| craft_kernel::fail_in(&mut env, d, "reading the usable library"))?;
     let mut pass = RelaxArea::new(&db, Arc::new(lib), steps_of(&env, &again)?);
     run_pass_at(&mut env, 0, &mut pass, &mut subject, &RewriteRefinement)?;
     let (emitted, _) = env.events.take_sorted();
@@ -236,7 +236,7 @@ pub(crate) fn run_relax(
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();
     lines.extend(report_lines(&pass.report, &snap.design));
-    let unchanged = sc_bit::text::print(&subject.ir, &snap.design) == first_run;
+    let unchanged = craft_bit::text::print(&subject.ir, &snap.design) == first_run;
     lines.push(format!("unchanged by the pass: {unchanged}"));
     Ok(Relaxed {
         before,

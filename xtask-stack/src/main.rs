@@ -63,7 +63,7 @@ pub use xtask::{cmd, examples, labels, workspace_root};
 
 /// The counting allocator for the memory measurement of `bench timing`; off outside it.
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Live = sc_alloc_probe::Live::new();
+static ALLOC: craft_alloc_probe::Live = craft_alloc_probe::Live::new();
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};

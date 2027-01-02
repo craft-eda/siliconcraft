@@ -1,6 +1,6 @@
 //! The diagnostic collector of a lib build.
 
-use sc_api::diag::{Code, Diagnostic, Location, Severity};
+use craft_api::diag::{Code, Diagnostic, Location, Severity};
 
 struct Folded {
     code: Code,
@@ -16,7 +16,7 @@ pub(crate) struct Ctx {
     diags: Vec<Diagnostic>,
     folded: Vec<Folded>,
     /// The include files of the Liberty files read, by the path of the main file.
-    sources: Vec<(String, Vec<sc_liberty::Include>)>,
+    sources: Vec<(String, Vec<craft_liberty::Include>)>,
 }
 
 impl Ctx {
@@ -26,9 +26,9 @@ impl Ctx {
     }
 
     /// Records the include files of the Liberty file `main`. A span of the model that lies in
-    /// an included file is given as a span of `main` (`sc_liberty::Library::includes`); `finish`
+    /// an included file is given as a span of `main` (`craft_liberty::Library::includes`); `finish`
     /// moves it to the included file and its own offsets.
-    pub(crate) fn sources(&mut self, main: &str, includes: &[sc_liberty::Include]) {
+    pub(crate) fn sources(&mut self, main: &str, includes: &[craft_liberty::Include]) {
         if !includes.is_empty() {
             self.sources.push((main.to_owned(), includes.to_vec()));
         }
@@ -42,11 +42,11 @@ impl Ctx {
         let Some((_, includes)) = self.sources.iter().find(|(m, _)| m == file) else {
             return;
         };
-        let span = sc_format::Span {
+        let span = craft_format::Span {
             start: *start,
             end: *end,
         };
-        if let Some((inc, local)) = sc_liberty::locate(includes, span) {
+        if let Some((inc, local)) = craft_liberty::locate(includes, span) {
             *loc = local.loc(&inc.path);
         }
     }

@@ -36,8 +36,8 @@
 use std::cell::Cell;
 use std::ops::Range;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::mask::Mask;
+use craft_core::geom::{Point, Rect};
+use craft_core::mask::Mask;
 use sc_drc::Tech;
 use sc_drc::rules::{Axis, FacingEdge, Required, SpacingPair};
 
@@ -1826,8 +1826,8 @@ mod mask_tests;
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
     use sc_drc::Tech;
 
     use super::{
@@ -2058,7 +2058,7 @@ mod tests {
 
     #[test]
     fn a_spacing_table_marks_a_wrong_way_step_on_the_axis_it_is_for() {
-        use sc_db::library::{
+        use craft_db::library::{
             RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
         };
         // The step from y = 500 to 700 at x = 700 is the metal 650..750 by 450..750; plain
@@ -2104,17 +2104,17 @@ mod tests {
         // and 70 from it when it is 100 past the cut.
         let marked = |enclosure: Option<i32>| {
             let set = |rules: &mut [LayerRules]| {
-                rules[0]
-                    .eol_enclosures
-                    .extend(enclosure.map(|e| sc_db::library::EolEnclosure {
+                rules[0].eol_enclosures.extend(enclosure.map(|e| {
+                    craft_db::library::EolEnclosure {
                         eol_width: 120,
                         mask: None,
                         cut_within: None,
                         except_no_cut: None,
                         cut_class: None,
                         side: None,
-                        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, e)]),
-                    }));
+                        need: craft_db::library::EolEnclosureNeed::Spacings(vec![(0, e)]),
+                    }
+                }));
             };
             with_wrong_way_rules(set, &[], &[], |kit, mut g| {
                 g.mark_metal(kit, 0, rect(1100, 450, 1300, 550), 5);
@@ -2139,7 +2139,7 @@ mod tests {
 
     #[test]
     fn a_keep_out_with_clauses_marks_the_wire_steps_ahead_of_a_line_end() {
-        use sc_db::library::{EolKeepOut, KeepOutClauses, KeepOutWay};
+        use craft_db::library::{EolKeepOut, KeepOutClauses, KeepOutWay};
         // Metal from x = 1100 on the row 500, a line end 100 wide at its left. The step from
         // x = 700 ends 150 short of it; the step from 500 ends 350 short of it.
         let corners = std::cell::Cell::new(false);
@@ -2199,7 +2199,7 @@ mod tests {
 
     /// Whether the space mark of the wire step of `m1` from (500, 500) to (700, 500), the metal
     /// 450..750 by 450..550, is set by `metal`, with the one `table` on `m1` (plain spacing 100).
-    fn step_marked(table: &sc_db::library::RoutingSpacingTable, metal: Rect) -> bool {
+    fn step_marked(table: &craft_db::library::RoutingSpacingTable, metal: Rect) -> bool {
         let set = |rules: &mut [LayerRules]| rules[0].routing_spacing_tables = vec![table.clone()];
         with_wrong_way_rules(set, &[], &[], |kit, mut g| {
             g.mark_metal(kit, 0, metal, 5);
@@ -2212,8 +2212,8 @@ mod tests {
         wrong_direction: bool,
         length: i32,
         spacing: i32,
-    ) -> sc_db::library::RoutingSpacingTable {
-        use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    ) -> craft_db::library::RoutingSpacingTable {
+        use craft_db::library::{RoutingSpacingTable, RoutingTableKind};
         RoutingSpacingTable {
             wrong_direction,
             same_mask: false,
@@ -2282,9 +2282,9 @@ mod tests {
     /// A `DIRECTIONALSPANLENGTH` table of one row above the span length 0: 400 between shapes
     /// with a parallel run, but for what `set` changes.
     fn one_row(
-        set: impl FnOnce(&mut sc_db::library::SpanLengthTable),
-    ) -> sc_db::library::RoutingSpacingTable {
-        use sc_db::library::{
+        set: impl FnOnce(&mut craft_db::library::SpanLengthTable),
+    ) -> craft_db::library::RoutingSpacingTable {
+        use craft_db::library::{
             RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
         };
         let mut t = SpanLengthTable {
@@ -2309,7 +2309,7 @@ mod tests {
 
     /// Asserts for gaps beside the wire step that the marks and the checker take exactly the
     /// gaps of `legal`, tested at each and one DBU about it, from 101 on.
-    fn holes(table: &sc_db::library::RoutingSpacingTable) {
+    fn holes(table: &craft_db::library::RoutingSpacingTable) {
         // The step is 450..550 across; a long wire of width 100 beside it, `gap` above.
         let above = |gap: i32| rect(100, 550 + gap, 1100, 650 + gap);
         for (gap, legal) in [
@@ -2331,7 +2331,7 @@ mod tests {
 
     #[test]
     fn an_exact_spacing_of_a_row_is_open_and_the_gaps_about_it_are_not() {
-        use sc_db::library::SpanAllowance;
+        use craft_db::library::SpanAllowance;
         holes(&one_row(|t| {
             t.rows[0].allowance = Some(SpanAllowance::Exact(200));
         }));
@@ -2344,7 +2344,7 @@ mod tests {
 
     #[test]
     fn an_exact_spacing_between_two_span_lengths_is_open() {
-        use sc_db::library::ExactSpanLength;
+        use craft_db::library::ExactSpanLength;
         holes(&one_row(|t| {
             t.exact_span_lengths = vec![ExactSpanLength {
                 from: 100,
@@ -2356,7 +2356,7 @@ mod tests {
     }
 
     /// Whether the checker finds the metal of the step of [`step_marked`] and `metal` too close.
-    fn step_checked(table: &sc_db::library::RoutingSpacingTable, metal: Rect) -> bool {
+    fn step_checked(table: &craft_db::library::RoutingSpacingTable, metal: Rect) -> bool {
         let (layers, mut rules) = tech_layers();
         rules[0].routing_spacing_tables = vec![table.clone()];
         let tech = Tech::new(&layers, &rules, 1000, 1).0;
@@ -2371,7 +2371,7 @@ mod tests {
 
     #[test]
     fn an_exact_gap_stays_open_past_the_end_of_a_shape() {
-        use sc_db::library::{ExactSpanLength, SpanAllowance};
+        use craft_db::library::{ExactSpanLength, SpanAllowance};
         // 400 from a run length of -80, or exactly 200, given in each of the three forms.
         let tables = [
             one_row(|t| t.rows[0].allowance = Some(SpanAllowance::Exact(200))),
@@ -2386,7 +2386,7 @@ mod tests {
             }),
         ];
         for (k, mut t) in tables.into_iter().enumerate() {
-            let sc_db::library::RoutingTableKind::DirectionalSpanLength(s) = &mut t.kind else {
+            let craft_db::library::RoutingTableKind::DirectionalSpanLength(s) = &mut t.kind else {
                 unreachable!()
             };
             s.prl = vec![-80];
@@ -2426,8 +2426,8 @@ mod tests {
 
     #[test]
     fn the_marks_past_the_end_of_a_shape_equal_the_checker() {
-        use sc_db::library::{ExactSpanLength, RoutingTableKind, SpanAllowance};
-        let columns = |t: &mut sc_db::library::SpanLengthTable| {
+        use craft_db::library::{ExactSpanLength, RoutingTableKind, SpanAllowance};
+        let columns = |t: &mut craft_db::library::SpanLengthTable| {
             t.prl = vec![-120, -50];
             t.rows[0].spacing = vec![180, 320];
         };

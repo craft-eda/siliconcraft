@@ -7,11 +7,11 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::tree::{BufStage, Load, RootStage, StageTree, TreeSink, evaluate};
 use sc_buffer::{SinkWire, StageDetail, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 
 /// A model with slews and edges (`e` is 0 for rise, 1 for fall). A buffer: delay `1 + 0.6 e + 0.1
 /// load + 0.5 in_slew`, output slew `(2 + e) load`. The driver: delay `2 + 0.4 e + 0.2 load`,

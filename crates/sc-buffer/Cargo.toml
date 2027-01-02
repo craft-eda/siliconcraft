@@ -10,10 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
 sc-steiner = { path = "../sc-steiner" }
 
 [[test]]

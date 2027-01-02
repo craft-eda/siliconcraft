@@ -2,14 +2,14 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_core::names::NameLookup as _;
-use sc_db::{Db, PlacementOverlay};
-use sc_kernel::Ctx;
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_core::names::NameLookup as _;
+use craft_db::{Db, PlacementOverlay};
+use craft_kernel::Ctx;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 use sc_cmd_timing::write_trial_def;
 
 const HIER_V: &str = "
@@ -29,12 +29,12 @@ fn run(reg: &Registry, c: &mut Ctx, id: &str, p: serde_json::Value) -> serde_jso
 /// A session with the library and the two-level netlist, uniquified, the copy `leaf_1`
 /// (instance `k`) kept as a block.
 fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
-    let tlef = sc_testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef");
+    let tlef = craft_testdata::sky130_hd().join("sky130_fd_sc_hd__nom.tlef");
     session_on(reg, dir, &tlef)
 }
 
 fn session_on(reg: &Registry, dir: &std::path::Path, tlef: &std::path::Path) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -90,7 +90,7 @@ fn kept_modules_are_expanded_and_a_cell_without_a_place_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = session(&reg, dir.path());
     let ov = overlay(&mut c);
-    let seed = |c: &Ctx| sc_db::checkpoint::state_seed(&c.db, sc_api::fact::FactSet::new());
+    let seed = |c: &Ctx| craft_db::checkpoint::state_seed(&c.db, craft_api::fact::FactSet::new());
     let (epoch, before) = (c.db.snapshot().epoch, seed(&c).unwrap());
     let out = dir.path().join("t.def").display().to_string();
     let notes = write_trial_def(&c.db, &ov, &out).unwrap();
@@ -123,7 +123,7 @@ fn kept_modules_are_expanded_and_a_cell_without_a_place_is_refused() {
     );
     let mut left = 0;
     for (i, p) in ov.inst_places().iter().enumerate() {
-        let id = sc_core::id::InstId::new(u32::try_from(i).unwrap());
+        let id = craft_core::id::InstId::new(u32::try_from(i).unwrap());
         let parent = d.insts.parent.get(id.raw());
         let in_k = d.name(*d.modules.name.get(parent.raw())) == "leaf_1";
         match p {
@@ -147,7 +147,7 @@ fn kept_modules_are_expanded_and_a_cell_without_a_place_is_refused() {
 fn a_layer_with_a_negative_lef_offset_gets_no_tracks_and_the_file_is_written() {
     let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let lef = std::fs::read_to_string(hd.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
     let at = lef.find("\nLAYER met4\n").unwrap();
     let (head, tail) = lef.split_at(at);

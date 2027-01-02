@@ -441,10 +441,10 @@ pub(crate) fn cell_name(module: &str, params: &[(String, String)]) -> String {
 
 /// The ports of one elaboration of a module, as packed vectors.
 fn ports_of(
-    ex: &sc_frontend::exchange::Exchange,
-    m: &sc_frontend::exchange::model::Module,
+    ex: &craft_frontend::exchange::Exchange,
+    m: &craft_frontend::exchange::model::Module,
 ) -> Result<Vec<StubPort>> {
-    use sc_frontend::exchange::model::{PortDir as D, Type};
+    use craft_frontend::exchange::model::{PortDir as D, Type};
     m.ports
         .iter()
         .map(|p| {
@@ -474,12 +474,12 @@ fn ports_of(
 }
 
 /// The exchange of the job: its RTL read and elaborated by the worker.
-fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exchange> {
+fn exchange_of(runner: &Runner, job: &Job) -> Result<craft_frontend::exchange::Exchange> {
     let run = runner.read(job)?;
     if let Some(d) = run
         .diags
         .iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
     {
         bail!("reading the RTL: {} {}", d.code().as_str(), d.message);
     }
@@ -491,30 +491,31 @@ fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exch
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
     // The same reading as the sweep: the defaults of a synthesis read plus the variant's knobs.
-    let mut opts = sc_frontend::exchange::bundle::SlangOptions {
+    let mut opts = craft_frontend::exchange::bundle::SlangOptions {
         translate_off: true,
         synthesis_define: true,
         ..Default::default()
     };
     for (k, v) in &job.knobs {
         match (k.as_str(), v) {
-            ("frontend.compat", sc_api::knob::KnobValue::Str(s)) if s == "vcs" => {
-                opts.compat = sc_frontend::exchange::bundle::Compat::Vcs;
+            ("frontend.compat", craft_api::knob::KnobValue::Str(s)) if s == "vcs" => {
+                opts.compat = craft_frontend::exchange::bundle::Compat::Vcs;
             }
-            ("frontend.allow_use_before_declare", sc_api::knob::KnobValue::Bool(b)) => {
+            ("frontend.allow_use_before_declare", craft_api::knob::KnobValue::Bool(b)) => {
                 opts.allow_use_before_declare = *b;
             }
-            ("frontend.translate_off", sc_api::knob::KnobValue::Bool(b)) => {
+            ("frontend.translate_off", craft_api::knob::KnobValue::Bool(b)) => {
                 opts.translate_off = *b;
             }
-            ("frontend.synthesis_define", sc_api::knob::KnobValue::Bool(b)) => {
+            ("frontend.synthesis_define", craft_api::knob::KnobValue::Bool(b)) => {
                 opts.synthesis_define = *b;
             }
             _ => {}
         }
     }
-    let bytes = Worker::from_env()?
-        .elaborate(&sc_frontend::slang::request(&rtl, &job.top, &params, &opts))?;
+    let bytes = Worker::from_env()?.elaborate(&craft_frontend::slang::request(
+        &rtl, &job.top, &params, &opts,
+    ))?;
     // Not `exchange::read`: its checks stop at an expression the lowering cannot take yet, and
     // the parameter sets and ports of the macros are there all the same.
     serde_json::from_slice(&bytes).context("the exchange of the worker does not parse")

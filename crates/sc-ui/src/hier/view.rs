@@ -71,7 +71,7 @@ fn marked(
         ..TextFormat::simple(font.clone(), hit)
     };
     let mut at = 0;
-    for (a, b) in sc_core::fuzzy::byte_ranges(text, pos) {
+    for (a, b) in craft_core::fuzzy::byte_ranges(text, pos) {
         if a > at {
             job.append(&text[at..a], 0.0, plain.clone());
         }
@@ -620,7 +620,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     }
 }
 
-fn dim_of(matched: bool, t: &sc_craft_adapter::theme::Tokens) -> Color32 {
+fn dim_of(matched: bool, t: &craft_ui_adapter::theme::Tokens) -> Color32 {
     if matched { t.text } else { t.text_dim }
 }
 
@@ -654,11 +654,11 @@ pub fn fit_instance(
     (middle_cut(name, width, measure_name), None)
 }
 
-/// `name` cut to `width` by the rule of [`sc_core::fit_name::fit_name`]: its leaf (after the last
+/// `name` cut to `width` by the rule of [`craft_core::fit_name::fit_name`]: its leaf (after the last
 /// `.` or `/`) whole behind as much of its start as fits, the separator after the ellipsis.
 #[must_use]
 pub fn middle_cut(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> String {
-    sc_core::fit_name::fit_name(name, width, measure)
+    craft_core::fit_name::fit_name(name, width, measure)
 }
 
 /// The largest `k` in `lo..hi` with `fits(k)`, for a `fits` that holds up to some `k` and not
@@ -1348,8 +1348,8 @@ mod tests {
         ];
         for (top, module, kids) in designs {
             let ctx = egui::Context::default();
-            sc_craft_adapter::theme::install_fonts(&ctx);
-            sc_craft_adapter::icons::install(&ctx);
+            craft_ui_adapter::theme::install_fonts(&ctx);
+            craft_ui_adapter::icons::install(&ctx);
             let mut h = Hier::new("c1");
             let asks = h.tick(0.0);
             h.apply(
@@ -1549,8 +1549,8 @@ mod tests {
             ..Node::default()
         };
         let ctx = egui::Context::default();
-        sc_craft_adapter::theme::install_fonts(&ctx);
-        sc_craft_adapter::icons::install(&ctx);
+        craft_ui_adapter::theme::install_fonts(&ctx);
+        craft_ui_adapter::icons::install(&ctx);
         let mut h = Hier::new("c1");
         let asks = h.tick(0.0);
         h.apply(
@@ -1698,7 +1698,7 @@ mod tests {
     /// no number cut.
     #[test]
     fn the_dock_at_its_default_width_shows_the_rows_of_depth_1_as_the_mockup() {
-        let width = sc_craft_adapter::docking::HIERARCHY_WIDTH;
+        let width = craft_ui_adapter::docking::HIERARCHY_WIDTH;
         let painted = cva6_depth1_painted(width);
         every_column_and_no_number_cut(&painted, width);
         let text = cache_row(&painted);
@@ -1808,8 +1808,8 @@ mod tests {
     #[test]
     fn the_hits_of_the_search_are_rows_of_the_kit_table() {
         let ctx = egui::Context::default();
-        sc_craft_adapter::theme::install_fonts(&ctx);
-        sc_craft_adapter::icons::install(&ctx);
+        craft_ui_adapter::theme::install_fonts(&ctx);
+        craft_ui_adapter::icons::install(&ctx);
         let mut h = Hier::new("c1");
         h.find_open = true;
         h.find_text = "alu".into();

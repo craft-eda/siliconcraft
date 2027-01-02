@@ -1,24 +1,24 @@
 //! `io.read_def`, `io.read_placed_def` and `io.write_def`: DEF floorplans and placements.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
+use craft_mmap::Mapped;
 use sc_def::{self as def, Version};
 use sc_dft::ScanRecord;
 use sc_dft::codes::MUX_NOT_LINKED;
 use sc_floorplan::pdn::data::SupplyUse;
-use sc_format::IO0002;
 use sc_io::codes::DEF0150;
 use sc_io::def::{self as def_io, LoadOptions, Mode};
 use sc_io::gzip;
-use sc_kernel::Ctx;
-use sc_mmap::Mapped;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadDefCmd { placed: false }));
     reg.add(Box::new(ReadDefCmd { placed: true }));
     reg.add(Box::new(WriteDefCmd));
@@ -301,10 +301,10 @@ fn bind_supplies(ctx: &mut Ctx, model: &def::Def) -> Result<(), Diagnostic> {
     let mut t = ctx.db.begin();
     let applied = (|| {
         for n in &plan.add_nets {
-            t.add_net(sc_db::ROOT_SCOPE, n, top)?;
+            t.add_net(craft_db::ROOT_SCOPE, n, top)?;
         }
         t.set_extension(std::sync::Arc::new(plan.data.clone()))?;
-        Ok::<(), sc_db::DbError>(())
+        Ok::<(), craft_db::DbError>(())
     })();
     if let Err(e) = applied {
         drop(t);
@@ -446,7 +446,7 @@ fn pieces(fixed: &[bool]) -> Vec<std::ops::Range<usize>> {
 }
 
 /// The name of port `p` as a DEF pin: `name` or `name[bit]`.
-fn pin_name(d: &sc_db::Design, p: sc_core::id::PortId) -> String {
+fn pin_name(d: &craft_db::Design, p: craft_core::id::PortId) -> String {
     d.port_names(p.raw()).0
 }
 
@@ -476,12 +476,12 @@ struct CellItems {
 /// no pin of the multiplexer other than `si` shares a net with a pin of the flop other than
 /// `so`.
 fn mux_link(
-    d: &sc_db::Design,
-    mux: sc_core::id::InstId,
-    flop: sc_core::id::InstId,
-    si: sc_core::id::PinId,
-    so: sc_core::id::PinId,
-) -> Option<(sc_core::id::PinId, sc_core::id::PinId)> {
+    d: &craft_db::Design,
+    mux: craft_core::id::InstId,
+    flop: craft_core::id::InstId,
+    si: craft_core::id::PinId,
+    so: craft_core::id::PinId,
+) -> Option<(craft_core::id::PinId, craft_core::id::PinId)> {
     for f in d.pins_of(flop) {
         if f == so {
             continue;
@@ -519,11 +519,11 @@ fn mux_link(
     reason = "one pass over the chains in the order of the DEF entry"
 )]
 pub(crate) fn scan_chains(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     rec: &ScanRecord,
 ) -> Result<def::ScanChains, Diagnostic> {
-    use sc_core::names::NameLookup;
-    let gone = |code: sc_api::diag::Code, chain: &str, pos: usize, what: &str| {
+    use craft_core::names::NameLookup;
+    let gone = |code: craft_api::diag::Code, chain: &str, pos: usize, what: &str| {
         Diagnostic::new(
             code,
             format!("chain `{chain}` position {pos}: {what}; run `dft.check`"),
@@ -549,7 +549,7 @@ pub(crate) fn scan_chains(
                     "the cell is gone",
                 ));
             }
-            let live = |p: sc_core::id::PinId| p.raw() < d.pins.len() && d.pins.is_alive(p);
+            let live = |p: craft_core::id::PinId| p.raw() < d.pins.len() && d.pins.is_alive(p);
             if !live(x.si) || !live(x.so) {
                 return Err(gone(
                     sc_dft::codes::CHAIN_PIN_GONE,
@@ -558,8 +558,8 @@ pub(crate) fn scan_chains(
                     "a scan pin is gone",
                 ));
             }
-            let pin_name = |p: sc_core::id::PinId| d.name(*d.pins.port.get(p.raw())).to_owned();
-            let inst_name = |i: sc_core::id::InstId| d.inst_name(i).into_owned();
+            let pin_name = |p: craft_core::id::PinId| d.name(*d.pins.port.get(p.raw())).to_owned();
+            let inst_name = |i: craft_core::id::InstId| d.inst_name(i).into_owned();
             let owner = *d.pins.inst.get(x.si.raw());
             items.push(if owner == x.inst {
                 let item = def::ScanItem {

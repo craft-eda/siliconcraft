@@ -3,25 +3,28 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_db::{LibSet, LoadedLib};
+use craft_kernel::Ctx;
 use sc_bookshelf::{Files, masters, read};
-use sc_db::{LibSet, LoadedLib};
 use sc_io::bookshelf::{BKS0106, BKS0115, BKS0117, BKS0203, FileNames, load, site_size, write};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibSyntheticKnobs, SourceFile, build_synthetic, source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_db::checkpoint::hash::blake3_text;
-use sc_kernel::fail;
+use craft_db::checkpoint::hash::blake3_text;
+use craft_kernel::fail;
 
 /// The corner name of the synthetic library set.
 const CORNER: &str = "bookshelf";
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, tool_version: &str) {
+pub(super) fn add(
+    reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>,
+    tool_version: &str,
+) {
     reg.add(Box::new(ReadBookshelfCmd {
         tool_version: tool_version.to_owned(),
     }));
@@ -29,7 +32,7 @@ pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, tool_
 }
 
 fn io_error(what: &str, path: &str, e: &std::io::Error) -> Diagnostic {
-    Diagnostic::new(sc_format::IO0002, format!("cannot {what} `{path}`: {e}"))
+    Diagnostic::new(craft_format::IO0002, format!("cannot {what} `{path}`: {e}"))
 }
 
 /// The parameters of `io.read_bookshelf`.

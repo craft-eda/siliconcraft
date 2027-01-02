@@ -5,10 +5,10 @@
 //! clipped. The step is serial: it is edit-sized, one conversion and one comparison per
 //! rectangle.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::units::DbuPerMicron;
-use sc_db::{BlockageKind, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::units::DbuPerMicron;
+use craft_db::{BlockageKind, Snapshot};
 
 use crate::codes;
 
@@ -88,7 +88,7 @@ pub fn blockages(snap: &Snapshot, rects_um: &[[f64; 4]]) -> Result<Vec<Rect>, Di
 
 #[cfg(test)]
 mod tests {
-    use sc_db::Db;
+    use craft_db::Db;
 
     use super::*;
     use crate::init::tests::{design_on, library, unit};

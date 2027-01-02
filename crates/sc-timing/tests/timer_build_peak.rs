@@ -16,10 +16,10 @@
 #[path = "it/common/mod.rs"]
 mod common;
 
-use sc_alloc_probe::Live;
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_alloc_probe::Live;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 
 #[global_allocator]
@@ -35,7 +35,10 @@ fn chain(n: usize) -> Db {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = (0..=n)
-        .map(|k| t.add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), top).unwrap())
+        .map(|k| {
+            t.add_net(craft_db::ROOT_SCOPE, &format!("n{k}"), top)
+                .unwrap()
+        })
         .collect();
     for (name, dir, net) in [
         ("i", PortDir::Input, nets[0]),
@@ -47,7 +50,7 @@ fn chain(n: usize) -> Db {
     for k in 0..n {
         let u = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{k}"),
                 top,
                 MasterRef::LibCell(inv),
@@ -87,7 +90,7 @@ fn the_build_of_a_timer_holds_no_input_beyond_the_build() {
     let snap = db.snapshot();
     let (timer, _) = Timer::from_db(
         &db,
-        &sc_db::DesignPlacement::of(db.id(), &snap),
+        &craft_db::DesignPlacement::of(db.id(), &snap),
         &mut sc_timing::Estimator::new(),
         &knobs,
         &WireKnobs::default(),

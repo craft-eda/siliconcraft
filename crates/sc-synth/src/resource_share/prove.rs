@@ -10,10 +10,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
-use sc_word::{OpKind, Pred, ValueId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
+use craft_word::{OpKind, Pred, ValueId, WordIr};
 
 use super::cond::{Arena, Cond, CondId};
 use super::graph::ModGraph;

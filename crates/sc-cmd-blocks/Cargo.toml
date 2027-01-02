@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-blocks = { path = "../sc-blocks" }
 sc-bundle = { path = "../sc-bundle" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

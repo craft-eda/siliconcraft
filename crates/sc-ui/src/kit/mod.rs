@@ -40,8 +40,8 @@ pub mod table;
 pub mod timeline;
 pub mod tree;
 
+use craft_ui_adapter::theme::{self, Brightness, Tokens};
 use egui::{Context, Id};
-use sc_craft_adapter::theme::{self, Brightness, Tokens};
 
 fn tokens_key() -> Id {
     Id::unique("sc-kit-chrome-tokens")

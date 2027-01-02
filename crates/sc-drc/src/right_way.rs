@@ -20,15 +20,15 @@
 //! chunk order, so the result is the same at any thread count. Memory: one violation per
 //! off-track wire.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::LayerId;
-use sc_core::mask::Mask;
-use sc_db::library::LayerKind;
-use sc_db::tables::TrackDir;
-use sc_db::tracks::{TrackPattern, Tracks, tracks_of};
-use sc_db::{Design, LibSet, RouteKind, Seg, SegForm, seg_rect};
-use sc_kernel::try_map;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::LayerId;
+use craft_core::mask::Mask;
+use craft_db::library::LayerKind;
+use craft_db::tables::TrackDir;
+use craft_db::tracks::{TrackPattern, Tracks, tracks_of};
+use craft_db::{Design, LibSet, RouteKind, Seg, SegForm, seg_rect};
+use craft_kernel::try_map;
 
 use crate::codes::{RIGHT_WAY_NO_TRACKS, TRACKS_WITHOUT_MASK};
 use crate::rules::Tech;

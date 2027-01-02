@@ -3,7 +3,7 @@
 //!
 //! A node's cuts depend only on the cut sets of its two fanins, so the nodes of a wave can be
 //! made in any order and in parallel, and the result is the one of any topological walk. The
-//! waves run through `sc_kernel::run_waves`: a wave is cut by cost into chunks (the cost of a
+//! waves run through `craft_kernel::run_waves`: a wave is cut by cost into chunks (the cost of a
 //! node is the number of merges, the product of the sizes of its fanins' sets), and chunk,
 //! batch and wave are units of scheduling only. A chunk reads the one global store: a node
 //! merges the full cut sets of its fanins wherever they were made, in any earlier chunk of the
@@ -37,8 +37,8 @@
 
 use std::sync::Mutex;
 
-use sc_bit::{BitIr, Lit, NodeId};
-use sc_kernel::{WaveStats, map_range, run_waves};
+use craft_bit::{BitIr, Lit, NodeId};
+use craft_kernel::{WaveStats, map_range, run_waves};
 
 use super::body::{Body, Kind};
 mod analysis;

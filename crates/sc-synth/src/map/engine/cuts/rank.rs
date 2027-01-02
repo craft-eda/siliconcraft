@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use sc_bit::{Lit, NodeId};
-use sc_core::id::LibCellId;
+use craft_bit::{Lit, NodeId};
+use craft_core::id::LibCellId;
 
 use super::Ranking;
 use super::store::Cut;
@@ -205,7 +205,7 @@ impl<'a> Arrivals<'a> {
             .and_then(|p| p.iter().copied().min())
             .unwrap_or(0);
         let ids = &body.ids;
-        let logic: Vec<u32> = sc_kernel::map_range(ids.len(), |i| body.logic_uses(i));
+        let logic: Vec<u32> = craft_kernel::map_range(ids.len(), |i| body.logic_uses(i));
         let c_ref = t.model.c_ref_ff();
         let sinks = sinks_of(&logic, t.demands, t.sink_caps, c_ref, |raw| {
             ids.binary_search(&raw).ok()

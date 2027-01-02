@@ -39,8 +39,8 @@ use super::held::HeldNet;
 use super::{
     DetailedInput, Kit, RoutedNet, RoutedVia, RoutedWire, Terminal, connected, split_at_junctions,
 };
-use sc_core::dsu::Dsu;
-use sc_core::geom::Point;
+use craft_core::dsu::Dsu;
+use craft_core::geom::Point;
 
 /// What a look at the metal of one net found.
 #[derive(Clone, Debug, PartialEq, Eq)]

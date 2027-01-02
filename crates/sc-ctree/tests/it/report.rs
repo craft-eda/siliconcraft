@@ -51,10 +51,11 @@ fn the_figures_of_every_subtree_are_those_of_a_recursion_at_any_thread_count() {
     for t in rec.trees() {
         for threads in [1, 2, 7] {
             for n in 0..t.len() {
-                let r =
-                    sc_kernel::pool::run_at(threads, || report_ranges(&d, t, &depth_ranges(t, n)))
-                        .unwrap()
-                        .unwrap();
+                let r = craft_kernel::pool::run_at(threads, || {
+                    report_ranges(&d, t, &depth_ranges(t, n))
+                })
+                .unwrap()
+                .unwrap();
                 let got = (
                     r.sinks,
                     r.gates,

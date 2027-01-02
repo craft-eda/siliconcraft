@@ -14,7 +14,7 @@
 //! - the output pins of the fixed cells (black boxes included), `cell/pin` by the name of the
 //!   master pin; the cells themselves are objects of the kind cell;
 //! - the output pin of a boundary pin cell (`BitIr::pin_cells`) also by `scope/port[bit]`
-//!   ([`sc_core::hier_name::port_pin`]);
+//!   ([`craft_core::hier_name::port_pin`]);
 //! - the pins of the instances of the top (kept blocks) as hierarchy pins `inst/port[bit]`, each
 //!   with one far-side object.
 //!
@@ -44,16 +44,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{
+use craft_api::diag::Diagnostic;
+use craft_bit::{
     BInstId, BModuleId, BPortId, BitIr, BitPortDir, CellId, CellKind, Lit, NodeId, NodeKind,
 };
-use sc_core::hier_name;
-use sc_core::id::LibCellId;
-use sc_core::scope::ScopeTree;
-use sc_db::LibSet;
-use sc_kernel::map_range;
-use sc_text::glob::Pattern;
+use craft_core::hier_name;
+use craft_core::id::LibCellId;
+use craft_core::scope::ScopeTree;
+use craft_db::LibSet;
+use craft_kernel::map_range;
+use craft_text::glob::Pattern;
 use sc_timing::cons::LookupNets;
 use sc_timing::source::{
     Far, HierDir, HierPin, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, join_pin,
@@ -569,7 +569,7 @@ fn port_names(
             })
         })
         .transpose()?;
-    let (name, vector) = sc_core::names::port_bit_names(ir.str(info.name), bit);
+    let (name, vector) = craft_core::names::port_bit_names(ir.str(info.name), bit);
     Ok(std::iter::once(name).chain(vector).collect())
 }
 
@@ -617,7 +617,7 @@ fn cell_draft(
             let bit = (!pc.scalar).then_some(pc.bit);
             let Some(scope) = scopes
                 .and_then(|t| t.paths().get(pc.scope as usize))
-                .map(sc_core::hier_name::HierPath::as_flat)
+                .map(craft_core::hier_name::HierPath::as_flat)
             else {
                 return Err(invariant(format!(
                     "the boundary pin cell {plain} names scope {}, which the scope tree of the \

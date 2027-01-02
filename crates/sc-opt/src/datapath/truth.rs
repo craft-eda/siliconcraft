@@ -16,14 +16,14 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit};
-use sc_db::constraints::{
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, Lit};
+use craft_db::constraints::{
     Cmd, Constraint, IoDir, LoadKind, MinMax, ObjSpec, Query, QueryKind, RiseFall, SrcSpan, Unit,
 };
-use sc_db::library::PinDirection;
-use sc_db::{Db, LibSet};
-use sc_kernel::Job;
+use craft_db::library::PinDirection;
+use craft_db::{Db, LibSet};
+use craft_kernel::Job;
 use sc_synth::adders::{BitSink, build_adder_as};
 use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{FS_INF, Fs, MapOpts, MatchLib, map_design};
@@ -145,7 +145,7 @@ impl Spec<'_> {
         let leaves = self.leaf_nodes();
         let arrive: Vec<Fs> = leaves
             .iter()
-            .map(|&n| (self.arrive)(Lit::new(sc_bit::NodeId::new(n), false)))
+            .map(|&n| (self.arrive)(Lit::new(craft_bit::NodeId::new(n), false)))
             .collect();
         let shape: Vec<(u32, bool)> = self
             .a
@@ -403,7 +403,7 @@ impl<'a> Truth<'a> {
             let at = SrcSpan { start: 0, end: 0 };
             let port = |name: &str, k: usize| {
                 let bit = u32::try_from(k).unwrap_or(u32::MAX); // leaves are indexed by 32-bit node IDs
-                let pats = vec![sc_core::names::bus_bit_name(name, bit)];
+                let pats = vec![craft_core::names::bus_bit_name(name, bit)];
                 vec![ObjSpec::Query(Query::plain(QueryKind::Ports, pats, at))]
             };
             let clock = || {
@@ -462,7 +462,7 @@ impl<'a> Truth<'a> {
                 },
             ];
             for (k, &n) in leaves.iter().enumerate() {
-                let t = (spec.arrive)(Lit::new(sc_bit::NodeId::new(n), false));
+                let t = (spec.arrive)(Lit::new(craft_bit::NodeId::new(n), false));
                 cmds.push(io(IoDir::Input, ps(t), port("i", k)));
             }
             for k in 0..outs {
@@ -597,7 +597,7 @@ impl<'a> Truth<'a> {
         let ir = Arc::new(built.ir);
         let mut db = Db::new();
         let mut t = db.begin();
-        let as_diag = |e: sc_db::DbError| Diagnostic::new(TRUTH_FAILED, format!("{e:?}"));
+        let as_diag = |e: craft_db::DbError| Diagnostic::new(TRUTH_FAILED, format!("{e:?}"));
         t.set_libs(self.libs.clone())
             .map_err(|e| fail("library", &as_diag(e)))?;
         let mapped = map_design(&ir, self.lib, self.libs, self.opts, &mut t).map_err(|d| {
@@ -780,7 +780,7 @@ impl BenchTruth {
         if path == Path::MappedOnce {
             truth.prepare().map_err(|d| d.message)?;
         }
-        let node = |k: usize| sc_bit::NodeId::new(u32::try_from(k).unwrap_or(u32::MAX));
+        let node = |k: usize| craft_bit::NodeId::new(u32::try_from(k).unwrap_or(u32::MAX));
         let a: Vec<Lit> = (0..width)
             .map(|i| Lit::new(node(2 * i + 1), false))
             .collect();
@@ -847,7 +847,7 @@ fn all_outputs(width: usize) -> Vec<Option<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::NodeId;
+    use craft_bit::NodeId;
 
     use super::*;
 

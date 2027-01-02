@@ -10,7 +10,7 @@
 //! sparse list and the lists are added in chunk order. Memory: the matrix is macros by
 //! (macros + clusters) entries, and a chunk keeps at most its nets' pairs.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_place::ObjSrc;
 
 use crate::hier::cluster::Clusters;
@@ -57,7 +57,7 @@ pub fn build(
     p: &Problem,
     cl: &Clusters,
     large: usize,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Conn, Diagnostic> {
     let objs = &p.model.objs;
     let n = p.macros.len();
@@ -91,7 +91,7 @@ pub fn build(
     };
     let nets = p.model.net_count();
     let chunks: Vec<usize> = (0..nets.div_ceil(CHUNK)).collect();
-    let per = sc_kernel::try_map(&chunks, |_, &c| {
+    let per = craft_kernel::try_map(&chunks, |_, &c| {
         job.check()?;
         let mut pairs: Vec<(u32, u32, u64)> = Vec::new();
         let mut cols_on: Vec<u32> = Vec::new();

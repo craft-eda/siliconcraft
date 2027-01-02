@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
-use sc_core::id::InstId;
+use craft_core::id::InstId;
 
 /// The most endpoints walked (`kMaxCritEndpoints`).
 pub const ENDPOINTS: usize = 100;

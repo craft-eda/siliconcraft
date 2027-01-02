@@ -11,7 +11,7 @@
 //!
 //! The region numbers of the design are not those of the golden side, which opens no region. A
 //! plan is matched to a `macc` of the golden side by what both sides can name: the module of the
-//! sum, its width and the addends of its record (`sc_db::Addend`, in the order of the sum), read
+//! sum, its width and the addends of its record (`craft_db::Addend`, in the order of the sum), read
 //! from the region table of the design for the plan and from the terms of the `macc` for the
 //! golden side. The name of a `Sum` region is `<module>.sum<k>`, or `<path>/<module>.sum<k>` for
 //! the copy of a module that the stage `lower` put into its parent; the plans of one module are
@@ -25,11 +25,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_core::names::NameLookup as _;
-use sc_db::{Addend, ArithKind, Design};
-use sc_word::{OpId, ValueId};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_core::names::NameLookup as _;
+use craft_db::{Addend, ArithKind, Design};
+use craft_word::{OpId, ValueId};
 
 use super::prove::{CellLog, TreeLog};
 use super::{Lowerer, R};
@@ -115,7 +115,7 @@ impl PlanTable {
                 Some(_) => None,
             };
             let place = n.rsplit_once('.').map(|(scope, _)| {
-                match scope.rsplit_once(sc_core::hier_name::SEP) {
+                match scope.rsplit_once(craft_core::hier_name::SEP) {
                     Some((path, module)) => (path.to_owned(), module.to_owned()),
                     None => (String::new(), scope.to_owned()),
                 }

@@ -81,7 +81,7 @@ pub fn segments(raw: &str, divider: char) -> impl Iterator<Item = &str> {
 /// `out`, with `/` before it when `out` is not empty.
 pub fn push_normalised(out: &mut String, raw: &str, divider: char) {
     for seg in segments(raw, divider) {
-        sc_core::hier_name::push_join(out);
+        craft_core::hier_name::push_join(out);
         let mut chars = seg.chars();
         while let Some(c) = chars.next() {
             let c = if c == '\\' {
@@ -92,7 +92,7 @@ pub fn push_normalised(out: &mut String, raw: &str, divider: char) {
             } else {
                 c
             };
-            if sc_core::hier_name::is_sep(c) || c == '\\' {
+            if craft_core::hier_name::is_sep(c) || c == '\\' {
                 out.push('\\');
             }
             out.push(c);
@@ -110,14 +110,14 @@ pub fn normalised(raw: &str, divider: char) -> String {
 
 /// The bus bit at the end of the last segment of `raw`, if it has one. `a[3]`, `a[03]` and
 /// `a\[3\]` have one; `a[x]`, `a[]`, `a[3]b`, `a\[3]`, `[3]` and an index outside `0..=i32::MAX`
-/// do not. The bit is read by [`sc_core::names::split_padded_bus_bit`] on the name without
+/// do not. The bit is read by [`craft_core::names::split_padded_bus_bit`] on the name without
 /// escapes (a SAIF index may be padded with zeros); this adds only that both brackets are
 /// escaped or neither is.
 #[must_use]
 pub fn bus_bit(raw: &str, divider: char) -> Option<BusBit> {
     let last = segments(raw, divider).last()?;
     let plain = decode(last);
-    let (base, index) = sc_core::names::split_padded_bus_bit(&plain, ('[', ']'))?;
+    let (base, index) = craft_core::names::split_padded_bus_bit(&plain, ('[', ']'))?;
     let index = u32::try_from(index).ok()?;
     let escaped = last.ends_with("\\]");
     // The suffix as the file wrote it: the brackets and the digits as the owner read them, and

@@ -147,7 +147,7 @@ fn the_inputs_that_an_output_reads_are_in_the_view() {
     ])
     .unwrap()
     .lib;
-    let (read, diags) = sc_liberty::read(lib.as_bytes(), "t.lib").unwrap();
+    let (read, diags) = craft_liberty::read(lib.as_bytes(), "t.lib").unwrap();
     assert!(
         !diags.iter().any(|d| d.message.contains("sc_comb_inputs")),
         "{diags:?}"

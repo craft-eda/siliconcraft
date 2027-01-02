@@ -6,7 +6,7 @@
 //! (`OpenROAD` `ifp` at commit `6556255d`). The rules of a step are the platform's list (kit
 //! data), or, when the step is given none, the default rule of every routing layer: its LEF pitch
 //! and offset, as `make_tracks` without arguments (note `FLP0045`). The tracks of a rule are
-//! `sc_db::tracks::make_tracks`, the one copy of the reference rule.
+//! `craft_db::tracks::make_tracks`, the one copy of the reference rule.
 //!
 //! Several rules may name one layer (the ASAP7 platform gives its `M2` seven): each adds its
 //! patterns. The patterns are grouped by layer in the order of the first rule of each layer,
@@ -22,13 +22,13 @@
 
 use std::num::NonZeroU8;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Rect};
-use sc_core::id::{LayerId, TrackId};
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{Layer, LayerKind};
-use sc_db::tracks::{Made, TrackMask, TrackPattern, TrackRule, make_tracks};
-use sc_db::{Design, LibSet, TrackDir};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Rect};
+use craft_core::id::{LayerId, TrackId};
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{Layer, LayerKind};
+use craft_db::tracks::{Made, TrackMask, TrackPattern, TrackRule, make_tracks};
+use craft_db::{Design, LibSet, TrackDir};
 
 use crate::codes;
 
@@ -505,7 +505,10 @@ mod tests;
 ///
 /// # Errors
 /// The errors of `Txn::add_track`.
-pub fn add_tracks(t: &mut sc_db::Txn<'_>, planned: &[PlannedTracks]) -> Result<(), sc_db::DbError> {
+pub fn add_tracks(
+    t: &mut craft_db::Txn<'_>,
+    planned: &[PlannedTracks],
+) -> Result<(), craft_db::DbError> {
     for p in planned {
         t.add_track_pattern(p.layer, p.dir, &p.pattern)?;
     }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use sc_core::geom::Orient;
+use craft_core::geom::Orient;
 
 use crate::column::{
     ColumnEntry, ColumnWriter, Dtype, Registry, hex, parse_hex, read_opt, read_req,

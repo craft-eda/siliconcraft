@@ -10,12 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_core::hier_name;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
-use sc_db::library::{Master, Repeater};
-use sc_db::{Design, LibSet, MasterRef, Txn};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::hier_name;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId};
+use craft_db::library::{Master, Repeater};
+use craft_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
 use super::cover::{CoverTiming, Gate, Relax};
@@ -448,7 +448,7 @@ pub fn cover_region(
         flop_qn: &[],
         timed: Some(&timed),
         live: None,
-        chunk_cost: sc_kernel::TASK_COST,
+        chunk_cost: craft_kernel::TASK_COST,
     };
     let cover = mapper.cover(&input).map(|r| r.cover).map_err(|mut d| {
         d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
@@ -498,7 +498,7 @@ pub fn cover_region(
 /// The nodes of a region with the nodes they read first. A node reads a node of the region
 /// directly or through a leaf that is a wire to a region root (`alias`, by node). Nodes come in
 /// ascending ID order wherever that is already a valid order, so the order of a region whose
-/// IDs are topological does not change. The order is `sc_bit::post_order`, with a table the
+/// IDs are topological does not change. The order is `craft_bit::post_order`, with a table the
 /// size of the region.
 ///
 /// # Errors
@@ -517,7 +517,7 @@ fn topological_nodes(
                 .and_then(|r| nodes.binary_search(&r.node()).ok()),
         }
     };
-    sc_bit::post_order(nodes.len(), |_| true, dep)
+    craft_bit::post_order(nodes.len(), |_| true, dep)
         .map(|order| order.into_iter().map(|i| nodes[i]).collect())
         .map_err(|l| {
             format!(
@@ -618,7 +618,7 @@ pub fn splice(
     region: &Region,
     outputs: &[Lit],
     cover: &RegionCover,
-    scope_ids: &[sc_core::id::ScopeId],
+    scope_ids: &[craft_core::id::ScopeId],
     next: &mut u32,
 ) -> Result<Spliced, Diagnostic> {
     let dm = e.module;
@@ -626,7 +626,7 @@ pub fn splice(
         scope_ids
             .get(origin as usize)
             .copied()
-            .unwrap_or(sc_core::id::ScopeId::ROOT)
+            .unwrap_or(craft_core::id::ScopeId::ROOT)
     };
     if buffer.is_none() && !cover.feeds.is_empty() {
         return Err(no_buffer(
@@ -668,7 +668,7 @@ pub fn splice(
                 NetId::new(n)
             } else {
                 let n = txn
-                    .add_net(sc_db::ROOT_SCOPE, &format!("n{next}"), dm)
+                    .add_net(craft_db::ROOT_SCOPE, &format!("n{next}"), dm)
                     .map_err(Diagnostic::from)?;
                 *next += 1;
                 n

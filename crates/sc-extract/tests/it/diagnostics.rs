@@ -64,8 +64,8 @@ fn the_run_says_that_coupling_is_folded() {
 
 #[test]
 fn two_pins_of_one_net_without_a_point_are_both_named() {
-    use sc_core::id::PinId;
-    use sc_db::MasterRef;
+    use craft_core::id::PinId;
+    use craft_db::MasterRef;
     let mut w = World::new();
     let top = w.top;
     w.route(["n"], |t, [n]| {
@@ -75,7 +75,7 @@ fn two_pins_of_one_net_without_a_point_are_both_named() {
             .map(|name| {
                 // Not placed: no point.
                 let inst = t
-                    .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(LONG))
+                    .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(LONG))
                     .unwrap();
                 t.add_pin(inst, "a").unwrap()
             })

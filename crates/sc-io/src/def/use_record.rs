@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::{DpRegionId, NetId, PortId};
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef, Remap};
+use craft_core::id::{DpRegionId, NetId, PortId};
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef, Remap};
 
 /// The extension definition of [`DefUse`].
 pub static DEF_USE: ExtensionDef = ExtensionDef {

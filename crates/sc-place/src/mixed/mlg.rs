@@ -69,9 +69,9 @@
 use std::f64::consts::LN_2;
 use std::ops::Range;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Rect};
-use sc_kernel::{Env, TaskKey};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Rect};
+use craft_kernel::{Env, TaskKey};
 
 use crate::check::NAMES_KEPT;
 use crate::codes::{MACRO_OFF_ROWS, MACROS_OVERLAP};

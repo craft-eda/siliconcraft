@@ -1,6 +1,6 @@
 //! The knobs of the timer.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the timer.
     pub struct TimingKnobs in "timing" {
         /// The number of items one parallel chunk covers. The cut depends on this value and
@@ -153,7 +153,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the SDF file of `io.write_sdf`. The corners of the three columns are parameters
     /// of the command, because a knob has no free-text kind.
     pub struct SdfKnobs in "sdf" {
@@ -170,7 +170,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the timing of high-fanout nets before buffering.
     pub struct HfnKnobs in "timing.hfn" {
         /// The number of load terminals (sink pins and output ports) from which a net is a
@@ -180,7 +180,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
         /// The routing layers of signal nets, none or two names (a list, because a knob cannot
@@ -196,9 +196,14 @@ sc_api::knobs! {
         signal_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of
         /// the clock routing layers of a physical flow): the unit resistance and capacitance
-        /// are the mean over the layers in use. None takes the rates per um of the signal
-        /// estimate, with no via stack. A clock network net that carries no data is ideal and
-        /// has no wire. Proposed.
+        /// are the mean over the layers in use, with no via stack. None, with no
+        /// `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um`, takes the capacitance from
+        /// the clock row of the kit (one rate per um of Steiner length, fitted to routed clock
+        /// nets) and the resistance per um of the lowest horizontal and the lowest vertical
+        /// routing layer above the pin layer; no `wire.signal_` knob changes them. A kit with
+        /// no clock row takes the rates per um of the signal estimate, with the note `TIM0463`.
+        /// The nets of an ideal clock have no wire. Proposed; the measurements are on the
+        /// design page "Extraction".
         clock_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Resistance of signal nets in kOhm per um, in place of the resistance per segment
         /// of the layers (the analogue of the signal wire RC of a physical flow): one rate for
@@ -259,11 +264,12 @@ sc_api::knobs! {
         /// the tile it was fitted at, on a placement made like the one the map is made from.
         /// A map of more than 2^24 tiles is `GRD0003`; use a larger tile. Proposed.
         signal_density_tile_um: f64 = -1.0, range(-1.0, 1.0e6), proposed, experimental, semantic;
-        /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
-        /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
-        /// and a value excludes `wire.clock_layer_range`. Proposed.
+        /// Resistance of the nets of the clock network in kOhm per um of Steiner length, in
+        /// place of the layer range, the clock row of the kit and the resistance of the layers
+        /// (see `wire.clock_layer_range`); -1 is unset. Both this and `wire.clock_c_ff_per_um`
+        /// are set or neither, and a value excludes `wire.clock_layer_range`. Proposed.
         clock_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
-        /// Capacitance of the nets of the clock network in fF per um; see
+        /// Capacitance of the nets of the clock network in fF per um of Steiner length; see
         /// `wire.clock_r_kohm_per_um`.
         clock_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
     }
@@ -314,7 +320,7 @@ impl TimingKnobs {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobClass, KnobValue, Knobs};
+    use craft_api::knob::{KnobClass, KnobValue, Knobs};
 
     use super::*;
 
@@ -329,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_estimate_tree_is_measured_and_the_router_knobs_stay_proposed() {
-        use sc_api::knob::Provenance;
+        use craft_api::knob::Provenance;
         let defs = TimingKnobs::defs();
         let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
         // The tree of the estimate: measured against the routed and extracted sky130 Ibex, see
@@ -368,7 +374,7 @@ mod tests {
 
     #[test]
     fn speed_knob_provenance_follows_the_measurements() {
-        use sc_api::knob::Provenance;
+        use craft_api::knob::Provenance;
         let defs = TimingKnobs::defs();
         let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
         // Measured, with the evidence on `design/timing/timing-speed`.

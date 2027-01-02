@@ -3,7 +3,7 @@ title: sc-blif
 description: BLIF reading.
 ---
 
-Layer 1. It may use `sc-api` and `sc-aiger`.
+Layer 1. It may use `craft-api` and `craft-aiger`.
 
 `sc-blif` reads the Berkeley Logic Interchange Format [@blif92]:
 

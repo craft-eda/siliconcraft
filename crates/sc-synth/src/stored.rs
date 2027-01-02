@@ -11,10 +11,10 @@
 
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId};
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::{DpRegionId, InstId, ModuleId, NetId};
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 
 use crate::timing::{LitNets, ModuleNets};
 

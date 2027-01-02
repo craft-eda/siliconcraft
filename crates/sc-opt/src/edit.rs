@@ -9,12 +9,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_db::dont_touch::DontTouch;
-use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_db::dont_touch::DontTouch;
+use craft_db::library::{FnVar, Function, Master, PinDirection};
+use craft_db::{Design, InstOrigin, LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, DONT_TOUCH_EDIT, PLAN_NOT_A_BUFFER};
@@ -45,11 +45,11 @@ pub struct Applied {
 /// driver but for the nets that cross a scope. A plan with no such pin gives a bare name in the
 /// top scope.
 fn buffer_scope(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     module: ModuleId,
     moves: &[crate::plan::PinMove],
-) -> sc_core::id::ScopeId {
-    sc_db::common_scope(
+) -> craft_core::id::ScopeId {
+    craft_db::common_scope(
         d,
         moves
             .iter()
@@ -64,7 +64,7 @@ fn buffer_scope(
 pub fn buffer_pins(m: &Master) -> Option<(&str, &str)> {
     // A plain buffer: the function of a buffer, exactly one input and one output pin of signal
     // use, no three-state condition and no sequential behaviour.
-    let signal = |p: &&sc_db::library::MasterPin| p.use_ == sc_db::library::PinUse::Signal;
+    let signal = |p: &&craft_db::library::MasterPin| p.use_ == craft_db::library::PinUse::Signal;
     if !is_buffer(m)
         || m.seq.is_some()
         || m.pins.iter().filter(signal).count() != 2
@@ -201,7 +201,7 @@ pub fn apply(
         let mut net_names: Vec<String> = Vec::with_capacity(plan.nets.len());
         for &m in &plan.nets {
             let name = names.net(m)?;
-            out.nets.push(txn.add_net(sc_db::ROOT_SCOPE, &name, m)?);
+            out.nets.push(txn.add_net(craft_db::ROOT_SCOPE, &name, m)?);
             net_names.push(name);
         }
         let resolve = |r: NetRef| -> Result<NetId, Diagnostic> {
@@ -222,7 +222,7 @@ pub fn apply(
         };
         punch_ports(txn, plan, &out.nets[first_net..], &net_names)?;
         let mut made = Vec::with_capacity(plan.buffers.len());
-        let mut scope_cache: BTreeMap<ModuleId, sc_core::id::ScopeId> = BTreeMap::new();
+        let mut scope_cache: BTreeMap<ModuleId, craft_core::id::ScopeId> = BTreeMap::new();
         for b in &plan.buffers {
             let master = libs.master(b.cell);
             let Some((input, output)) = buffer_pins(master) else {
@@ -297,7 +297,7 @@ pub fn buffer_nets(d: &Design, libs: &LibSet, b: InstId) -> Option<(NetId, NetId
     let (input, output) = buffer_pins(libs.master(c))?;
     let (mut a, mut z) = (None, None);
     for p in d.pins_of(b) {
-        let name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
+        let name = craft_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
         if name == input {
             a = *d.pins.net.get(p.raw());
         } else if name == output {

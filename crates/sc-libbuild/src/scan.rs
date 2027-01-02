@@ -17,10 +17,12 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{Aig, FnVar, Function, Master, PinDirection, ScanRoles, ScanSource, SeqKind};
-use sc_db::library::{MAX_TABLE_VARS, MasterPin, Sequential, cofactor_bits};
-use sc_liberty::{Cell, SignalType};
+use craft_api::diag::Diagnostic;
+use craft_db::library::{
+    Aig, FnVar, Function, Master, PinDirection, ScanRoles, ScanSource, SeqKind,
+};
+use craft_db::library::{MAX_TABLE_VARS, MasterPin, Sequential, cofactor_bits};
+use craft_liberty::{Cell, SignalType};
 
 use crate::codes::{LB0022, LB0131};
 use crate::function::TT_MAX_VARS;
@@ -350,7 +352,7 @@ fn test_next_state(
             vars.insert(p.name.as_str(), FnVar::Pin(i));
         }
     }
-    let e = sc_liberty::expr::parse(&text.value, text.span, file)?;
+    let e = craft_liberty::expr::parse(&text.value, text.span, file)?;
     match crate::function::lower(&e, &|n| vars.get(n).copied()) {
         Ok(f) => Ok(Some(f)),
         Err(msg) => Err(

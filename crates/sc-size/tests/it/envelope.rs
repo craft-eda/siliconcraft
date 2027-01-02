@@ -10,7 +10,7 @@
     reason = "test code"
 )]
 
-use sc_db::library::{ArcKind, Master, TimingArc};
+use craft_db::library::{ArcKind, Master, TimingArc};
 use sc_size::fit::{Grid, axis_points};
 use sc_size::{Group, Member, Model};
 
@@ -250,7 +250,7 @@ fn owned_pair(a: &str, b: &str) -> Vec<(u32, Master)> {
 fn build_owned(
     owned: &[(u32, Master)],
     dm: Option<f64>,
-) -> Result<Group, sc_api::diag::Diagnostic> {
+) -> Result<Group, craft_api::diag::Diagnostic> {
     let mem: Vec<_> = owned
         .iter()
         .map(|(id, m)| Member { id: *id, master: m })

@@ -23,10 +23,10 @@
 
 use std::ops::ControlFlow;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect, sideways};
-use sc_db::library::LayerKind;
-use sc_db::{Design, LibSet, MasterRef};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point, Rect, sideways};
+use craft_db::library::LayerKind;
+use craft_db::{Design, LibSet, MasterRef};
 
 use crate::index::{Index, Item, ItemKind};
 use crate::shape::{Class, Owner, Shape};
@@ -50,7 +50,7 @@ pub fn cell_boxes(d: &Design, libs: &LibSet) -> Vec<CellBox> {
     let t = &d.insts;
     let mut out = Vec::new();
     for r in 0..t.len() {
-        if !*t.alive.get(r) || *t.status.get(r) == sc_db::PlaceStatus::Unplaced {
+        if !*t.alive.get(r) || *t.status.get(r) == craft_db::PlaceStatus::Unplaced {
             continue;
         }
         let MasterRef::LibCell(c) = *t.master.get(r) else {

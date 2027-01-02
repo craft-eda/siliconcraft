@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LayerId, PortId};
-use sc_db::{Db, PlaceStatus};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{LayerId, PortId};
+use craft_db::{Db, PlaceStatus};
 use sc_pins::ports::{Group, Interval};
 use sc_pins::{Edge, PinBoundary, PinRecord, PortRules};
 
@@ -70,7 +70,7 @@ fn pins_none_places_no_pin_and_keeps_the_geometry() {
     assert_eq!(code(plan_of(&db, &bad)).0, "PIN0002");
 }
 
-fn plan_of(db: &Db, p: &InitParams) -> Result<super::Plan, sc_api::diag::Diagnostic> {
+fn plan_of(db: &Db, p: &InitParams) -> Result<super::Plan, craft_api::diag::Diagnostic> {
     plan(db, p)
 }
 

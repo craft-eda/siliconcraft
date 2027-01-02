@@ -127,8 +127,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::{Env, GRAIN, Job, for_chunks_mut, tree_reduce};
 use sc_grid::TileGrid;
 use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_grid::congestion::{
@@ -137,7 +138,6 @@ use sc_grid::congestion::{
 };
 use sc_grid::resource::ResourceModel;
 use sc_grid::tiles::Tile;
-use sc_kernel::{Env, GRAIN, Job, for_chunks_mut, tree_reduce};
 
 use crate::codes::{ROUTABILITY_ESTIMATOR, ROUTABILITY_ROUNDS, ROUTABILITY_WIRE_RATIO};
 use crate::gp::density::Density;

@@ -6,15 +6,15 @@
 
 use std::sync::Arc;
 
-use sc_core::id::LibCellId;
-use sc_db::library::{ClockPass, PinDirection};
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::library::{ClockPass, PinDirection};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, TechRc, build_multi_rc};
 use sc_timing::delay::PackedLib;
 
 fn asap7() -> LibSet {
     let file = |name: &str| {
-        let path = sc_testdata::asap7().join(name);
+        let path = craft_testdata::asap7().join(name);
         SourceFile {
             bytes: std::fs::read(&path).unwrap(),
             path: path.display().to_string(),

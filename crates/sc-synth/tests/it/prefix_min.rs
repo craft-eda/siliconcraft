@@ -460,7 +460,7 @@ fn the_graph_is_the_same_at_any_thread_count() {
     for rule in RULES {
         for m in [9usize, 16, 33, 64, 96] {
             for fanout in [4u32, 8, 16] {
-                sc_kernel::determinism_check(|| min_size(m, fanout, rule));
+                craft_kernel::determinism_check(|| min_size(m, fanout, rule));
             }
         }
     }

@@ -15,9 +15,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use sc_db::library::{Master, MasterBus};
-use sc_format::{Span, Spanned};
-use sc_liberty::{Bus, BusKind, BusType, Cell, Library, Pin};
+use craft_db::library::{Master, MasterBus};
+use craft_format::{Span, Spanned};
+use craft_liberty::{Bus, BusKind, BusType, Cell, Library, Pin};
 
 use crate::codes::{LB0054, LB0055, LB0056, LB0057, LB0058, LB0059, LB0061, LB0062};
 use crate::ctx::Ctx;
@@ -175,7 +175,7 @@ enum TypeError {
 /// `bit_width` alone does not say which numbers the members have, so it is an error.
 fn type_members(t: &BusType) -> Result<Vec<i64>, TypeError> {
     let shape = |s: String| Err(TypeError::Shape(s));
-    let int = |v: &Option<sc_text::num::Num>, what: &str| -> Result<Option<i64>, TypeError> {
+    let int = |v: &Option<craft_text::num::Num>, what: &str| -> Result<Option<i64>, TypeError> {
         match v {
             None => Ok(None),
             Some(n) => {
@@ -532,8 +532,8 @@ fn expand_bus(
 mod tests {
     use std::fmt::Write as _;
 
-    use sc_api::diag::Diagnostic;
-    use sc_liberty::read;
+    use craft_api::diag::Diagnostic;
+    use craft_liberty::read;
 
     use super::*;
 

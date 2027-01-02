@@ -7,9 +7,9 @@
 
 use std::path::Path;
 
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use proptest::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, standard};
@@ -148,8 +148,8 @@ fn sclib(reg: &sc_app::Registry) -> String {
     }
     once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_testdata::sky130_hd();
-        let io = sc_testdata::sky130_io();
+        let hd = craft_testdata::sky130_hd();
+        let io = craft_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let out = dir.path().join("all.sclib").display().to_string();
@@ -178,8 +178,8 @@ fn sclib_split(reg: &sc_app::Registry) -> String {
     }
     once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_testdata::sky130_hd();
-        let io = sc_testdata::sky130_io();
+        let hd = craft_testdata::sky130_hd();
+        let io = craft_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         for f in files(&io, "sky130_ef_io__", ".lef") {
             if f.ends_with("sky130_ef_io__vccd_lvc_clamped_pad.lef") {
@@ -226,8 +226,8 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
     }
     once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_testdata::sky130_hd();
-        let io = sc_testdata::sky130_io();
+        let hd = craft_testdata::sky130_hd();
+        let io = craft_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let m = dir.path().join("tmacro.lef");
@@ -264,8 +264,8 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
     }
     once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
-        let hd = sc_testdata::sky130_hd();
-        let io = sc_testdata::sky130_io();
+        let hd = craft_testdata::sky130_hd();
+        let io = craft_testdata::sky130_io();
         let mut lefs = files(&hd.join("cells"), "", ".lef");
         lefs.extend(files(&io, "sky130_ef_io__", ".lef"));
         let pin = |n: &str, u: &str, x: f64, layer: &str| {
@@ -559,10 +559,10 @@ fn blockage(ctx: &mut Ctx, layer: &str, r: [i32; 4]) {
         .unwrap();
     let mut t = ctx.db.begin();
     t.add_blockage(
-        sc_db::BlockageKind::Routing,
-        sc_core::geom::Rect {
-            lo: sc_core::geom::Point { x: r[0], y: r[1] },
-            hi: sc_core::geom::Point { x: r[2], y: r[3] },
+        craft_db::BlockageKind::Routing,
+        craft_core::geom::Rect {
+            lo: craft_core::geom::Point { x: r[0], y: r[1] },
+            hi: craft_core::geom::Point { x: r[2], y: r[3] },
         },
         0.0,
         Some(l),
@@ -685,7 +685,7 @@ fn rerunning_replaces_the_ring_and_the_straps_in_one_undoable_step() {
     assert_eq!(out["replaced"], json!(["core_ring", "pad_straps"]));
     assert_eq!(
         ctx.db.snapshot().epoch,
-        sc_core::id::Epoch(epoch.0 + 1),
+        craft_core::id::Epoch(epoch.0 + 1),
         "one transaction"
     );
     assert_eq!(codes(&mut ctx), Vec::<String>::new());
@@ -933,14 +933,14 @@ fn delete_ring_sides(ctx: &mut Ctx, horizontal: bool) -> usize {
     let hit: Vec<u32> = (0..d.segs.len())
         .filter(|&i| {
             *d.segs.alive.get(i) && {
-                let s = d.segs.row(sc_core::id::SegId::new(i));
-                s.shape == sc_db::RouteShape::Ring && (s.a.y == s.b.y) == horizontal
+                let s = d.segs.row(craft_core::id::SegId::new(i));
+                s.shape == craft_db::RouteShape::Ring && (s.a.y == s.b.y) == horizontal
             }
         })
         .collect();
     let mut t = ctx.db.begin();
     for &i in &hit {
-        t.delete_seg(sc_core::id::SegId::new(i)).unwrap();
+        t.delete_seg(craft_core::id::SegId::new(i)).unwrap();
     }
     let _ = t.commit("delete ring sides");
     hit.len()
@@ -960,7 +960,7 @@ fn delete_vias_at(ctx: &mut Ctx, at: &[(i32, i32)]) -> usize {
         .collect();
     let mut t = ctx.db.begin();
     for &i in &hit {
-        t.delete_via(sc_core::id::ViaId::new(i)).unwrap();
+        t.delete_via(craft_core::id::ViaId::new(i)).unwrap();
     }
     let _ = t.commit("delete vias");
     hit.len()
@@ -1074,8 +1074,8 @@ fn a_pad_that_moved_leaves_its_straps_touching_no_pin() {
     );
     let mut t = ctx.db.begin();
     t.place(
-        sc_core::id::InstId::new(i),
-        sc_core::geom::Point { x: x + 100_000, y },
+        craft_core::id::InstId::new(i),
+        craft_core::geom::Point { x: x + 100_000, y },
         o,
         st,
     )
@@ -1145,8 +1145,8 @@ fn place_inst(ctx: &mut Ctx, name: &str, x: i32, y: i32) {
         name,
         x,
         y,
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     );
 }
 
@@ -1157,8 +1157,8 @@ fn place_inst_as(
     name: &str,
     x: i32,
     y: i32,
-    o: sc_core::geom::Orient,
-    st: sc_db::PlaceStatus,
+    o: craft_core::geom::Orient,
+    st: craft_db::PlaceStatus,
 ) {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
@@ -1167,8 +1167,8 @@ fn place_inst_as(
         .unwrap();
     let mut t = ctx.db.begin();
     t.place(
-        sc_core::id::InstId::new(i),
-        sc_core::geom::Point { x, y },
+        craft_core::id::InstId::new(i),
+        craft_core::geom::Point { x, y },
         o,
         st,
     )
@@ -1254,7 +1254,7 @@ fn pads_on_the_left_and_right_guides_are_strapped_and_reached_too() {
     let d = &snap.design;
     let (mut along_x, mut along_y) = (0, 0);
     for i in 0..d.segs.len() {
-        if *d.segs.alive.get(i) && *d.segs.shape.get(i) == sc_db::RouteShape::IoWire {
+        if *d.segs.alive.get(i) && *d.segs.shape.get(i) == craft_db::RouteShape::IoWire {
             let (a, b) = (*d.segs.a.get(i), *d.segs.b.get(i));
             if a.y == b.y {
                 along_x += 1;
@@ -1273,7 +1273,7 @@ fn pad_strap_xs(ctx: &Ctx, net: &str) -> Vec<i32> {
     let mut v: Vec<i32> = (0..d.segs.len())
         .filter(|&i| {
             *d.segs.alive.get(i)
-                && *d.segs.shape.get(i) == sc_db::RouteShape::IoWire
+                && *d.segs.shape.get(i) == craft_db::RouteShape::IoWire
                 && d.net_name(d.segs.net.get(i).raw()) == net
         })
         .map(|i| d.segs.a.get(i).x)
@@ -1861,8 +1861,8 @@ fn random_chips_build_without_a_short_and_every_core_supply_pad_is_reached() {
                     &format!("m{k}"),
                     x * 1000,
                     y * 1000,
-                    sc_core::geom::Orient::N,
-                    sc_db::PlaceStatus::Fixed,
+                    craft_core::geom::Orient::N,
+                    craft_db::PlaceStatus::Fixed,
                 );
             }
             let mut order = ORDER.to_vec();
@@ -1979,18 +1979,18 @@ fn a_shape_of_one_net_on_a_shape_of_another_is_a_short_flp0146() {
     let net = |n: &str| {
         (0..d.nets.len())
             .find(|&i| *d.nets.alive.get(i) && d.net_name(i) == n)
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .unwrap()
     };
     let (vdd, vss) = (net("VDD"), net("VSS"));
     let id = (0..d.segs.len())
         .find(|&i| {
             *d.segs.alive.get(i)
-                && *d.segs.shape.get(i) == sc_db::RouteShape::IoWire
+                && *d.segs.shape.get(i) == craft_db::RouteShape::IoWire
                 && *d.segs.net.get(i) == vdd
         })
         .unwrap();
-    let mut seg = d.segs.row(sc_core::id::SegId::new(id));
+    let mut seg = d.segs.row(craft_core::id::SegId::new(id));
     seg.net = vss;
     let mut t = ctx.db.begin();
     t.add_seg(seg).unwrap();
@@ -2023,7 +2023,7 @@ fn swap_insts(ctx: &mut Ctx, a: &str, b: &str) {
     };
     let at = |i: u32| {
         (
-            sc_core::geom::Point {
+            craft_core::geom::Point {
                 x: *d.insts.x.get(i),
                 y: *d.insts.y.get(i),
             },
@@ -2034,9 +2034,9 @@ fn swap_insts(ctx: &mut Ctx, a: &str, b: &str) {
     let (ia, ib) = (find(a), find(b));
     let (pa, pb) = (at(ia), at(ib));
     let mut t = ctx.db.begin();
-    t.place(sc_core::id::InstId::new(ia), pb.0, pb.1, pb.2)
+    t.place(craft_core::id::InstId::new(ia), pb.0, pb.1, pb.2)
         .unwrap();
-    t.place(sc_core::id::InstId::new(ib), pa.0, pa.1, pa.2)
+    t.place(craft_core::id::InstId::new(ib), pa.0, pa.1, pa.2)
         .unwrap();
     let _ = t.commit("swap");
 }
@@ -2093,8 +2093,8 @@ fn a_rail_over_the_power_pins_of_a_flipped_cell_is_a_short_flp0146() {
         "g0",
         300_000,
         255_680,
-        sc_core::geom::Orient::FS,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::FS,
+        craft_db::PlaceStatus::Placed,
     );
     let out = step(
         &mut ctx,
@@ -2121,8 +2121,8 @@ fn a_ring_band_that_abuts_a_macro_obstruction_is_flp0134() {
         "m0",
         238_000,
         400_000,
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Fixed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Fixed,
     );
     prepare(&mut ctx, &reg, &plan_params(3.0, "met3", 2.0, &ORDER));
     fails(
@@ -2144,8 +2144,8 @@ fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
         "m0",
         243_000,
         400_000,
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Fixed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Fixed,
     );
     prepare(&mut ctx, &reg, &plan_params(3.0, "met3", 2.0, &ORDER));
     fails(
@@ -2173,8 +2173,8 @@ fn a_ring_band_over_a_macro_with_an_obstruction_on_its_layer_is_flp0134() {
         "m0",
         243_000,
         400_000,
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Fixed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Fixed,
     );
     prepare(&mut ctx, &reg, &plan_json(&o, &ORDER));
     step(
@@ -2488,8 +2488,8 @@ fn pin_world() -> (Ctx, sc_app::Registry, tempfile::TempDir) {
             name,
             x,
             y,
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Fixed,
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Fixed,
         );
     }
     let mut order = ORDER.to_vec();
@@ -2533,7 +2533,7 @@ fn a_stack_the_build_left_out_at_a_macro_pin_is_counted_and_nothing_else_is_exem
     // count of the stacks left out does not change.
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    let near = |p: sc_core::geom::Point| {
+    let near = |p: craft_core::geom::Point| {
         // The area of the pin `B` of `m0` (292.71 to 294.71 um by 305 to 335 um), 4 um around.
         (288_000..=299_000).contains(&p.x) && (301_000..=339_000).contains(&p.y)
     };
@@ -2567,14 +2567,14 @@ fn place_pin_macros(ctx: &mut Ctx) {
             name,
             x,
             y,
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Fixed,
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Fixed,
         );
     }
 }
 
 fn default_plan_names(ctx: &mut Ctx, reg: &sc_app::Registry) -> Vec<String> {
-    for d in <sc_app::PdnKnobs as sc_api::knob::Knobs>::defs() {
+    for d in <sc_app::PdnKnobs as craft_api::knob::Knobs>::defs() {
         ctx.env.knobs.insert(d.name, d.default);
     }
     step(

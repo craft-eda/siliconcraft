@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::TrackDir;
-use sc_db::library::{Direction, LayerKind};
-use sc_db::tracks::TrackPattern;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::TrackDir;
+use craft_db::library::{Direction, LayerKind};
+use craft_db::tracks::TrackPattern;
 
 use super::{PlannedTracks, TrackRuleUm, of_layer, plan, replace, rules, trial_rules};
 use crate::init::tests::{design_on, layer, library, libset_of, unit};
@@ -22,7 +22,7 @@ fn die(w: i32, h: i32) -> Rect {
 
 /// The test library: `met1` (vertical) and `met2` (horizontal), pitch 10, offset 0, width 4,
 /// and the cut layer `via1`; 1000 DBU per micron.
-fn libs() -> sc_db::LibSet {
+fn libs() -> craft_db::LibSet {
     libset_of(library(unit(), Vec::new()))
 }
 

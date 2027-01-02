@@ -1,11 +1,11 @@
 //! The filter of the Layers tab: it matches layer, kind and rule names with the one fuzzy matcher
-//! of names (`sc_core::fuzzy`, as `design.find` and the hierarchy filter: the characters of a term
+//! of names (`craft_core::fuzzy`, as `design.find` and the hierarchy filter: the characters of a term
 //! in order, so `mt1` finds `metal1`). A group whose title matches in one run shows all its rows (see
 //! [`Terms::title_hit`]); a row shown because only a kind matches is open with the matching kinds only.
 
 use std::sync::{Arc, Mutex};
 
-use sc_core::fuzzy::Fuzzy;
+use craft_core::fuzzy::Fuzzy;
 
 use super::{GroupId, Item, LayerState};
 
@@ -118,7 +118,7 @@ impl Terms {
         let mut out: Vec<(usize, usize)> = self.each(|m| {
             m.iter_mut()
                 .filter_map(|f| f.positions(name))
-                .flat_map(|(_, pos)| sc_core::fuzzy::byte_ranges(name, &pos))
+                .flat_map(|(_, pos)| craft_core::fuzzy::byte_ranges(name, &pos))
                 .collect()
         });
         out.sort_unstable();

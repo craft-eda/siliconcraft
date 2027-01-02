@@ -18,7 +18,7 @@
 use crate::coverage::Construct;
 use crate::lefdef::Introduced;
 pub use crate::lefdef::Version;
-use sc_api::construct_table;
+use craft_api::construct_table;
 
 /// Every construct the reader knows, by (context, name). The context `top` is the file level.
 /// The name is the first keyword of the statement or section, or the keyword of the clause. A

@@ -1,30 +1,31 @@
 //! The `tap` extension through a checkpoint: the load path and its positive-value rule.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_db::Db;
+use craft_api::diag::Diagnostic;
+use craft_db::Db;
 
 /// An extension of the name `tap` whose section holds the values it is given.
 #[derive(Debug)]
-struct RawTap(sc_db::Column<u32>, sc_db::Column<std::sync::Arc<str>>);
+struct RawTap(craft_db::Column<u32>, craft_db::Column<std::sync::Arc<str>>);
 
-impl sc_db::Extension for RawTap {
-    fn def(&self) -> &'static sc_db::ExtensionDef {
+impl craft_db::Extension for RawTap {
+    fn def(&self) -> &'static craft_db::ExtensionDef {
         &sc_floorplan::TAP
     }
 
     fn sections(
         &self,
-    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
-        let (offsets, bytes) = sc_db::checkpoint::RawSection::strings(
+    ) -> Result<Vec<craft_db::checkpoint::RawSection<'_>>, craft_db::checkpoint::CheckpointError>
+    {
+        let (offsets, bytes) = craft_db::checkpoint::RawSection::strings(
             "tap.master.offsets",
             "tap.master.bytes",
             &self.1,
         )?;
         Ok(vec![
-            sc_db::checkpoint::RawSection::pod(
+            craft_db::checkpoint::RawSection::pod(
                 "tap.distance",
-                sc_db::checkpoint::ElemKind::U32,
+                craft_db::checkpoint::ElemKind::U32,
                 &self.0,
             ),
             bytes,
@@ -32,19 +33,19 @@ impl sc_db::Extension for RawTap {
         ])
     }
 
-    fn content_eq(&self, _: &dyn sc_db::Extension) -> bool {
+    fn content_eq(&self, _: &dyn craft_db::Extension) -> bool {
         false
     }
 
     fn retag(
         &self,
-        _: sc_core::id::DpRegionId,
-        _: Option<sc_core::id::DpRegionId>,
-    ) -> Option<std::sync::Arc<dyn sc_db::Extension>> {
+        _: craft_core::id::DpRegionId,
+        _: Option<craft_core::id::DpRegionId>,
+    ) -> Option<std::sync::Arc<dyn craft_db::Extension>> {
         None
     }
 
-    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+    fn dp_region_modules(&self, _: craft_core::id::DpRegionId) -> Vec<u32> {
         Vec::new()
     }
 
@@ -54,22 +55,22 @@ impl sc_db::Extension for RawTap {
 }
 
 /// The checkpoint of a design whose `tap` extension is `ext`, read back.
-fn round_trip(ext: std::sync::Arc<dyn sc_db::Extension>) -> Result<Db, Diagnostic> {
+fn round_trip(ext: std::sync::Arc<dyn craft_db::Extension>) -> Result<Db, Diagnostic> {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_extension(ext).unwrap();
     let _ = t.commit("tap");
     let cp = dir.path().join("tap.sccp");
-    sc_db::checkpoint::write(
+    craft_db::checkpoint::write(
         &db,
-        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        craft_db::checkpoint::CheckpointHash::root(b"t"),
         "test",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &cp,
     )
     .unwrap();
-    sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry())
+    craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry())
         .map(|(db, _)| db)
         .map_err(Diagnostic::from)
 }
@@ -95,9 +96,9 @@ fn the_tap_distance_survives_a_checkpoint() {
 #[test]
 fn a_tap_record_without_one_master_name_is_a_checkpoint_error() {
     for names in [vec![], vec!["a", "b"], vec![""]] {
-        let mut dist = sc_db::Column::new();
+        let mut dist = craft_db::Column::new();
         dist.push(1000u32);
-        let mut col = sc_db::Column::new();
+        let mut col = craft_db::Column::new();
         for n in &names {
             col.push(std::sync::Arc::<str>::from(*n));
         }
@@ -112,11 +113,11 @@ fn a_tap_record_without_one_master_name_is_a_checkpoint_error() {
 #[test]
 fn a_tap_record_that_is_not_one_positive_distance_is_a_checkpoint_error() {
     for values in [vec![0u32], vec![], vec![5, 6], vec![u32::MAX]] {
-        let mut col = sc_db::Column::new();
+        let mut col = craft_db::Column::new();
         for v in &values {
             col.push(*v);
         }
-        let mut name = sc_db::Column::new();
+        let mut name = craft_db::Column::new();
         name.push(std::sync::Arc::<str>::from("t"));
         let e = round_trip(std::sync::Arc::new(RawTap(col, name)))
             .err()

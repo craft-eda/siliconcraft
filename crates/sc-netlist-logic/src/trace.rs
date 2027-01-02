@@ -8,9 +8,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_db::library::{ClockGate, ClockPass, GateTest, Master, MasterClass};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_db::library::{ClockGate, ClockPass, GateTest, Master, MasterClass};
 
 use crate::cone::{Proved, is_comb_driven, prove_const};
 use crate::model::{Drv, Model};
@@ -168,11 +168,11 @@ impl<'a, 'm> Tracer<'a, 'm> {
         let net = self.m.mods[mi].nets[ix];
         let base = d.net_name(net);
         let local = match d.nets.bit_of(net) {
-            Some(b) => sc_core::names::bus_bit_name(&base, b),
+            Some(b) => craft_core::names::bus_bit_name(&base, b),
             None => base.into_owned(),
         };
         let p = &self.m.paths[mi];
-        sc_core::hier_name::object(p, &local)
+        craft_core::hier_name::object(p, &local)
     }
 
     /// The value of a net that is unknown after the propagation, asked of the solver once.
@@ -223,7 +223,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     fn driver_text(&self, mi: usize, inst: InstId, master: &Master, pix: u16) -> String {
         format!(
             "`{}`",
-            sc_core::hier_name::object(
+            craft_core::hier_name::object(
                 &self.m.full_name(mi, inst),
                 &master.pins[usize::from(pix)].name
             )
@@ -453,7 +453,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
             .iter()
             .enumerate()
             .filter(|(i, p)| {
-                p.direction == sc_db::library::PinDirection::Input && nets[*i].is_some()
+                p.direction == craft_db::library::PinDirection::Input && nets[*i].is_some()
             })
             .map(|(i, _)| u16::try_from(i).unwrap_or(u16::MAX))
             .collect();
@@ -514,8 +514,8 @@ impl<'a, 'm> Tracer<'a, 'm> {
 
 /// The pin and the edge of a clock condition: `CLK` is the rising edge of the pin, `!CLK` the
 /// falling edge. `None` for any other condition.
-pub fn clock_edge(f: &sc_db::library::Function) -> Option<(u16, bool)> {
-    use sc_db::library::{FnVar, Function};
+pub fn clock_edge(f: &craft_db::library::Function) -> Option<(u16, bool)> {
+    use craft_db::library::{FnVar, Function};
     if let Function::TruthTable { vars, bits } = f
         && let [FnVar::Pin(p)] = vars.as_slice()
     {

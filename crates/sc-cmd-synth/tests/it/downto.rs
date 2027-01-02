@@ -1,21 +1,21 @@
-//! `elaborate` of VHDL sources through `sc-downto`: what it stores, what it says, and that a run
+//! `elaborate` of VHDL sources through `craft-downto`: what it stores, what it says, and that a run
 //! with an error leaves the design as it was.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_api::knob::KnobValue;
+use craft_api::diag::{Diagnostic, Location};
+use craft_api::knob::KnobValue;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_downto::Library;
+use craft_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
+use craft_frontend::rtl::Rtl;
+use craft_kernel::Ctx;
+use craft_word::{WORD, WORD_GOLDEN, WordIr};
 use sc_cmd_synth::downto::{Request, elaborate};
 use sc_cmd_synth::elaborate::{ElaborateParams, Elaborated};
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_downto::Library;
-use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
-use sc_frontend::rtl::Rtl;
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile};
-use sc_word::{WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 use crate::collect::Collect;
@@ -80,7 +80,7 @@ fn file(path: &Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static SET: OnceLock<LibSet> = OnceLock::new();
     SET.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let cells = std::fs::read_dir(dir.join("cells")).unwrap();
         let mut cells: Vec<_> = cells
             .map(|e| e.unwrap().path())
@@ -139,11 +139,11 @@ fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
 /// Each diagnostic as its code, its message, and the file with the text of each place.
 fn shown(c: &Ctx, diags: &[Diagnostic]) -> Vec<(String, String, Vec<String>)> {
     let design = c.db.snapshot().design;
-    let rtl = design.ext::<Rtl>(&sc_frontend::rtl::RTL);
+    let rtl = design.ext::<Rtl>(&craft_frontend::rtl::RTL);
     let place = |at: &Location| match at {
         Location::Span { file, start, end } => {
             let text = rtl.unwrap().text(file).unwrap();
-            let bytes = sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end);
+            let bytes = craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end);
             format!("{file}: {}", &text[bytes])
         }
         other @ Location::Object { .. } => panic!("{other:?}"),
@@ -178,7 +178,7 @@ fn said(code: &str, message: &str, places: &[&str]) -> (String, String, Vec<Stri
 
 fn word(c: &Ctx) -> String {
     let design = c.db.snapshot().design;
-    sc_word::print(design.ext::<WordIr>(&WORD).unwrap(), &design)
+    craft_word::print(design.ext::<WordIr>(&WORD).unwrap(), &design)
 }
 
 /// The smallest design: what the command stores, and that the recorded request gives the same Word
@@ -212,11 +212,11 @@ fn a_design_is_stored_with_its_request() {
     );
     let print = |r: &Request| {
         let lowered = r.read(Library::default()).unwrap();
-        sc_word::print(&lowered.ir, &design)
+        craft_word::print(&lowered.ir, &design)
     };
-    let rtl = design.ext::<Rtl>(&sc_frontend::rtl::RTL).unwrap();
+    let rtl = design.ext::<Rtl>(&craft_frontend::rtl::RTL).unwrap();
     let generics = [("N".to_owned(), "3".to_owned())];
-    let options = sc_frontend::vhdl::VhdlOptions::default();
+    let options = craft_frontend::vhdl::VhdlOptions::default();
     let first = Request::new(rtl, &["Reg".to_owned()], &generics, options, true);
     assert_eq!(first, request);
     assert!(print(&request).contains("module \"reg\""));
@@ -255,7 +255,7 @@ fn a_hierarchy_with_a_cell_reaches_the_gate_level() {
     assert_eq!((out.modules, out.instances), (4, 3));
     assert_eq!(out.tops, ["top"]);
     let design = c.db.snapshot().design;
-    let hierarchy = design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let hierarchy = design.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
     assert_eq!(hierarchy.parameter_sets(), [("reg_1", "reg")]);
     let text = word(&c);
     for part in [
@@ -1089,7 +1089,7 @@ fn the_last_of_several_architectures_is_used() {
             let bytes = design.ext::<ElabBundle>(&ELAB_BUNDLE).unwrap().bytes();
             let again = Request::parse(&bytes).unwrap().read(Library::default());
             let golden = design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
-            let print = |ir| sc_word::print(ir, &design);
+            let print = |ir| craft_word::print(ir, &design);
             assert_eq!(print(&again.unwrap().ir), print(golden));
         }
     }

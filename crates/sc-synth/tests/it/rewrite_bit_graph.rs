@@ -9,19 +9,19 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_check::{ConeSim, Patterns};
-use sc_core::id::DpRegionId;
-use sc_db::Role;
-use sc_kernel::run_at;
-use sc_logic::factor::{DecEdge, DecGraph, truth_to_graph};
-use sc_logic::window::MffcScratch;
-use sc_logic::{Build, Edit, Fanouts, LocalLit, Network, Storage, Tt};
-use sc_pass::rewrite::{
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::id::DpRegionId;
+use craft_db::Role;
+use craft_kernel::run_at;
+use craft_logic::factor::{DecEdge, DecGraph, truth_to_graph};
+use craft_logic::window::MffcScratch;
+use craft_logic::{Build, Edit, Fanouts, LocalLit, Network, Storage, Tt};
+use craft_pass::rewrite::{
     Gain, Generator, Layout, Priority, RoundCfg, Seeding, Target, drive, run_round,
 };
+use sc_check::{ConeSim, Patterns};
 use sc_synth::rewrite::{BitCfg, BitGraph, BitRepl, BitTarget, BitWindow, price_graph};
 
 // ---------------------------------------------------------------------------------------------
@@ -103,7 +103,7 @@ impl<'a> Generator<BitTarget<'a>> for Factor {
         Ok(best.map(|(g, gain)| (BitRepl::Graph(g), Gain(gain))))
     }
 
-    fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut sc_pass::rewrite::Footprint) {
+    fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut craft_pass::rewrite::Footprint) {
         into.reads.extend(r.reads_of_repl());
         into.writes.extend_from_slice(r.writes_of_repl());
     }
@@ -154,7 +154,7 @@ impl<'a> Generator<BitTarget<'a>> for Fixed {
             .map(|(_, r, g)| (r.clone(), Gain(*g))))
     }
 
-    fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut sc_pass::rewrite::Footprint) {
+    fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut craft_pass::rewrite::Footprint) {
         into.reads.extend(r.reads_of_repl());
         into.writes.extend_from_slice(r.writes_of_repl());
     }
@@ -356,7 +356,7 @@ fn run_factor(ir: &mut BitIr, m: BModuleId, wave: usize) -> (usize, usize, usize
     drive(
         50,
         g.seeding(),
-        |_, dirty| -> Result<sc_pass::rewrite::Step<u32>, Vec<Diagnostic>> {
+        |_, dirty| -> Result<craft_pass::rewrite::Step<u32>, Vec<Diagnostic>> {
             let o = run_round(
                 &mut t,
                 &g,
@@ -369,12 +369,12 @@ fn run_factor(ir: &mut BitIr, m: BModuleId, wave: usize) -> (usize, usize, usize
             total.2 += o.windows;
             total.3 += o.cycles;
             if o.spliced == 0 && o.conflicts == 0 {
-                return Ok(sc_pass::rewrite::Step::End {
+                return Ok(craft_pass::rewrite::Step::End {
                     stop: "fixpoint",
                     counted: false,
                 });
             }
-            Ok(sc_pass::rewrite::Step::Go(o.dirty))
+            Ok(craft_pass::rewrite::Step::Go(o.dirty))
         },
     )
     .unwrap();
@@ -497,7 +497,12 @@ fn the_retry_sees_the_state_the_splice_left() {
                 Gain(1),
             )))
         }
-        fn footprint(&self, _w: &BitWindow, r: &BitRepl, into: &mut sc_pass::rewrite::Footprint) {
+        fn footprint(
+            &self,
+            _w: &BitWindow,
+            r: &BitRepl,
+            into: &mut craft_pass::rewrite::Footprint,
+        ) {
             into.reads.extend(r.reads_of_repl());
             into.writes.extend_from_slice(r.writes_of_repl());
         }

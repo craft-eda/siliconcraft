@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-kernel = { path = "../craft-kernel" }
 # The nearest-neighbour index of the merges (the routing choice; the exact version as in sc-app).
 rstar = "=0.13.0"
 sc-buffer = { path = "../sc-buffer" }

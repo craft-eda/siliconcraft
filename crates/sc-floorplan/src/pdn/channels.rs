@@ -25,8 +25,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+use craft_core::geom::{Dbu, Point, Rect};
 use rayon::prelude::*;
-use sc_core::geom::{Dbu, Point, Rect};
 
 use super::geom::{Index, cut_interval, grow, overlap, touch};
 

@@ -2,11 +2,11 @@
 //! where pins and ports are. Every read checks the row range first, so a record whose IDs do
 //! not fit the design (a crafted checkpoint) gives "not there", never a panic.
 
-use sc_core::geom::{Point, centre2, oriented2};
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::library::{ClockPass, Master, PinDirection, Repeater};
-use sc_db::{Design, LibSet, MasterRef};
+use craft_core::geom::{Point, centre2, oriented2};
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::library::{ClockPass, Master, PinDirection, Repeater};
+use craft_db::{Design, LibSet, MasterRef};
 
 use crate::record::{Obj, Role};
 
@@ -58,7 +58,7 @@ pub fn obj_name(d: &Design, obj: Obj) -> String {
     match obj {
         Obj::Pin(p) if p.raw() < d.pins.len() => {
             let inst = *d.pins.inst.get(p.raw());
-            sc_core::hier_name::object(&d.inst_name(inst), d.name(*d.pins.port.get(p.raw())))
+            craft_core::hier_name::object(&d.inst_name(inst), d.name(*d.pins.port.get(p.raw())))
         }
         Obj::Port(p) if p.raw() < d.ports.len() => d.port_names(p.raw()).0,
         Obj::Pin(p) => format!("{p}"),
@@ -100,7 +100,7 @@ pub fn resolve_names(d: &Design, names: &[String]) -> std::collections::BTreeMap
     let cells: BTreeSet<&str> = want
         .iter()
         .filter(|w| !found.contains_key(**w))
-        .filter_map(|w| sc_core::hier_name::split_pin(w).map(|(c, _)| c))
+        .filter_map(|w| craft_core::hier_name::split_pin(w).map(|(c, _)| c))
         .collect();
     if !cells.is_empty() {
         for i in 0..d.insts.len() {
@@ -113,7 +113,7 @@ pub fn resolve_names(d: &Design, names: &[String]) -> std::collections::BTreeMap
             }
             for p in inst_pins(d, InstId::new(i)) {
                 let full =
-                    sc_core::hier_name::object_parts(&name, d.name(*d.pins.port.get(p.raw())))
+                    craft_core::hier_name::object_parts(&name, d.name(*d.pins.port.get(p.raw())))
                         .concat();
                 if want.contains(full.as_str()) {
                     found.entry(full).or_insert(Obj::Pin(p));
@@ -132,7 +132,7 @@ pub fn net_name(d: &Design, n: NetId) -> String {
     }
     let base = d.net_name(n);
     match d.nets.bit_of(n) {
-        Some(b) => sc_core::names::bus_bit_name(&base, b),
+        Some(b) => craft_core::names::bus_bit_name(&base, b),
         None => base.into_owned(),
     }
 }
@@ -355,7 +355,7 @@ impl<'a> View<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use sc_db::{Db, MasterRef, PortDir};
+    use craft_db::{Db, MasterRef, PortDir};
 
     use super::{Obj, resolve_names};
 
@@ -366,11 +366,16 @@ mod tests {
         let top = t.add_module("top");
         let leaf = t.add_module("DFF");
         t.set_top(Some(top)).unwrap();
-        let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
+        let clk = t.add_net(craft_db::ROOT_SCOPE, "clk", top).unwrap();
         let p_clk = t.add_port(top, "clk", None, PortDir::Input).unwrap();
         t.connect_port(p_clk, Some(clk)).unwrap();
         let cell = t
-            .add_inst(sc_db::ROOT_SCOPE, "g[0].u/x", top, MasterRef::Module(leaf))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                "g[0].u/x",
+                top,
+                MasterRef::Module(leaf),
+            )
             .unwrap();
         let ck = t.add_pin(cell, "CK").unwrap();
         t.connect(ck, Some(clk)).unwrap();

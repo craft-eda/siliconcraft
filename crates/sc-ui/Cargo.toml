@@ -18,11 +18,11 @@ eframe.workspace = true
 palette = { version = "=0.7.7", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
-sc-craft-adapter = { path = "../sc-craft-adapter" }
+craft-ui-adapter = { path = "../craft-ui-adapter" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 egui_extras = { version = "0.37", default-features = false }
 egui-wgpu = { version = "0.37", default-features = false }
-sc-core = { path = "../sc-core", features = ["fuzzy"] }
+craft-core = { path = "../craft-core", features = ["fuzzy"] }
 sc-render = { path = "../sc-render" }
 sc-tiles = { path = "../sc-tiles", default-features = false, features = ["client"] }
 tempfile = "3.27.0"
@@ -57,8 +57,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 [dev-dependencies]
 sc-server = { path = "../sc-server", features = ["testing"] }
 sc-route = { path = "../sc-route" }
-sc-api = { path = "../sc-api" }
-sc-db = { path = "../sc-db" }
-sc-alloc-probe = { path = "../sc-alloc-probe" }
+craft-api = { path = "../craft-api" }
+craft-db = { path = "../craft-db" }
+craft-alloc-probe = { path = "../craft-alloc-probe" }
 craft-ui.workspace = true
 sha2 = "0.11.0"

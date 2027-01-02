@@ -3,7 +3,7 @@
 //! kept on purpose without a source is an entry with version `extra`.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_format::coverage::{Construct, EXTRA, parse_inventory, report};
+use craft_format::coverage::{Construct, EXTRA, parse_inventory, report};
 
 /// A format with a reader: its name, construct table, inventory, the least number of inventory
 /// entries and the versions that entries may cite.

@@ -163,7 +163,7 @@ What would change it: a design for which the mix of two words matters. An exact 
 
 ## Mutation controls
 
-With the feature `mutation-controls`, `Rules::mutated(m)` makes the exact rules with one seeded fault. The feature is enabled only through dev-dependency edges; `cargo xtask layers` fails for a normal or build edge, or a feature that forwards it. Each rule check of `sc-equiv-model` runs with `Rules::exact()` in its named test and with every mutated rule set in `tests/it/mutations.rs`; every mutation must make at least one check fail, and the table says which.
+With the feature `mutation-controls`, `Rules::mutated(m)` makes the exact rules with one seeded fault. The feature is enabled only through dev-dependency edges; `cargo xtask layers` fails for a normal or build edge, or a feature that forwards it. Each rule check of `craft-model` runs with `Rules::exact()` in its named test and with every mutated rule set in `tests/it/mutations.rs`; every mutation must make at least one check fail, and the table says which.
 
 Every mutation is in exactly one of two lists. A model-level mutation is a fault of the blasters or the sequential encoder, caught by the check named below. A mapping-level mutation is a fault of the RTL mapping; the model checks do not run it.
 
@@ -211,34 +211,34 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |
 | `LoopIgnoresControl` | The loop check and the plan of the copies leave the control of a choice out, also where its arms differ. | `check_a_model_without_a_loop_has_one_value` |
 | `FoldIgnoresLabelX` | A choice whose arms are one constant with an x is that constant also where it reaches a case label. | `check_label_x_of_a_choice_is_an_unknown_bit` |
-| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level: `mutation_unique_violation_keeps_old_is_caught` in `sc-equiv-rtl` |
-| `JumpOnXNotTaken` (mapping) | The statements after a jump under an x condition run as if no jump ran. | mapping-level: `mutation_jump_on_x_not_taken_is_caught` in `sc-equiv-rtl` |
-| `ConversionReadsZero` (mapping) | A conversion to a two-state type reads an x bit as 0. | mapping-level: `mutation_conversion_reads_zero_is_caught` in `sc-equiv-rtl` |
-| `ConversionMakesX` (mapping) | A conversion to a two-state type makes every bit x, also a defined one. | mapping-level: `mutation_conversion_makes_x_is_caught` in `sc-equiv-rtl` |
-| `ViolationReadsZero` (mapping) | A `unique` or `priority` violation of a two-state variable reads 0 instead of x. | mapping-level: `mutation_violation_reads_zero_is_caught` in `sc-equiv-rtl` |
-| `XIndexReadsZero` (mapping) | A select by an index that may be x reads 0 for a two-state value instead of x. | mapping-level: `mutation_x_index_reads_zero_is_caught` in `sc-equiv-rtl` |
-| `FreshReadsX` (mapping) | A two-state automatic local or function result read before any write is x, not 0. | mapping-level: `mutation_fresh_reads_x_is_caught` in `sc-equiv-rtl` |
-| `InitFillX` (mapping) | The default of a two-state variable without an initial value is x, not 0. | mapping-level: `mutation_init_fill_x_is_caught` in `sc-equiv-rtl` |
-| `ArrayFillX` (mapping) | A two-state array read through an index outside the array is x, not 0. | mapping-level: `mutation_array_fill_x_is_caught` in `sc-equiv-rtl` |
-| `ElemSelectFillX` (mapping) | A two-state element select by a constant index outside the value or with x bits is x, not 0. | mapping-level: `mutation_elem_select_fill_x_is_caught` in `sc-equiv-rtl` |
-| `RegisterStartsX` (mapping) | A two-state register starts at x, not 0. | mapping-level: `mutation_register_starts_x_is_caught` in `sc-equiv-rtl` |
-| `UndrivenFillX` (mapping) | An undriven bit of a two-state variable is x, not 0. | mapping-level: `mutation_undriven_fill_x_is_caught` in `sc-equiv-rtl` |
-| `TwoStateDefinedByType` (mapping) | A two-state variable written on a violation path counts as defined. | mapping-level: `mutation_two_state_defined_by_type_is_caught` in `sc-equiv-rtl` |
-| `CarryReadsType` (mapping) | A function with a two-state selector that may be x does not carry the statements after its case into the arms. | mapping-level: `mutation_carry_reads_type_is_caught` in `sc-equiv-rtl` |
-| `StreamKeepsOrder` (mapping) | `<<` of a streaming concatenation keeps the order of its blocks. | mapping-level: `mutation_stream_keeps_order_is_caught` in `sc-equiv-rtl` |
-| `StreamCutsFromLeft` (mapping) | The blocks of `<<` are cut from the left end, so the rightmost block holds the bits that remain. | mapping-level: `mutation_stream_cuts_from_left_is_caught` in `sc-equiv-rtl` |
-| `StreamFillsLeft` (mapping) | A target wider than the stream takes the zeros on the left. | mapping-level: `mutation_stream_fills_left_is_caught` in `sc-equiv-rtl` |
-| `ConversionKeepsDrive` (mapping) | A two-state variable carries the missing drive of an undriven net that is converted to it. | mapping-level: `mutation_conversion_keeps_drive_is_caught` in `sc-equiv-rtl` |
-| `IfaceArrayFromRight` (mapping) | The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. | mapping-level: `mutation_iface_array_from_right_is_caught` in `sc-equiv-rtl` |
-| `EdgeIgnoresMember` (mapping) | The reset test and the edge of the event list agree when they name the same variable, whatever member of it. | mapping-level: `mutation_edge_ignores_member_is_caught` in `sc-equiv-rtl` |
-| `BitsOfOneElement` (mapping) | `$bits` of an array gives the bits of one element. | mapping-level: `mutation_bits_of_one_element_is_caught` in `sc-equiv-rtl` |
-| `ChainAppliedInReverse` (mapping) | The operators of a chain of binary operators are applied in reverse order. | mapping-level: `mutation_chain_applied_in_reverse_is_caught` in `sc-equiv-rtl` |
-| `TypeQueryReadsValue` (mapping) | The argument of `$bits` and the array query functions is a read of its value. | mapping-level: `mutation_type_query_reads_value_is_caught` in `sc-equiv-rtl` |
-| `ResetReadsUndriven` (mapping) | A variable that a constant drives reads 0 in the reset branch of a clocked block. | mapping-level: `mutation_reset_reads_undriven_is_caught` in `sc-equiv-rtl` |
-| `ResetFollowsInput` (mapping) | An input of the top is a constant for a reset value that follows it. | mapping-level: `mutation_reset_follows_input_is_caught` in `sc-equiv-rtl` |
-| `ResetReadsOneInstance` (mapping) | A reset value that follows an input port is a constant when the first instance of the module connects one. | mapping-level: `mutation_reset_reads_one_instance_is_caught` in `sc-equiv-rtl` |
-| `CoverIgnoresExtension` (mapping) | An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. | mapping-level: `mutation_cover_ignores_extension_is_caught` in `sc-equiv-rtl` |
-| `ParameterXReadsZero` (mapping) | An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. | mapping-level: `mutation_parameter_x_reads_zero_is_caught` in `sc-equiv-rtl` |
-| `CallDropsWrites` (mapping) | A call that is a statement leaves the variables of the module as they were. | mapping-level: `mutation_call_drops_writes_is_caught` in `sc-equiv-rtl` |
-| `MergesAnyConstant` (mapping) | Continuous assignments of two constants to the same bits are one driver, also when the constants differ. | mapping-level: `mutation_merges_any_constant_is_caught` in `sc-equiv-rtl` |
-| `LastBlockWins` (mapping) | The update of the later of two `always` blocks on one clock edge comes last, so a bit that both write has its value. | mapping-level: `mutation_last_block_wins_is_caught` in `sc-equiv-rtl` |
+| `UniqueViolationKeepsOld` (mapping) | A `unique` violation keeps the old value. | mapping-level: `mutation_unique_violation_keeps_old_is_caught` in `fc-rtl` |
+| `JumpOnXNotTaken` (mapping) | The statements after a jump under an x condition run as if no jump ran. | mapping-level: `mutation_jump_on_x_not_taken_is_caught` in `fc-rtl` |
+| `ConversionReadsZero` (mapping) | A conversion to a two-state type reads an x bit as 0. | mapping-level: `mutation_conversion_reads_zero_is_caught` in `fc-rtl` |
+| `ConversionMakesX` (mapping) | A conversion to a two-state type makes every bit x, also a defined one. | mapping-level: `mutation_conversion_makes_x_is_caught` in `fc-rtl` |
+| `ViolationReadsZero` (mapping) | A `unique` or `priority` violation of a two-state variable reads 0 instead of x. | mapping-level: `mutation_violation_reads_zero_is_caught` in `fc-rtl` |
+| `XIndexReadsZero` (mapping) | A select by an index that may be x reads 0 for a two-state value instead of x. | mapping-level: `mutation_x_index_reads_zero_is_caught` in `fc-rtl` |
+| `FreshReadsX` (mapping) | A two-state automatic local or function result read before any write is x, not 0. | mapping-level: `mutation_fresh_reads_x_is_caught` in `fc-rtl` |
+| `InitFillX` (mapping) | The default of a two-state variable without an initial value is x, not 0. | mapping-level: `mutation_init_fill_x_is_caught` in `fc-rtl` |
+| `ArrayFillX` (mapping) | A two-state array read through an index outside the array is x, not 0. | mapping-level: `mutation_array_fill_x_is_caught` in `fc-rtl` |
+| `ElemSelectFillX` (mapping) | A two-state element select by a constant index outside the value or with x bits is x, not 0. | mapping-level: `mutation_elem_select_fill_x_is_caught` in `fc-rtl` |
+| `RegisterStartsX` (mapping) | A two-state register starts at x, not 0. | mapping-level: `mutation_register_starts_x_is_caught` in `fc-rtl` |
+| `UndrivenFillX` (mapping) | An undriven bit of a two-state variable is x, not 0. | mapping-level: `mutation_undriven_fill_x_is_caught` in `fc-rtl` |
+| `TwoStateDefinedByType` (mapping) | A two-state variable written on a violation path counts as defined. | mapping-level: `mutation_two_state_defined_by_type_is_caught` in `fc-rtl` |
+| `CarryReadsType` (mapping) | A function with a two-state selector that may be x does not carry the statements after its case into the arms. | mapping-level: `mutation_carry_reads_type_is_caught` in `fc-rtl` |
+| `StreamKeepsOrder` (mapping) | `<<` of a streaming concatenation keeps the order of its blocks. | mapping-level: `mutation_stream_keeps_order_is_caught` in `fc-rtl` |
+| `StreamCutsFromLeft` (mapping) | The blocks of `<<` are cut from the left end, so the rightmost block holds the bits that remain. | mapping-level: `mutation_stream_cuts_from_left_is_caught` in `fc-rtl` |
+| `StreamFillsLeft` (mapping) | A target wider than the stream takes the zeros on the left. | mapping-level: `mutation_stream_fills_left_is_caught` in `fc-rtl` |
+| `ConversionKeepsDrive` (mapping) | A two-state variable carries the missing drive of an undriven net that is converted to it. | mapping-level: `mutation_conversion_keeps_drive_is_caught` in `fc-rtl` |
+| `IfaceArrayFromRight` (mapping) | The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. | mapping-level: `mutation_iface_array_from_right_is_caught` in `fc-rtl` |
+| `EdgeIgnoresMember` (mapping) | The reset test and the edge of the event list agree when they name the same variable, whatever member of it. | mapping-level: `mutation_edge_ignores_member_is_caught` in `fc-rtl` |
+| `BitsOfOneElement` (mapping) | `$bits` of an array gives the bits of one element. | mapping-level: `mutation_bits_of_one_element_is_caught` in `fc-rtl` |
+| `ChainAppliedInReverse` (mapping) | The operators of a chain of binary operators are applied in reverse order. | mapping-level: `mutation_chain_applied_in_reverse_is_caught` in `fc-rtl` |
+| `TypeQueryReadsValue` (mapping) | The argument of `$bits` and the array query functions is a read of its value. | mapping-level: `mutation_type_query_reads_value_is_caught` in `fc-rtl` |
+| `ResetReadsUndriven` (mapping) | A variable that a constant drives reads 0 in the reset branch of a clocked block. | mapping-level: `mutation_reset_reads_undriven_is_caught` in `fc-rtl` |
+| `ResetFollowsInput` (mapping) | An input of the top is a constant for a reset value that follows it. | mapping-level: `mutation_reset_follows_input_is_caught` in `fc-rtl` |
+| `ResetReadsOneInstance` (mapping) | A reset value that follows an input port is a constant when the first instance of the module connects one. | mapping-level: `mutation_reset_reads_one_instance_is_caught` in `fc-rtl` |
+| `CoverIgnoresExtension` (mapping) | An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. | mapping-level: `mutation_cover_ignores_extension_is_caught` in `fc-rtl` |
+| `ParameterXReadsZero` (mapping) | An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. | mapping-level: `mutation_parameter_x_reads_zero_is_caught` in `fc-rtl` |
+| `CallDropsWrites` (mapping) | A call that is a statement leaves the variables of the module as they were. | mapping-level: `mutation_call_drops_writes_is_caught` in `fc-rtl` |
+| `MergesAnyConstant` (mapping) | Continuous assignments of two constants to the same bits are one driver, also when the constants differ. | mapping-level: `mutation_merges_any_constant_is_caught` in `fc-rtl` |
+| `LastBlockWins` (mapping) | The update of the later of two `always` blocks on one clock edge comes last, so a bit that both write has its value. | mapping-level: `mutation_last_block_wins_is_caught` in `fc-rtl` |

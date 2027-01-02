@@ -9,18 +9,18 @@
     reason = "test code: the fixtures are valid"
 )]
 
-use sc_bit::{BIT, BitIr, NodeKind};
-use sc_db::Design;
-use sc_frontend::exchange::read;
-use sc_frontend::lower::{LowerOptions, anchor_undefs, lower};
-use sc_word::WordIr;
+use craft_bit::{BIT, BitIr, NodeKind};
+use craft_db::Design;
+use craft_frontend::exchange::read;
+use craft_frontend::lower::{LowerOptions, anchor_undefs, lower};
+use craft_word::WordIr;
 use serde_json::json;
 
 /// The Word IR that `elaborate` makes of the recorded case: the lowering of the frontend, the
 /// anchors, and the first run of `ff_extract`.
 fn elaborated(case: &str) -> WordIr {
     let path = format!(
-        "{}/../sc-frontend/tests/exchange/{case}.json",
+        "{}/../craft-frontend/tests/exchange/{case}.json",
         crate::manifest_dir()
     );
     let ex = read(&std::fs::read(&path).unwrap()).unwrap();
@@ -171,12 +171,12 @@ fn a_packed_fifo_gets_one_enable_for_each_row() {
 /// IR flop by flop, and every output is proved equal.
 #[test]
 fn a_packed_fifo_passes_synth_check() {
-    use sc_api::knob::{KnobValue, KnobValues};
+    use craft_api::knob::{KnobValue, KnobValues};
     let reg = crate::synth_check::registry();
     let word = sc_synth::host::WordText::read(PACKED_FIFO, "case")
         .unwrap()
         .ir;
-    let mut c = sc_kernel::Ctx::new(sc_db::Db::new());
+    let mut c = craft_kernel::Ctx::new(craft_db::Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
@@ -211,10 +211,10 @@ fn flop_of_output(case: &str, port: &str, bit: u32) -> String {
     let top = ir.modules()[0];
     for p in ir.ports_of(top) {
         let info = ir.port_info(p);
-        if info.dir != sc_bit::BitPortDir::Out || ir.str(info.name) != port || info.bit != bit {
+        if info.dir != craft_bit::BitPortDir::Out || ir.str(info.name) != port || info.bit != bit {
             continue;
         }
-        let n = sc_bit::Lit::from_raw(info.driver).node();
+        let n = craft_bit::Lit::from_raw(info.driver).node();
         let s = ir
             .seq_of(n)
             .unwrap_or_else(|| panic!("{case}: {port}[{bit}] is not driven by a flop"));
@@ -313,12 +313,12 @@ module \"top\" {
 /// then the rest of the flow and `synth.check`: the golden side runs the passes the stage ran
 /// and no others, so no record is left over (`SYN1717`) and no free value lacks one.
 fn packed_table_checked(knob: Option<(&str, bool)>, skip: Option<&str>) {
-    use sc_api::knob::{KnobValue, KnobValues};
+    use craft_api::knob::{KnobValue, KnobValues};
     let word = sc_synth::host::WordText::read(PACKED_TABLE, "case")
         .unwrap()
         .ir;
     let reg = crate::synth_check::registry();
-    let mut c = sc_kernel::Ctx::new(sc_db::Db::new());
+    let mut c = craft_kernel::Ctx::new(craft_db::Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());

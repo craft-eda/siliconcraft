@@ -4,12 +4,12 @@
 //! `buffer_trees`. The stage shells are not registered commands; `run_buffer_trial` and
 //! `run_logical_trees` run their passes through the runner.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
+use craft_pass::{NoCheck, Pass, run_pass};
 use sc_opt::buffering::{BufferOut, BufferTrial, LogicalTrees};
-use sc_pass::{NoCheck, Pass, run_pass};
 use sc_synth::NetlistSubject;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,7 +42,7 @@ pub fn run_buffer_trial(ctx: &mut Ctx, def_out: Option<&str>) -> Result<BufferOu
     run_on(ctx, &mut pass)?;
     pass.out.ok_or_else(|| {
         Diagnostic::new(
-            sc_kernel::codes::SILENT_FAILURE,
+            craft_kernel::codes::SILENT_FAILURE,
             "the pass buffer_trial ended without a result",
         )
     })
@@ -58,7 +58,7 @@ pub fn run_logical_trees(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     run_on(ctx, &mut pass)?;
     pass.out.ok_or_else(|| {
         Diagnostic::new(
-            sc_kernel::codes::SILENT_FAILURE,
+            craft_kernel::codes::SILENT_FAILURE,
             "the pass logical_trees ended without a result",
         )
     })

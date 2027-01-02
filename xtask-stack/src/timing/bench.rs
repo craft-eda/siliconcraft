@@ -10,7 +10,7 @@
 //!   slack query; the median of the steps that resize is "resize then one lazy slack"; a
 //!   second replay evaluates each resize with `Timer::evaluate` (median), commits it and
 //!   reads `Timer::cone_stats`; a third runs a full update after each of the first steps;
-//! - the bytes the timer holds per pin, with the counting allocator of `sc-alloc-probe`
+//! - the bytes the timer holds per pin, with the counting allocator of `craft-alloc-probe`
 //!   (live bytes after a build and a full update, minus before; the database is not counted).
 //!
 //! The load average is read before and after every design and printed with it: the machine
@@ -26,11 +26,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs as _};
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, PinId};
-use sc_db::{Db, LibSet, MasterRef, PlaceStatus};
-use sc_kernel::{Job, run_at};
+use craft_api::knob::{KnobDef, KnobValue, KnobValues, Knobs as _};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, PinId};
+use craft_db::{Db, LibSet, MasterRef, PlaceStatus};
+use craft_kernel::{Job, run_at};
 use sc_timing::delay::PackedLib;
 use sc_timing::{El, Estimator, Move, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 use serde::Deserialize;
@@ -352,12 +352,12 @@ fn apply(
             let top = t.design().top.context("no top module")?;
             let c = libs.cell(cell).with_context(|| format!("no cell {cell}"))?;
             if let Some(n) = net {
-                let m = |e: sc_db::DbError| anyhow::anyhow!("{e:?}");
+                let m = |e: craft_db::DbError| anyhow::anyhow!("{e:?}");
                 let buf = t
-                    .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+                    .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
                     .map_err(m)?;
                 let out = t
-                    .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+                    .add_net(craft_db::ROOT_SCOPE, &format!("n_{name}"), top)
                     .map_err(m)?;
                 let pa = t.add_pin(buf, "A").map_err(m)?;
                 t.connect(pa, Some(n)).map_err(m)?;
@@ -376,7 +376,7 @@ fn apply(
         }
         Edit::RemoveBuffer { inst } => {
             if let Some(buf) = bufs.remove(inst) {
-                let m = |e: sc_db::DbError| anyhow::anyhow!("{e:?}");
+                let m = |e: craft_db::DbError| anyhow::anyhow!("{e:?}");
                 let design = t.design().clone();
                 let pins = design.pins_of(buf);
                 let nin = *design.pins.net.get(pins[0].raw());
@@ -424,12 +424,12 @@ pub(crate) fn timer_of(
     k: &TimingKnobs,
     wk: &WireKnobs,
     job: &Job,
-) -> std::result::Result<(Timer, Estimator), sc_api::diag::Diagnostic> {
+) -> std::result::Result<(Timer, Estimator), craft_api::diag::Diagnostic> {
     let snap = db.snapshot();
     let mut para = Estimator::new();
     let (t, _) = Timer::from_db(
         db,
-        &sc_db::DesignPlacement::of(db.id(), &snap),
+        &craft_db::DesignPlacement::of(db.id(), &snap),
         &mut para,
         k,
         wk,
@@ -444,9 +444,14 @@ fn sync(
     para: &mut Estimator,
     db: &Db,
     job: &Job,
-) -> std::result::Result<(), sc_api::diag::Diagnostic> {
+) -> std::result::Result<(), craft_api::diag::Diagnostic> {
     let snap = db.snapshot();
-    t.sync(db, &sc_db::DesignPlacement::of(db.id(), &snap), para, job)
+    t.sync(
+        db,
+        &craft_db::DesignPlacement::of(db.id(), &snap),
+        para,
+        job,
+    )
 }
 
 /// One step of a replay.
@@ -616,7 +621,7 @@ pub fn measure(
     trace: &Trace,
     set: &[String],
     repeat: usize,
-    alloc: &sc_alloc_probe::Live,
+    alloc: &craft_alloc_probe::Live,
 ) -> Result<Metrics> {
     let job = Job::new(None);
     let wk = wire_knobs(set)?;
@@ -750,7 +755,7 @@ pub fn measure(
                 t.update(&job)
                     .map_err(|d| anyhow::anyhow!("update: {}", d.message))?;
                 let snap = db.snapshot();
-                let at = sc_db::DesignPlacement::of(db.id(), &snap);
+                let at = craft_db::DesignPlacement::of(db.id(), &snap);
                 let e0 = now();
                 let r = t.evaluate(&mv, sc_timing::Scenario(0), limit, &at, &mut para, &job);
                 let dt = us(e0);
@@ -1087,7 +1092,7 @@ fn rerun_release(root: &Path) -> Result<()> {
 ///
 /// # Errors
 /// A failure to build a design or measure it, or a number beyond the reference.
-pub fn run(root: &Path, o: &Opts, alloc: &'static sc_alloc_probe::Live) -> Result<()> {
+pub fn run(root: &Path, o: &Opts, alloc: &'static craft_alloc_probe::Live) -> Result<()> {
     if cfg!(debug_assertions) {
         return rerun_release(root);
     }
@@ -1216,7 +1221,7 @@ fn evaluate_only(
     let res = resolve_design(db, trace)?;
     let limit = est.cone_limit.try_into().unwrap_or(u32::MAX);
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let (mut times, mut verts, mut ends, mut skipped) = (Vec::new(), Vec::new(), Vec::new(), 0_u64);
     // FNV-1a over the bits of every answer: equal digests are equal answers.
     let mut digest = 0xcbf2_9ce4_8422_2325_u64;

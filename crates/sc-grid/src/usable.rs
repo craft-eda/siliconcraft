@@ -16,13 +16,13 @@
 //! Memory: the map, the pin count (4 bytes per tile) and the reserve's arrays (about 32 bytes
 //! per tile on the shaped path).
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_core::id::{LayerId, LibCellId, PinId};
-use sc_db::Design;
-use sc_db::library::model::{LayerKind, PinUse};
-use sc_db::tables::MasterRef;
-use sc_kernel::{Job, for_chunks_mut};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
+use craft_core::id::{LayerId, LibCellId, PinId};
+use craft_db::Design;
+use craft_db::library::model::{LayerKind, PinUse};
+use craft_db::tables::MasterRef;
+use craft_kernel::{Job, for_chunks_mut};
 
 use crate::TileGrid;
 use crate::capacity::{CapacityMap, LayerInput};
@@ -428,7 +428,7 @@ pub fn usable_capacity(
 /// The layer a pin access lands on: the routing layer above the pin layer (the lowest routing
 /// layer of the library), when it is a layer of the step. Gives the pin layer and the index of
 /// the access layer in `layers`.
-fn access_layer(libs: &sc_db::LibSet, layers: &[RoutingLayer]) -> Option<(LayerId, usize)> {
+fn access_layer(libs: &craft_db::LibSet, layers: &[RoutingLayer]) -> Option<(LayerId, usize)> {
     let mut routing = libs
         .layers()
         .iter()
@@ -445,7 +445,7 @@ fn access_layer(libs: &sc_db::LibSet, layers: &[RoutingLayer]) -> Option<(LayerI
 /// `layer`: the pins that a pin access starts from. Ports, pins of modules and pins of cells
 /// on other layers are false. One parallel pass over the pins; 1 byte per pin.
 #[must_use]
-pub fn cell_pins_on(d: &Design, libs: &sc_db::LibSet, layer: LayerId) -> Vec<bool> {
+pub fn cell_pins_on(d: &Design, libs: &craft_db::LibSet, layer: LayerId) -> Vec<bool> {
     // Per cell, the sorted names of its pins on the layer.
     let mut on: Vec<Vec<&str>> = Vec::new();
     for c in 0..libs.cell_count() {
@@ -463,7 +463,7 @@ pub fn cell_pins_on(d: &Design, libs: &sc_db::LibSet, layer: LayerId) -> Vec<boo
         on.push(names);
     }
     let mut out = vec![false; d.pins.len() as usize];
-    for_chunks_mut(&mut out, sc_kernel::GRAIN, |start, chunk| {
+    for_chunks_mut(&mut out, craft_kernel::GRAIN, |start, chunk| {
         for (k, v) in chunk.iter_mut().enumerate() {
             #[allow(clippy::cast_possible_truncation, reason = "a row of the table")]
             let r = (start + k) as u32;

@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::is_cut_point;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellKind, Lit, NodeKind, SeqId, TriId};
-pub use sc_bit::{CutPoint, SeqPin, TriPin};
+use craft_api::diag::Diagnostic;
+use craft_bit::is_cut_point;
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellKind, Lit, NodeKind, SeqId, TriId};
+pub use craft_bit::{CutPoint, SeqPin, TriPin};
 
 use crate::codes::{CHK0101, CHK0104};
 
@@ -61,7 +61,7 @@ pub fn comb_cut(ir: &BitIr, m: BModuleId) -> Cut {
         let [f0, _] = ir.fanins(n);
         match ir.node_kind(n) {
             NodeKind::Input => {
-                let info = ir.port_info(sc_bit::BPortId::new(f0.raw()));
+                let info = ir.port_info(craft_bit::BPortId::new(f0.raw()));
                 inputs.push((
                     CutPoint::Port {
                         name: info.name,
@@ -83,7 +83,7 @@ pub fn comb_cut(ir: &BitIr, m: BModuleId) -> Cut {
             }
             NodeKind::CellOut => {
                 let [cell, k] = ir.fanins(n).map(Lit::raw);
-                let cell = sc_bit::CellId::new(cell);
+                let cell = craft_bit::CellId::new(cell);
                 let pin = cell_pin(ir, cell, false, k);
                 inputs.push((CutPoint::Cell { cell, pin }, lit));
             }
@@ -181,7 +181,7 @@ fn tri_outputs(ir: &BitIr, tri: TriId, out: &mut Vec<(CutPoint, Lit)>) {
 }
 
 /// The pin number of input or output `k` of a cell.
-fn cell_pin(ir: &BitIr, cell: sc_bit::CellId, is_input: bool, k: u32) -> u16 {
+fn cell_pin(ir: &BitIr, cell: craft_bit::CellId, is_input: bool, k: u32) -> u16 {
     let (ins, outs) = ir.cell_master_pins(cell);
     let list = if is_input { &ins } else { &outs };
     if ir.cell_kind(cell) == CellKind::Fixed && (k as usize) < list.len() {
@@ -282,7 +282,7 @@ fn pair_side(
 
 /// The key function that names points by port name and bit and by element ID. It is for
 /// passes that work in place, where the IDs of registers, cells and instances survive. Two
-/// circuits from different passes use `sc_bit::name_key`.
+/// circuits from different passes use `craft_bit::name_key`.
 ///
 /// A port bit is `<name>[<bit>]`, a register pin is `seq<ID>#<role>`, a cell pin
 /// `cell<ID>#<pin>`, an instance pin `inst<ID>#<pin>` and a tri-state pin `tri<ID>#en` or

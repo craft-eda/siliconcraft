@@ -7,7 +7,7 @@
 //! weights `w1 < w2 < ...`, it is the sum of `(wk - wk-1)` times the union area of the
 //! rectangles of weight `wk` or more, so one sweep per distinct weight.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 
 /// A segment tree over the intervals between sorted y values: per node the count of
 /// rectangles that cover it whole and the length covered below it.
@@ -106,7 +106,7 @@ pub fn weighted_area(items: &[(Rect, f64)]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })

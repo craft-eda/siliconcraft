@@ -364,7 +364,7 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
                         Vec2::splat(22.0),
                     );
                     dashed_rect(ui, none, Stroke::new(1.0, t.button_border));
-                    sc_craft_adapter::icons::paint(
+                    craft_ui_adapter::icons::paint(
                         ui,
                         "x",
                         Rect::from_center_size(none.center(), Vec2::splat(12.0)),
@@ -460,7 +460,7 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
     act
 }
 
-fn rule(ui: &mut Ui, t: &sc_craft_adapter::theme::Tokens) {
+fn rule(ui: &mut Ui, t: &craft_ui_adapter::theme::Tokens) {
     ui.add_space(4.0);
     let y = ui.cursor().top();
     ui.painter()

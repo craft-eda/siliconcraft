@@ -1,6 +1,6 @@
 //! `lower`: the Word IR lowered to the Bit IR, as a pass that changes the IR.
 //!
-//! [`Lower`] is a [`sc_pass::Transition`] from a [`WordSubject`] to a [`BitSubject`]. It runs
+//! [`Lower`] is a [`craft_pass::Transition`] from a [`WordSubject`] to a [`BitSubject`]. It runs
 //! [`lower_live`] and nothing else: the runner verifies the Word IR, runs the pass, verifies the
 //! Bit IR, charges the job and checks the result through [`LowerRefinement`], which compares
 //! every lowered module with its Word IR module by the reference evaluator on
@@ -19,13 +19,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_db::{DpRegionTable, LibSet};
+use craft_kernel::{Env, TaskKey, fail_in, split_failure};
+use craft_pass::{
+    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
+};
 use sc_check::CheckKnobs;
-use sc_db::{DpRegionTable, LibSet};
-use sc_kernel::{Env, TaskKey, fail_in, split_failure};
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition};
 
 use crate::dce::BitSubject;
 use crate::lower::check::self_check_live;
@@ -39,9 +41,9 @@ use crate::word::WordSubject;
 pub struct LoweringRest {
     /// The datapath regions the lowering opened, as name and record; the region `k` has the ID
     /// `Lower::arith_base + k`.
-    pub regions: Vec<(String, sc_db::ArithRecord)>,
+    pub regions: Vec<(String, craft_db::ArithRecord)>,
     /// The addends of the counter tree that each of those regions closes.
-    pub region_addends: Vec<Vec<sc_db::Addend>>,
+    pub region_addends: Vec<Vec<craft_db::Addend>>,
     /// The notes of the lowering.
     pub diags: Vec<Diagnostic>,
 }

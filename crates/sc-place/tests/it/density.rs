@@ -17,7 +17,7 @@
 use crate::common;
 
 use common::{Parts, Row, design, model, nets as nets_text, nodes, obj, pl, scl};
-use sc_kernel::{Rng, TaskKey, run_at};
+use craft_kernel::{Rng, TaskKey, run_at};
 use sc_place::GpState;
 use sc_place::PlaceModel;
 use sc_place::codes::{

@@ -17,8 +17,8 @@
     reason = "tests; a, b are factors, w a width"
 )]
 
+use craft_word::{Ext, MaccTerm, OpKind, OpSpec, ParallelEvaluator, ValueId, WordIr};
 use sc_synth::{BoothCfg, BoothFault, BoothMode, legalize_booth};
-use sc_word::{Ext, MaccTerm, OpKind, OpSpec, ParallelEvaluator, ValueId, WordIr};
 
 use crate::common::word_oracle::B;
 

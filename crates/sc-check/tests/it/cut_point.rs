@@ -1,5 +1,5 @@
-//! The cut points of `sc-bit` against the cut of `sc-check`. They live here because `sc-check`
-//! is above `sc-bit` in the layers.
+//! The cut points of `craft-bit` against the cut of `sc-check`. They live here because `sc-check`
+//! is above `craft-bit` in the layers.
 
 #![allow(
     clippy::unwrap_used,
@@ -8,9 +8,9 @@
     reason = "tests unwrap, widths are small, and a, b, x, y name the circuits"
 )]
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, is_cut_point};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, is_cut_point};
+use craft_core::id::LibCellId;
 use sc_check::comb_cut;
-use sc_core::id::LibCellId;
 
 /// A module with a flop, XORs, ANDs and complemented edges. Returns the module, the job
 /// inputs and the job outputs.

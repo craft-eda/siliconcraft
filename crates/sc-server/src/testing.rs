@@ -1,4 +1,4 @@
-//! Fixtures for the tests of this crate and of `sc-cli` (feature `testing`): a small checkpoint
+//! Fixtures for the tests of this crate and of `craft-cli` (feature `testing`): a small checkpoint
 //! and a private run directory.
 
 #![allow(
@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId};
+use craft_db::library::{
     DelayKind, DesignRules, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass,
     MasterPin, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry, Thresholds,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
 
 use crate::{Config, Options, Stop};
 
@@ -55,10 +55,10 @@ fn bare_master() -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -67,6 +67,8 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -75,7 +77,7 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -90,11 +92,11 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
         }],
     };
     let path = dir.join("t.sclib");
-    let meta = sc_db::library::format::Meta {
+    let meta = craft_db::library::format::Meta {
         tool_version: "test".into(),
         input_paths: Vec::new(),
     };
-    let bytes = sc_db::library::format::encode(&library, [0; 32], &meta).unwrap();
+    let bytes = craft_db::library::format::encode(&library, [0; 32], &meta).unwrap();
     std::fs::write(&path, bytes).unwrap();
     let digest = library.digest().unwrap();
     LibSet::from_libraries(
@@ -121,14 +123,15 @@ fn fixture_with_layers(dir: &Path, layers: Vec<Layer>) -> Db {
     let top = t.add_module("top");
     let sub = t.add_module("sub");
     t.set_top(Some(top)).unwrap();
-    let n0 = t.add_net(sc_db::ROOT_SCOPE, "n0", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", top).unwrap();
+    let n0 = t.add_net(craft_db::ROOT_SCOPE, "n0", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", top).unwrap();
     let cell = MasterRef::LibCell(LibCellId::new(0));
-    let u0 = t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
-    let u1 = t.add_inst(sc_db::ROOT_SCOPE, "u1", top, cell).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
+    let u0 = t.add_inst(craft_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    let u1 = t.add_inst(craft_db::ROOT_SCOPE, "u1", top, cell).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "sub0", top, MasterRef::Module(sub))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "leaf0", sub, cell).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "leaf0", sub, cell)
+        .unwrap();
     for (inst, pin, net) in [(u0, "a", n0), (u1, "a", n0), (u1, "b", n1)] {
         let p = t.add_pin(inst, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
@@ -153,10 +156,10 @@ fn fixture_with_layers(dir: &Path, layers: Vec<Layer>) -> Db {
 /// module `sub` holds leaf0. Pins u0.a, u1.a -> n0 and u1.b -> n1. Die 10000 x 10000.
 pub fn write_checkpoint(dir: &Path) -> PathBuf {
     let db = fixture_db(dir);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("in.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }
 
@@ -186,13 +189,13 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         max_fanout: None,
         fanout_load: None,
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -246,9 +249,9 @@ fn wired_layers() -> Vec<Layer> {
 /// - n0 is routed: a wire on M1 and one on M2, a special wire on M2 and a via. nbig has one wire.
 ///   Die 10000 x 10000.
 pub fn wired_db(dir: &Path) -> Db {
-    use sc_db::PlaceStatus::{Placed, Unplaced};
-    use sc_db::route_tables::{RouteKind, Seg, Via, ViaRef};
-    use sc_db::tables::PortDir;
+    use craft_db::PlaceStatus::{Placed, Unplaced};
+    use craft_db::route_tables::{RouteKind, Seg, Via, ViaRef};
+    use craft_db::tables::PortDir;
     let (master, layers) = (wired_cell(), wired_layers());
     let mut db = Db::new();
     let mut t = db.begin();
@@ -257,11 +260,11 @@ pub fn wired_db(dir: &Path) -> Db {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["nin", "n0", "nbig", "nu"]
         .iter()
-        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+        .map(|n| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     let cell = MasterRef::LibCell(LibCellId::new(0));
-    let inst = |t: &mut sc_db::Txn<'_>, name: &str, at: Option<(i32, Orient)>| {
-        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, cell).unwrap();
+    let inst = |t: &mut craft_db::Txn<'_>, name: &str, at: Option<(i32, Orient)>| {
+        let i = t.add_inst(craft_db::ROOT_SCOPE, name, top, cell).unwrap();
         match at {
             Some((x, o)) => t.place(i, Point { x, y: 200 }, o, Placed).unwrap(),
             None => t
@@ -283,7 +286,7 @@ pub fn wired_db(dir: &Path) -> Db {
         })
         .collect();
     let u9 = inst(&mut t, "u9", None);
-    let wire = |t: &mut sc_db::Txn<'_>, i, pin: &str, net| {
+    let wire = |t: &mut craft_db::Txn<'_>, i, pin: &str, net| {
         let p = t.add_pin(i, pin).unwrap();
         t.connect(p, Some(net)).unwrap();
     };
@@ -332,22 +335,22 @@ pub fn wired_db(dir: &Path) -> Db {
             v1,
             m2,
             vec![
-                sc_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
-                sc_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
-                sc_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
+                craft_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
+                craft_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
+                craft_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
             ],
             None,
         )
         .unwrap();
     t.add_via(Via {
-        mask: sc_core::mask::ViaMask::NONE,
+        mask: craft_core::mask::ViaMask::NONE,
         net: nets[1],
         via: ViaRef::Design(def),
         at: p(200, 0),
         orient: Orient::N,
         kind: RouteKind::Regular,
-        status: sc_db::route_tables::RouteStatus::Routed,
-        shape: sc_db::route_tables::RouteShape::None,
+        status: craft_db::route_tables::RouteStatus::Routed,
+        shape: craft_db::route_tables::RouteShape::None,
     })
     .unwrap();
     t.set_die(Some(rect(0, 0, 10_000, 10_000))).unwrap();
@@ -358,11 +361,11 @@ pub fn wired_db(dir: &Path) -> Db {
 /// [`fixture_db`] with the layers M1, V1 and M2 and two wide wires of the net `n0` on M1 and M2
 /// (3 000 DBU long and 400 wide), so a tile has wires on two routing layers.
 pub fn layered_fixture_db(dir: &Path) -> Db {
-    use sc_db::route_tables::Seg;
+    use craft_db::route_tables::Seg;
     let mut db = fixture_with_layers(dir, wired_layers());
     let mut t = db.begin();
     let net = t
-        .add_net(sc_db::ROOT_SCOPE, "nw", sc_core::id::ModuleId::new(0))
+        .add_net(craft_db::ROOT_SCOPE, "nw", craft_core::id::ModuleId::new(0))
         .unwrap();
     let p = |x, y| Point { x, y };
     t.add_seg(Seg::wire(
@@ -388,10 +391,10 @@ pub fn layered_fixture_db(dir: &Path) -> Db {
 /// [`wired_db`] written as a checkpoint `dir/wired.sckpt`.
 pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
     let db = wired_db(dir);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("wired.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }
 
@@ -430,23 +433,23 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2], deep: bool) -> Pa
     let cell = MasterRef::LibCell(LibCellId::new(0));
     let (top, b, r) = (t.add_module("top"), t.add_module("B"), t.add_module("R"));
     t.set_top(Some(top)).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, cell).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "blk", top, MasterRef::Module(b))
+    t.add_inst(craft_db::ROOT_SCOPE, "u0", top, cell).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "blk", top, MasterRef::Module(b))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "rest", top, MasterRef::Module(r))
+    t.add_inst(craft_db::ROOT_SCOPE, "rest", top, MasterRef::Module(r))
         .unwrap();
     for i in 0..per {
-        t.add_inst(sc_db::ROOT_SCOPE, &format!("b{i}"), b, cell)
+        t.add_inst(craft_db::ROOT_SCOPE, &format!("b{i}"), b, cell)
             .unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, &format!("r{i}"), r, cell)
+        t.add_inst(craft_db::ROOT_SCOPE, &format!("r{i}"), r, cell)
             .unwrap();
     }
     if deep {
         let i = t.add_module("I");
-        t.add_inst(sc_db::ROOT_SCOPE, "inner", b, MasterRef::Module(i))
+        t.add_inst(craft_db::ROOT_SCOPE, "inner", b, MasterRef::Module(i))
             .unwrap();
         for k in 0..per {
-            t.add_inst(sc_db::ROOT_SCOPE, &format!("i{k}"), i, cell)
+            t.add_inst(craft_db::ROOT_SCOPE, &format!("i{k}"), i, cell)
                 .unwrap();
         }
     }
@@ -461,7 +464,7 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2], deep: bool) -> Pa
     .unwrap();
     let _ = t.commit("hier");
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flat");
     let rows: Vec<u32> = {
         let snap = db.snapshot();
@@ -476,7 +479,7 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2], deep: bool) -> Pa
     for (k, row) in rows.into_iter().enumerate() {
         let k = i32::try_from(k).unwrap();
         t.place(
-            sc_core::id::InstId::new(row),
+            craft_core::id::InstId::new(row),
             Point {
                 x: px * (k % 100),
                 y: 1000 + py * (k / 100),
@@ -487,10 +490,10 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2], deep: bool) -> Pa
         .unwrap();
     }
     let _ = t.commit("placed");
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("hier.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }
 
@@ -574,8 +577,8 @@ pub fn start(opts: &Options) -> Running {
 /// (its library is `dir/demo.sclib`). A demonstration for the viewers; the layout is made up.
 #[doc(hidden)]
 pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
-    use sc_core::id::LayerId;
-    use sc_db::library::{
+    use craft_core::id::LayerId;
+    use craft_db::library::{
         Direction, Layer as TechLayer, LayerKind, MasterPin, PinDirection, PinThresholds, PinUse,
         Shape, Site, SiteClass,
     };
@@ -601,13 +604,13 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         max_fanout: None,
         fanout_load: None,
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     };
     let mut masters = Vec::new();
     let mut base = None;
@@ -650,10 +653,10 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             family: None,
             footprint: FootprintId::new(0),
             io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         };
         if base.is_none() {
             base = Some(m.clone());
@@ -666,6 +669,8 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "demo".into(),
         dbu_per_micron: 1000,
@@ -674,7 +679,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -705,13 +710,13 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         }],
     };
     let lib_path = dir.join("demo.sclib");
-    let meta = sc_db::library::format::Meta {
+    let meta = craft_db::library::format::Meta {
         tool_version: "demo".into(),
         input_paths: Vec::new(),
     };
     std::fs::write(
         &lib_path,
-        sc_db::library::format::encode(&library, [0; 32], &meta).unwrap(),
+        craft_db::library::format::encode(&library, [0; 32], &meta).unwrap(),
     )
     .unwrap();
     let digest = library.digest().unwrap();
@@ -752,7 +757,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     );
     let mac = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "core_macro",
             top,
             MasterRef::LibCell(LibCellId::new(1)),
@@ -774,7 +779,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     {
         let _ = i;
         t.add_blockage(
-            sc_db::BlockageKind::Placement,
+            craft_db::BlockageKind::Placement,
             Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 }),
             0.0,
             None,
@@ -788,7 +793,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         seed ^= seed << 17;
         seed % m
     };
-    let mut previous: Option<sc_core::id::PinId> = None;
+    let mut previous: Option<craft_core::id::PinId> = None;
     let mut count = 0u32;
     for r in 0..rows {
         t.add_row(
@@ -822,7 +827,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
             if !under_macro && next(100) < 82 {
                 let inst = t
                     .add_inst(
-                        sc_db::ROOT_SCOPE,
+                        craft_db::ROOT_SCOPE,
                         &format!("u{count}"),
                         top,
                         MasterRef::LibCell(cell),
@@ -840,7 +845,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
                 .unwrap();
                 if let Some(prev) = previous {
                     let net = t
-                        .add_net(sc_db::ROOT_SCOPE, &format!("n{count}"), top)
+                        .add_net(craft_db::ROOT_SCOPE, &format!("n{count}"), top)
                         .unwrap();
                     t.connect(prev, Some(net)).unwrap();
                     t.connect(a, Some(net)).unwrap();
@@ -851,10 +856,10 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         }
     }
     let _ = t.commit("demo");
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("demo.sckpt");
-    sc_db::checkpoint::write(&db, hash, "demo", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "demo", facts, &path).unwrap();
     path
 }
 
@@ -862,15 +867,15 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
 /// of 1000 cells per row (pitch 200 x 400). Every second load has a wire on M1 at its pin and
 /// every fifth a via at its pin, all on `big`. Net 0 is `big`. Die 10000000 x 10000000.
 pub fn big_net_db(dir: &Path, loads: u32) -> Db {
-    use sc_db::PlaceStatus::Placed;
-    use sc_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, Via, ViaRef};
+    use craft_db::PlaceStatus::Placed;
+    use craft_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, Via, ViaRef};
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset_of(dir, wired_cell(), wired_layers()))
         .unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = t.add_net(sc_db::ROOT_SCOPE, "big", top).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "big", top).unwrap();
     let cell = MasterRef::LibCell(LibCellId::new(0));
     let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
     let def = t
@@ -880,16 +885,16 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
             v1,
             m2,
             vec![
-                sc_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
-                sc_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
-                sc_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
+                craft_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
+                craft_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
+                craft_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
             ],
             None,
         )
         .unwrap();
     for i in 0..=loads {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
+            .add_inst(craft_db::ROOT_SCOPE, &format!("u{i}"), top, cell)
             .unwrap();
         let (x, y) = (i64::from(i % 1000) * 200, i64::from(i / 1000) * 400);
         let (x, y) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
@@ -912,7 +917,7 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
         }
         if i % 5 == 1 {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point {
@@ -936,9 +941,9 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
 #[doc(hidden)]
 pub fn write_big_net_checkpoint(dir: &Path, loads: u32) -> PathBuf {
     let db = big_net_db(dir, loads);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("big.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }

@@ -2,8 +2,8 @@
 //! cell of the sky130 library (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::id::LibCellId;
-use sc_db::library::{FnVar, PinDirection};
+use craft_core::id::LibCellId;
+use craft_db::library::{FnVar, PinDirection};
 use sc_timing::delay::PackedLib;
 
 #[test]

@@ -10,10 +10,10 @@
 //! Memory: one byte per net of the design for the result, and per task the arrays of the
 //! largest module.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, PortId};
-use sc_db::PortDir;
-use sc_db::library::{MasterClass, PinDirection};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, PortId};
+use craft_db::PortDir;
+use craft_db::library::{MasterClass, PinDirection};
 
 use crate::model::{Drv, Model};
 use crate::value::{V3, eval};
@@ -38,7 +38,7 @@ pub fn propagate(m: &Model<'_>, consts: &[(PortId, bool)]) -> Result<Values, Dia
     let mut per_mod: Vec<Vec<V3>> = vec![Vec::new(); m.mods.len()];
     let mut loops = Vec::new();
     for level in &m.levels {
-        let done = sc_kernel::try_map_costed(
+        let done = craft_kernel::try_map_costed(
             level,
             |&mi| m.mods[mi].insts.len() as u64 + 1,
             |_, &mi| Ok(module_values(m, mi, &per_mod, consts)),
@@ -56,7 +56,7 @@ pub fn propagate(m: &Model<'_>, consts: &[(PortId, bool)]) -> Result<Values, Dia
 /// A combinational cell of a module.
 struct Comb<'a> {
     inst: InstId,
-    master: &'a sc_db::library::Master,
+    master: &'a craft_db::library::Master,
     /// The local net index of each pin of the master.
     nets: Vec<Option<usize>>,
 }

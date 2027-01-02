@@ -2,20 +2,20 @@
 //!
 //! The command is a query. It runs the pinned slang worker in its `--ast-json` mode on the
 //! request bundle that `elaborate` recorded, and hands the AST and the netlist file to
-//! `sc_equiv::run::run_netlist_observed`, which reads the netlist and the Liberty files with its
+//! `fc_equiv::run::run_netlist_observed`, which reads the netlist and the Liberty files with its
 //! own mapping. It changes nothing in the design and succeeds only for the status `equivalent`.
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_equiv::run::{NetlistJob, claim_run_dir, run_netlist_observed};
-use sc_equiv::runner::Runner;
-use sc_equiv::verdict::RunStatus;
-use sc_frontend::codes::NO_TOP;
-use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_frontend::codes::NO_TOP;
+use craft_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
+use craft_kernel::Ctx;
+use fc_equiv::run::{NetlistJob, claim_run_dir, run_netlist_observed};
+use fc_equiv::runner::Runner;
+use fc_equiv::verdict::RunStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -23,10 +23,10 @@ use super::frontend::{Host, Real, gold_black_boxes, write};
 use super::knobs::{default_notes, run_clocks, settings};
 use super::meter::JobMeter;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
+use craft_kernel::fail;
 use sc_cmd_synth::elaborate::BlackBoxParam;
-use sc_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(NetlistCmd));
 }
 
@@ -148,7 +148,7 @@ equiv.netlist -top sel_reg \
             "black_boxes[].cell",
         ])
         .with_phases(&["read"])
-        .with_optional_phases(sc_equiv::run::OPTIONAL_PHASES)
+        .with_optional_phases(fc_equiv::run::OPTIONAL_PHASES)
         .with_summary(&["equiv.netlist.outputs", "equiv.netlist.proved"])
         .with_facts(&[Fact::Rtl], &[], &[])
     }
@@ -273,8 +273,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use sc_api::knob::KnobValue;
-    use sc_db::Db;
+    use craft_api::knob::KnobValue;
+    use craft_db::Db;
 
     use super::super::frontend::tests::fake;
     use super::super::knobs::all_defs;
@@ -282,7 +282,7 @@ mod tests {
 
     const RECORD: &[u8] = b"{\"tops\":[\"net_comb\"]}";
 
-    /// The netlist of the recorded gold `net_comb` (`sc-equiv-rtl/tests/ast/net_comb.json`).
+    /// The netlist of the recorded gold `net_comb` (`fc-rtl/tests/ast/net_comb.json`).
     const COMB: &str = "module net_comb (a, b, c, y, z);
   input a, b, c;
   output y, z;

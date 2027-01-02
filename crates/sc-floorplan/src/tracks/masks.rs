@@ -7,7 +7,7 @@
 //! centre line on the track, as a wire on the track has. A shape that only touches the track line
 //! asks for nothing: the pins of a cell need not have the spacing of the planned tracks. It is
 //! taken where a legal cell of its site can be: at every row
-//! of the site that the cell may start on (`sc_db::row_fit`), in the orientation of the row, at
+//! of the site that the cell may start on (`craft_db::row_fit`), in the orientation of the row, at
 //! every site of the row that holds the whole cell. The tracks are read as the lattice of the
 //! pattern, without its first and last track.
 //!
@@ -24,14 +24,14 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, place_rect};
+use craft_core::id::{LayerId, LibCellId, SiteId};
+use craft_db::library::model::PinUse;
+use craft_db::row_fit::{RowFit, row_fit, row_rail};
+use craft_db::tracks::{TrackMask, TrackPattern};
+use craft_db::{LibSet, TrackDir};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, place_rect};
-use sc_core::id::{LayerId, LibCellId, SiteId};
-use sc_db::library::model::PinUse;
-use sc_db::row_fit::{RowFit, row_fit, row_rail};
-use sc_db::tracks::{TrackMask, TrackPattern};
-use sc_db::{LibSet, TrackDir};
 
 use super::PlannedTracks;
 use crate::codes;

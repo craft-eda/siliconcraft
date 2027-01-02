@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, MasterRef};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, MasterRef};
 
 use super::tests::{code, design, design_with, master, movable, params, plan, unit};
 use super::{InitParams, Plan, init_flat};
@@ -20,7 +20,7 @@ fn hierarchical(sub_cells: usize, h_count: usize) -> Db {
     let top = t.design().top.unwrap();
     for k in 0..sub_cells {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("s{k}"),
             sub,
             MasterRef::LibCell(cell),
@@ -29,7 +29,7 @@ fn hierarchical(sub_cells: usize, h_count: usize) -> Db {
     }
     for k in 0..h_count {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("h{k}"),
             top,
             MasterRef::Module(sub),
@@ -40,7 +40,7 @@ fn hierarchical(sub_cells: usize, h_count: usize) -> Db {
     db
 }
 
-fn flat_plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
+fn flat_plan(db: &Db, p: &InitParams) -> Result<Plan, craft_api::diag::Diagnostic> {
     init_flat(&db.snapshot(), p)
 }
 
@@ -103,8 +103,8 @@ fn a_block_in_a_submodule_needs_the_macro_mode() {
     let mut db = hierarchical(0, 1);
     let mut t = db.begin();
     let blk = t.design().libs.as_ref().unwrap().cell("blk").unwrap();
-    let sub = sc_core::id::ModuleId::new(t.design().modules.len() - 1);
-    t.add_inst(sc_db::ROOT_SCOPE, "b", sub, MasterRef::LibCell(blk))
+    let sub = craft_core::id::ModuleId::new(t.design().modules.len() - 1);
+    t.add_inst(craft_db::ROOT_SCOPE, "b", sub, MasterRef::LibCell(blk))
         .unwrap();
     let _ = t.commit("blk");
     assert_eq!(code(flat_plan(&db, &params())).0, "FLP0005");
@@ -136,8 +136,8 @@ fn a_trial_plan_has_the_tracks_of_the_pin_layers_and_no_track_note() {
     let mut lib = super::tests::library(unit(), Vec::new());
     lib.layers.push(super::tests::layer(
         "met3",
-        sc_db::library::LayerKind::Routing,
-        Some(sc_db::library::Direction::Vertical),
+        craft_db::library::LayerKind::Routing,
+        Some(craft_db::library::Direction::Vertical),
         10,
     ));
     let db = super::tests::design_on(lib, 4, 3);
@@ -238,7 +238,7 @@ fn oversized_or_unpackable_macros_grow_the_trial_core() {
         unit(),
         vec![master(
             "wide",
-            sc_db::library::MasterClass::Block,
+            craft_db::library::MasterClass::Block,
             p(300, 20),
         )],
         "wide",
@@ -259,7 +259,7 @@ fn oversized_or_unpackable_macros_grow_the_trial_core() {
         let mut t = db2.begin();
         let c4 = t.design().libs.as_ref().unwrap().cell("c4").unwrap();
         let top = t.design().top.unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "c0", top, MasterRef::LibCell(c4))
+        t.add_inst(craft_db::ROOT_SCOPE, "c0", top, MasterRef::LibCell(c4))
             .unwrap();
         let _ = t.commit("cell");
     }
@@ -289,7 +289,11 @@ fn excessive_ports_in_trial_still_hit_max_rows_flp0012() {
 fn zero_ports_with_macro_and_tiny_die_offset_grows_without_pin0007() {
     let mut lib = super::tests::library(
         unit(),
-        vec![master("m20", sc_db::library::MasterClass::Block, p(20, 20))],
+        vec![master(
+            "m20",
+            craft_db::library::MasterClass::Block,
+            p(20, 20),
+        )],
     );
     lib.layers[0].offset = p(200, 200);
     lib.layers[1].offset = p(200, 200);
@@ -311,7 +315,7 @@ fn search_sites_respects_dbu_max_in_y_when_max_rows_exceeds_dbu_max() {
     // unless max_sites is capped by Dbu::MAX in Y too.
     let tall = vec![super::tests::site_sized(
         "tall",
-        sc_db::library::SiteClass::Core,
+        craft_db::library::SiteClass::Core,
         100,
         50_000,
     )];
@@ -319,7 +323,7 @@ fn search_sites_respects_dbu_max_in_y_when_max_rows_exceeds_dbu_max() {
         tall,
         vec![master(
             "wide_base",
-            sc_db::library::MasterClass::Block,
+            craft_db::library::MasterClass::Block,
             p(750_000_000, 50_000),
         )],
     );
@@ -364,7 +368,11 @@ fn blocks_pack_in_accounts_for_cell_area_and_n_fs_row_alternation_with_ports() {
     // least width 80 or height 30 while placing all 4 ports.
     let mut db = design_with(
         unit(),
-        vec![master("m40", sc_db::library::MasterClass::Block, p(40, 10))],
+        vec![master(
+            "m40",
+            craft_db::library::MasterClass::Block,
+            p(40, 10),
+        )],
         "m40",
         2,
         4,
@@ -373,12 +381,12 @@ fn blocks_pack_in_accounts_for_cell_area_and_n_fs_row_alternation_with_ports() {
         let mut t = db.begin();
         let c4 = t.design().libs.as_ref().unwrap().cell("c4").unwrap();
         let top = t.design().top.unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "std0", top, MasterRef::LibCell(c4))
+        t.add_inst(craft_db::ROOT_SCOPE, "std0", top, MasterRef::LibCell(c4))
             .unwrap();
         let _ = t.commit("std");
     }
     let mk_block = |i| super::Block {
-        inst: sc_core::id::InstId::new(i),
+        inst: craft_core::id::InstId::new(i),
         name: format!("b{i}"),
         master: "m40".into(),
         size: p(40, 10),

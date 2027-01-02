@@ -16,7 +16,7 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl};
-use sc_kernel::run_at;
+use craft_kernel::run_at;
 use sc_place::{GpState, PlaceModel, hpwl_f64, wa};
 
 /// A small deterministic generator.

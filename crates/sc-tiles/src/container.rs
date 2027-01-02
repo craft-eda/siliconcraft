@@ -24,8 +24,8 @@
 use std::io::Write;
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_mmap::Mapped;
+use craft_api::diag::Diagnostic;
+use craft_mmap::Mapped;
 
 use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, TileId, World};
 

@@ -4,16 +4,16 @@
 //! The rules and the plan are in `sc_floorplan::tracks`; this command applies the change in
 //! one transaction after the whole change exists, so a failed run opens none.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::TrackDir;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::TrackDir;
+use craft_kernel::Ctx;
 use sc_floorplan::tracks::{PlannedTracks, TrackRuleUm, replace};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(TracksCmd));
 }
 
@@ -84,7 +84,7 @@ pub struct RawCapacity {
 /// note `FLP0160` with them and the metrics `floorplan.raw_capacity.<layer>_um` and
 /// `floorplan.raw_capacity_um`. A design without rows, library or routing layer gives none; a
 /// layer set that cannot be made (no tracks, no pitch) gives the note with the reason.
-pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapacity> {
+pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &craft_db::Design) -> Vec<RawCapacity> {
     let (Some(libs), Some(die)) = (d.libs.as_deref(), d.die) else {
         return Vec::new();
     };
@@ -94,7 +94,7 @@ pub(crate) fn emit_raw_capacity(ctx: &mut Ctx, d: &sc_db::Design) -> Vec<RawCapa
     let names: Vec<&str> = libs
         .layers()
         .iter()
-        .filter(|l| l.kind == sc_db::library::LayerKind::Routing)
+        .filter(|l| l.kind == craft_db::library::LayerKind::Routing)
         .map(|l| l.name.as_str())
         .collect();
     let (Some(first), Some(last)) = (names.first(), names.last()) else {
@@ -206,7 +206,7 @@ pub struct TracksOut {
 }
 
 /// The patterns of a plan for the output.
-pub(crate) fn patterns_out(libs: &sc_db::LibSet, planned: &[PlannedTracks]) -> Vec<PatternOut> {
+pub(crate) fn patterns_out(libs: &craft_db::LibSet, planned: &[PlannedTracks]) -> Vec<PatternOut> {
     planned
         .iter()
         .map(|p| PatternOut {

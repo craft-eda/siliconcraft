@@ -16,9 +16,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
+use craft_kernel::Job;
 
 use super::dirty::Local;
 use crate::annot::{LATENCY_ANNOTATIONS, LatencyAnnotations, resolve};
@@ -28,13 +28,13 @@ use crate::timer::Timer;
 
 /// The value of the extension in `d`, if it has one. The timer holds it, so the allocation
 /// cannot be reused for another table while the timer compares against it.
-pub(crate) fn table_arc(d: &Design) -> Option<std::sync::Arc<dyn sc_db::Extension>> {
+pub(crate) fn table_arc(d: &Design) -> Option<std::sync::Arc<dyn craft_db::Extension>> {
     d.extensions.get(LATENCY_ANNOTATIONS.name).cloned()
 }
 
 fn same_table(
-    a: Option<&std::sync::Arc<dyn sc_db::Extension>>,
-    b: Option<&std::sync::Arc<dyn sc_db::Extension>>,
+    a: Option<&std::sync::Arc<dyn craft_db::Extension>>,
+    b: Option<&std::sync::Arc<dyn craft_db::Extension>>,
 ) -> bool {
     match (a, b) {
         (None, None) => true,

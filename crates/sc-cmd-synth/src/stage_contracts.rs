@@ -1,8 +1,8 @@
 //! The contracts of the stages of `synthesize`: each stage meta agrees with its row of
 //! `SYNTH_CONTRACTS` and declares the knob namespaces its body reads.
 
-use sc_api::command::{Command as _, CommandKind, CommandMeta};
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use craft_api::command::{Command as _, CommandKind, CommandMeta};
+use craft_api::fact::{Fact, SYNTH_CONTRACTS};
 
 use crate::clock_gate::ClockGateCmd;
 use crate::datapath::DatapathCmd;
@@ -210,12 +210,12 @@ fn ties_contract_and_knobs() {
     assert_eq!(sc_synth::InsertTies::META.name, "insert_ties");
 }
 
-/// The ids of the passes that this crate owns are in the table of pass names (`sc_pass::names`),
+/// The ids of the passes that this crate owns are in the table of pass names (`craft_pass::names`),
 /// in US snake case, and the Rust type is the `UpperCamelCase` form of the id. The passes of
 /// `sc-synth` are checked in its `tests/it/pass_names.rs`.
 #[test]
 fn datapath_and_uniquify_are_in_the_table_of_pass_names() {
-    use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
+    use craft_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
     fn bare<T>() -> String {
         let full = std::any::type_name::<T>();
         let name = full.split('<').next().unwrap_or(full);

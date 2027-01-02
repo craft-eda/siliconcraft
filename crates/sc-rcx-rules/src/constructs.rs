@@ -6,8 +6,8 @@
 //! of every keyword from this table: a supported one is read, an ignored one is skipped with a
 //! note (`RCX0120`), an error one is rejected (`RCX0105`).
 
-use sc_api::construct_table;
-use sc_api::coverage::Construct;
+use craft_api::construct_table;
+use craft_api::coverage::Construct;
 
 /// The versions of the reference that inventory entries cite.
 pub const VERSIONS: &[&str] = &["openrcx"];

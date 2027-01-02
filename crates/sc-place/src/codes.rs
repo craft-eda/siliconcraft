@@ -5,7 +5,7 @@
 //! weights, `PLC090x` wire demand, `PLC10xx` row filling (`finish.fillers`). `PLC0404`, `PLC0801`, `PLC0901` to `PLC0903` and `PLC1002` are retired and never
 //! reused.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The design has no placement rows.
 pub const NO_ROWS: Code = Code::error("PLC0001");
@@ -795,7 +795,7 @@ mod tests {
             ]
         );
         for k in &KINDS {
-            assert_eq!(k.code.severity(), Some(sc_api::diag::Severity::Error));
+            assert_eq!(k.code.severity(), Some(craft_api::diag::Severity::Error));
         }
     }
 }

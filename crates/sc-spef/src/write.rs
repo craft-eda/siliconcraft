@@ -36,7 +36,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name::object as hier_object;
 
 use crate::codes::{SPF0001, SPF0002, SPF0003, SPF0004, SPF0005, SPF0006, SPF0007, SPF0008};
 use crate::model::{SpefConn, SpefHeader, SpefNet, SpefNode, SpefPartner};
@@ -87,7 +88,7 @@ fn net_text(net: &SpefNet) -> Result<String, Diagnostic> {
 fn net_text_of(name: &str, bit: Option<i32>) -> Result<String, Diagnostic> {
     let base = escape("net", name, true)?;
     Ok(match bit {
-        Some(b) => sc_core::names::bus_bit_name(&base, b),
+        Some(b) => craft_core::names::bus_bit_name(&base, b),
         None => base,
     })
 }
@@ -145,7 +146,7 @@ pub(crate) fn number(what: &str, v: f64, non_negative: bool) -> Result<String, D
             ),
         ));
     }
-    Ok(sc_core::float::fmt_f64(v))
+    Ok(craft_core::float::fmt_f64(v))
 }
 
 /// The smallest and largest magnitude of a nonzero value that is written. Our own range: no
@@ -333,7 +334,7 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                         SPF0005,
                         format!(
                             "the pin {} in a capacitor or resistor of the net {:?} has the text of an internal node of a net",
-                            sc_core::hier_name::object(&format!("{inst:?}"), &format!("{pin:?}")),
+                            hier_object(&format!("{inst:?}"), &format!("{pin:?}")),
                             net.name
                         ),
                     ));
@@ -352,7 +353,7 @@ fn validate(nets: &[SpefNet], name_map: bool) -> Result<(), Diagnostic> {
                     SPF0005,
                     format!(
                         "the pin {} of the net {:?} has the text of an internal node of the net",
-                        sc_core::hier_name::object(&format!("{inst:?}"), &format!("{pin:?}")),
+                        hier_object(&format!("{inst:?}"), &format!("{pin:?}")),
                         net.name
                     ),
                 ));

@@ -5,8 +5,8 @@
     reason = "short names for pins in graph tests"
 )]
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_kernel::{Job, run_at};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_kernel::{Job, run_at};
 
 use super::{ArcKind, Graph, NONE};
 use crate::codes::{FLOATING_NET, LOOP_BROKEN};
@@ -257,9 +257,11 @@ fn flop_cuts_clock_to_q() {
     let (dff, inv, buf) = (fx.cell("DFF"), fx.cell("INV"), fx.cell("BUF"));
     let top = fx.top;
     fx.edit(|t| {
-        let [clk, c1, c2, q, nq] =
-            ["clk", "c1", "c2", "q", "nq"].map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
-        let p = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+        let [clk, c1, c2, q, nq] = ["clk", "c1", "c2", "q", "nq"]
+            .map(|n| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap());
+        let p = t
+            .add_port(top, "clk", None, craft_db::PortDir::Input)
+            .unwrap();
         t.connect_port(p, Some(clk)).unwrap();
         leaf(t, top, "b1", buf, &[("A", clk), ("Y", c1)]);
         leaf(t, top, "b2", buf, &[("A", c1), ("Y", c2)]);
@@ -302,9 +304,9 @@ fn latch_data_to_output_is_cut_too() {
     let (lat, inv) = (fx.cell("LAT"), fx.cell("INV"));
     let top = fx.top;
     fx.edit(|t| {
-        let g = t.add_net(sc_db::ROOT_SCOPE, "g", top).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", top).unwrap();
-        let nq = t.add_net(sc_db::ROOT_SCOPE, "nq", top).unwrap();
+        let g = t.add_net(craft_db::ROOT_SCOPE, "g", top).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", top).unwrap();
+        let nq = t.add_net(craft_db::ROOT_SCOPE, "nq", top).unwrap();
         leaf(t, top, "l", lat, &[("D", nq), ("G", g), ("Q", q)]);
         leaf(t, top, "i", inv, &[("A", q), ("Y", nq)]);
     });
@@ -809,7 +811,7 @@ fn a_pad_net_that_a_cell_output_drives_splits_the_pin_and_keeps_the_port_as_it_i
 #[test]
 fn shifting_the_tail_of_rows_down_drops_the_replacements_it_passes() {
     use super::Rows;
-    use sc_db::Csr;
+    use craft_db::Csr;
     // Five rows, the tail is row 4; row 3 is replaced and no row from 4 on.
     let mut r = Rows::new(Csr {
         offsets: vec![0, 1, 2, 3, 4, 5],

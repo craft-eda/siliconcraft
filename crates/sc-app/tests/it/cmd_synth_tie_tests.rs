@@ -6,19 +6,19 @@
 //! (`sc-synth/tests/passes/insert_ties`) and on hand-built libraries (`sc-synth/tests/it/insert_ties.rs`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValue, Knobs};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValue, Knobs};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use sc_synth::SynthKnobs;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 use sc_synth::TieKnobs;
 
 fn standard() -> Registry {
@@ -69,7 +69,7 @@ fn ties(reg: &Registry, ctx: &mut Ctx) -> Result<serde_json::Value, Diagnostic> 
 
 /// Builds the sky130 library into `dir/<name>`.
 fn sclib(reg: &Registry, dir: &std::path::Path, name: &str) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -340,7 +340,7 @@ fn a_placed_or_fixed_design_gets_a_note() {
         let lib = sclib(&reg, dir.path(), "hd.sclib");
         let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
         let mut t = ctx.db.begin();
-        let inst = sc_core::id::InstId::new(0);
+        let inst = craft_core::id::InstId::new(0);
         t.place(inst, Point { x: 0, y: 0 }, Orient::N, status)
             .unwrap();
         let _ = t.commit("place one");
@@ -388,9 +388,9 @@ fn contract() {
 }
 
 /// The plan of a step that names `insert_ties` with these options.
-fn plan(options: &[(&str, KnobValue)]) -> std::sync::Arc<sc_api::pipeline::PipelinePlan> {
-    std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
-        passes: vec![sc_api::pipeline::PassPlan {
+fn plan(options: &[(&str, KnobValue)]) -> std::sync::Arc<craft_api::pipeline::PipelinePlan> {
+    std::sync::Arc::new(craft_api::pipeline::PipelinePlan {
+        passes: vec![craft_api::pipeline::PassPlan {
             name: "insert_ties".to_owned(),
             options: options
                 .iter()
@@ -439,7 +439,7 @@ fn a_pipeline_that_leaves_the_pass_out_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let lib = sclib(&reg, dir.path(), "hd.sclib");
     let mut ctx = netlist(&reg, dir.path(), &lib, LITERALS_V);
-    ctx.env.pipeline = Some(std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
+    ctx.env.pipeline = Some(std::sync::Arc::new(craft_api::pipeline::PipelinePlan {
         passes: Vec::new(),
     }));
     let before = ctx.db.snapshot();

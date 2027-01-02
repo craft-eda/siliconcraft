@@ -14,11 +14,11 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::{Dbu, Point};
-use sc_db::Snapshot;
-use sc_kernel::{Job, round_dbu};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::{Dbu, Point};
+use craft_db::Snapshot;
+use craft_kernel::{Job, round_dbu};
 use sc_place::codes::{
     TIMING_NEVER_RAN, TIMING_NO_ENDPOINT, TIMING_NO_NEGATIVE_SLACK, TIMING_OVERFLOW_NOT_REACHED,
     TIMING_PORTS_UNPLACED, TIMING_UNCONSTRAINED, TIMING_WIRE_OVERRIDDEN,
@@ -103,7 +103,7 @@ pub(crate) fn ports_unplaced(notes: &[Diagnostic]) -> Option<Diagnostic> {
 /// The note `PLC0807` when the design has no constraints: global placement then runs without
 /// timing weights. `None` when the design has constraints.
 pub(crate) fn unconstrained(snap: &Snapshot) -> Option<Diagnostic> {
-    if sc_db::scenarios::timed_constraints(&snap.design)
+    if craft_db::scenarios::timed_constraints(&snap.design)
         .cmds
         .is_empty()
     {
@@ -241,10 +241,10 @@ impl TimerWeigher {
         let mut para = Estimator::new();
         let (timer, mut notes) = Timer::with_source(
             Box::new(src),
-            &sc_db::DesignPlacement::new(snap),
+            &craft_db::DesignPlacement::new(snap),
             &mut para,
             &libs,
-            &sc_db::scenarios::timed_constraints(&snap.design),
+            &craft_db::scenarios::timed_constraints(&snap.design),
             &timing,
             wire,
             None,
@@ -303,7 +303,7 @@ impl TimerWeigher {
     fn locations(
         m: &PlaceModel,
         at: &[Point],
-        orient: &[sc_core::geom::Orient],
+        orient: &[craft_core::geom::Orient],
         slot_pin: &[u32],
         pins: usize,
     ) -> Vec<Option<Point>> {
@@ -332,13 +332,13 @@ impl TimerWeigher {
         &mut self,
         m: &PlaceModel,
         at: &[Point],
-        orient: &[sc_core::geom::Orient],
+        orient: &[craft_core::geom::Orient],
         job: &Job,
     ) -> Result<(Option<f64>, f64), Diagnostic> {
         self.buf
             .replace(Self::locations(m, at, orient, &self.slot_pin, self.pins));
         self.timer
-            .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;
+            .locations_changed(&craft_db::DesignPlacement::new(&self.snap), &mut self.para)?;
         self.timer.update_full(job)?;
         self.timer.wns_tns(Scenario::WORST, El::Late)
     }
@@ -360,7 +360,7 @@ impl TimerWeigher {
     /// for cGP (the suffix of the solver prefix after `place.global`), per update, and
     /// `place.timing.work`. `phases` gives the metric prefix and the iterations of each solver
     /// phase that has a weigher.
-    pub(crate) fn report(&mut self, env: &mut sc_kernel::Env, phases: &[(&str, usize)]) {
+    pub(crate) fn report(&mut self, env: &mut craft_kernel::Env, phases: &[(&str, usize)]) {
         for n in self.take_notes() {
             env.emit(n);
         }
@@ -481,7 +481,7 @@ impl TimerWeigher {
         ));
         let before = job.progress().done;
         self.timer
-            .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;
+            .locations_changed(&craft_db::DesignPlacement::new(&self.snap), &mut self.para)?;
         #[cfg(test)]
         let updated = if self.incremental {
             self.timer.update(job)
@@ -591,7 +591,7 @@ pub(crate) fn step_weights(
     snap: &Snapshot,
     m: &PlaceModel,
     model_notes: &[Diagnostic],
-    knobs: &sc_api::knob::KnobValues,
+    knobs: &craft_api::knob::KnobValues,
     knob: &str,
     job: &Job,
 ) -> Result<(Option<StepWeights>, Vec<Diagnostic>), Diagnostic> {
@@ -608,7 +608,7 @@ pub(crate) fn step_weights_keep(
     snap: &Snapshot,
     m: &PlaceModel,
     model_notes: &[Diagnostic],
-    knobs: &sc_api::knob::KnobValues,
+    knobs: &craft_api::knob::KnobValues,
     knob: &str,
     job: &Job,
 ) -> Result<(Option<KeptWeights>, Vec<Diagnostic>), Diagnostic> {
@@ -616,7 +616,7 @@ pub(crate) fn step_weights_keep(
         STEP_TIMING_NO_ENDPOINT, STEP_TIMING_NO_NEGATIVE_SLACK, STEP_TIMING_PORTS_UNPLACED,
         STEP_TIMING_UNCONSTRAINED,
     };
-    if sc_db::scenarios::timed_constraints(&snap.design)
+    if craft_db::scenarios::timed_constraints(&snap.design)
         .cmds
         .is_empty()
     {
@@ -674,7 +674,7 @@ pub(crate) fn step_weights_keep(
     let pin_slack = w.timer.pin_slack_all(Scenario::WORST, El::Late)?;
     let slack_of = |v: u32| pin_slack[v as usize];
     let mut net = vec![sc_place::WEIGHT_ONE; m.net_count()];
-    sc_kernel::for_chunks_mut(&mut net, WEIGHT_GRAIN, |start, chunk| {
+    craft_kernel::for_chunks_mut(&mut net, WEIGHT_GRAIN, |start, chunk| {
         for (k, out) in chunk.iter_mut().enumerate() {
             let n = start + k;
             let s = w.net_vertex[w.net_off[n]..w.net_off[n + 1]]
@@ -685,7 +685,7 @@ pub(crate) fn step_weights_keep(
     });
     let graph = w.timer.graph();
     let mut obj = vec![i64::from(sc_place::WEIGHT_ONE); m.objs.len()];
-    sc_kernel::for_chunks_mut(&mut obj, WEIGHT_GRAIN, |start, chunk| {
+    craft_kernel::for_chunks_mut(&mut obj, WEIGHT_GRAIN, |start, chunk| {
         for (k, out) in chunk.iter_mut().enumerate() {
             let s = m
                 .obj_pins
@@ -720,7 +720,7 @@ pub(crate) fn step_weights_keep(
 /// # Errors
 /// As `step_weights`.
 pub(crate) fn step_weights_in(
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     snap: &Snapshot,
     m: &PlaceModel,
     model_notes: &[Diagnostic],
@@ -734,7 +734,7 @@ pub(crate) fn step_weights_in(
 /// # Errors
 /// As `step_weights`.
 pub(crate) fn step_weights_keep_in(
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     snap: &Snapshot,
     m: &PlaceModel,
     model_notes: &[Diagnostic],

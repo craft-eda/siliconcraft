@@ -4,17 +4,17 @@
 
 use std::path::Path;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use sc_blocks::resolve::part_folder;
 use sc_blocks::{Constraints, Resolved};
 use sc_bundle::{Floorplan, Netlist};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Adds the `blocks.*` commands to `reg`.
-pub fn register(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub fn register(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(CheckCmd));
     reg.add(Box::new(ResolveCmd));
 }

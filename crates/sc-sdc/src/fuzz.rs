@@ -4,7 +4,7 @@
 //! number is finite. The reader never panics otherwise. The `fuzz/` crate (cargo-fuzz) and the
 //! bounded proptest runs in this module both call it.
 
-use sc_api::diag::{Diagnostic, Location};
+use craft_api::diag::{Diagnostic, Location};
 
 /// Small valid SDC snippets that cover every supported construct.
 pub const SEEDS_SDC: &[&str] = &[
@@ -129,7 +129,7 @@ fn check(diags: &[Diagnostic], len: usize) {
                 panic!("diagnostic {} has a non-span location", d.code().as_str());
             };
             assert!(
-                start <= end && sc_api::diag::text_index(*end) <= len,
+                start <= end && craft_api::diag::text_index(*end) <= len,
                 "diagnostic {} span {start}..{end} is out of bounds for length {len}",
                 d.code().as_str()
             );
@@ -275,7 +275,7 @@ mod tests {
             assert!(
                 diags
                     .iter()
-                    .all(|d| d.severity() == sc_api::diag::Severity::Note
+                    .all(|d| d.severity() == craft_api::diag::Severity::Note
                         || d.code() == crate::codes::SDC0015),
                 "{diags:?}"
             );

@@ -87,8 +87,8 @@ impl LookupNets for InputNets<'_> {
     reason = "short names for the pins of a small design"
 )]
 mod tests {
-    use sc_db::library::{DelayKind, FnVar, Function, PinDirection, Thresholds};
-    use sc_kernel::Job;
+    use craft_db::library::{DelayKind, FnVar, Function, PinDirection, Thresholds};
+    use craft_kernel::Job;
 
     use super::{InputNets, LookupNets};
     use crate::delay::PackedLib;

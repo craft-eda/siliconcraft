@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::{CodeInfo, Diagnostic, Location, Severity};
-use sc_api::event::{Event, EventBody};
+use craft_api::diag::{CodeInfo, Diagnostic, Location, Severity};
+use craft_api::event::{Event, EventBody};
 use serde_json::{Value, json};
 
 use super::{Sink, io_error};
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 /// Our diagnostic field and the SARIF field it becomes. Used by the reference pages.
 pub const SARIF_MAPPING: &[(&str, &str)] = &[
@@ -151,8 +151,8 @@ impl Sink for SarifSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::diag::{Code, ObjRef};
-    use sc_core::id::InstId;
+    use craft_api::diag::{Code, ObjRef};
+    use craft_core::id::InstId;
 
     const A: Code = Code::error("APP0001");
     const B: Code = Code::warning("DB0001");

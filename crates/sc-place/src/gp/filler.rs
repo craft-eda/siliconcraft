@@ -42,9 +42,9 @@
     reason = "areas to f64; a filler count is bounded before the cast"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_kernel::Rng;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
+use craft_kernel::Rng;
 
 use crate::codes::{OVER_CAPACITY, TOO_MANY_FILLERS};
 use crate::gp::GpState;

@@ -33,4 +33,4 @@ pub use model::{
 pub use resolve::{BlockUtil, NodeChunk, Refused, Resolved, resolve};
 
 /// The diagnostic type of this crate.
-pub type Diag = sc_api::diag::Diagnostic;
+pub type Diag = craft_api::diag::Diagnostic;

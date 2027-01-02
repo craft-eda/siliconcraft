@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::LibSet;
-use sc_db::library::{Direction, LayerKind};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::LibSet;
+use craft_db::library::{Direction, LayerKind};
 
 use crate::Span;
 use crate::codes::{DEF0154, DEF0155};
@@ -202,11 +202,11 @@ impl Loader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Diagnostic, Severity};
-    use sc_core::geom::{Point, Rect};
-    use sc_core::id::LayerId;
-    use sc_db::LibSet;
-    use sc_db::library::{Direction, Shape};
+    use craft_api::diag::{Diagnostic, Severity};
+    use craft_core::geom::{Point, Rect};
+    use craft_core::id::LayerId;
+    use craft_db::LibSet;
+    use craft_db::library::{Direction, Shape};
 
     use crate::def::load;
     use crate::def::load::tests::{body, libs, opts, parse};
@@ -221,7 +221,7 @@ mod tests {
 
     fn warnings(libs: &LibSet, rest: &str, code: &str) -> Vec<Diagnostic> {
         let src = body(rest);
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         txn.set_libs(libs.clone()).unwrap();
         let (_, mut diags) =

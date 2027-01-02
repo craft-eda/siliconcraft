@@ -2,15 +2,15 @@
 //! folders a script may read, in byte order and bounded.
 //!
 //! A pattern is split at `/`; each part is matched against the names of one folder with the
-//! wildcards of `sc_text::glob` (`*`, `?`, `\` makes the next character plain). A part without
+//! wildcards of `craft_text::glob` (`*`, `?`, `\` makes the next character plain). A part without
 //! a wildcard is a name to look up, not a folder to read. A name that starts with `.` matches
 //! only a part that starts with `.`, as in Tcl. Every folder that is read and every path that is
 //! returned is checked against the allowed folders after its links are resolved.
 
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_text::glob::Pattern;
 
 use crate::codes;
 
@@ -18,7 +18,7 @@ use crate::codes;
 pub const MAX_PATHS: usize = 10_000;
 /// The most folder entries one `glob` call reads.
 pub const MAX_READ: usize = 100_000;
-/// The match steps of one `glob` call (`sc_text::glob::Pattern::matches`).
+/// The match steps of one `glob` call (`craft_text::glob::Pattern::matches`).
 const MAX_STEPS: u64 = 50_000_000;
 
 /// Which kinds of paths a `glob` call returns.
@@ -95,7 +95,10 @@ fn check_form(pattern: &str) -> Result<(), Diagnostic> {
 /// The canonical form of `path` if it is under one of `folders`, else `APP1329`.
 fn inside(path: &Path, shown: &str, folders: &[PathBuf]) -> Result<PathBuf, Diagnostic> {
     let real = path.canonicalize().map_err(|e| {
-        Diagnostic::new(sc_format::IO0002, format!("cannot resolve `{shown}`: {e}"))
+        Diagnostic::new(
+            craft_format::IO0002,
+            format!("cannot resolve `{shown}`: {e}"),
+        )
     })?;
     if folders.iter().any(|f| real.starts_with(f)) {
         Ok(real)
@@ -167,7 +170,7 @@ fn one(
             let real = inside(path, shown_dir, folders)?;
             let entries = std::fs::read_dir(&real).map_err(|e| {
                 Diagnostic::new(
-                    sc_format::IO0002,
+                    craft_format::IO0002,
                     format!("cannot read the folder `{shown_dir}`: {e}"),
                 )
             })?;
@@ -179,7 +182,7 @@ fn one(
                     .ok_or_else(|| limit(&format!("reads more than {MAX_READ} folder entries")))?;
                 let e = e.map_err(|e| {
                     Diagnostic::new(
-                        sc_format::IO0002,
+                        craft_format::IO0002,
                         format!("cannot read the folder `{shown_dir}`: {e}"),
                     )
                 })?;

@@ -22,12 +22,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_bit::{BModuleId, BPortId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind};
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_core::reg_name::make as reg_name;
-use sc_db::library::{FnVar, Function, PinDirection};
-use sc_db::{Design, LibSet, MasterRef, PortDir};
+use craft_bit::{BModuleId, BPortId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_core::reg_name::make as reg_name;
+use craft_db::library::{FnVar, Function, PinDirection};
+use craft_db::{Design, LibSet, MasterRef, PortDir};
 use sc_synth::SeqMap;
 
 type Res<T> = Result<T, String>;
@@ -127,7 +127,7 @@ impl<'a> View<'a> {
                 .or_default()
                 .push(PinRow {
                     name: d.name(*d.pins.port.get(p)).to_owned(),
-                    bit: d.pins.bit_of(sc_core::id::PinId::new(p)),
+                    bit: d.pins.bit_of(craft_core::id::PinId::new(p)),
                     net: *d.pins.net.get(p),
                 });
         }
@@ -180,7 +180,7 @@ fn ports_of(v: &View, m: ModuleId) -> Vec<PortRow> {
     (0..d.ports.len())
         .filter(|&i| *d.ports.alive.get(i) && *d.ports.module.get(i) == m)
         .map(|i| {
-            let id = sc_core::id::PortId::new(i);
+            let id = craft_core::id::PortId::new(i);
             PortRow {
                 name: d.name(*d.ports.name.get(i)).to_owned(),
                 bit: d.ports.bit_of(id),
@@ -235,10 +235,10 @@ fn reg_instance(
     while (!insts.contains_key(&name) || reserved.contains(&name))
         && name.len() < 200
         && insts.keys().any(|k| {
-            !reserved.contains(k) && sc_core::reg_name::element(k).as_deref() == Some(element)
+            !reserved.contains(k) && craft_core::reg_name::element(k).as_deref() == Some(element)
         })
     {
-        name = sc_core::reg_name::clash(&name);
+        name = craft_core::reg_name::clash(&name);
     }
     name
 }
@@ -333,7 +333,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
     let reserved: BTreeSet<String> = ir
         .cells_of(m)
         .into_iter()
-        .filter(|&c| ir.cell_kind(c) == sc_bit::CellKind::Fixed)
+        .filter(|&c| ir.cell_kind(c) == craft_bit::CellKind::Fixed)
         .map(|c| ir.str(ir.cell_name(c)).to_owned())
         .chain(
             ir.insts_of(m)
@@ -378,7 +378,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
             }
             NodeKind::InstOut => {
                 let [i, k] = ir.fanins(n).map(Lit::raw);
-                let inst = sc_bit::BInstId::new(i);
+                let inst = craft_bit::BInstId::new(i);
                 let name = ir.str(ir.inst_name(inst)).to_owned();
                 let id = *insts.get(&name).ok_or(format!("no instance {name}"))?;
                 let callee = ir.inst_callee(inst);
@@ -552,7 +552,7 @@ fn check_module(ir: &BitIr, m: BModuleId, seq: &SeqMap, v: &View) -> Res<()> {
         if info.dir != BitPortDir::TriOut {
             continue;
         }
-        let t = sc_bit::TriId::new(info.driver);
+        let t = craft_bit::TriId::new(info.driver);
         let name = ir.str(info.name);
         let text = port_text(name, design_bit(ir, m, name, info.bit));
         let inst = *insts
@@ -619,7 +619,7 @@ pub fn pin_sets(d: &Design) -> BTreeSet<BTreeSet<String>> {
         let pin = d.name(*d.pins.port.get(p));
         let bit = d
             .pins
-            .bit_of(sc_core::id::PinId::new(p))
+            .bit_of(craft_core::id::PinId::new(p))
             .map_or(String::new(), |b| format!("[{b}]"));
         by_net
             .entry(class)

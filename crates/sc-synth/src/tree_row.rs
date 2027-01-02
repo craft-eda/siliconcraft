@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_db::LibSet;
-use sc_word::WordIr;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_db::LibSet;
+use craft_word::WordIr;
 
 use crate::Fs;
 use crate::adders::{BitSink, patterns, simulate};
@@ -597,7 +597,7 @@ mod tests {
     fn the_tree_is_the_same_at_1_and_8_threads() {
         let case = Case::product_plus(16, 20_000);
         let fingerprint = |threads: usize| {
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 let b = built(TreeKind::Arrival, &case);
                 b.ir.nodes_of(b.module)
                     .into_iter()

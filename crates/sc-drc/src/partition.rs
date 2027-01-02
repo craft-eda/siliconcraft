@@ -14,8 +14,8 @@
 //! The windows depend on the shapes only, never on the thread count, and the results do not
 //! depend on the windows (each violation has one owning point).
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
 
 use crate::engine::Engine;
 
@@ -89,7 +89,7 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
     // The grid lines: quantiles of the lower left corners of the maximal rectangles of the
     // polygons, one rectangle per polygon, so the cells are small where the shapes are dense
     // (Bentley's k-d cut by median, on a grid so that the cost of a box is one lookup).
-    let corners = sc_kernel::tree_reduce(
+    let corners = craft_kernel::tree_reduce(
         &e.polys,
         1 << 12,
         |ps| {
@@ -106,7 +106,7 @@ pub fn windows(e: &Engine, how: Partition) -> Result<Vec<Rect>, Diagnostic> {
     .unwrap_or_default();
     // One pass over the polygons, reduced by a tree that depends on their count only.
     Ok(kd(area, corners, PARTS, |cell, cells| {
-        sc_kernel::tree_reduce(
+        craft_kernel::tree_reduce(
             &e.polys,
             1 << 12,
             |ps| {
@@ -153,7 +153,7 @@ pub(crate) fn kd(
 ) -> Vec<Rect> {
     let lines = |corners: &mut Vec<Point>, by_x: bool, lo: i32, hi: i32| -> Vec<i32> {
         let v = |p: &Point| if by_x { p.x } else { p.y };
-        sc_kernel::sort_by_key(corners, |p| v(p));
+        craft_kernel::sort_by_key(corners, |p| v(p));
         let mut g = vec![lo];
         for k in 1..SIDE {
             if let Some(p) = corners.get(k * corners.len() / SIDE) {

@@ -19,9 +19,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::LibSet;
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_db::LibSet;
+use craft_kernel::Env;
 use sc_synth::adders::{dead_low_bits, serial_step};
 use sc_synth::datapath::AdderSite;
 use sc_synth::prefix::PrefixGraph;
@@ -140,12 +140,12 @@ pub(super) struct Made {
 /// it is a signal, then the later operand of each bit above the dead low bits. A constant has no
 /// arrival and counts as the earliest signal.
 fn arrivals(site: &AdderSite, t: &Times) -> Vec<u64> {
-    let at = |l: sc_bit::Lit| {
+    let at = |l: craft_bit::Lit| {
         (l.node().raw() != 0).then(|| t.arrive.get(&l.node().raw()).copied().unwrap_or(0))
     };
     let skip = dead_low_bits(&site.a, &site.b, site.cin);
     let mut v: Vec<Option<Fs>> = Vec::with_capacity(site.live());
-    if site.cin != sc_bit::Lit::FALSE {
+    if site.cin != craft_bit::Lit::FALSE {
         v.push(at(site.cin));
     }
     for (x, y) in site.a.iter().zip(&site.b).skip(skip) {
@@ -265,7 +265,7 @@ pub(super) fn graphs(
             ProfileFault::None
         },
     };
-    let sets = sc_kernel::try_map_costed(
+    let sets = craft_kernel::try_map_costed(
         &keys,
         |l| (l.len() * l.len()) as u64,
         |_, levels| {

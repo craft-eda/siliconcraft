@@ -38,10 +38,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
-use sc_core::id::LibCellId;
-use sc_kernel::TASK_COST;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
+use craft_core::id::LibCellId;
+use craft_kernel::TASK_COST;
 
 use super::cost::{AREA_TIE, CostModel, Site};
 use super::cover::{Cover, Relax};
@@ -602,5 +602,5 @@ pub fn lut_check(
 
 /// `SplitMix64` finaliser: the pattern of a cut point.
 fn mix(mut x: u64) -> u64 {
-    sc_core::rng::step(&mut x)
+    craft_core::rng::step(&mut x)
 }

@@ -1,6 +1,6 @@
 //! Files written from the text of Annex I of IEEE Std 1801-2018, and the model they give.
 
-use sc_api::diag::Severity;
+use craft_api::diag::Severity;
 use sc_saif::{Attr, Body, Content, Edge, Expr, Kind, PortDirective, TimeUnit, Timescale, Toggle};
 
 use crate::{backward, codes, library, ok, rtl, top};

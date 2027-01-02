@@ -39,9 +39,9 @@ fn the_list_of_mutations_is_every_name_once() {
     assert_eq!(
         all.len(),
         (17 + 6 + 6)
-            + sc_word::NumberFault::ALL.len()
-            + sc_word::NarrowRule::ALL.len()
-            + sc_word::FactRule::ALL.len()
+            + craft_word::NumberFault::ALL.len()
+            + craft_word::NarrowRule::ALL.len()
+            + craft_word::FactRule::ALL.len()
             + 5
             + 2
             + 9
@@ -184,12 +184,12 @@ fn a_pass_after_lower_in_its_segment_is_syn1508() {
 #[test]
 fn a_database_that_holds_a_library_set_does_not_take_another_syn1510() {
     let libs = std::sync::Arc::new(crate::map::libs().clone());
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs((*libs).clone()).unwrap();
     let _ = t.commit("libs");
     let mut txn = db.begin();
-    let ir = sc_bit::text::parse(BIT, "b", &mut txn).unwrap();
+    let ir = craft_bit::text::parse(BIT, "b", &mut txn).unwrap();
     let _ = txn.commit("bit");
     let b = BitText::from_parts(db, ir);
     let d = run_techmap(&b, "bit(techmap)", &libs).err().unwrap();
@@ -222,7 +222,7 @@ fn the_map_logs_its_netlist_calls_as_one_counted_operation() {
         .ops
         .iter()
         .filter_map(|op| match op {
-            sc_db::Op::Bulk(b) => Some(b),
+            craft_db::Op::Bulk(b) => Some(b),
             _ => None,
         })
         .collect();

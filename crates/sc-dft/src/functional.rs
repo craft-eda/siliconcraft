@@ -26,11 +26,11 @@
 //! constants and of the cells that need readers; no array sized by the design beyond the
 //! propagation's byte per net.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::library::{Master, MasterClass, PinDirection};
-use sc_db::{Design, LibSet, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::library::{Master, MasterClass, PinDirection};
+use craft_db::{Design, LibSet, PortDir};
 
 use crate::codes::{NO_LIBRARY, NO_TOP};
 use crate::record::{GONE, ScanEnd, ScanRecord};
@@ -126,7 +126,7 @@ pub fn functional_mode(
     // Ports that are constant without the test constants (tie-offs of the design) are no test
     // ports: the golden side has them too.
     let free = propagate(&m, &[])?;
-    let per_row = sc_kernel::map_range(m.mods.len(), |mi| {
+    let per_row = craft_kernel::map_range(m.mods.len(), |mi| {
         let md = &m.mods[mi];
         let mut v: Vec<(NetId, bool, PortId)> = Vec::new();
         // The constants of a port come from its first holder only, so a module with several
@@ -190,7 +190,7 @@ pub fn functional_mode(
             }
         }
     }
-    let crossed = sc_kernel::map_range(starts.len(), |k| trace_ports(&m, &vals, starts[k]));
+    let crossed = craft_kernel::map_range(starts.len(), |k| trace_ports(&m, &vals, starts[k]));
     let mut link_cells: Vec<InstId> = Vec::new();
     for (ports, cells) in crossed {
         test_ports.extend(ports);
@@ -210,7 +210,7 @@ pub fn functional_mode(
     }
     cells.sort_unstable();
     cells.dedup();
-    let const_rows = sc_kernel::map_range(m.mods.len(), |mi| {
+    let const_rows = craft_kernel::map_range(m.mods.len(), |mi| {
         let mut v: Vec<(InstId, Vec<(NetId, bool)>)> = Vec::new();
         let md = &m.mods[mi];
         for &inst in &md.insts {
@@ -273,7 +273,7 @@ pub fn functional_mode(
 
     // Stage 1: per cell and output, constant, wire or in need of the readers.
     let stage1 =
-        sc_kernel::try_map_costed(&cells, |_| 1, |_, &inst| Ok(classify(&m, &vals, inst)))?;
+        craft_kernel::try_map_costed(&cells, |_| 1, |_, &inst| Ok(classify(&m, &vals, inst)))?;
     let mut need: Vec<(NetId, PinId)> = Vec::new();
     for r in stage1.iter().flatten().flatten() {
         if let Out::Readers(n, p) = r {
@@ -309,7 +309,7 @@ pub fn functional_mode(
     skip.dedup();
     if !nets.is_empty() {
         let rn = reach(&through, &nets);
-        let pin_rows = sc_kernel::map_range(design.pins.len() as usize, |i| {
+        let pin_rows = craft_kernel::map_range(design.pins.len() as usize, |i| {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let pin = PinId::new(i);
             if !*design.pins.alive.get(i) || !design.insts.is_alive(*design.pins.inst.get(i)) {
@@ -340,7 +340,7 @@ pub fn functional_mode(
                     .collect::<Vec<_>>(),
             )
         });
-        let port_rows = sc_kernel::map_range(design.ports.len() as usize, |i| {
+        let port_rows = craft_kernel::map_range(design.ports.len() as usize, |i| {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let p = PortId::new(i);
             if !design.ports.is_alive(p) || *design.ports.dir.get(i) == PortDir::Input {
@@ -389,7 +389,7 @@ pub fn functional_mode(
     if !data_in.is_empty() {
         let dnets: Vec<NetId> = data_in.iter().map(|x| x.0).collect();
         let rd = reach(&through, &dnets);
-        let pin_bad = sc_kernel::map_range(design.pins.len() as usize, |i| {
+        let pin_bad = craft_kernel::map_range(design.pins.len() as usize, |i| {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let pin = PinId::new(i);
             let inst = *design.pins.inst.get(i);
@@ -422,7 +422,7 @@ pub fn functional_mode(
                     .collect::<Vec<_>>(),
             )
         });
-        let port_bad = sc_kernel::map_range(design.ports.len() as usize, |i| {
+        let port_bad = craft_kernel::map_range(design.ports.len() as usize, |i| {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             let p = PortId::new(i);
             if !design.ports.is_alive(p) || *design.ports.dir.get(i) == PortDir::Input {
@@ -718,7 +718,7 @@ struct Through {
 
 /// The wire and inverter cells of every module, sorted by input net.
 fn through_cells(m: &Model<'_>, vals: &sc_netlist_logic::propagate::Values) -> Vec<Through> {
-    let rows = sc_kernel::map_range(m.mods.len(), |mi| {
+    let rows = craft_kernel::map_range(m.mods.len(), |mi| {
         let mut v: Vec<Through> = Vec::new();
         for &inst in &m.mods[mi].insts {
             let Some(master) = m.master(inst) else {

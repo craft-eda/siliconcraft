@@ -22,13 +22,13 @@
 //! returns, plus the overlay, 12 bytes per instance slot and a row and a pin table. Time: one
 //! global placement at a coarse stop.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::{Point, Rect};
-use sc_db::{BlockFrame, BlockFrames, FramePin, MasterRef, PlacementOverlay, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::{Point, Rect};
+use craft_db::{BlockFrame, BlockFrames, FramePin, MasterRef, PlacementOverlay, Snapshot};
+use craft_kernel::{Backend, Env, round_dbu};
 use sc_floorplan::tap::TapParams;
 use sc_floorplan::{InitParams, IoPins, MacroMode, init_flat, init_flat_blocks};
-use sc_kernel::{Backend, Env, round_dbu};
 use sc_pins::PinRequest;
 use sc_place::knobs::{GlobalKnobs, PlaceGlobalKnobs, PlaceMlgKnobs};
 use sc_place::{Init, ObjSrc, PinOrigin, PlaceModel, global, global_with, hpwl};
@@ -57,7 +57,7 @@ pub struct TrialPlacement {
 fn one_name(
     list: &[String],
     knob: &str,
-    code: sc_api::diag::Code,
+    code: craft_api::diag::Code,
 ) -> Result<Option<String>, Diagnostic> {
     match list {
         [] => Ok(None),
@@ -134,7 +134,7 @@ fn trial_core(
     let params = trial_params(k, k.aspect_ratio)?;
     let _trial = env.live.phase("trial");
     // Block instances are macros of the trial only when the design has a block.
-    let frames = frames.filter(|_| sc_db::hier::block_flags(d).is_some());
+    let frames = frames.filter(|_| craft_db::hier::block_flags(d).is_some());
     let plan = match frames {
         Some(f) => init_flat_blocks(snap, &params, f)?,
         None => init_flat(snap, &params)?,
@@ -210,7 +210,7 @@ fn trial_core(
 /// the pin table of the block instances first (it is part of the floorplan and is set before the
 /// first move), then the place of each instance. Returns the positions and the instances placed.
 fn place_all(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     model: &PlaceModel,
     (x, y): (&[f64], &[f64]),
     overlay: &mut PlacementOverlay,
@@ -251,10 +251,10 @@ fn place_all(
 /// The place of each pin of a block instance (an object with a pin of the frame), from the
 /// place of its macro, its orientation and the pin offset on its edge.
 fn block_pin_points(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     model: &PlaceModel,
     pos: &[Point],
-) -> Vec<(sc_core::id::PinId, Point)> {
+) -> Vec<(craft_core::id::PinId, Point)> {
     let mut out = Vec::new();
     for (i, (src, base)) in model.objs.src.iter().zip(pos).enumerate() {
         let ObjSrc::Inst(inst) = *src else {
@@ -303,7 +303,7 @@ fn trial_params(k: &WireTrialKnobs, aspect: f64) -> Result<InitParams, Diagnosti
 }
 
 /// The frame of a block in the trial of its top, from the trial floorplan of a copy of the block
-/// (`snap` is a snapshot whose top module is the block, as `sc_db::BlockCopy` makes it).
+/// (`snap` is a snapshot whose top module is the block, as `craft_db::BlockCopy` makes it).
 ///
 /// The footprint is the core of that floorplan: a square (aspect ratio 1) of the cell area of
 /// the block over the utilisation of the trial, a whole number of sites wide and of rows tall.
@@ -409,7 +409,7 @@ fn trial_global_knobs(
 fn tap_rules<'a>(
     snap: &'a Snapshot,
     k: &WireTrialKnobs,
-) -> Result<Option<(&'a sc_db::LibSet, TapParams)>, Diagnostic> {
+) -> Result<Option<(&'a craft_db::LibSet, TapParams)>, Diagnostic> {
     let Some(tap_master) = one_name(&k.tap_master, "tap_master", sc_synth::codes::SYN0709)? else {
         return Ok(None);
     };
@@ -441,8 +441,8 @@ fn tap_rules<'a>(
 /// # Errors
 /// The errors of `sc_floorplan::tap::trial_taps` (`FLP0032` for a bad master or distance).
 fn tap_rects(
-    libs: &sc_db::LibSet,
-    rows: &[sc_db::OverlayRow],
+    libs: &craft_db::LibSet,
+    rows: &[craft_db::OverlayRow],
     covers: &[Rect],
     p: &TapParams,
 ) -> Result<(Vec<Rect>, Vec<Diagnostic>), Diagnostic> {
@@ -453,7 +453,7 @@ fn tap_rects(
         .iter()
         .map(|i| {
             let size = libs.master(i.cell).size;
-            let (w, h) = if sc_core::geom::sideways(i.orient) {
+            let (w, h) = if craft_core::geom::sideways(i.orient) {
                 (size.y, size.x)
             } else {
                 (size.x, size.y)
@@ -473,7 +473,7 @@ fn tap_rects(
 /// The taps as blockages of `overlay`, before the solver; their count is added to `taps`.
 fn add_early_taps(
     overlay: &mut PlacementOverlay,
-    rules: Option<&(&sc_db::LibSet, TapParams)>,
+    rules: Option<&(&craft_db::LibSet, TapParams)>,
     env: &mut Env,
     taps: &mut u64,
 ) -> Result<(), Diagnostic> {
@@ -501,7 +501,7 @@ fn has_macro(snap: &Snapshot, overlay: &PlacementOverlay, blocks: bool) -> bool 
         .and_then(|r| libs.site(&r.site))
         .map_or(0, |s| libs.sites()[s.index()].size.y);
     let cut = if blocks {
-        sc_db::hier::block_flags(d)
+        craft_db::hier::block_flags(d)
     } else {
         None
     };

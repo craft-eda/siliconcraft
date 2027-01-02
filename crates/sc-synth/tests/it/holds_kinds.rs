@@ -2,11 +2,11 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_db::DpRegionTable;
-use sc_kernel::run_at;
-use sc_pass::Subject;
+use craft_db::DpRegionTable;
+use craft_kernel::run_at;
+use craft_pass::Subject;
+use craft_word::{OpKind, OpSpec, ValueId, WordIr};
 use sc_synth::WordSubject;
-use sc_word::{OpKind, OpSpec, ValueId, WordIr};
 
 fn subject(ir: WordIr) -> WordSubject {
     WordSubject {
@@ -16,7 +16,7 @@ fn subject(ir: WordIr) -> WordSubject {
     }
 }
 
-fn input(ir: &mut WordIr, m: sc_word::WModuleId, name: &str, width: u32) -> ValueId {
+fn input(ir: &mut WordIr, m: craft_word::WModuleId, name: &str, width: u32) -> ValueId {
     let op = ir
         .add_op(m, OpSpec::Input { name, width }, None, None)
         .unwrap();

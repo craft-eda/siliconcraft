@@ -20,8 +20,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 
 use crate::cons::clocks::BitSet;
 use crate::cons::{DrcScope, PointSet, Target};
@@ -300,7 +300,7 @@ impl Timer {
             }
         }
         res.io_delays
-            .sort_by_key(|d| (d.dir == sc_db::constraints::IoDir::Output, d.port));
+            .sort_by_key(|d| (d.dir == craft_db::constraints::IoDir::Output, d.port));
         (self.in_delays, self.out_delays) = crate::timer::io_delay_ranges(res);
         for p in &mut res.port_slew {
             p.port = vid(new_of, p.port);

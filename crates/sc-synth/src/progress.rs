@@ -1,7 +1,7 @@
 //! What a check reports while it runs: the count of the modules compared and the unit it
 //! works on.
 
-use sc_api::live::{Live, UnitGuard};
+use craft_api::live::{Live, UnitGuard};
 
 /// The progress of a check, from any thread of it.
 pub trait CheckProgress: Sync {

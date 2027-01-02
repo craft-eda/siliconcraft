@@ -41,9 +41,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{
     ClearPresetValue, Function, GateEdge, GateTest, Master, PinDirection, PinUse, SeqKind,
 };
 
@@ -211,7 +211,7 @@ fn ibex_cells() -> Vec<String> {
         .collect()
 }
 
-fn signal_pins(m: &Master) -> impl Iterator<Item = &sc_db::library::MasterPin> {
+fn signal_pins(m: &Master) -> impl Iterator<Item = &craft_db::library::MasterPin> {
     m.pins
         .iter()
         .filter(|p| !matches!(p.use_, PinUse::Power | PinUse::Ground))
@@ -615,10 +615,10 @@ fn clock_inputs(m: &Master) -> Vec<usize> {
         return Vec::new();
     };
     let mut pins: Vec<u16> = Vec::new();
-    if let Some(sc_db::library::Function::TruthTable { vars, .. }) = &s.clocked_on {
+    if let Some(craft_db::library::Function::TruthTable { vars, .. }) = &s.clocked_on {
         pins.extend(vars.iter().filter_map(|v| match v {
-            sc_db::library::FnVar::Pin(p) => Some(*p),
-            sc_db::library::FnVar::State(_) => None,
+            craft_db::library::FnVar::Pin(p) => Some(*p),
+            craft_db::library::FnVar::State(_) => None,
         }));
     }
     if let Some(g) = &s.clock_gate {
@@ -745,7 +745,7 @@ fn compare_with(
             let num = |i: usize| -> Result<u64> { Ok(f[i].parse::<u64>()?) };
             let (comp, mism) = (num(1)?, num(2)?);
             let m = by_name[name.as_str()];
-            let out_pins: Vec<&sc_db::library::MasterPin> = signal_pins(m)
+            let out_pins: Vec<&craft_db::library::MasterPin> = signal_pins(m)
                 .filter(|p| p.direction == PinDirection::Output)
                 .collect();
             let toggles = f[8..]
@@ -1027,7 +1027,7 @@ fn the_toggle_check_names_a_pin_that_never_moves_and_not_a_constant_one() {
         bits: 1
     })));
     assert!(!is_constant(Some(&Function::TruthTable {
-        vars: vec![sc_db::library::FnVar::Pin(0)],
+        vars: vec![craft_db::library::FnVar::Pin(0)],
         bits: 0b10
     })));
 }
@@ -1876,7 +1876,7 @@ fn both_controls(
         }
         if neg {
             s.clocked_on = Some(Function::TruthTable {
-                vars: vec![sc_db::library::FnVar::Pin(
+                vars: vec![craft_db::library::FnVar::Pin(
                     u16::try_from(m.pins.iter().position(|p| p.name == "CLK").unwrap()).unwrap(),
                 )],
                 bits: 0b01,

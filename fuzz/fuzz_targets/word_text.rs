@@ -1,3 +1,3 @@
 #![no_main]
 
-libfuzzer_sys::fuzz_target!(|d: &[u8]| sc_word::fuzz::text(d));
+libfuzzer_sys::fuzz_target!(|d: &[u8]| craft_word::fuzz::text(d));

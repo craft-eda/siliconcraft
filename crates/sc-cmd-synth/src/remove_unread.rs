@@ -6,14 +6,15 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_bit::{BIT, BitIr};
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_bit::{BIT, BitIr};
+use craft_kernel::{Ctx, TaskKey, fail};
+use craft_pass::run_pass;
+use craft_sat::{Budget, SatKnobs};
+use craft_word::{WORD, WordIr};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Ctx, TaskKey, fail};
-use sc_pass::run_pass;
-use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0110, SYN0602, SYN0608};
 use sc_synth::{
     BitRefinement, BitSubject, ClockGateKnobs, Dce, DffReport, DontUse, EQUIV_RECORD,
@@ -21,7 +22,6 @@ use sc_synth::{
     RecordRow, RelationKind, RelationRow, SEQ_RELATIONS, Scorr, SeqConstprop, SeqRelations,
     SynthKnobs, TOPS, Tops, applied_in, pins_in, sealed_in, tops_in,
 };
-use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -229,7 +229,7 @@ struct HoldCounts {
     none: u32,
     other: u32,
     /// The claims proved and applied, by module and node.
-    proven: Vec<(sc_bit::BModuleId, sc_bit::NodeId, bool)>,
+    proven: Vec<(craft_bit::BModuleId, craft_bit::NodeId, bool)>,
 }
 
 /// The pass `legalize_dff`: the controls that no usable flop of the library carries go into the
@@ -308,7 +308,7 @@ fn hold_step(
 fn record_entries(
     bit: &BitIr,
     gold: Option<&sc_synth::GoldBase>,
-    proven: &[(sc_bit::BModuleId, sc_bit::NodeId, bool)],
+    proven: &[(craft_bit::BModuleId, craft_bit::NodeId, bool)],
     rows: &[RelationRow],
     flat: bool,
 ) -> Vec<RecordRow> {
@@ -347,7 +347,7 @@ pub(crate) struct RemoveUnreadCmd;
 /// The live register bits of a Bit IR.
 fn registers(ir: &BitIr) -> u32 {
     (0..ir.node_count())
-        .map(sc_bit::NodeId::new)
+        .map(craft_bit::NodeId::new)
         .filter(|&n| ir.is_alive(n) && ir.node_kind(n).is_seq())
         .count()
         .try_into()
@@ -359,20 +359,20 @@ fn registers(ir: &BitIr) -> u32 {
 /// # Errors
 ///
 /// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor pairs of a port and an edge.
-pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
+pub(super) fn hold_inputs(values: &craft_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
     let k = EquivPortKnobs::from_values(values)?;
     // `settings` is the one reading of the shape; an empty clock is not an error here.
     let clock = if k.clock.is_empty() {
         None
     } else {
-        match sc_equiv::clock::parse(
+        match fc_equiv::clock::parse(
             &k.clock,
-            sc_kernel::codes::EQUIV_CLOCK_MISSING,
-            sc_kernel::codes::EQUIV_CLOCK_BAD,
+            craft_kernel::codes::EQUIV_CLOCK_MISSING,
+            craft_kernel::codes::EQUIV_CLOCK_BAD,
         )? {
-            sc_equiv::model::seq::ClockSpec::One { port, .. } => Some(port),
+            fc_equiv::model::seq::ClockSpec::One { port, .. } => Some(port),
             // The facts are about one clock. Without it no synchronous reset is claimed.
-            sc_equiv::model::seq::ClockSpec::None | sc_equiv::model::seq::ClockSpec::Several(_) => {
+            fc_equiv::model::seq::ClockSpec::None | fc_equiv::model::seq::ClockSpec::Several(_) => {
                 None
             }
         }
@@ -584,7 +584,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             ctx.env.emit(n);
         }
         let bit = Arc::new(ir);
-        if let Err(e) = t.set_extension(bit.clone() as Arc<dyn sc_db::Extension>) {
+        if let Err(e) = t.set_extension(bit.clone() as Arc<dyn craft_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
         }

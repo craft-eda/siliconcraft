@@ -2,11 +2,11 @@
 //! (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_bit::{BitIr, DffSpec, SetReset};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_bit::{BitIr, DffSpec, SetReset};
+use craft_kernel::Ctx;
 use sc_dft::ScanRecord;
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, stage};

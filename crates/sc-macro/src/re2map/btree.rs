@@ -8,7 +8,7 @@
 //! core); the caller mirrors the frame. Integer arithmetic; a pack is `O(k^2)` in the blocks of
 //! the tree, which is small (the macros of one corner).
 
-use sc_kernel::Rng;
+use craft_kernel::Rng;
 
 /// No node.
 pub const NIL: u32 = u32::MAX;
@@ -349,7 +349,7 @@ mod tests {
         let blocks: Vec<(u32, i64, i64)> = (0..9)
             .map(|k| (k, 3 + i64::from(k % 4), 2 + i64::from(k % 3)))
             .collect();
-        let mut rng = Rng::new(1, "t", sc_kernel::TaskKey(0));
+        let mut rng = Rng::new(1, "t", craft_kernel::TaskKey(0));
         for _ in 0..200 {
             let mut t = Tree::random(&blocks, &mut rng);
             t.mutate(0.9, &mut rng);

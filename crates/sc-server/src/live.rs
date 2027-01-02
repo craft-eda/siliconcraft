@@ -18,8 +18,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 
+use craft_api::diag::Diagnostic;
+use craft_db::Snapshot;
 use hyper::StatusCode;
-use sc_api::diag::Diagnostic;
 use sc_app::Registry;
 use sc_app::codes::SERVE_REBUILD;
 use sc_app::flow::{Step, StepPath};
@@ -30,7 +31,6 @@ use sc_app::session::{
     StateKey,
 };
 use sc_app::stream::{SpanKind, StreamEvent, StreamListener};
-use sc_db::Snapshot;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -521,8 +521,8 @@ fn admission(e: InteractiveAdmissionError) -> ApiError {
     }
 }
 
-fn knob(value: Value) -> Result<sc_api::knob::KnobValue, ApiError> {
-    use sc_api::knob::KnobValue;
+fn knob(value: Value) -> Result<craft_api::knob::KnobValue, ApiError> {
+    use craft_api::knob::KnobValue;
     let bad = |m: &str| ApiError::bad(m);
     Ok(match value {
         Value::Bool(v) => KnobValue::Bool(v),

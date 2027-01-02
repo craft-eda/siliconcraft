@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::InstId;
+use craft_core::id::InstId;
 
 /// The power of one instance, or the sum of a group, in nW.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -91,7 +91,7 @@ const EQUIV_KEPT: [&str; 4] = ["verdict.json", "stats.json", "report.txt", "poin
 pub(crate) const EQUIV_RECORD_STEP: &str = "equiv_record";
 
 /// The record file of [`EQUIV_RECORD_STEP`], next to the netlist.
-const EQUIV_RECORD_FILE: &str = "out/equiv-record";
+pub(crate) const EQUIV_RECORD_FILE: &str = "out/equiv-record";
 
 /// One variant of [`EQUIV_TABLE`]: the knobs `equiv.clock` and `equiv.resets`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -342,6 +342,8 @@ impl Options {
         if self.equiv.is_some() {
             v.push(EQUIV_RECORD_STEP);
             v.push(EQUIV_STEP);
+            // The further checks of `bench corpus identity --equiv` (none otherwise).
+            v.extend(super::identity_equiv::extra_step_names());
         }
         v
     }
@@ -840,11 +842,12 @@ pub(crate) fn equiv_steps_text(e: &EquivStep<'_>) -> Result<String> {
     }
     text += &crate::corpus::step_text(EQUIV_STEP, "equiv.netlist", &params)?;
     text.push('\n');
+    text += &super::identity_equiv::extra_steps_text(e.top, &e.libertys, e.black_boxes)?;
     Ok(text)
 }
 
 /// Converts frontend knob pairs into `--set NAME=VALUE` arguments.
-pub(crate) fn knob_sets(knobs: &[(String, sc_api::knob::KnobValue)]) -> Result<Vec<String>> {
+pub(crate) fn knob_sets(knobs: &[(String, craft_api::knob::KnobValue)]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(knobs.len() * 2);
     for (name, value) in knobs {
         out.push("--set".to_owned());
@@ -876,7 +879,7 @@ pub(super) fn pulp_compat_set() -> String {
 /// The `--set` arguments of a variant: its frontend knobs and the `dont_use` list.
 fn set_args_with(
     id: &str,
-    frontend_knobs: &[(String, sc_api::knob::KnobValue)],
+    frontend_knobs: &[(String, craft_api::knob::KnobValue)],
     dont_use: &[String],
     equiv: Option<&EquivRun>,
     table: &BTreeMap<String, EquivEntry>,
@@ -1181,6 +1184,7 @@ fn run_steps(
             return (steps, Some(fail), outputs);
         };
         let mut step_sets = sets.to_vec();
+        super::identity_equiv::before_step(step, work);
         if *step == super::scan::SHIFT_SDC
             && let Err(e) = super::scan::write_shift_sdc(
                 &work.join(super::scan::SHIFT_SDC_FILE),
@@ -1211,6 +1215,16 @@ fn run_steps(
             }
         }
         let mut argv = step_argv(env.sc, &all, i, &step_sets);
+        // A check that ends `different` stores no checkpoint, so each check of
+        // `bench corpus identity --equiv` is a flow of its own that resumes from the step before it.
+        if let Some((flow, pred)) = super::identity_equiv::own_flow(step, work)
+            && let Some(at) = argv.iter().position(|a| a == "--input-run")
+        {
+            argv[at + 1] = format!("run-{pred}");
+            if let Some(f) = argv.iter().position(|a| a == "flow.toml") {
+                argv[f] = flow;
+            }
+        }
         argv.push("--print-output".into());
         let capture = env.o.profile.as_ref().and_then(|p| {
             start_capture(
@@ -1286,7 +1300,18 @@ fn run_steps(
             got.max_rss_kib / 1024,
             first_error.as_deref().unwrap_or("")
         );
-        if status != Status::Ok {
+        super::identity_equiv::step_done(
+            step,
+            (got.wall_s, got.cpu_s),
+            (got.max_rss_kib / 1024, got.sampled_peak_kib / 1024),
+            super::identity_equiv::Outcome {
+                status: status.as_str().to_owned(),
+                code: code.clone(),
+                first_error: first_error.clone(),
+            },
+        );
+        // A check of `bench corpus identity --equiv` is judged from its files at the end.
+        if status != Status::Ok && !super::identity_equiv::keeps_going(step) {
             return (
                 steps,
                 Some(((*step).to_owned(), status, first_error, code)),
@@ -2446,6 +2471,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     if env.o.signoff {
         keep_signoff(env, v, &work);
     }
+    super::identity_equiv::capture(&work);
     clean(&work);
     let sum: Option<&Totals> = totals.as_ref();
     // The totals are those of the synthesis flow: the timing steps are not part of them, so the
@@ -4570,7 +4596,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // VHDL knobs pass through verbatim.
         let vhdl_knobs = [(
             "frontend.vhdl_std".to_owned(),
-            sc_api::knob::KnobValue::Str("vhdl-2008".to_owned()),
+            craft_api::knob::KnobValue::Str("vhdl-2008".to_owned()),
         )];
         let vhdl_sets = set_args_with(
             "microwatt.core",

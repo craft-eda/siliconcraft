@@ -19,13 +19,13 @@ The timer builds one levelised pin graph from a `TimingSource`. The core never r
 
 ### The netlist source
 
-`NetlistSource::new(&Snapshot)` flattens the design from `design.top`. A leaf instance is an instance of a library cell. The timer requires a uniquified design: a module with a second instance, or an instance inside it, is `DB0225`, and the fix is `design.flatten` or the stage `uniquify`. No top module is `TIM0102`. The walk and the net joining are `sc_db::hier`, the code that placement uses; the nets on the two sides of a module boundary are joined with one lock-free union-find (`sc_db::join`) whose root is the lowest net ID, which is the identity and the order of the joined net. The joined net is named after the member in the shallowest module, then the lowest net ID (the name the top module gives wins, with the path of its module otherwise); neither choice depends on the order the instances were read in or on the thread count.
+`NetlistSource::new(&Snapshot)` flattens the design from `design.top`. A leaf instance is an instance of a library cell. The timer requires a uniquified design: a module with a second instance, or an instance inside it, is `DB0225`, and the fix is `design.flatten` or the stage `uniquify`. No top module is `TIM0102`. The walk and the net joining are `craft_db::hier`, the code that placement uses; the nets on the two sides of a module boundary are joined with one lock-free union-find (`craft_db::join`) whose root is the lowest net ID, which is the identity and the order of the joined net. The joined net is named after the member in the shallowest module, then the lowest net ID (the name the top module gives wins, with the path of its module otherwise); neither choice depends on the order the instances were read in or on the thread count.
 
 Flat names join the levels with `/` (`u1/g/A` is pin `A` of instance `g` in instance `u1`; a bus bit is `name[3]`). A source pin is the `PinId` of a leaf pin, or the number of pin rows plus the `PortId` of a port of the top module, so pins are in ascending order. The pins of module instances are not pins of the source. A net that a module boundary joins is found by the flat name of every member net and listed once, under its own name (that of the shallowest member, then the lowest). A register for `all_registers` is a flop or a latch; clock gates are not.
 
 A pin whose name is not a signal pin of its cell is `TIM0106`. A net with two drivers that drive whatever else is on the net (cell outputs, input ports) is `TIM0104`. A bidirectional pin or port (`inout`) drives its net only when no such pin does, and then the one with the lowest ID drives and the others are sinks; otherwise every bidirectional pin is a sink. The timer has no model of tri-state buses and does not see contention between bidirectional drivers. A design with library cell instances and no library set is `TIM0108`. A net with sinks and no driver is one folded `TIM0105` note: its sinks are unconstrained startpoints. A net tied to a constant has no such note.
 
-`location` is the instance position plus the centre of the pin shapes, with the orientation applied (`sc_core::geom::oriented2`, shared with placement) and rounded down; a port of the top module uses its placed I/O pin.
+`location` is the instance position plus the centre of the pin shapes, with the orientation applied (`craft_core::geom::oriented2`, shared with placement) and rounded down; a port of the top module uses its placed I/O pin.
 
 ### Borrowed prepared construction
 
@@ -151,7 +151,7 @@ Vertices are numbered by level, then by source pin ID, so a level is a contiguou
 
 ### Levels
 
-The level of a vertex is the length of the longest path of counting arcs that ends at it, found by counting in-degrees ([@kahn62]) one level at a time, in parallel inside a level (`sc_kernel::levels`). The vertex whose last arc in is counted takes the level; which task sees that depends on the timing and the level does not. An arc counts unless it is a check, is cut or is disabled. A cut arc is timed; it only starts a path. The latch rule follows spec section 6: latch data to output is outside the levels, so a latch never forms a loop.
+The level of a vertex is the length of the longest path of counting arcs that ends at it, found by counting in-degrees ([@kahn62]) one level at a time, in parallel inside a level (`craft_kernel::levels`). The vertex whose last arc in is counted takes the level; which task sees that depends on the timing and the level does not. An arc counts unless it is a check, is cut or is disabled. A cut arc is timed; it only starts a path. The latch rule follows spec section 6: latch data to output is outside the levels, so a latch never forms a loop.
 
 ### Loops
 
@@ -163,8 +163,8 @@ The levels come first: a count that gives every vertex a level means no loop, an
 
 Decision: the source, the input, the graph and the tables of `Timer::build` are made in parallel, with the work split by cost, and the result is bit for bit the same at any thread count. Target: parallel efficiency above 0.5 at 8 threads on `ibex.full`.
 
-- A table of rows (arcs, fan-in, fan-out, sinks) takes the length of every row, a prefix sum for the IDs, then writes each row into its own slice. The tasks come from a prefix sum of the costs (`sc_kernel::cost_ranges`, about 16 384 units a task, a data constant), so a net with 10 000 sinks is a task and many small nets share one, and the pool balances the many tasks by stealing. `sc_kernel::csr_from_pairs` places the items of its rows with an atomic cursor and sorts each row by input position, so a row is in input order whichever task placed what.
-- A filter that keeps order is `sc_kernel::compact`: one task per block, a prefix sum, one task per block again. A table with one writer per entry, or a minimum per entry, is `scatter` and `min_into`; levels and the flags of the clock pins are wave passes with atomic counts and claims (`levels`, `reach`). An atomic is used only where the result does not depend on the order of the operations.
+- A table of rows (arcs, fan-in, fan-out, sinks) takes the length of every row, a prefix sum for the IDs, then writes each row into its own slice. The tasks come from a prefix sum of the costs (`craft_kernel::cost_ranges`, about 16 384 units a task, a data constant), so a net with 10 000 sinks is a task and many small nets share one, and the pool balances the many tasks by stealing. `craft_kernel::csr_from_pairs` places the items of its rows with an atomic cursor and sorts each row by input position, so a row is in input order whichever task placed what.
+- A filter that keeps order is `craft_kernel::compact`: one task per block, a prefix sum, one task per block again. A table with one writer per entry, or a minimum per entry, is `scatter` and `min_into`; levels and the flags of the clock pins are wave passes with atomic counts and claims (`levels`, `reach`). An atomic is used only where the result does not depend on the order of the operations.
 - An error or a note comes from the lowest index of a filter, in the phase of the build that finds it. A note names only the pins it lists: `TIM0509`, `TIM0275` and `TIM0501` count in parallel and make the names of the first ten.
 - `Timer::vertex(name)` reads the name maps of the source (made on the first lookup of a pin or port name, kept across edits, a string per pin from then on, also made by the first literal pin name in the constraints) and compares the name of the hit; `Timer::pin_vertex` and `port_vertex` look up by database ID and make no map, which is what the clock tree commands use.
 
@@ -304,7 +304,7 @@ Parallel build, measured by the ignored test `timer_build_measure` of `sc-app` (
 
 At one thread the build costs 11 to 31 % more than the serial walk: the two passes of a table, the atomics, and the grouping of pins by net.
 
-No crate gives a levelised CSR with arrays of values (see "Timing engine crate"); `sc_text::glob` is the step-counted matcher of the DEF loader, lifted so both read the same rules.
+No crate gives a levelised CSR with arrays of values (see "Timing engine crate"); `craft_text::glob` is the step-counted matcher of the DEF loader, lifted so both read the same rules.
 
 ## Revisit when
 

@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
+use craft_cmd_base::served::ServedModel;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
 use sc_app::served::JobKey;
-use sc_cmd_base::served::ServedModel;
 
 use serde_json::{Value, json};
 
@@ -216,15 +216,15 @@ fn query_params(query: &Query) -> Value {
 /// an unknown name, a page, scan or walk above the limit, a file to write) is `400`, a busy timer
 /// is `429`, the markers of a check that has not run are `409`, any other error of the command
 /// is `422`.
-fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
+fn command_error(d: &craft_api::diag::Diagnostic) -> ApiError {
+    use craft_cmd_base::codes::SERVED_TIMER_BUSY;
     use sc_app::codes::{
         QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
     };
-    use sc_cmd_base::codes::SERVED_TIMER_BUSY;
     let code = d.code();
     let message = format!("{}: {}", code.as_str(), d.message);
     let bad_request = [
-        sc_api::diag::API0001,
+        craft_api::diag::API0001,
         QUERY_NO_PIN,
         QUERY_NO_CLOCK,
         QUERY_PAGE_LIMIT,
@@ -232,12 +232,12 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
         QUERY_SCAN_LIMIT,
     ];
     let (status, kind) = if bad_request.contains(code)
-        || *code == sc_cmd_base::codes::INSPECT_INVALID
+        || *code == craft_cmd_base::codes::INSPECT_INVALID
         || *code == sc_cmd_view::codes::INSPECT_BUDGET
-        || *code == sc_cmd_base::codes::INSPECT_AMBIGUOUS
+        || *code == craft_cmd_base::codes::INSPECT_AMBIGUOUS
     {
         (StatusCode::BAD_REQUEST, "invalid_params")
-    } else if *code == sc_cmd_base::codes::INSPECT_NOT_FOUND
+    } else if *code == craft_cmd_base::codes::INSPECT_NOT_FOUND
         || *code == sc_cmd_view::codes::HIER_NONE
     {
         (StatusCode::NOT_FOUND, "not_found")
@@ -258,14 +258,14 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
 /// The job a servable command reads: the timer, or the job its parameters name.
 fn needed_job(
     registry: &sc_app::Registry,
-    meta: &sc_api::command::CommandMeta,
+    meta: &craft_api::command::CommandMeta,
     name: &str,
     params: &Value,
 ) -> Result<Option<JobKey>, Response<Full<Bytes>>> {
     if meta.needs_timer() {
         return Ok(Some(JobKey::Timing));
     }
-    if meta.serving != sc_api::command::Serving::Job {
+    if meta.serving != craft_api::command::Serving::Job {
         return Ok(None);
     }
     let named = registry
@@ -303,7 +303,7 @@ async fn cmd_run(
     };
     let Some(meta) = registry
         .command(name)
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
     else {
         return error_reply(&ApiError::not_found("unknown command"));
     };
@@ -338,7 +338,7 @@ async fn cmd_run(
     }
     let served = view.jobs.ready();
     let config = &state.hub.config;
-    let limits = sc_kernel::QueryLimits {
+    let limits = craft_kernel::QueryLimits {
         max_page: config.limits.max_page,
         max_scan: config.max_scan,
         max_text: config.limits.max_text,
@@ -352,7 +352,7 @@ async fn cmd_run(
     let name = name.to_owned();
     let cid = view.cid.clone();
     let work = tokio::task::spawn_blocking(move || {
-        let mut knobs = sc_api::knob::KnobValues::new();
+        let mut knobs = craft_api::knob::KnobValues::new();
         for def in registry.knobs() {
             knobs.insert(def.name.clone(), def.default.clone());
         }
@@ -361,7 +361,7 @@ async fn cmd_run(
         for (k, v) in view.knobs.iter() {
             knobs.insert(k.clone(), v.clone());
         }
-        let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
+        let mut ctx = craft_kernel::Ctx::new(craft_db::Db::from_snapshot(&view.snapshot));
         ctx.env.knobs = knobs;
         for (k, m) in served {
             m.provide(&k, &mut ctx.env.provided);
@@ -845,11 +845,11 @@ fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tile
     else {
         return Lazy::Unknown;
     };
-    let job = sc_kernel::Job::default();
+    let job = craft_kernel::Job::default();
     match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.tiles.meta().world, id, &job) {
         Ok(Some(bytes)) => Lazy::Blob(bytes),
         Ok(None) => Lazy::Empty,
-        Err(e) if e.code() == sc_cmd_base::codes::SERVED_TIMER_BUSY => Lazy::Busy,
+        Err(e) if e.code() == craft_cmd_base::codes::SERVED_TIMER_BUSY => Lazy::Busy,
         Err(_) => Lazy::Failed,
     }
 }

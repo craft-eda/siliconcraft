@@ -9,7 +9,7 @@
 //!   worker that ignores the bundle fails;
 //! - the driver control: the plain slang driver, given the flags of the page
 //!   `design/equivalence-check/slang-settings`, writes the same AST as the worker: both are read by the reader of
-//!   `sc-equiv-rtl` and their canonical dumps are equal (the worker writes a type once; the
+//!   `fc-rtl` and their canonical dumps are equal (the worker writes a type once; the
 //!   reader resolves the references).
 
 use std::collections::{BTreeSet, HashMap};
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use sc_frontend::exchange::bundle::{
+use craft_frontend::exchange::bundle::{
     BundleInput, CompilationUnit, SLANG_LIMITS, SLANG_SETTINGS, SlangOptions, bundle,
 };
 
@@ -800,7 +800,7 @@ pub(super) fn driver_control(worker: &Worker, cases: &[Case]) -> Result<(usize, 
         let ours = worker.ast_json(&case_bundle(case, false))?;
         // The worker writes a type once and refers to it by `addr` afterwards, and leaves out
         // the end file of a range that stays in its file; the driver writes both in full. Both
-        // texts are read by the reader of `sc-equiv-rtl`, which interns a node by its address,
+        // texts are read by the reader of `fc-rtl`, which interns a node by its address,
         // and compared as canonical dumps (the same as `cargo xtask equiv control`).
         compared += 1;
         match (

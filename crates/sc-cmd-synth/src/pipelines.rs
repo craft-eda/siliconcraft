@@ -3,8 +3,8 @@
 //! The registry checks each one against the command (`Registry::finish`): knobs, codes, phases,
 //! parts written, options, check knob and facts.
 
-use sc_api::command::Command as _;
-use sc_pass::{DefaultValue, HostedPipeline, PassDefault};
+use craft_api::command::Command as _;
+use craft_pass::{DefaultValue, HostedPipeline, PassDefault};
 
 use sc_cmd_timing::{BufferCmd, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::buffering::{BufferTrial, LogicalTrees};

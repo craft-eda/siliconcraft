@@ -7,12 +7,12 @@
     reason = "small numbers in test code"
 )]
 
-use sc_api::live::Live;
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{Direction, Enclosure, Layer, LayerKind, LayerRules};
+use craft_api::live::Live;
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{Direction, Enclosure, Layer, LayerKind, LayerRules};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Tech};
-use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::repair::{RepairIter, RepairStop};
 use sc_route::detailed::stall::StallRule;
@@ -486,7 +486,7 @@ fn the_routes_are_the_same_at_any_thread_count() {
         ..options()
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             (x.routes, x.opens)
         })
@@ -774,9 +774,9 @@ pub(crate) fn scatter() -> (DetailedInput, Tech) {
     }
     let i = input(8, nets);
     let t = tech(|r| {
-        r[0].spacing.push(sc_db::library::Spacing {
+        r[0].spacing.push(craft_db::library::Spacing {
             min: 150,
-            rule: sc_db::library::SpacingRule::Plain,
+            rule: craft_db::library::SpacingRule::Plain,
         });
     });
     (i, t)
@@ -795,7 +795,7 @@ fn the_repair_is_the_same_at_any_thread_count() {
         ..cheap(6)
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             // The byte counters follow the pooled memory of a thread and are not compared.
             let rows: Vec<_> = x
@@ -956,9 +956,9 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
     }
     let t = tech(|r| {
         for l in [0, 2, 4] {
-            r[l].spacing.push(sc_db::library::Spacing {
+            r[l].spacing.push(craft_db::library::Spacing {
                 min: 100,
-                rule: sc_db::library::SpacingRule::Plain,
+                rule: craft_db::library::SpacingRule::Plain,
             });
         }
     });
@@ -1018,7 +1018,7 @@ fn row_0_is_the_same_at_any_thread_count() {
         ..cheap(0)
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             (x.routes, x.opens)
         })
@@ -1029,8 +1029,8 @@ fn row_0_is_the_same_at_any_thread_count() {
     assert_eq!(one, at(8));
 }
 
-fn end_rule() -> sc_db::library::EolSpacing {
-    sc_db::library::EolSpacing {
+fn end_rule() -> craft_db::library::EolSpacing {
+    craft_db::library::EolSpacing {
         space: 100,
         eol_width: 150,
         exact_width: false,
@@ -1040,7 +1040,7 @@ fn end_rule() -> sc_db::library::EolSpacing {
         wrong_dir_within: None,
         same_mask: false,
         end_prl: None,
-        end_to_end: Some(sc_db::library::EolEndToEnd {
+        end_to_end: Some(craft_db::library::EolEndToEnd {
             space: 300,
             cut_space: None,
             extension: None,
@@ -1073,12 +1073,12 @@ fn a_layer_with_rect_only_has_no_wrong_way_wire() {
     let i = input(1, vec![n]);
     let rect_only = |on: bool| {
         tech(|r| {
-            r[0].spacing.push(sc_db::library::Spacing {
+            r[0].spacing.push(craft_db::library::Spacing {
                 min: 100,
-                rule: sc_db::library::SpacingRule::Plain,
+                rule: craft_db::library::SpacingRule::Plain,
             });
             if on {
-                r[0].rect_only = Some(sc_db::library::RectOnly {
+                r[0].rect_only = Some(craft_db::library::RectOnly {
                     except_non_core_pins: false,
                 });
             }
@@ -1128,7 +1128,7 @@ fn jog_with(
 #[test]
 fn a_layer_with_a_wrong_direction_width_table_has_no_wrong_way_step_and_the_pass_says_so() {
     let (notes, i, r) = jog_with(|r| {
-        r[0].width_tables.push(sc_db::library::WidthTable {
+        r[0].width_tables.push(craft_db::library::WidthTable {
             widths: vec![100],
             wrong_direction: true,
             orthogonal: false,
@@ -1140,7 +1140,7 @@ fn a_layer_with_a_wrong_direction_width_table_has_no_wrong_way_step_and_the_pass
     assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
     // A width table for the direction of the layer says nothing.
     let (notes, i, r) = jog_with(|r| {
-        r[0].width_tables.push(sc_db::library::WidthTable {
+        r[0].width_tables.push(craft_db::library::WidthTable {
             widths: vec![100],
             wrong_direction: false,
             orthogonal: false,
@@ -1164,12 +1164,12 @@ fn a_layer_with_rect_only_and_other_rules_raises_no_note() {
     // `LEF58_RECTONLY` decides first: the layer has no steps and nothing more to say, whatever
     // else it has.
     let (notes, i, r) = jog_with(|r| {
-        r[0].rect_only = Some(sc_db::library::RectOnly {
+        r[0].rect_only = Some(craft_db::library::RectOnly {
             except_non_core_pins: false,
         });
         r[0].wrong_direction_spacing = true;
         r[2].eol_spacing.push(end_rule());
-        r[2].rect_only = Some(sc_db::library::RectOnly {
+        r[2].rect_only = Some(craft_db::library::RectOnly {
             except_non_core_pins: false,
         });
     });
@@ -1371,12 +1371,12 @@ fn two_pins_never_take_points_whose_access_vias_clash() {
     // The cuts of the two points on rows 900 and 1100 in one column are closer than the cut
     // spacing. Each point is clean alone; only one of the two nets may take its point.
     let cut_spacing = |r: &mut [LayerRules]| {
-        r[1].spacing.push(sc_db::library::Spacing {
+        r[1].spacing.push(craft_db::library::Spacing {
             min: 300,
-            rule: sc_db::library::SpacingRule::Cut {
+            rule: craft_db::library::SpacingRule::Cut {
                 center_to_center: false,
                 same_net: false,
-                kind: sc_db::library::CutSpacing::Plain,
+                kind: craft_db::library::CutSpacing::Plain,
             },
         });
     };
@@ -1423,9 +1423,9 @@ fn two_neighbouring_pins_that_clash_on_the_layer_below_take_points_that_do_not()
     // preferred point of the other pin, and only the two other points are clean together. A
     // search that bans a point against the via the other pin is at has none left.
     let li_spacing = |r: &mut [LayerRules]| {
-        r[0].spacing.push(sc_db::library::Spacing {
+        r[0].spacing.push(craft_db::library::Spacing {
             min: 150,
-            rule: sc_db::library::SpacingRule::Plain,
+            rule: craft_db::library::SpacingRule::Plain,
         });
     };
     let nets = vec![
@@ -1475,9 +1475,9 @@ fn the_second_of_two_neighbouring_pins_takes_a_point_that_does_not_clash_with_th
     // Spacing 150 on `li`: pads 100 apart clash. Pin 1 keeps its point; the preferred point of
     // pin 2 and its point beside the other point of pin 1 clash with it, its far point does not.
     let li_spacing = |r: &mut [LayerRules]| {
-        r[0].spacing.push(sc_db::library::Spacing {
+        r[0].spacing.push(craft_db::library::Spacing {
             min: 150,
-            rule: sc_db::library::SpacingRule::Plain,
+            rule: craft_db::library::SpacingRule::Plain,
         });
     };
     let nets = vec![
@@ -1527,9 +1527,9 @@ fn a_point_whose_via_meets_the_metal_of_another_net_is_priced_and_never_banned()
     )];
     let i = input7(1, nets);
     let t = tech7(|r| {
-        r[2].spacing.push(sc_db::library::Spacing {
+        r[2].spacing.push(craft_db::library::Spacing {
             min: 100,
-            rule: sc_db::library::SpacingRule::Plain,
+            rule: craft_db::library::SpacingRule::Plain,
         });
     });
     let metal = Shape {
@@ -1589,7 +1589,7 @@ fn the_points_chosen_are_the_same_at_any_thread_count() {
     let e = access_store(&t, &i);
     let o = DetailedOptions { ..cheap(3) };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             (x.routes, x.opens)
         })
@@ -1675,9 +1675,9 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
     ];
     let i = input7(1, nets);
     let t = tech7(|r| {
-        r[2].spacing.push(sc_db::library::Spacing {
+        r[2].spacing.push(craft_db::library::Spacing {
             min: 150,
-            rule: sc_db::library::SpacingRule::Plain,
+            rule: craft_db::library::SpacingRule::Plain,
         });
     });
     let e = access_store(&t, &i);
@@ -1853,7 +1853,7 @@ fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
         ..repairing(true, 6)
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             let moved = moved_pins(&x);
             (x.routes, x.opens, moved, x.repair.iterations)
@@ -1891,7 +1891,7 @@ fn the_rows_that_rip_every_net_are_the_same_at_any_thread_count() {
         ..cheap(4)
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             (x.routes, x.opens, x.repair.iterations)
         })
@@ -1969,7 +1969,7 @@ fn the_clips_of_the_rows_give_no_open_and_are_the_same_at_any_thread_count() {
         .sum();
     assert!(ran > 0, "a row that rips the owners ran");
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &base);
             (x.routes, x.opens, x.repair.iterations)
         })
@@ -2218,7 +2218,7 @@ fn the_flows_of_few_violations_run_clips_and_are_the_same_at_any_thread_count() 
         ..cheap(12)
     };
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let x = pass(&i, &e, &o);
             (x.routes, x.opens, x.repair.iterations)
         })
@@ -2280,7 +2280,7 @@ fn saving(
     o: &DetailedOptions,
     threads: usize,
 ) -> (Outcome, Vec<(u32, Vec<u8>)>) {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let mut files: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut save = |row: u32, bytes: &[u8]| {
             files.push((row, bytes.to_vec()));
@@ -2314,8 +2314,8 @@ fn resumed(
     file: &[u8],
     start_row: u32,
     threads: usize,
-) -> Result<(Outcome, Vec<u32>), sc_api::diag::Diagnostic> {
-    sc_kernel::run_at(threads, || {
+) -> Result<(Outcome, Vec<u32>), craft_api::diag::Diagnostic> {
+    craft_kernel::run_at(threads, || {
         let mut rows: Vec<u32> = Vec::new();
         let mut io = RowIo {
             resume: Some(file),
@@ -2674,8 +2674,8 @@ fn cancelled_after(
     o: &DetailedOptions,
     after: u32,
     threads: usize,
-) -> Result<DetailedResult, sc_api::diag::Diagnostic> {
-    sc_kernel::run_at(threads, || {
+) -> Result<DetailedResult, craft_api::diag::Diagnostic> {
+    craft_kernel::run_at(threads, || {
         let job = Job::default();
         route_with(
             i,
@@ -2765,7 +2765,9 @@ fn a_cancel_before_the_first_iteration_ended_keeps_nothing_and_is_the_cancel() {
 /// needs 150, so two long wires cannot lie on neighbouring tracks (100 apart), and two wires on
 /// one track need 150 between their ends.
 fn spacing_tables() -> Tech {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    use craft_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
+    };
     let table = |wrong_direction, kind| RoutingSpacingTable {
         wrong_direction,
         same_mask: false,
@@ -2852,8 +2854,8 @@ fn routing_keeps_the_spacing_tables() {
 }
 
 /// Plain spacing 100 and the tables `tables` on every routing layer.
-fn with_tables(tables: &[sc_db::library::RoutingSpacingTable]) -> Tech {
-    use sc_db::library::{Spacing, SpacingRule};
+fn with_tables(tables: &[craft_db::library::RoutingSpacingTable]) -> Tech {
+    use craft_db::library::{Spacing, SpacingRule};
     tech(|r| {
         for l in [0, 2, 4] {
             r[l].spacing.push(Spacing {
@@ -2886,7 +2888,7 @@ fn rows(r: &DetailedResult) -> Vec<(usize, Vec<(i32, i32)>)> {
 
 #[test]
 fn a_large_spacing_along_the_wires_leaves_neighbouring_tracks_to_two_wires() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    use craft_db::library::{RoutingSpacingTable, RoutingTableKind};
     let t = with_tables(&[RoutingSpacingTable {
         wrong_direction: true,
         same_mask: false,
@@ -2907,8 +2909,8 @@ fn a_large_spacing_along_the_wires_leaves_neighbouring_tracks_to_two_wires() {
 
 /// A span length table across the wires: 400 between two wires, or exactly 100, the gap of
 /// neighbouring tracks.
-fn exact_neighbour() -> sc_db::library::RoutingSpacingTable {
-    use sc_db::library::{
+fn exact_neighbour() -> craft_db::library::RoutingSpacingTable {
+    use craft_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     };
     RoutingSpacingTable {
@@ -2950,7 +2952,7 @@ fn bus(ys: &[i32]) -> DetailedInput {
 
 #[test]
 fn a_bus_on_neighbouring_tracks_stays_straight_under_both_kinds_of_table() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    use craft_db::library::{RoutingSpacingTable, RoutingTableKind};
     let wrong_way = RoutingSpacingTable {
         wrong_direction: true,
         same_mask: false,
@@ -3009,11 +3011,11 @@ fn a_via_stacked_on_a_via_gets_a_patch_for_the_area_rules_of_the_property() {
     assert_eq!(vias[0].at, vias[1].at, "{vias:?}");
     assert!(bare.routes[0].wires.iter().all(|w| w.layer != 1));
     let t = tech(|r| {
-        r[2].area_rules.push(sc_db::library::AreaRule {
+        r[2].area_rules.push(craft_db::library::AreaRule {
             area_um2: 0.05,
             mask: None,
             except_min_width: None,
-            except_edge_length: Some(sc_db::library::AreaEdgeLength {
+            except_edge_length: Some(craft_db::library::AreaEdgeLength {
                 min: None,
                 max: 1000,
             }),
@@ -3057,15 +3059,15 @@ fn a_via_up_from_a_small_cell_pin_gets_a_patch_for_the_minimum_area() {
 
 /// `ENCLOSURESPACING 0 0.05` for line ends under 0.12: a cut has 50 past it at a line end. The
 /// pads of the vias give 20.
-fn line_end_rule() -> sc_db::library::EolEnclosure {
-    sc_db::library::EolEnclosure {
+fn line_end_rule() -> craft_db::library::EolEnclosure {
+    craft_db::library::EolEnclosure {
         eol_width: 120,
         mask: None,
         cut_within: None,
         except_no_cut: None,
         cut_class: None,
         side: None,
-        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
+        need: craft_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
     }
 }
 
@@ -3157,9 +3159,9 @@ fn a_via_stacked_on_a_via_gets_metal_past_both_cuts() {
 fn keep_out(
     forward: i32,
     corner_only: bool,
-    clauses: sc_db::library::KeepOutClauses,
-) -> sc_db::library::EolKeepOut {
-    sc_db::library::EolKeepOut {
+    clauses: craft_db::library::KeepOutClauses,
+) -> craft_db::library::EolKeepOut {
+    craft_db::library::EolKeepOut {
         eol_width: 120,
         backward: 0,
         side: 10,
@@ -3174,7 +3176,7 @@ fn keep_out(
 /// A net from `m2` above to `m1` beside the right end at 950 of a fixed wire of `m1`: without
 /// `rule` it comes down at once and ends 100 from that end. With `rule` the route holds its own
 /// end away, without a repair pass.
-fn line_end_held_away(rule: sc_db::library::EolKeepOut) {
+fn line_end_held_away(rule: craft_db::library::EolKeepOut) {
     let i = input(
         1,
         vec![net(1, vec![term(1100, 900, 1), term(1900, 500, 0)])],
@@ -3205,9 +3207,9 @@ fn a_route_holds_its_line_end_out_of_a_keep_out_with_clauses() {
     line_end_held_away(keep_out(
         150,
         false,
-        sc_db::library::KeepOutClauses {
+        craft_db::library::KeepOutClauses {
             except_same_metal: true,
-            ..sc_db::library::KeepOutClauses::default()
+            ..craft_db::library::KeepOutClauses::default()
         },
     ));
 }
@@ -3218,10 +3220,10 @@ fn a_route_holds_its_line_end_the_exact_extension_from_an_aligned_one() {
     line_end_held_away(keep_out(
         90,
         true,
-        sc_db::library::KeepOutClauses {
-            except_from: Some(sc_db::library::KeepOutEdge::Back),
+        craft_db::library::KeepOutClauses {
+            except_from: Some(craft_db::library::KeepOutEdge::Back),
             exact_aligned: Some(150),
-            ..sc_db::library::KeepOutClauses::default()
+            ..craft_db::library::KeepOutClauses::default()
         },
     ));
 }
@@ -3231,19 +3233,19 @@ fn a_route_holds_its_line_end_the_exact_extension_from_an_aligned_one() {
 fn between_cuts(
     lower: u32,
     spacing: i32,
-    same: Option<sc_db::library::CutSameKind>,
-) -> sc_db::library::CutSpacingTable {
-    use sc_db::library::{CutClassRef, CutTableEntry, CutTableLayer};
+    same: Option<craft_db::library::CutSameKind>,
+) -> craft_db::library::CutSpacingTable {
+    use craft_db::library::{CutClassRef, CutTableEntry, CutTableLayer};
     let all = CutClassRef {
         class: CutClassRef::ALL,
         edge: None,
     };
-    sc_db::library::CutSpacingTable {
+    craft_db::library::CutSpacingTable {
         default: None,
         same,
         same_mask: false,
         layer: Some(CutTableLayer {
-            layer: sc_core::id::LayerId::new(lower),
+            layer: craft_core::id::LayerId::new(lower),
             no_stack: false,
             non_zero_enclosure: false,
             except_enclosure: None,
@@ -3329,7 +3331,7 @@ fn a_via_keeps_off_a_cut_below_with_an_enclosure_clause_that_its_metal_can_meet(
             let mut table = between_cuts(1, 100, None);
             let l = table.layer.as_mut().unwrap();
             l.non_zero_enclosure = except.is_none();
-            l.except_enclosure = except.map(|enclosure| sc_db::library::CutExceptEnclosure {
+            l.except_enclosure = except.map(|enclosure| craft_db::library::CutExceptEnclosure {
                 enclosure,
                 side: None,
             });
@@ -3379,7 +3381,7 @@ fn a_branch_keeps_its_cut_apart_from_one_of_its_tree_on_the_other_cut_layer() {
         )],
     );
     let plain = tech(|_| {});
-    let same = Some(sc_db::library::CutSameKind::Net);
+    let same = Some(craft_db::library::CutSameKind::Net);
     let t = tech(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
     cut_layers_met(
         &i,
@@ -3404,7 +3406,7 @@ fn a_via_keeps_its_own_cut_apart_from_that_of_the_access_via() {
     )];
     let i = input7(1, nets);
     let plain = tech7(|_| {});
-    let same = Some(sc_db::library::CutSameKind::Net);
+    let same = Some(craft_db::library::CutSameKind::Net);
     let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
     cut_layers_met(&i, &plain, &t, |t| access_store(t, &i), &[], &cheap(10));
 }
@@ -3421,7 +3423,7 @@ fn a_pin_takes_the_point_whose_access_cut_keeps_off_the_vias_of_the_path() {
     )];
     let i = input7(1, nets);
     let plain = tech7(|_| {});
-    let same = Some(sc_db::library::CutSameKind::Net);
+    let same = Some(craft_db::library::CutSameKind::Net);
     let t = tech7(|r| r[3].cut_spacing_tables.push(between_cuts(1, 200, same)));
     let r = cut_layers_met(&i, &plain, &t, |t| access_store(t, &i), &[], &options());
     assert!(
@@ -3480,7 +3482,7 @@ fn a_pin_takes_the_point_whose_access_cut_keeps_off_a_cut_of_the_layer_above() {
 #[test]
 fn the_repair_counts_violations_between_cut_layers_as_a_full_check_does() {
     let (i, _) = scatter();
-    let same = Some(sc_db::library::CutSameKind::Net);
+    let same = Some(craft_db::library::CutSameKind::Net);
     let t = tech(|r| {
         r[3].cut_spacing_tables.push(between_cuts(1, 250, None));
         r[3].cut_spacing_tables.push(between_cuts(1, 150, same));
@@ -3511,7 +3513,7 @@ fn the_repair_counts_violations_between_cut_layers_as_a_full_check_does() {
 
 /// An `ADJACENTCUTS 2` rule on `v2` with spacing 100 within `within`, and `ENCLOSURE enclosure`.
 fn adjacent(within: i32, enclosure: Option<i32>) -> Tech {
-    use sc_db::library::{AdjacentCuts, AdjacentEnclosure};
+    use craft_db::library::{AdjacentCuts, AdjacentEnclosure};
     tech(|r| {
         r[3].adjacent_cuts.push(AdjacentCuts {
             spacing: 100,
@@ -3626,7 +3628,7 @@ fn a_via_that_breaks_an_adjacent_cut_rule_by_itself_goes_after_one_that_does_not
     i.vias.insert(0, array);
     i.vias.insert(1, single);
     let t = tech(|r| {
-        r[1].adjacent_cuts.push(sc_db::library::AdjacentCuts {
+        r[1].adjacent_cuts.push(craft_db::library::AdjacentCuts {
             spacing: 100,
             center_to_center: false,
             cuts: 2,

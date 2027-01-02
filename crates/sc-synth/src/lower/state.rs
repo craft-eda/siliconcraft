@@ -1,15 +1,15 @@
 //! State: `reg`, `latch` and `clock_gate`.
 //!
 //! Each bit of a register, latch or clock gate is one named element. The name is the declared
-//! name of the bit (`sc_word::bit_names`), so bit 1 of a register that holds `q[7:4]` is
+//! name of the bit (`craft_word::bit_names`), so bit 1 of a register that holds `q[7:4]` is
 //! `q[5]`. The data input of a register or latch is set last (`set_data`), after every other
 //! op of the module is lowered, so a register can read its own output.
 
-use sc_bit::{DffSpec, Lit, SeqId, SetReset};
-use sc_word::codes::{WRD0109, WRD0121};
-use sc_word::{OpId, ResetKind, StrId, ValueId, bit_names};
+use craft_bit::{DffSpec, Lit, SeqId, SetReset};
+use craft_word::codes::{WRD0109, WRD0121};
+use craft_word::{OpId, ResetKind, StrId, ValueId, bit_names};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use super::{Lowerer, ModState, R};
 
@@ -34,7 +34,7 @@ pub(crate) struct Late {
     /// The reset that goes into the data, if any.
     pub(crate) fold: Option<Fold>,
     /// The datapath region of the register.
-    pub(crate) dp: Option<sc_core::id::DpRegionId>,
+    pub(crate) dp: Option<craft_core::id::DpRegionId>,
 }
 
 impl Lowerer<'_> {

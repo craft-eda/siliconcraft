@@ -19,11 +19,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point};
-use sc_core::id::{DpRegionId, NetId, PinId, PortId};
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point};
+use craft_core::id::{DpRegionId, NetId, PinId, PortId};
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{
@@ -602,7 +602,7 @@ impl Tree {
     }
 
     /// The same tree with every row ID renumbered, or the first ID that the map drops.
-    fn remap(&self, map: &sc_db::Remap) -> Result<Tree, String> {
+    fn remap(&self, map: &craft_db::Remap) -> Result<Tree, String> {
         let mut t = self.clone();
         for i in 0..self.flags.len() {
             let o = self.obj[i];
@@ -696,7 +696,7 @@ pub enum DropReason {
 }
 
 impl DropReason {
-    fn code(&self) -> sc_api::diag::Code {
+    fn code(&self) -> craft_api::diag::Code {
         match self {
             DropReason::Edit => DROPPED_EDIT,
             DropReason::Placement => DROPPED_PLACEMENT,
@@ -805,7 +805,7 @@ impl Index {
     fn build(trees: &[Arc<Tree>]) -> Index {
         // Per tree in parallel, then one sort; keys are unique in a valid record.
         type Part = (Vec<(u64, u32, u32)>, Vec<(u32, u32, u32)>);
-        let parts: Vec<Part> = sc_kernel::try_map(trees, |t, tree| {
+        let parts: Vec<Part> = craft_kernel::try_map(trees, |t, tree| {
             let t32 = u32::try_from(t).unwrap_or(NONE);
             let mut objs = Vec::with_capacity(tree.flags.len());
             let mut nets = Vec::new();
@@ -827,8 +827,8 @@ impl Index {
             objs.extend(o);
             nets.extend(n);
         }
-        sc_kernel::sort_by(&mut objs, Ord::cmp);
-        sc_kernel::sort_by(&mut nets, Ord::cmp);
+        craft_kernel::sort_by(&mut objs, Ord::cmp);
+        craft_kernel::sort_by(&mut nets, Ord::cmp);
         Index { objs, nets }
     }
 }
@@ -908,7 +908,7 @@ impl ClockTreeRecord {
 
     /// The record of `design`, if it has one.
     #[must_use]
-    pub fn of(design: &sc_db::Design) -> Option<&ClockTreeRecord> {
+    pub fn of(design: &craft_db::Design) -> Option<&ClockTreeRecord> {
         design
             .extensions
             .get(CTREE.name)
@@ -996,7 +996,11 @@ impl ClockTreeRecord {
     /// by their pin), by the instance's own pin list and the index.
     #[must_use]
     #[doc(hidden)]
-    pub fn nodes_of_inst(&self, d: &sc_db::Design, inst: sc_core::id::InstId) -> Vec<NodeRef> {
+    pub fn nodes_of_inst(
+        &self,
+        d: &craft_db::Design,
+        inst: craft_core::id::InstId,
+    ) -> Vec<NodeRef> {
         crate::netlist::inst_pins(d, inst)
             .filter_map(|p| self.find(Obj::Pin(p)))
             .collect()
@@ -1258,11 +1262,11 @@ impl Extension for ClockTreeRecord {
         self.is_live() && !self.trees.is_empty()
     }
 
-    fn absorb(&self, cx: &sc_db::CommitCx<'_>) -> sc_db::Absorbed {
+    fn absorb(&self, cx: &craft_db::CommitCx<'_>) -> craft_db::Absorbed {
         crate::hook::absorb(self, cx)
     }
 
-    fn remap(&self, map: &sc_db::Remap) -> Option<Arc<dyn Extension>> {
+    fn remap(&self, map: &craft_db::Remap) -> Option<Arc<dyn Extension>> {
         if self.trees.is_empty() {
             return None;
         }

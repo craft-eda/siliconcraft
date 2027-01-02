@@ -230,13 +230,13 @@ fn lefs(data: &Path) -> Vec<String> {
 }
 
 fn data() -> PathBuf {
-    sc_testdata::openroad_pad_test()
+    craft_testdata::openroad_pad_test()
 }
 
 const DIE: (i64, i64) = (5_400_000, 4_616_330);
 
 /// The coyote design: the netlist, the I/O cells, the die of the test.
-fn coyote(reg: &sc_app::Registry, dir: &Path) -> sc_kernel::Ctx {
+fn coyote(reg: &sc_app::Registry, dir: &Path) -> craft_kernel::Ctx {
     let data = data();
     let out = dir.join("io.sclib").display().to_string();
     let mut ctx = new_ctx();
@@ -267,9 +267,9 @@ fn coyote(reg: &sc_app::Registry, dir: &Path) -> sc_kernel::Ctx {
     )
     .unwrap();
     let mut tx = ctx.db.begin();
-    tx.set_die(Some(sc_core::geom::Rect {
-        lo: sc_core::geom::Point { x: 0, y: 0 },
-        hi: sc_core::geom::Point {
+    tx.set_die(Some(craft_core::geom::Rect {
+        lo: craft_core::geom::Point { x: 0, y: 0 },
+        hi: craft_core::geom::Point {
             x: i32::try_from(DIE.0).unwrap(),
             y: i32::try_from(DIE.1).unwrap(),
         },
@@ -280,7 +280,7 @@ fn coyote(reg: &sc_app::Registry, dir: &Path) -> sc_kernel::Ctx {
 }
 
 /// The instances of the design with their cell, position and orientation.
-fn components(ctx: &sc_kernel::Ctx) -> BTreeMap<String, Comp> {
+fn components(ctx: &craft_kernel::Ctx) -> BTreeMap<String, Comp> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let mut ours: BTreeMap<String, Comp> = BTreeMap::new();
@@ -288,7 +288,7 @@ fn components(ctx: &sc_kernel::Ctx) -> BTreeMap<String, Comp> {
         if !*d.insts.alive.get(i) {
             continue;
         }
-        let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+        let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i) else {
             continue;
         };
         ours.insert(
@@ -304,7 +304,7 @@ fn components(ctx: &sc_kernel::Ctx) -> BTreeMap<String, Comp> {
 }
 
 /// The ring nets of the record as sets of `(instance, pin)`, one for each rail of each run.
-fn our_rails(ctx: &sc_kernel::Ctx) -> BTreeSet<BTreeSet<(String, String)>> {
+fn our_rails(ctx: &craft_kernel::Ctx) -> BTreeSet<BTreeSet<(String, String)>> {
     let snap = ctx.db.snapshot();
     let nets = sc_floorplan::ring::ring_net_conns(&snap.design).unwrap();
     nets.into_iter()
@@ -420,7 +420,7 @@ fn the_coyote_ring_matches_the_reference() {
     let errors: Vec<String> = found
         .into_iter()
         .map(|(_, _, d)| d)
-        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+        .filter(|d| d.severity() == craft_api::diag::Severity::Error)
         .map(|d| format!("{}: {}", d.code().as_str(), d.message))
         .collect();
     assert_eq!(errors, Vec::<String>::new(), "pin_check is clean");
@@ -469,7 +469,7 @@ fn the_coyote_ring_matches_the_reference() {
     // Terminals: by port.
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    let layer_name = |l: Option<sc_core::id::LayerId>| {
+    let layer_name = |l: Option<craft_core::id::LayerId>| {
         l.map(|l| d.libs.as_deref().unwrap().layers()[l.index()].name.clone())
     };
     let mut terminals = 0;
@@ -479,7 +479,7 @@ fn the_coyote_ring_matches_the_reference() {
             .into_iter()
             .find(|&p| plain(&d.port_names(p).0) == *port)
             .unwrap_or_else(|| panic!("no port {port}"));
-        let ids = d.io_pins_of(sc_core::id::PortId::new(pid));
+        let ids = d.io_pins_of(craft_core::id::PortId::new(pid));
         let [pin] = ids[..] else {
             diffs.push(format!("terminal {port}: {} pins", ids.len()));
             continue;

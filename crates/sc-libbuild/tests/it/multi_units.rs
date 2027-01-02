@@ -2,7 +2,7 @@
 //! to ps, fF and nW with its own unit attributes, and its cells keep its own thresholds.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::{Master, PinThresholds};
+use craft_db::library::{Master, PinThresholds};
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, build_multi};
 
 const TECH: &str = "VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.2 ;\n WIDTH 0.1 ;\nEND m1\nSITE unit\n CLASS CORE ;\n SIZE 0.2 BY 1 ;\nEND unit\nEND LIBRARY\n";
@@ -113,7 +113,7 @@ fn a_file_with_other_units_is_converted_to_ps_ff_and_nw() {
     let [n] = &notes[..] else {
         panic!("{:?}", b.diags)
     };
-    assert_eq!(n.severity(), sc_api::diag::Severity::Note);
+    assert_eq!(n.severity(), craft_api::diag::Severity::Note);
     assert!(
         n.message
             .starts_with("b.lib: converted to the units and thresholds of a.lib: ")
@@ -177,7 +177,10 @@ const WLM: &str =
 
 /// [`build`] with the wire-load text `a` in the first file and `b` in the second. The first
 /// file is in ps and fF, the second in ns and pF.
-fn try_wire_loads(a: &str, b: &str) -> Result<sc_libbuild::Built, Vec<sc_api::diag::Diagnostic>> {
+fn try_wire_loads(
+    a: &str,
+    b: &str,
+) -> Result<sc_libbuild::Built, Vec<craft_api::diag::Diagnostic>> {
     let lef = format!("{}{}", lef_macro("a"), lef_macro("b"));
     let inputs = LibInputs {
         liberty: file(
@@ -196,7 +199,7 @@ fn try_wire_loads(a: &str, b: &str) -> Result<sc_libbuild::Built, Vec<sc_api::di
     )
 }
 
-fn messages(d: &[sc_api::diag::Diagnostic], code: &str) -> Vec<String> {
+fn messages(d: &[craft_api::diag::Diagnostic], code: &str) -> Vec<String> {
     d.iter()
         .filter(|d| d.code().as_str() == code)
         .map(|d| d.message.clone())

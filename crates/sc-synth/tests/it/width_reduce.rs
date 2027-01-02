@@ -12,19 +12,19 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_bit::{BModuleId, BitIr, NodeKind, name_key};
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::Job;
-use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_sat::{BatSolver, Budget};
-use sc_synth::lower::check::self_check;
-use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower, narrow};
-use sc_word::NarrowOpts;
-use sc_word::{
+use craft_bit::{BModuleId, BitIr, NodeKind, name_key};
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::NarrowOpts;
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, VerifyOptions, WModuleId, WordIr,
     refines, verify,
 };
+use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_synth::lower::check::self_check;
+use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower, narrow};
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -38,7 +38,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -299,7 +299,7 @@ fn a_division_seen_without_its_guard_stays() {
             assert_eq!(counts.divisions, u32::from(narrows), "{what}");
             if !narrows {
                 assert_eq!(narrow_width(&after, div), None, "{what}");
-                assert!(sc_word::text::structurally_equal(&ir, &after), "{what}");
+                assert!(craft_word::text::structurally_equal(&ir, &after), "{what}");
             }
         }
     }

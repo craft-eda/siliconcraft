@@ -46,9 +46,9 @@
 
 pub mod mlg;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_kernel::{Env, TaskKey, round_dbu};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_kernel::{Env, TaskKey, round_dbu};
 
 use crate::codes::CGP_MAX_ITERS;
 use crate::gp::AfterMacros;

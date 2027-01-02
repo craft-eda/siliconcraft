@@ -22,13 +22,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::{NetId, PinId};
-use sc_db::library::{LayerKind, MasterPin, PinUse};
-use sc_db::{Design, LibSet};
-use sc_kernel::try_map;
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::{NetId, PinId};
+use craft_db::library::{LayerKind, MasterPin, PinUse};
+use craft_db::{Design, LibSet};
+use craft_kernel::try_map;
 
 use crate::antenna::union::pairs_within;
 use crate::extract::io_pin_shape;
@@ -405,10 +405,10 @@ pub fn broken_pins(
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
-    use sc_db::LibSet;
-    use sc_db::LoadedLib;
-    use sc_db::library::{
+    use craft_core::geom::{Point, Rect};
+    use craft_db::LibSet;
+    use craft_db::LoadedLib;
+    use craft_db::library::{
         DelayKind, DesignRules, Direction, Layer, LayerKind, Library, RouteRules, Thresholds,
         WireLoads,
     };
@@ -527,6 +527,8 @@ mod tests {
             fixed_mask: false,
             mask_shift: Vec::new(),
             rcx_rules: None,
+            rc_model: None,
+            extra: craft_db::library::LibraryExtra::default(),
             route: RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,

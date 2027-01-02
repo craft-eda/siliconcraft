@@ -15,12 +15,12 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{build, flow_of, opts, registry_with};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use sc_app::flow::Flow;
 use sc_app::phases::{PhaseLayer, Recorder};
 use sc_app::session::{InteractiveDisposition, Session, SessionHistoryPolicy};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tracing::field::{Field, Visit};
@@ -108,14 +108,14 @@ fn a_flow_step_and_an_interactive_command_run_the_same_checked_step() {
     let flow = Flow::parse(&flow_of(&[("s1", "t.staged", "")]), "f.toml", &reg).unwrap();
 
     rec.start();
-    let mut s = Session::new(Arc::clone(&reg), build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(Arc::clone(&reg), build(), &craft_worker::Workers::default()).unwrap();
     let report = s.run_flow(&flow, &opts(), &mut []).unwrap();
     assert!(report.ok, "{:?}", report.steps);
     let flow_phases = rec.finish().phases;
     let flow_spans = std::mem::take(&mut *spans.0.lock().unwrap());
 
     rec.start();
-    let mut s = Session::new(reg, build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(reg, build(), &craft_worker::Workers::default()).unwrap();
     s.enable_interactive(SessionHistoryPolicy::new(4).unwrap())
         .unwrap();
     let key = s.canonical_command_key().unwrap();

@@ -2,8 +2,8 @@
 //! (Task 6a): candidates with their class, `-update` (5.10), the legacy and deprecated options
 //! (Annex D), the empty `-instance` name (8.3.4).
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::model::{
     AppliesTo, Boundary, Clamp, Detail, Direction, Endpoint, Granularity, Location, NameFormat,

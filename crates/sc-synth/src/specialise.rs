@@ -62,11 +62,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, name_key};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, name_key};
+use craft_kernel::Job;
+use craft_sat::BatSolver;
 use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_kernel::Job;
-use sc_sat::BatSolver;
 
 use crate::codes::{SYN0120, SYN0121, SYN0122, SYN0123, SYN0124, SYN0125, SYN0126, SYN0127};
 use crate::port_constants::FactFault;
@@ -1099,7 +1099,7 @@ impl<'a> Engine<'a> {
                 (c, pins)
             })
             .collect();
-        sc_kernel::map_range(work.len(), |w| {
+        craft_kernel::map_range(work.len(), |w| {
             let (c, pins) = &work[w];
             lost_in(*c, pins, |k| self.pins.contains(&(*c, false, k)))
         })
@@ -1195,7 +1195,7 @@ impl<'a> Engine<'a> {
 #[must_use]
 pub fn tops_in(
     bit: &BitIr,
-    word: &sc_word::WordIr,
+    word: &craft_word::WordIr,
     tops: Option<&crate::tops::Tops>,
 ) -> Vec<BModuleId> {
     let Some(tops) = tops else {

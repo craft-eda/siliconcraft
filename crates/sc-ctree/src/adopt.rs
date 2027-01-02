@@ -11,9 +11,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{NetId, PinId};
-use sc_db::{Design, MasterRef, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{NetId, PinId};
+use craft_db::{Design, MasterRef, PortDir};
 
 use crate::codes::{
     NO_CLOCK, NO_LIBRARY, NOT_FLAT, ONLY_OUTPUT_PORTS, OUTPUT_PORT_CLOCK, ROOT_NO_NET,
@@ -54,7 +54,7 @@ pub fn check_flat(d: &Design) -> Result<(), Diagnostic> {
     }
     let n = d.insts.len();
     let blocks: Vec<u32> = (0..n.div_ceil(BLOCK)).collect();
-    let firsts = sc_kernel::try_map(&blocks, |_, &b| {
+    let firsts = craft_kernel::try_map(&blocks, |_, &b| {
         let lo = b * BLOCK;
         Ok((lo..lo.saturating_add(BLOCK).min(n)).find(|&i| {
             *d.insts.alive.get(i) && matches!(*d.insts.master.get(i), MasterRef::Module(_))
@@ -81,7 +81,7 @@ fn root_net(v: &View<'_>, obj: Obj) -> Option<NetId> {
                 return None;
             }
             let (m, ix, _) = v.master_pin(p)?;
-            (m.pins[ix].direction == sc_db::library::PinDirection::Output)
+            (m.pins[ix].direction == craft_db::library::PinDirection::Output)
                 .then(|| pin_net(d, p))
                 .flatten()
         }
@@ -215,7 +215,7 @@ pub fn adopt_stopping_at(
     let keep = Keep::none();
     let mut behind = Leads::new(roots.keys().copied().collect());
     while !wave.is_empty() {
-        let mut traced: Vec<Traced> = sc_kernel::try_map(&wave, |_, (o, n, meta)| {
+        let mut traced: Vec<Traced> = craft_kernel::try_map(&wave, |_, (o, n, meta)| {
             trace(&view, &loads, meta.clone(), *o, *n, &keep)
                 .map_err(|e| e.diagnostic(d, &meta.clocks))
         })?;
@@ -272,7 +272,7 @@ pub fn adopt_stopping_at(
 pub fn kept_inverters(d: &Design, rec: &ClockTreeRecord) -> Result<Vec<PinId>, Diagnostic> {
     let view = View::new(d, Vec::new())
         .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-    let parts = sc_kernel::try_map(rec.trees(), |_, t| Ok(kept_in_tree(&view, t)))?;
+    let parts = craft_kernel::try_map(rec.trees(), |_, t| Ok(kept_in_tree(&view, t)))?;
     let mut out: Vec<PinId> = parts.into_iter().flatten().collect();
     out.sort_unstable();
     Ok(out)
@@ -334,7 +334,7 @@ fn kept_in_tree(view: &View<'_>, t: &Tree) -> Vec<PinId> {
 pub fn kept_buffers(d: &Design, rec: &ClockTreeRecord) -> Result<Vec<PinId>, Diagnostic> {
     let view = View::new(d, Vec::new())
         .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-    let parts = sc_kernel::try_map(rec.trees(), |_, t| {
+    let parts = craft_kernel::try_map(rec.trees(), |_, t| {
         let mut out = Vec::new();
         for i in 0..t.len() {
             if t.role(i) != Role::Buffer {

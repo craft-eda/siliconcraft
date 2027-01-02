@@ -15,7 +15,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::buffered::{
     Bind, Branch, BufKnobs, BufNetEst, BufNetIn, BufOut, BufSink, BufWire, BufferedModel,
     Characterised, Depth, MAX_ROUNDS, MAX_SPACINGS, NET_WIDE, STEPS, SinkEst, SlewRule, Variant,
@@ -24,8 +26,6 @@ use sc_buffer::buffered::{
 use sc_buffer::choose::largest;
 use sc_buffer::cluster::Cx;
 use sc_buffer::{BufferCell, BuildKnobs, SinkWire, StageDetail, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs, Tree};
 
 /// A linear cell: delay `d0 + r * load + beta * s_in`, output slew
@@ -866,7 +866,7 @@ fn gain_depth_is_the_ideal_tree_plus_its_root() {
     ] {
         assert_eq!(gain_levels(h, g, Depth::Ceil), want, "{h}");
         if h > g {
-            let ideal = sc_db::library::ideal_tree_stages(h, g);
+            let ideal = craft_db::library::ideal_tree_stages(h, g);
             assert_eq!(gain_levels(h, g, Depth::Ceil), f64::from(ideal + 1));
         }
     }

@@ -1,9 +1,9 @@
 //! `cts.report`: the figures of the record, per tree. Computed per tree in parallel, in tree
 //! order. Latency and skew come from the timer and are added by `cts.report` in `sc-app`.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::PinId;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_core::id::PinId;
+use craft_db::Design;
 
 use crate::netlist::obj_name;
 use crate::record::{ClockTreeRecord, Obj, Role, Tree};
@@ -146,7 +146,7 @@ pub fn report_ranges(
     for (di, r) in ranges.iter().enumerate() {
         let prev = lp.last();
         let prev_start = if di > 0 { ranges[di - 1].start } else { 0 };
-        let parts = sc_kernel::try_map(&units(r), |_, u| {
+        let parts = craft_kernel::try_map(&units(r), |_, u| {
             Ok(u.clone()
                 .map(|i| match (prev, t.parent(i)) {
                     (Some(pv), Some(p)) => {
@@ -164,7 +164,7 @@ pub fn report_ranges(
         .enumerate()
         .flat_map(|(di, r)| units(r).into_iter().map(move |u| (di, u)))
         .collect();
-    let acc = sc_kernel::tree_reduce(
+    let acc = craft_kernel::tree_reduce(
         &cells,
         4,
         |chunk| {
@@ -259,5 +259,5 @@ pub fn report(d: &Design, rec: &ClockTreeRecord) -> Result<Vec<TreeReport>, Diag
     if !rec.is_live() {
         return Err(no_tree(rec));
     }
-    sc_kernel::try_map(rec.trees(), |_, t| report_tree(d, t))
+    craft_kernel::try_map(rec.trees(), |_, t| report_tree(d, t))
 }

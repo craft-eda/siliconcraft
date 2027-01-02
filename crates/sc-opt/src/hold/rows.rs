@@ -1,8 +1,8 @@
 //! The rows of a repair loop on the live channel (`timing_repair.iter`,
 //! `timing_repair.hold_iter`).
 
-use sc_api::live::Live;
-use sc_api::progress::Kind;
+use craft_api::live::Live;
+use craft_api::progress::Kind;
 
 /// The values of one row of a repair loop.
 #[derive(Clone, Copy)]

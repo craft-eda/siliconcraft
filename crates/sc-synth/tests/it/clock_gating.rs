@@ -10,12 +10,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::{Subject, run_pass};
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::{Subject, run_pass};
-use sc_sat::Budget;
 use sc_synth::{
     BitSubject, ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse,
     GateClass, MatchLib,
@@ -626,7 +626,7 @@ fn the_result_is_the_same_at_any_thread_count() {
     };
     let one = |threads: usize| {
         let ir = build();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let (s, pass) = run(ir, 3);
             (s.ir, pass.report.clone(), notes(&pass))
         })
@@ -674,7 +674,7 @@ fn the_result_with_roots_is_the_same_at_1_8_and_16_threads() {
     };
     let one = |threads: usize| {
         let (ir, roots) = build();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let mut s = subject(ir);
             let mut options = opts(3);
             options.constraint_roots = true;
@@ -804,7 +804,7 @@ fn a_group_that_spans_a_segment_boundary_stays_one_group() {
     };
     let one = |threads: usize| {
         let ir = build();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let (s, pass) = run(ir, 1);
             (s.ir, pass.report.clone())
         })
@@ -897,7 +897,7 @@ fn the_search_output_is_the_same_at_1_8_and_16_threads() {
     };
     let one = |threads: usize| {
         let ir = build();
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let (s, pass) = run_opts(match_lib(), ir, hold_opts(3, 1000, 10));
             (s.ir, pass.report.clone(), notes(&pass))
         })
@@ -1128,7 +1128,7 @@ fn the_cover_search_is_the_same_at_1_8_and_16_threads() {
     };
     let one = |threads: usize| {
         let ir = cover_design(400);
-        sc_kernel::pool(threads).unwrap().install(|| {
+        craft_kernel::pool(threads).unwrap().install(|| {
             let (s, pass) = run_opts(match_lib(), ir, on.clone());
             (
                 s.ir,

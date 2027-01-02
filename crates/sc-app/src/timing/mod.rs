@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_kernel::{Backend, Ctx};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_kernel::{Backend, Ctx};
 use sc_timing::{Buffered, El, Scenario, Timer, TimingKnobs, WireKnobs};
 
 pub(crate) mod clocks;
@@ -35,7 +35,7 @@ const KNOBS: &[&str] = &[
 ];
 
 /// Adds the timing commands to `reg`.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     report::add(reg);
     summary::add(reg);
     drc::add(reg);
@@ -108,7 +108,7 @@ pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerM
 
 fn busy(_: crate::served_timing::Busy) -> Diagnostic {
     Diagnostic::new(
-        sc_cmd_base::codes::SERVED_TIMER_BUSY,
+        craft_cmd_base::codes::SERVED_TIMER_BUSY,
         "the timer of the served view is in use by another request; ask again",
     )
 }

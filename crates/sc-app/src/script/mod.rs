@@ -23,9 +23,9 @@ mod value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::diag::{Diagnostic, Location};
-use sc_api::event::{Event, EventBody, StepStatus};
-use sc_api::knob::{KnobType, KnobValue, KnobValues};
+use craft_api::diag::{Diagnostic, Location};
+use craft_api::event::{Event, EventBody, StepStatus};
+use craft_api::knob::{KnobType, KnobValue, KnobValues};
 use serde::Serialize;
 
 pub use glob::{GlobRequest, GlobTypes, MAX_PATHS as GLOB_MAX_PATHS, MAX_READ as GLOB_MAX_READ};
@@ -501,7 +501,7 @@ impl ScriptRun {
 
     /// The design in memory.
     #[must_use]
-    pub fn db(&self) -> &sc_db::Db {
+    pub fn db(&self) -> &craft_db::Db {
         self.session.db()
     }
 
@@ -625,7 +625,7 @@ impl ScriptRun {
             self.report.ok = false;
             let d = done.error.unwrap_or_else(|| {
                 Diagnostic::new(
-                    sc_kernel::codes::SILENT_FAILURE,
+                    craft_kernel::codes::SILENT_FAILURE,
                     format!("step `{name}` failed and its error was dropped by the policy"),
                 )
                 .with_step(Some(name.clone()))
@@ -756,7 +756,7 @@ impl ScriptRun {
                 ),
             )));
         }
-        let v = sc_cmd_base::knob_value(name, &value_toml(value)).map_err(fail)?;
+        let v = craft_cmd_base::knob_value(name, &value_toml(value)).map_err(fail)?;
         let v = def.check(&v).map_err(fail)?;
         self.script_knobs.insert(name.to_owned(), v);
         Ok(())

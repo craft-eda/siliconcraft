@@ -15,7 +15,7 @@
 
 use std::borrow::Cow;
 
-use sc_core::geom::{Dbu, Rect};
+use craft_core::geom::{Dbu, Rect};
 
 use super::data::{AccessPoint, NO_POINT, NO_VIA};
 use super::geom::{gaps, shift};

@@ -4,18 +4,18 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_drc::antenna::{self, Kind, Ratio, Row};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check::{RequireParam, layer_name};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(AntennaCheckCmd));
 }
 
@@ -79,16 +79,16 @@ pub struct AntennaCheckOut {
 struct AntennaCheckCmd;
 
 /// A name for a row: net, gate.
-fn names(d: &sc_db::Design, libs: &sc_db::LibSet, r: &Row) -> (String, String) {
-    let net = sc_io::def::write::net_name(d, sc_core::id::NetId::new(r.net))
+fn names(d: &craft_db::Design, libs: &craft_db::LibSet, r: &Row) -> (String, String) {
+    let net = sc_io::def::write::net_name(d, craft_core::id::NetId::new(r.net))
         .unwrap_or_else(|_| format!("net#{}", r.net));
     (net, antenna::gate_name(d, libs, r.inst, r.pin))
 }
 
-fn cut_layer(libs: &sc_db::LibSet, l: u16) -> bool {
+fn cut_layer(libs: &craft_db::LibSet, l: u16) -> bool {
     libs.layers()
         .get(usize::from(l))
-        .is_some_and(|x| x.kind == sc_db::library::LayerKind::Cut)
+        .is_some_and(|x| x.kind == craft_db::library::LayerKind::Cut)
 }
 
 /// `x` with `-0.0` written as `0`.
@@ -107,7 +107,7 @@ fn ratio_text(r: Option<Ratio>) -> String {
 }
 
 /// The file of `violations_out`, sorted by net name, layer, model, gate and kind.
-fn violations_text(d: &sc_db::Design, libs: &sc_db::LibSet, rows: &[Row]) -> String {
+fn violations_text(d: &craft_db::Design, libs: &craft_db::LibSet, rows: &[Row]) -> String {
     let mut lines: Vec<(String, u16, u8, String, Kind, String)> = Vec::new();
     for r in rows {
         let (net, gate) = names(d, libs, r);
@@ -127,7 +127,7 @@ fn violations_text(d: &sc_db::Design, libs: &sc_db::LibSet, rows: &[Row]) -> Str
             lines.push((net.clone(), r.layer, r.oxide, gate.clone(), k, line));
         }
     }
-    sc_kernel::sort_by(&mut lines, |a, b| {
+    craft_kernel::sort_by(&mut lines, |a, b| {
         (&a.0, a.1, a.2, &a.3, a.4).cmp(&(&b.0, b.1, b.2, &b.3, b.4))
     });
     let mut t = String::from("code\tkind\tnet\tlayer\toxide\tgate\tratio\tlimit\tover_limit\n");
@@ -139,7 +139,7 @@ fn violations_text(d: &sc_db::Design, libs: &sc_db::LibSet, rows: &[Row]) -> Str
 }
 
 /// The file of `ratios_out`, sorted by net name, layer, model and gate.
-fn ratios_text(d: &sc_db::Design, libs: &sc_db::LibSet, rows: &[Row]) -> String {
+fn ratios_text(d: &craft_db::Design, libs: &craft_db::LibSet, rows: &[Row]) -> String {
     let mut lines: Vec<(String, u16, u8, String, String)> = rows
         .iter()
         .map(|r| {
@@ -160,7 +160,7 @@ fn ratios_text(d: &sc_db::Design, libs: &sc_db::LibSet, rows: &[Row]) -> String 
             (net, r.layer, r.oxide, gate, line)
         })
         .collect();
-    sc_kernel::sort_by(&mut lines, |a, b| {
+    craft_kernel::sort_by(&mut lines, |a, b| {
         (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
     });
     let mut t = String::from(

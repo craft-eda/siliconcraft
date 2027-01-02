@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_wave::{ActivityOptions, VarKind, Wave};
+use craft_api::diag::Diagnostic;
+use craft_wave::{ActivityOptions, VarKind, Wave};
 
 use crate::codes::RPL0003;
 use crate::mapping::{Class, TraceBit};
@@ -64,9 +64,9 @@ pub fn read_trace(wave: &Wave, scope: &str) -> Result<Trace, Diagnostic> {
     } else {
         format!(
             "{}.",
-            sc_core::hier_name::respell(
-                sc_core::hier_name::Form::Flat,
-                sc_core::hier_name::Form::Sdc('.'),
+            craft_core::hier_name::respell(
+                craft_core::hier_name::Form::Flat,
+                craft_core::hier_name::Form::Sdc('.'),
                 scope,
             )
         )
@@ -141,7 +141,7 @@ pub fn bit_toggles(
             ..ActivityOptions::default()
         },
     )?;
-    let by_var: BTreeMap<usize, &[sc_wave::BitActivity]> =
+    let by_var: BTreeMap<usize, &[craft_wave::BitActivity]> =
         act.vars.iter().map(|s| (s.var, act.of(s))).collect();
     of.iter()
         .map(|&i| {

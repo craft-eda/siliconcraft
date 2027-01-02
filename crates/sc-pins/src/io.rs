@@ -14,10 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::io::{Domain, IoCell, IoRole, Polarity, Role};
-use sc_db::library::{Library, PinUse};
+use craft_api::diag::Diagnostic;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::io::{Domain, IoCell, IoRole, Polarity, Role};
+use craft_db::library::{Library, PinUse};
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -379,7 +379,7 @@ impl IoRules {
             .or_else(|| {
                 self.ring_nets
                     .iter()
-                    .find(|r| r.pin.contains(['*', '?']) && sc_core::names::glob(&r.pin, pin))
+                    .find(|r| r.pin.contains(['*', '?']) && craft_core::names::glob(&r.pin, pin))
             })
             .map(|r| r.net.as_str())
     }
@@ -414,7 +414,7 @@ impl IoRules {
         }
         if self.ring_nets.windows(2).any(|w| w[0].pin >= w[1].pin)
             || self.ring_nets.iter().any(|r| {
-                r.pin.is_empty() || sc_core::hier_name::has_sep(&r.pin) || r.net.is_empty()
+                r.pin.is_empty() || craft_core::hier_name::has_sep(&r.pin) || r.net.is_empty()
             })
         {
             return Err(
@@ -740,7 +740,7 @@ fn check_cell(
         // for a corner, filler or bond pad role: nothing in the library contradicts the file,
         // unless it is a logic cell of the core rows.
         let core = master.is_some_and(|m| {
-            use sc_db::library::MasterClass::{
+            use craft_db::library::MasterClass::{
                 Core, CoreAntenna, CoreFeedthru, CoreSpacer, CoreTieHigh, CoreTieLow, CoreWelltap,
             };
             matches!(
@@ -1505,7 +1505,7 @@ pub fn build(
     // io_ring_nets
     let mut ring_nets: Vec<RingNetRule> = Vec::new();
     for (pin, net) in file.io_ring_nets.iter().flatten() {
-        if pin.is_empty() || sc_core::hier_name::has_sep(pin) {
+        if pin.is_empty() || craft_core::hier_name::has_sep(pin) {
             return Err(bad(format!(
                 "io_ring_nets has the pin name {pin:?}; a pin name is not empty and has no path"
             )));

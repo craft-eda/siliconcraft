@@ -14,9 +14,9 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl, start};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::BlockageKind;
-use sc_db::Db;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::BlockageKind;
+use craft_db::Db;
 use sc_place::codes::{FIXED_MOVED, OFF_GRID, ORIENTATION, OUTSIDE_ROWS, OVERLAP};
 use sc_place::{CheckReport, PlaceModel, check, check_capped};
 
@@ -278,7 +278,7 @@ fn tall(rows: &[i32], block_h: i32, orients: &[Orient]) -> (Db, PlaceModel) {
     if !orients.is_empty() {
         let mut t = db.begin();
         for (i, &o) in orients.iter().enumerate() {
-            t.delete_row(sc_core::id::RowId::new(u32::try_from(i).unwrap()))
+            t.delete_row(craft_core::id::RowId::new(u32::try_from(i).unwrap()))
                 .unwrap();
             t.add_row(
                 &format!("r{i}"),

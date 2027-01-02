@@ -7,7 +7,7 @@
     reason = "tests"
 )]
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use sc_grid::TileGrid;
 use sc_grid::tiles::{MAX_TILES, side_dbu};
 

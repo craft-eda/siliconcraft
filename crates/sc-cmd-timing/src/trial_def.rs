@@ -3,11 +3,11 @@
 //! as a function it is given, because the DEF writer is in a command crate.
 //!
 //! The overlay lives beside a hierarchical design and the DEF writer takes a flat one, so the file
-//! is made in a fork of the database ([`sc_db::Db::fork`]), never in the database of the command
+//! is made in a fork of the database ([`craft_db::Db::fork`]), never in the database of the command
 //! (a transaction there, even a dropped one, would leave its names and IDs in the checkpoint): in
 //! one transaction of the fork the overlay's die, rows and I/O pins are added, every live cell
 //! gets its trial place (status `PLACED`), the keep markers are cleared so that every module
-//! instance is expanded, and `sc_db::flatten` makes the flat design, which carries the place of
+//! instance is expanded, and `craft_db::flatten` makes the flat design, which carries the place of
 //! each cell to its flat cell named `path/local`. The existing writer
 //! (`sc_cmd_io::def_file::write_def_file`) writes it as DEF 5.8. Nothing is committed and the
 //! fork is dropped. The routing tracks are those `floorplan.init` makes on the trial die without
@@ -16,9 +16,9 @@
 //! Serial and linear in the design (one flatten, one text), once per command. Memory: the flat
 //! cells and nets that flatten adds to the fork, and the DEF text.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId};
-use sc_db::{Db, MasterRef, PlaceStatus, PlacementOverlay};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId};
+use craft_db::{Db, MasterRef, PlaceStatus, PlacementOverlay};
 use sc_def::Version;
 use sc_floorplan::tracks::masks::{SiteRow, assign_or_leave_out};
 use sc_io::def::SpecialViaForm;
@@ -82,8 +82,8 @@ pub fn write_trial_def(
         }
     }
     // Every module instance is expanded: OpenROAD's `link_design` flattens them all too.
-    sc_db::clear_blocks(&mut t)?;
-    sc_db::flatten(&mut t)?;
+    craft_db::clear_blocks(&mut t)?;
+    craft_db::flatten(&mut t)?;
     let f = t.design();
     let top = f.top.map(ModuleId::raw);
     for i in 0..f.insts.len() {

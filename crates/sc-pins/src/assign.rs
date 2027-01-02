@@ -48,11 +48,11 @@
 
 use std::collections::BTreeSet;
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use pathfinding::kuhn_munkres::kuhn_munkres_min;
 use pathfinding::matrix::Matrix;
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
 
 use crate::codes;
 use crate::ports::{Bound, PinAt, edge_name, opposite};

@@ -1,7 +1,7 @@
 //! What a round did.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId, NetId};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId, NetId};
 
 /// What a scoped round did.
 #[derive(Clone, Debug, Default, PartialEq)]

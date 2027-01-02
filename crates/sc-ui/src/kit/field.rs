@@ -102,7 +102,7 @@ pub fn text_field(ui: &mut Ui, id: egui::Id, text: &mut String, f: &Field<'_>) -
     );
     let mut left = rect.left() + PAD;
     if let Some(icon) = f.icon {
-        sc_craft_adapter::icons::paint(
+        craft_ui_adapter::icons::paint(
             ui,
             icon,
             Rect::from_center_size(Pos2::new(left + 6.0, rect.center().y), Vec2::splat(12.0)),
@@ -179,7 +179,7 @@ pub fn text_field(ui: &mut Ui, id: egui::Id, text: &mut String, f: &Field<'_>) -
         if r.hovered() {
             ui.painter().rect_filled(c, CornerRadius::same(3), t.hover);
         }
-        sc_craft_adapter::icons::paint(
+        craft_ui_adapter::icons::paint(
             ui,
             "x",
             Rect::from_center_size(c.center(), Vec2::splat(12.0)),
@@ -213,8 +213,8 @@ mod tests {
     /// centre of the field.
     fn centres(density: f32, text: &str, focus: bool, f: &Field<'_>) -> (f32, f32, f32, f32) {
         let ctx = egui::Context::default();
-        sc_craft_adapter::theme::install_fonts(&ctx);
-        sc_craft_adapter::icons::install(&ctx);
+        craft_ui_adapter::theme::install_fonts(&ctx);
+        craft_ui_adapter::icons::install(&ctx);
         ctx.set_pixels_per_point(density);
         let id = egui::Id::unique("field-under-test");
         let mut s = text.to_owned();

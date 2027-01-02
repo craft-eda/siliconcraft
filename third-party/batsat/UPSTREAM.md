@@ -20,7 +20,7 @@ This directory is batsat 0.6.0 from the crates.io release archive:
 - `LICENSE` is added (see above). `AGENTS.md`, `CLAUDE.md` and this note describe this foreign crate.
 
 The root workspace excludes this directory and patches crates.io batsat to this path, so
-`sc-sat` keeps `batsat = "=0.6.0"`. There is no source download patching step.
+`craft-sat` keeps `batsat = "=0.6.0"`. There is no source download patching step.
 
 The copy exists because `sc-check` restricts the decisions of the shared solver to the cones
 of the two nodes of a query (Mishchenko et al., ICCAD 2006, section 3.3), which needs the

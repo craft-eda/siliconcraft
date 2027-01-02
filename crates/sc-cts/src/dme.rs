@@ -23,10 +23,10 @@
 //! the merge sit on the same buffer level, as in level-balanced buffered zero-skew trees
 //! \[@chen96\]; a merge that still breaks a limit is counted.
 
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
 
 use crate::build::Stage;
 use crate::codes::INTERNAL;
@@ -358,7 +358,7 @@ pub fn greedy(
         let nn: Vec<Option<(i64, u32)>> = if active.len() <= BRUTE {
             let snapshot: &[Node] = nodes;
             let act = &active;
-            sc_kernel::try_map(&active, |_, &i| {
+            craft_kernel::try_map(&active, |_, &i| {
                 best_of(snapshot, i, act.iter().copied(), cx)
             })?
         } else {
@@ -372,7 +372,7 @@ pub fn greedy(
                     .collect(),
             );
             let snapshot: &[Node] = nodes;
-            sc_kernel::try_map(&active, |_, &i| nearest(snapshot, &tree, i, cx))?
+            craft_kernel::try_map(&active, |_, &i| nearest(snapshot, &tree, i, cx))?
         };
         let pos = |j: u32| active.binary_search(&j).ok();
         let mut pairs: Vec<(u32, u32)> = Vec::new();
@@ -401,7 +401,7 @@ pub fn greedy(
             pairs.push((i, j));
         }
         let snapshot: &[Node] = nodes;
-        let merged = sc_kernel::try_map(&pairs, |_, &(i, j)| {
+        let merged = craft_kernel::try_map(&pairs, |_, &(i, j)| {
             merge_pair(snapshot, i, j, cx, buffering)
         })?;
         let mut paired = vec![false; active.len()];

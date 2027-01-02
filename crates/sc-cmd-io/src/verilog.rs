@@ -1,17 +1,17 @@
 //! `io.read_verilog` and `io.write_verilog`: structural Verilog netlists.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_format::IO0002;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_io::verilog;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadVerilogCmd));
     reg.add(Box::new(WriteVerilogCmd));
 }
@@ -233,7 +233,7 @@ io.write_verilog -out out/help/flat.v -hierarchy stored -label write
         let recorded;
         let design = match p.hierarchy {
             WriteHierarchy::Recorded => {
-                recorded = sc_db::unflatten(&snap.design).map_err(Diagnostic::from)?;
+                recorded = craft_db::unflatten(&snap.design).map_err(Diagnostic::from)?;
                 &recorded
             }
             WriteHierarchy::Stored => &snap.design,
@@ -242,7 +242,8 @@ io.write_verilog -out out/help/flat.v -hierarchy stored -label write
         std::fs::write(&p.out, &text)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
         let top = design.top.map_or_else(String::new, |m| {
-            sc_core::names::NameLookup::name(design, *design.modules.name.get(m.raw())).to_owned()
+            craft_core::names::NameLookup::name(design, *design.modules.name.get(m.raw()))
+                .to_owned()
         });
         Ok(VerilogWritten {
             out: p.out,
@@ -262,7 +263,10 @@ io.write_verilog -out out/help/flat.v -hierarchy stored -label write
 /// ends, and a mapped copy keeps that text in pages the kernel can drop rather than in memory
 /// of the process; a copy, because a mapping of a file that another process can shorten is
 /// unsound.
-fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<sc_mmap::Mapped, Diagnostic> {
+fn text_of(
+    path: &str,
+    scratch: Option<&std::path::Path>,
+) -> Result<craft_mmap::Mapped, Diagnostic> {
     use std::io::Read as _;
     let cannot_read =
         |e: std::io::Error| Diagnostic::new(IO0002, format!("cannot read {path}: {e}"));
@@ -272,11 +276,12 @@ fn text_of(path: &str, scratch: Option<&std::path::Path>) -> Result<sc_mmap::Map
         .and_then(|f| f.take(2).read_to_end(&mut head))
         .map_err(cannot_read)?;
     if head != [0x1f, 0x8b] {
-        return sc_mmap::Mapped::copy_of(std::path::Path::new(path), &scratch).map_err(cannot_read);
+        return craft_mmap::Mapped::copy_of(std::path::Path::new(path), &scratch)
+            .map_err(cannot_read);
     }
     let file = std::fs::File::open(path).map_err(cannot_read)?;
     let mut damaged = None;
-    let text = sc_mmap::Mapped::written(&scratch, |w| {
+    let text = craft_mmap::Mapped::written(&scratch, |w| {
         sc_io::gzip::stream(file, w).map_err(|e| match e {
             sc_io::gzip::StreamError::Io(e) => e,
             sc_io::gzip::StreamError::Damaged(e) => {

@@ -1,8 +1,8 @@
 //! The input of pin access analysis: plain tables that `sc-app` fills from the design and the
 //! library and that a test fills by hand.
 
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_db::tracks::TrackPattern;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_db::tracks::TrackPattern;
 
 /// A rectangle on a layer. The layer is an index into [`AccessInput::layers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

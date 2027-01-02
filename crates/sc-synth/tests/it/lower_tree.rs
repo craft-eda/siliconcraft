@@ -19,17 +19,17 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::DpRegionId;
+use craft_db::{Addend, Db, DpRegionTable, Ext, LibSet, LoadedLib, Role};
+use craft_kernel::Job;
+use craft_word::{Bits, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
 use sc_check::{Patterns, Values, comb_cut, simulate};
-use sc_core::id::DpRegionId;
-use sc_db::{Addend, Db, DpRegionTable, Ext, LibSet, LoadedLib, Role};
-use sc_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
-use sc_word::{Bits, OpId, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -43,7 +43,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -214,7 +214,7 @@ fn lower_with(ir: &WordIr, marks: bool) -> Lowered {
         ..LowerOpts::default()
     };
     let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
-    let report = sc_bit::verify(&l.bit, &regions(4 + l.regions.len() as u32));
+    let report = craft_bit::verify(&l.bit, &regions(4 + l.regions.len() as u32));
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let found = self_check(ir, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
@@ -293,7 +293,7 @@ fn adders(l: &Lowered) -> (usize, Vec<usize>) {
     let adds = l
         .regions
         .iter()
-        .filter(|(_, r)| r.kind == sc_db::ArithKind::Add)
+        .filter(|(_, r)| r.kind == craft_db::ArithKind::Add)
         .count();
     let trees = (0..l.regions.len())
         .filter(|k| !l.region_addends[*k].is_empty())
@@ -1228,7 +1228,7 @@ mod prove {
 // ---- the sum region -------------------------------------------------------------------------
 
 /// The regions of `kind` of a lowering, by index.
-fn of_kind(l: &Lowered, kind: sc_db::ArithKind) -> Vec<usize> {
+fn of_kind(l: &Lowered, kind: craft_db::ArithKind) -> Vec<usize> {
     (0..l.regions.len())
         .filter(|&k| l.regions[k].1.kind == kind)
         .collect()
@@ -1261,8 +1261,8 @@ fn a_tree_is_a_sum_region_with_its_final_adder_inside_it() {
     });
     let l = lower_with(&ir, true);
     let (sums, adds) = (
-        of_kind(&l, sc_db::ArithKind::Sum),
-        of_kind(&l, sc_db::ArithKind::Add),
+        of_kind(&l, craft_db::ArithKind::Sum),
+        of_kind(&l, craft_db::ArithKind::Add),
     );
     assert_eq!((sums.len(), adds.len()), (1, 1), "{:?}", l.regions);
     let (s, a) = (sums[0], adds[0]);
@@ -1328,11 +1328,11 @@ fn a_standalone_product_is_a_sum_region_with_its_addend() {
         let widths: &[u32] = if name == "signed" { &[3, 3] } else { &[w, w] };
         let (ir, ins, _) = build_ir(widths, f);
         let l = lower_with(&ir, true);
-        let sums = of_kind(&l, sc_db::ArithKind::Sum);
+        let sums = of_kind(&l, craft_db::ArithKind::Sum);
         assert_eq!(sums.len(), 1, "{name}: {:?}", l.regions);
         let s = sums[0];
         let sid = DpRegionId::new(BASE + s as u32);
-        let adds = of_kind(&l, sc_db::ArithKind::Add);
+        let adds = of_kind(&l, craft_db::ArithKind::Add);
         assert_eq!(adds.len(), 1, "{name}");
         assert_eq!(l.regions[adds[0]].1.parent, Some(sid), "{name}");
         assert_eq!(l.regions[s].1.parent, None, "{name}");
@@ -1386,7 +1386,7 @@ fn a_standalone_product_is_a_sum_region_with_its_addend() {
         &|ir, m, i| nary(ir, m, OpKind::Add, &[i[0], i[1]]),
         &|v| (v[0] + v[1]) & 255,
     );
-    assert_eq!(of_kind(&l, sc_db::ArithKind::Sum).len(), 0);
+    assert_eq!(of_kind(&l, craft_db::ArithKind::Sum).len(), 0);
 }
 
 /// A sum of three operands that no `csa_merge` made a `macc` of (lowered as the `add` op has it) is a `Sum` region with three plain addends and their `FuseA` roles.
@@ -1400,7 +1400,7 @@ fn a_sum_that_no_tree_plans_is_a_sum_region_with_a_plain_addend_for_each_operand
         ..LowerOpts::default()
     };
     let l = lower(&ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
-    let sums = of_kind(&l, sc_db::ArithKind::Sum);
+    let sums = of_kind(&l, craft_db::ArithKind::Sum);
     assert_eq!(sums.len(), 1, "{:?}", l.regions);
     let s = sums[0];
     let sid = DpRegionId::new(BASE + s as u32);
@@ -1420,7 +1420,7 @@ fn a_sum_that_no_tree_plans_is_a_sum_region_with_a_plain_addend_for_each_operand
             assert_eq!(got.map(|r| r.1), Some(*bit), "operand {k} bit {i}");
         }
     }
-    let adds = of_kind(&l, sc_db::ArithKind::Add);
+    let adds = of_kind(&l, craft_db::ArithKind::Add);
     assert_eq!(adds.len(), 1);
     assert_eq!(l.regions[adds[0]].1.parent, Some(sid));
 }
@@ -1688,7 +1688,7 @@ mod golden_csa {
     /// ways and the proof holds only if the carry and the shift across words are exact.
     #[test]
     fn coefficients_that_cross_a_word_are_exact_in_the_walk() {
-        use sc_word::{Ext, MaccTerm};
+        use craft_word::{Ext, MaccTerm};
         let term = |a: ValueId, shift: u32| MaccTerm {
             sub: false,
             a,
@@ -1838,11 +1838,11 @@ mod exact_modulo {
         let (ir, ins, y) = build_ir(&[w, w], &sum);
         let root = ir.value_op(y);
         let mut cut = ir.clone();
-        let terms = [sc_word::MaccTerm {
+        let terms = [craft_word::MaccTerm {
             sub: false,
             a: ins[1],
             b: None,
-            ext: sc_word::Ext::None,
+            ext: craft_word::Ext::None,
             shift: 0,
         }];
         cut.rewrite_op(

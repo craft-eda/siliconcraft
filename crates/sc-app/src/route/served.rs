@@ -23,16 +23,16 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Snapshot;
+use craft_api::diag::Diagnostic;
+use craft_db::Snapshot;
+use craft_kernel::Job;
 use sc_drc::{Owner, Rule, Violation};
-use sc_kernel::Job;
 use sc_tiles::drc::{Bin, DrcTile, MAX_FEATURES, Marker};
 use sc_tiles::{TileId, World};
 use serde_json::{Map, Value};
 
 use super::ScopeParam;
-use sc_cmd_base::served::{BuildError, ServedModel};
+use craft_cmd_base::served::{BuildError, ServedModel};
 use sc_grid::ItemGrid;
 
 /// The edge of a bin of the density raster in µm. Fixed: the bins are the coarse view of the
@@ -128,7 +128,7 @@ impl DrcModel {
         let starts = units(n);
         let v = &violations;
         // The markers of each rule kind: per unit, then joined in unit order.
-        let parts = sc_kernel::try_map(&starts, |_, &lo| {
+        let parts = craft_kernel::try_map(&starts, |_, &lo| {
             let mut per = vec![Vec::new(); Rule::ALL.len()];
             for (i, x) in v.iter().enumerate().take(n.min(lo + UNIT)).skip(lo) {
                 per[usize::from(rule_index(x.rule))].push(to_u32(i));
@@ -142,7 +142,7 @@ impl DrcModel {
             }
         }
         // The markers of each owner, sorted by owner and then marker.
-        let parts = sc_kernel::try_map(&starts, |_, &lo| {
+        let parts = craft_kernel::try_map(&starts, |_, &lo| {
             let mut out = Vec::new();
             for (i, x) in v.iter().enumerate().take(n.min(lo + UNIT)).skip(lo) {
                 let mut keys: Vec<OwnerKey> = x
@@ -157,7 +157,7 @@ impl DrcModel {
             Ok(out)
         })?;
         let mut owners: Vec<(OwnerKey, u32)> = parts.concat();
-        sc_kernel::sort_by_key(&mut owners, |e| *e);
+        craft_kernel::sort_by_key(&mut owners, |e| *e);
         owners.dedup();
         let grid = ItemGrid::new(
             to_u32(n),
@@ -283,7 +283,7 @@ impl DrcModel {
         let cand = self.grid.candidates(b)?;
         let chunks: Vec<&[u32]> = cand.chunks(UNIT).collect();
         let v = &self.violations;
-        let kept = sc_kernel::try_map(&chunks, |_, ch| {
+        let kept = craft_kernel::try_map(&chunks, |_, ch| {
             Ok(ch
                 .iter()
                 .copied()
@@ -291,7 +291,7 @@ impl DrcModel {
                 .collect::<Vec<u32>>())
         })?;
         let mut out = kept.concat();
-        sc_kernel::sort_by_key(&mut out, |&i| i);
+        craft_kernel::sort_by_key(&mut out, |&i| i);
         out.dedup();
         Ok(out)
     }
@@ -615,7 +615,7 @@ impl DrcModel {
 }
 
 /// Whether rectangle `r` meets box `b`, edges included.
-fn meets(r: sc_core::geom::Rect, b: [i64; 4]) -> bool {
+fn meets(r: craft_core::geom::Rect, b: [i64; 4]) -> bool {
     i64::from(r.lo.x) <= b[2]
         && i64::from(r.hi.x) >= b[0]
         && i64::from(r.lo.y) <= b[3]
@@ -641,7 +641,7 @@ fn centre_bin(v: &Violation, bin: i64) -> [i32; 2] {
 #[allow(clippy::type_complexity, reason = "the three arrays of the bin index")]
 fn bins_of(v: &[Violation], bin: i64) -> Result<(Vec<Bin>, Vec<u32>, Vec<u32>), Diagnostic> {
     let starts = units(v.len());
-    let parts = sc_kernel::try_map(&starts, |_, &lo| {
+    let parts = craft_kernel::try_map(&starts, |_, &lo| {
         Ok((lo..v.len().min(lo + UNIT))
             .map(|i| {
                 let b = centre_bin(&v[i], bin);
@@ -650,10 +650,10 @@ fn bins_of(v: &[Violation], bin: i64) -> Result<(Vec<Bin>, Vec<u32>, Vec<u32>), 
             .collect::<Vec<_>>())
     })?;
     let mut keys = parts.concat();
-    sc_kernel::sort_by_key(&mut keys, |k| *k);
+    craft_kernel::sort_by_key(&mut keys, |k| *k);
     // The first entry of each bin, found per unit and joined in order.
     let ustarts = units(keys.len());
-    let firsts = sc_kernel::try_map(&ustarts, |_, &lo| {
+    let firsts = craft_kernel::try_map(&ustarts, |_, &lo| {
         Ok((lo..keys.len().min(lo + UNIT))
             .filter(|&i| i == 0 || (keys[i].0, keys[i].1) != (keys[i - 1].0, keys[i - 1].1))
             .map(to_u32)
@@ -664,7 +664,7 @@ fn bins_of(v: &[Violation], bin: i64) -> Result<(Vec<Bin>, Vec<u32>, Vec<u32>), 
     let nb = bin_start.len();
     bin_start.push(to_u32(keys.len()));
     let idx: Vec<usize> = (0..nb).collect();
-    let bins = sc_kernel::try_map(&idx, |_, &k| {
+    let bins = craft_kernel::try_map(&idx, |_, &k| {
         let (a, z) = (bin_start[k] as usize, bin_start[k + 1] as usize);
         let mut counts = [0u32; 32];
         for &i in &ids[a..z] {
@@ -695,7 +695,7 @@ impl ServedModel for DrcModel {
         self
     }
 
-    fn provide(self: Arc<Self>, key: &str, into: &mut sc_kernel::provided::Provided) {
+    fn provide(self: Arc<Self>, key: &str, into: &mut craft_kernel::provided::Provided) {
         into.put_keyed(key, self);
     }
 }
@@ -751,7 +751,7 @@ pub fn build(
 ///
 /// # Errors
 /// `APP1422` on a served view whose check of the scope is not ready; the error of the check.
-pub fn model_for(ctx: &sc_kernel::Ctx, scope: ScopeParam) -> Result<Arc<DrcModel>, Diagnostic> {
+pub fn model_for(ctx: &craft_kernel::Ctx, scope: ScopeParam) -> Result<Arc<DrcModel>, Diagnostic> {
     if let Some(m) = ctx
         .env
         .provided
@@ -787,7 +787,7 @@ pub fn model_for(ctx: &sc_kernel::Ctx, scope: ScopeParam) -> Result<Arc<DrcModel
     reason = "test code with small hand-made numbers"
 )]
 mod tests {
-    use sc_core::geom::{Point, Rect};
+    use craft_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Violation};
     use sc_tiles::{TileId, World};
 

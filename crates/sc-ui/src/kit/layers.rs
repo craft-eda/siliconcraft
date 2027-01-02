@@ -220,7 +220,7 @@ pub fn vis_button(ui: &mut Ui, rect: Rect, id: egui::Id, state: Vis, tip: &str) 
         Vis::Solo => ("eye", t.accent),
     };
     let at = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
-    sc_craft_adapter::icons::paint(ui, icon, at, tint);
+    craft_ui_adapter::icons::paint(ui, icon, at, tint);
     resp.on_hover_text(tip)
 }
 
@@ -257,7 +257,7 @@ pub fn pick_button(ui: &mut Ui, rect: Rect, id: egui::Id, state: Pick, tip: &str
         Pick::Mixed => "pointer-mixed",
         _ => "pointer",
     };
-    sc_craft_adapter::icons::paint(ui, icon, at, tint);
+    craft_ui_adapter::icons::paint(ui, icon, at, tint);
     resp.on_hover_text(tip)
 }
 
@@ -265,7 +265,7 @@ pub fn pick_button(ui: &mut Ui, rect: Rect, id: egui::Id, state: Pick, tip: &str
 pub fn twist(ui: &mut Ui, rect: Rect, id: egui::Id, open: bool) -> Response {
     let resp = hit(ui, rect, id, Sense::click());
     let t = tokens(ui.ctx());
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         if open {
             "chevron-down"
@@ -510,7 +510,7 @@ pub fn chip(
         );
     }
     if let Some(name) = icon {
-        sc_craft_adapter::icons::paint(
+        craft_ui_adapter::icons::paint(
             ui,
             name,
             Rect::from_center_size(
@@ -592,7 +592,7 @@ pub fn solo_banner(ui: &mut Ui, name: &str) -> bool {
         rect.bottom() - 0.5,
         Stroke::new(1.0, t.divider),
     );
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         "locate",
         Rect::from_center_size(
@@ -784,7 +784,7 @@ pub fn ghost_select(
         FontId::proportional(12.0),
         t.text,
     );
-    sc_craft_adapter::icons::paint(
+    craft_ui_adapter::icons::paint(
         ui,
         "chevron-down",
         Rect::from_center_size(

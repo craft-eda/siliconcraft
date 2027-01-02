@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
 use sc_synth::map::multi::{PairRecords, find, groups, select};
 use sc_synth::map::{enumerate_priced_nodes, enumerate_slot_nodes};
 use sc_synth::{MapOpts, map_design};
@@ -361,11 +361,11 @@ fn pairs_and_netlist_do_not_depend_on_the_thread_count() {
         let out = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap();
         (out.pairs, out.stats.clone())
     };
-    let first = sc_kernel::determinism_check(run);
+    let first = craft_kernel::determinism_check(run);
     assert_eq!(first.0.chosen3, 21, "1 + 2 + .. + 6 adders");
     for threads in [1, 2, 8, 16] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads}"
         );

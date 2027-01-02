@@ -17,12 +17,12 @@ use std::sync::Arc;
 
 use crate::common;
 
-use sc_core::geom::Rect;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::NetId;
-use sc_core::names::NameLookup as _;
-use sc_db::{Db, HierRecord, MasterRef, PlaceStatus, PortDir, Txn};
-use sc_kernel::{Job, run_at};
+use craft_core::geom::Rect;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::NetId;
+use craft_core::names::NameLookup as _;
+use craft_db::{Db, HierRecord, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_kernel::{Job, run_at};
 use sc_timing::{
     Boundary, El, MAX_ROUNDS, PortTimes, Scenario, Seeding, Timer, TimingKnobs, WireKnobs,
     exchange_rounds,
@@ -57,7 +57,7 @@ pub(crate) fn knobs() -> TimingKnobs {
 
 pub(crate) fn leaf(
     t: &mut Txn<'_>,
-    m: sc_core::id::ModuleId,
+    m: craft_core::id::ModuleId,
     name: &str,
     cell: &str,
     pins: &[(&str, NetId)],
@@ -65,7 +65,7 @@ pub(crate) fn leaf(
     let libs = common::sky130();
     let id = libs.cell(&format!("sky130_fd_sc_hd__{cell}")).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(id))
+        .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(id))
         .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -74,24 +74,30 @@ pub(crate) fn leaf(
     place(t, i);
 }
 
-pub(crate) fn place(t: &mut Txn<'_>, i: sc_core::id::InstId) {
+pub(crate) fn place(t: &mut Txn<'_>, i: craft_core::id::InstId) {
     if !gain() {
         t.place(i, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Placed)
             .unwrap();
     }
 }
 
-pub(crate) fn net(t: &mut Txn<'_>, m: sc_core::id::ModuleId, n: &str) -> NetId {
-    t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap()
+pub(crate) fn net(t: &mut Txn<'_>, m: craft_core::id::ModuleId, n: &str) -> NetId {
+    t.add_net(craft_db::ROOT_SCOPE, n, m).unwrap()
 }
 
-pub(crate) fn port(t: &mut Txn<'_>, m: sc_core::id::ModuleId, name: &str, dir: PortDir, n: NetId) {
+pub(crate) fn port(
+    t: &mut Txn<'_>,
+    m: craft_core::id::ModuleId,
+    name: &str,
+    dir: PortDir,
+    n: NetId,
+) {
     let p = t.add_port(m, name, None, dir).unwrap();
     t.connect_port(p, Some(n)).unwrap();
 }
 
 /// The contents of the block in module `blk`.
-pub(crate) fn add_block(t: &mut Txn<'_>, blk: sc_core::id::ModuleId) {
+pub(crate) fn add_block(t: &mut Txn<'_>, blk: craft_core::id::ModuleId) {
     let n: Vec<NetId> = ["clk", "i", "o", "q", "j", "k", "bq", "jq"]
         .iter()
         .map(|x| net(t, blk, x))
@@ -204,7 +210,7 @@ pub(crate) fn top_db(insts: &[(&str, bool)], sdc: &str) -> Db {
             leaf(&mut t, top, &nm("x"), "buf_4", &[("A", qn), ("X", xn)]);
         }
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, n, top, MasterRef::Module(blk))
+            .add_inst(craft_db::ROOT_SCOPE, n, top, MasterRef::Module(blk))
             .unwrap();
         for (p, x) in [
             ("clk", blk_clk),
@@ -299,7 +305,7 @@ pub(crate) fn chain_db(unique: bool, sdc: &str) -> Db {
         ("b2", blk2, n[2], n[3], n[5], n[7]),
     ] {
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(m))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::Module(m))
             .unwrap();
         for (p, x) in [
             ("clk", clk),
@@ -342,7 +348,7 @@ pub(crate) fn cut_timer(db: &Db) -> Timer {
 /// A port of the top with its pin placed, so that a wire model can be built.
 pub(crate) fn top_port(
     t: &mut Txn<'_>,
-    m: sc_core::id::ModuleId,
+    m: craft_core::id::ModuleId,
     name: &str,
     dir: PortDir,
     n: NetId,
@@ -372,13 +378,13 @@ pub(crate) fn flat_timer(db: &Db) -> Timer {
     t
 }
 
-pub(crate) fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, sc_api::diag::Diagnostic> {
+pub(crate) fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, craft_api::diag::Diagnostic> {
     let snap = db.snapshot();
     let (mut t, _) = Timer::new_seeded(
         &snap,
         &knobs(),
         &WireKnobs::default(),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         (cut, s),
         &Job::new(None),
     )?;
@@ -405,7 +411,7 @@ fn exchange_in(
     top: &Db,
     block: &Db,
     max_rounds: usize,
-) -> Result<Exchanged, sc_api::diag::Diagnostic> {
+) -> Result<Exchanged, craft_api::diag::Diagnostic> {
     let (first, _) = cut_timer(top).cut_boundary(SC)?;
     let (k, w) = (knobs(), WireKnobs::default());
     let x = exchange_rounds(
@@ -428,7 +434,7 @@ fn exchange_in(
     })
 }
 
-fn exchange(top: &Db, block: &Db) -> Result<Exchanged, sc_api::diag::Diagnostic> {
+fn exchange(top: &Db, block: &Db) -> Result<Exchanged, craft_api::diag::Diagnostic> {
     exchange_in(top, block, MAX_ROUNDS)
 }
 
@@ -640,7 +646,7 @@ fn a_cut_pin_no_launch_reaches_has_the_check_slew_apart_from_its_times() {
     let top = top_db(&[("b1", false)], "set_input_transition 0.3 [get_ports c]\n");
     let mut t = cut_timer(&top);
     let (ctx, _) = t
-        .cut_boundary_with_rules(SC, &sc_kernel::Job::new(None))
+        .cut_boundary_with_rules(SC, &craft_kernel::Job::new(None))
         .unwrap();
     let PortTimes::Start {
         arrival,
@@ -710,7 +716,7 @@ fn seeds_are_refused_where_they_do_not_hold() {
         &snap,
         &steiner,
         &WireKnobs::default(),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         (true, Seeding::Blocks(Arc::new(first))),
         &Job::new(None),
     )
@@ -865,7 +871,7 @@ fn seeded_plain() -> Timer {
 /// other side: the seeds are refused with `TIM0832` for a design that has them.
 #[test]
 fn stored_parasitics_refuse_the_seeds() {
-    use sc_db::{RcNet, RcNode};
+    use craft_db::{RcNet, RcNode};
     let mut top = top_db(&[("b1", false)], "");
     let (first, _) = cut_timer(&top).cut_boundary(SC).unwrap();
     let snap = top.snapshot();
@@ -1030,12 +1036,12 @@ fn a_through_path_pin_of_a_block_timer_reads_the_flat_slack_in_gain() {
     }
 }
 
-fn inst_named(db: &Db, name: &str) -> sc_core::id::InstId {
+fn inst_named(db: &Db, name: &str) -> craft_core::id::InstId {
     let snap = db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
         .find(|&i| *d.insts.alive.get(i) && d.inst_local(i) == name)
-        .map_or_else(|| panic!("inst {name}"), sc_core::id::InstId::new)
+        .map_or_else(|| panic!("inst {name}"), craft_core::id::InstId::new)
 }
 
 /// The key of a view of a whole design with the knobs of the tests.
@@ -1054,7 +1060,7 @@ fn plain_key() -> sc_timing::TimingKey {
 fn view_slacks(
     t: &mut sc_timing::Timing,
     db: &Db,
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     sync: bool,
 ) -> Vec<Option<u64>> {
     let g = t.gain(db, env).unwrap();
@@ -1075,7 +1081,7 @@ fn view_slacks(
 /// fresh on the edited block reads, and the edit moved the values.
 #[test]
 fn a_seeded_gain_view_after_a_sync_equals_a_fresh_seeded_build() {
-    use sc_kernel::{Analyses, Env};
+    use craft_kernel::{Analyses, Env};
     use sc_timing::{Timing, TimingKey};
     let mut s = gain_setup();
     let mut env = Env::default();
@@ -1137,7 +1143,7 @@ fn a_timing_key_compares_its_seeding_by_identity() {
 }
 
 /// The module and the net of `net` in module `module` of `db`.
-fn net_of(db: &Db, module: &str, net: &str) -> (sc_core::id::ModuleId, NetId) {
+fn net_of(db: &Db, module: &str, net: &str) -> (craft_core::id::ModuleId, NetId) {
     let snap = db.snapshot();
     let d = &snap.design;
     let m = (0..d.modules.len())
@@ -1150,13 +1156,13 @@ fn net_of(db: &Db, module: &str, net: &str) -> (sc_core::id::ModuleId, NetId) {
                 && d.net_local(NetId::new(n)) == net
         })
         .unwrap_or_else(|| panic!("net {net}"));
-    (sc_core::id::ModuleId::new(m), NetId::new(n))
+    (craft_core::id::ModuleId::new(m), NetId::new(n))
 }
 
 /// The load that a boundary read gives at the root net `net` of `module`, in a view built with
 /// the key `key`.
 fn root_load(db: &Db, key: sc_timing::TimingKey, module: &str, net: &str) -> f64 {
-    use sc_kernel::{Analyses, Env};
+    use craft_kernel::{Analyses, Env};
     let mut env = Env::default();
     let (m, n) = net_of(db, module, net);
     let mut an = Analyses::new();
@@ -1293,7 +1299,7 @@ fn the_fanout_of_the_other_side_is_carried_and_checked_at_the_driver() {
 
 /// The block `ft`: its input `i` is its output `z` (one net, an `assign z = i`), and the net has
 /// two sinks of its own, the buffer `g` and the register `rb`.
-fn add_feedthrough(t: &mut Txn<'_>, m: sc_core::id::ModuleId) {
+fn add_feedthrough(t: &mut Txn<'_>, m: craft_core::id::ModuleId) {
     let n: Vec<NetId> = ["clk", "n", "w", "bq"]
         .iter()
         .map(|x| net(t, m, x))
@@ -1360,7 +1366,7 @@ fn feedthrough_top_db(sdc: &str) -> Db {
     );
     for (name, i, z) in [("u0", n[0], n[1]), ("u1", n[1], n[2])] {
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(ft))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::Module(ft))
             .unwrap();
         for (p, x) in [("clk", clk), ("i", i), ("z", z)] {
             let pin = t.add_pin(u, p).unwrap();

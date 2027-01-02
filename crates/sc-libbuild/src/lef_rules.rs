@@ -1,10 +1,10 @@
-//! Maps `sc-lef`'s micron/string routing, `LEF58_*`, antenna and non-default rules into
-//! `sc_db::library`'s DBU/`LayerId` rule types.
+//! Maps `craft-lef`'s micron/string routing, `LEF58_*`, antenna and non-default rules into
+//! `craft_db::library`'s DBU/`LayerId` rule types.
 
-use sc_core::geom::Dbu;
-use sc_core::id::LayerId;
-use sc_db::library as db;
-use sc_lef as lef;
+use craft_core::geom::Dbu;
+use craft_core::id::LayerId;
+use craft_db::library as db;
+use craft_lef as lef;
 
 fn opt<A: Copy, B>(v: Option<A>, f: &mut impl FnMut(A) -> B) -> Option<B> {
     v.map(&mut *f)
@@ -92,7 +92,7 @@ fn antenna_rules(a: &lef::AntennaRules) -> db::AntennaRules {
     }
 }
 
-/// Maps `sc-lef`'s non-default rule into `sc-db`'s `NonDefaultRule`.
+/// Maps `craft-lef`'s non-default rule into `craft-db`'s `NonDefaultRule`.
 pub(crate) fn non_default(
     src: &lef::NonDefaultRule,
     f: &mut impl FnMut(f64) -> Dbu,
@@ -117,7 +117,7 @@ pub(crate) fn non_default(
     }
 }
 
-/// Maps `sc-lef`'s pin antenna data into `sc-db`'s `PinAntenna`.
+/// Maps `craft-lef`'s pin antenna data into `craft-db`'s `PinAntenna`.
 pub(crate) fn pin_antenna(
     src: &lef::PinAntenna,
     g: &mut impl FnMut(&String) -> LayerId,
@@ -189,7 +189,7 @@ fn cut_class(c: &lef::CutClass, f: &mut impl FnMut(f64) -> Dbu) -> db::CutClass 
     }
 }
 
-/// Maps `sc-lef`'s layer routing rules into `sc-db`'s `LayerRules`, passing classic LEF lengths
+/// Maps `craft-lef`'s layer routing rules into `craft-db`'s `LayerRules`, passing classic LEF lengths
 /// through `f`, `LEF58_*` property lengths through `h`, and layer names through `g`.
 pub(crate) fn layer_rules(
     src: &lef::LayerRules,

@@ -7,7 +7,7 @@
     reason = "test code"
 )]
 
-use sc_db::PortDir;
+use craft_db::PortDir;
 use sc_opt::{Entry, Hier, Link, SegError};
 
 use crate::common::{World, inst, pin_of, port, sub};
@@ -21,9 +21,9 @@ fn driver_in_the_top_with_sinks_in_two_children() {
     let m1 = t.add_module("m1");
     let m2 = t.add_module("m2");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
-    let n2 = t.add_net(sc_db::ROOT_SCOPE, "n2", m2).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let n2 = t.add_net(craft_db::ROOT_SCOPE, "n2", m2).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n1);
     port(&mut t, m2, "p", PortDir::Input, n2);
     let d = inst(&w.libs, &mut t, top, "d", "INV1", &[("Y", a)]);
@@ -56,7 +56,7 @@ fn driver_in_the_top_with_sinks_in_two_children() {
     assert!(root.ports.is_empty());
     let one = &segs.segs[1];
     let p1 = d_.module_ports(m1)[0];
-    assert_eq!(one.entry, Entry::Port(sc_core::id::PortId::new(p1)));
+    assert_eq!(one.entry, Entry::Port(craft_core::id::PortId::new(p1)));
     assert_eq!(one.parent, Some(0));
     assert_eq!(one.depth, 1);
     assert_eq!(one.sinks, [pin_of(d_, s1, "A"), pin_of(d_, s1b, "A")]);
@@ -80,9 +80,9 @@ fn driver_in_a_child_with_sinks_in_the_parent() {
     let m1 = t.add_module("m1");
     let m2 = t.add_module("m2");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
-    let n2 = t.add_net(sc_db::ROOT_SCOPE, "n2", m2).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let n2 = t.add_net(craft_db::ROOT_SCOPE, "n2", m2).unwrap();
     let q = port(&mut t, m1, "q", PortDir::Output, n1);
     port(&mut t, m2, "p", PortDir::Input, n2);
     let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("Y", n1)]);
@@ -140,9 +140,9 @@ fn driver_in_a_grandchild() {
     let mid = t.add_module("mid");
     let leaf = t.add_module("leaf");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "b", mid).unwrap();
-    let c = t.add_net(sc_db::ROOT_SCOPE, "c", leaf).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "b", mid).unwrap();
+    let c = t.add_net(craft_db::ROOT_SCOPE, "c", leaf).unwrap();
     port(&mut t, mid, "q", PortDir::Output, b);
     port(&mut t, leaf, "q", PortDir::Output, c);
     let y = inst(&w.libs, &mut t, leaf, "y", "INV1", &[("Y", c)]);
@@ -174,9 +174,9 @@ fn a_net_bound_to_two_output_ports() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "b", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
     let q1 = port(&mut t, m1, "q1", PortDir::Output, n1);
     let q2 = port(&mut t, m1, "q2", PortDir::Output, n1);
     inst(&w.libs, &mut t, m1, "y", "INV1", &[("Y", n1)]);
@@ -207,7 +207,7 @@ fn a_top_input_port_is_the_driver() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     let pi = port(&mut t, top, "in", PortDir::Input, a);
     let po = port(&mut t, top, "out", PortDir::Output, a);
     let s = inst(&w.libs, &mut t, top, "s", "INV1", &[("A", a)]);
@@ -234,8 +234,8 @@ fn a_boundary_to_a_net_already_reached_is_a_cycle() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
     let p = port(&mut t, m1, "p", PortDir::Input, n1);
     let q = port(&mut t, m1, "q", PortDir::Input, n1);
     inst(&w.libs, &mut t, top, "d", "INV1", &[("Y", a)]);
@@ -270,9 +270,9 @@ fn nets_without_one_driver_are_refused() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let none = t.add_net(sc_db::ROOT_SCOPE, "none", top).unwrap();
-    let two = t.add_net(sc_db::ROOT_SCOPE, "two", top).unwrap();
-    let tri = t.add_net(sc_db::ROOT_SCOPE, "tri", top).unwrap();
+    let none = t.add_net(craft_db::ROOT_SCOPE, "none", top).unwrap();
+    let two = t.add_net(craft_db::ROOT_SCOPE, "two", top).unwrap();
+    let tri = t.add_net(craft_db::ROOT_SCOPE, "tri", top).unwrap();
     inst(&w.libs, &mut t, top, "s", "INV1", &[("A", none)]);
     let d1 = inst(&w.libs, &mut t, top, "d1", "INV1", &[("Y", two)]);
     let d2 = inst(&w.libs, &mut t, top, "d2", "INV1", &[("Y", two)]);
@@ -303,9 +303,9 @@ fn a_net_with_a_bidirectional_terminal_is_kept_whole() {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clean = t.add_net(sc_db::ROOT_SCOPE, "clean", top).unwrap();
-    let tri = t.add_net(sc_db::ROOT_SCOPE, "tri", top).unwrap();
-    let wide = t.add_net(sc_db::ROOT_SCOPE, "wide", top).unwrap();
+    let clean = t.add_net(craft_db::ROOT_SCOPE, "clean", top).unwrap();
+    let tri = t.add_net(craft_db::ROOT_SCOPE, "tri", top).unwrap();
+    let wide = t.add_net(craft_db::ROOT_SCOPE, "wide", top).unwrap();
     inst(&w.libs, &mut t, top, "d0", "INV1", &[("Y", clean)]);
     inst(&w.libs, &mut t, top, "s0", "INV1", &[("A", clean)]);
     inst(&w.libs, &mut t, top, "io", "TRI", &[("IO", tri)]);
@@ -328,8 +328,8 @@ fn a_shared_module_is_db0225() {
     let top = t.add_module("top");
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let n1 = t.add_net(sc_db::ROOT_SCOPE, "n1", m1).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let n1 = t.add_net(craft_db::ROOT_SCOPE, "n1", m1).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n1);
     sub(&mut t, top, "u1", m1, &[("p", a)]);
     sub(&mut t, top, "u2", m1, &[("p", a)]);
@@ -337,7 +337,7 @@ fn a_shared_module_is_db0225() {
     let snap = w.db.snapshot();
     let e = Hier::new(&snap.design, &w.libs).unwrap_err();
     assert_eq!(e.code().as_str(), "DB0225");
-    assert_eq!(e.severity(), sc_api::diag::Severity::Error);
+    assert_eq!(e.severity(), craft_api::diag::Severity::Error);
     assert_eq!(
         e.message,
         "module `m1` is instantiated more than once (1 more, such as `u2`); run `design.flatten`, or `synthesize -from uniquify -to uniquify`, first"
@@ -349,14 +349,14 @@ fn a_shared_module_is_db0225() {
 /// of the top.
 struct Blocks {
     w: World,
-    a: sc_core::id::NetId,
-    y0: sc_core::id::NetId,
-    u: [sc_core::id::InstId; 2],
-    inner: sc_core::id::InstId,
+    a: craft_core::id::NetId,
+    y0: craft_core::id::NetId,
+    u: [craft_core::id::InstId; 2],
+    inner: craft_core::id::InstId,
     /// A net inside `blk` that no port of it reaches: a gate drives a gate.
-    inside: sc_core::id::NetId,
-    d: sc_core::id::InstId,
-    load: sc_core::id::InstId,
+    inside: craft_core::id::NetId,
+    d: craft_core::id::InstId,
+    load: craft_core::id::InstId,
 }
 
 fn blocks() -> Blocks {
@@ -365,22 +365,22 @@ fn blocks() -> Blocks {
     let top = t.add_module("top");
     let blk = t.add_module("blk");
     t.set_top(Some(top)).unwrap();
-    let bi = t.add_net(sc_db::ROOT_SCOPE, "i", blk).unwrap();
-    let bo = t.add_net(sc_db::ROOT_SCOPE, "o", blk).unwrap();
+    let bi = t.add_net(craft_db::ROOT_SCOPE, "i", blk).unwrap();
+    let bo = t.add_net(craft_db::ROOT_SCOPE, "o", blk).unwrap();
     port(&mut t, blk, "i", PortDir::Input, bi);
     port(&mut t, blk, "o", PortDir::Output, bo);
     let inner = inst(&w.libs, &mut t, blk, "g", "INV1", &[("A", bi), ("Y", bo)]);
-    let inside = t.add_net(sc_db::ROOT_SCOPE, "m", blk).unwrap();
+    let inside = t.add_net(craft_db::ROOT_SCOPE, "m", blk).unwrap();
     inst(&w.libs, &mut t, blk, "g1", "INV1", &[("Y", inside)]);
     inst(&w.libs, &mut t, blk, "g2", "INV1", &[("A", inside)]);
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-    let y0 = t.add_net(sc_db::ROOT_SCOPE, "y0", top).unwrap();
-    let y1 = t.add_net(sc_db::ROOT_SCOPE, "y1", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+    let y0 = t.add_net(craft_db::ROOT_SCOPE, "y0", top).unwrap();
+    let y1 = t.add_net(craft_db::ROOT_SCOPE, "y1", top).unwrap();
     let d = inst(&w.libs, &mut t, top, "d", "INV1", &[("Y", a)]);
     let load = inst(&w.libs, &mut t, top, "load", "INV1", &[("A", y0)]);
     let u0 = sub(&mut t, top, "u0", blk, &[("i", a), ("o", y0)]);
     let u1 = sub(&mut t, top, "u1", blk, &[("i", a), ("o", y1)]);
-    sc_db::set_block(&mut t, "blk").unwrap();
+    craft_db::set_block(&mut t, "blk").unwrap();
     let _ = t.commit("design");
     Blocks {
         w,
@@ -454,7 +454,7 @@ fn a_shared_module_inside_a_block_is_not_entered_by_the_cut_index() {
             if inside_block { blk } else { leaf },
             &[],
         );
-        sc_db::set_block(&mut t, "blk").unwrap();
+        craft_db::set_block(&mut t, "blk").unwrap();
         let _ = t.commit("design");
         w
     };

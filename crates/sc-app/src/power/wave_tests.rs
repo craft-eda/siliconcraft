@@ -100,10 +100,10 @@ pub(super) fn trace() -> String {
 
 fn read(
     reg: &crate::registry::Registry,
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     file: &str,
     extra: &Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     let mut p = json!({"path": file, "scope": "tb/top"});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -559,9 +559,9 @@ fn a_saif_file_and_a_vcd_of_the_same_simulation_give_the_same_annotation() {
 
 #[test]
 fn an_fst_file_gives_what_its_vcd_twin_gives() {
-    // The same simulation of Icarus Verilog as a VCD and as an FST (`crates/sc-wave/tests/data`).
+    // The same simulation of Icarus Verilog as a VCD and as an FST (`crates/craft-wave/tests/data`).
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR").unwrap();
-    let data = std::path::Path::new(&manifest).join("../sc-wave/tests/data");
+    let data = std::path::Path::new(&manifest).join("../craft-wave/tests/data");
     let dir = tempfile::tempdir().unwrap();
     let netlist = "module top (clk, a, u, cnt, sh, g, z);
   input clk;

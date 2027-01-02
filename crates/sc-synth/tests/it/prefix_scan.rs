@@ -15,9 +15,9 @@
     reason = "tests; g, p are the generate and propagate terms, c the carries, x the operand"
 )]
 
-use sc_core::id::DpRegionId;
+use craft_core::id::DpRegionId;
+use craft_word::{Bits, Evaluator, OpKind, OpSpec, Val, ValueId, WModuleId, WordIr};
 use sc_synth::prefix_scan::{ModuleScans, PatternKind, Scan, ScanCounts, ScanKind, Sig, analyse};
-use sc_word::{Bits, Evaluator, OpKind, OpSpec, Val, ValueId, WModuleId, WordIr};
 
 struct M {
     ir: WordIr,
@@ -151,8 +151,8 @@ fn check_scan(m: &M, found: &ModuleScans, scan: &Scan) {
             let g = aig.gate(n).unwrap();
             let v = |l: Sig| value[l.node() as usize] ^ l.is_compl();
             value[n] = match g.kind {
-                sc_logic::Kind::And => v(g.fanins[0]) & v(g.fanins[1]),
-                sc_logic::Kind::Xor => v(g.fanins[0]) ^ v(g.fanins[1]),
+                craft_logic::Kind::And => v(g.fanins[0]) & v(g.fanins[1]),
+                craft_logic::Kind::Xor => v(g.fanins[0]) ^ v(g.fanins[1]),
             };
         }
         let ev = |s: Sig| value[s.node() as usize] ^ s.is_compl();
@@ -471,7 +471,7 @@ fn the_analysis_changes_nothing_and_counts_marked_ops() {
     assert_eq!(found.patterns.len(), 1);
     assert!(!found.patterns[0].marked);
 
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     let tag = t.add_dp_region("r0");
     let _ = t.commit("regions");

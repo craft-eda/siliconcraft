@@ -15,8 +15,8 @@
 //! (and the IDs of their nodes) are the same at any thread count. Each part sizes its arrays by
 //! its own sinks; the peak is the threads times the largest part.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 
 use crate::build::Sink;
 use crate::dme::{Cx, NONE, Node, greedy};
@@ -129,7 +129,7 @@ pub fn clusters(sinks: &[Sink], part: Vec<u32>, cx: &Cx<'_>) -> Result<Vec<Clust
         if todo.is_empty() {
             break;
         }
-        let made = sc_kernel::try_map(&todo, |_, &(_, v)| try_cluster(sinks, v, cx))?;
+        let made = craft_kernel::try_map(&todo, |_, &(_, v)| try_cluster(sinks, v, cx))?;
         let mut next = Vec::with_capacity(parts.len() + todo.len());
         let mut made = made.into_iter();
         for p in parts {
@@ -192,11 +192,11 @@ pub(crate) fn groups(
         }
         let c = part_centroid(sinks, p);
         p.iter()
-            .all(|&s| sc_core::geom::manhattan(sinks[s as usize].at, c) <= reach)
+            .all(|&s| craft_core::geom::manhattan(sinks[s as usize].at, c) <= reach)
     };
     let mut done: Vec<(bool, Vec<u32>)> = vec![(false, part)];
     while done.iter().any(|(ok, _)| !ok) {
-        let checked = sc_kernel::try_map(&done, |_, (ok, p)| Ok(*ok || fits(p)))?;
+        let checked = craft_kernel::try_map(&done, |_, (ok, p)| Ok(*ok || fits(p)))?;
         let mut next = Vec::with_capacity(done.len() * 2);
         for ((_, p), ok) in done.into_iter().zip(checked) {
             if ok {

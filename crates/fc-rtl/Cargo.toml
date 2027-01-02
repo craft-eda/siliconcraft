@@ -1,0 +1,31 @@
+[package]
+autotests = false
+name = "fc-rtl"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `fuzz_one` and fakes for the fuzz crate and other tests.
+testing = []
+# Seeded faults of the mapping rules, used only by the mutation control tests.
+mutation-controls = []
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+craft-model = { path = "../craft-model" }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["unbounded_depth"] }
+
+[dev-dependencies]
+# Turns on the mutation controls for the tests of this crate (a dev-dependency edge).
+fc-rtl = { path = ".", features = ["mutation-controls"] }
+craft-model = { path = "../craft-model", features = ["mutation-controls"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

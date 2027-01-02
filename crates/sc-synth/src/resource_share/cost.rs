@@ -24,7 +24,7 @@
 //! An operand mux is 3 ANDs a bit of the wider arm, or 1 when one arm is a constant. These are
 //! estimates for a decision, not a measure: the area that counts is measured after the map.
 
-use sc_word::{OpKind, Pred};
+use craft_word::{OpKind, Pred};
 
 /// What the estimate knows of an operand.
 #[derive(Clone, Copy, Debug)]

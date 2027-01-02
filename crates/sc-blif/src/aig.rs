@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
-use sc_aiger::{Aig, AigAnd, SymKind, Symbol};
-use sc_api::diag::Diagnostic;
+use craft_aiger::{Aig, AigAnd, SymKind, Symbol};
+use craft_api::diag::Diagnostic;
 
 use crate::codes::{BLF0007, BLF0011, BLF0012, BLF0013};
 use crate::model::Model;

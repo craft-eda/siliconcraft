@@ -1,10 +1,10 @@
 //! The floorplan part.
 
+use craft_core::geom::Orient;
 use sc_bundle::{
     BlockKind, FLOORPLAN_FILE, Floorplan, FloorplanWriter, Netlist, ORIENT_CODES, Routing,
     orient_code, orient_of_code,
 };
-use sc_core::geom::Orient;
 use serde_json::json;
 
 use crate::fixture::{

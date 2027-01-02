@@ -10,7 +10,7 @@
     reason = "test helpers unwrap; the construct tests list every row"
 )]
 
-use sc_api::diag::{Diagnostic, Location, Severity};
+use craft_api::diag::{Diagnostic, Location, Severity};
 use sc_saif::{Content, Instance, Saif, read};
 
 mod constructs;

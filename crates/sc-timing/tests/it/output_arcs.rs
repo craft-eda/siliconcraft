@@ -5,14 +5,14 @@
 
 use std::sync::Arc;
 
-use sc_core::id::LibCellId;
-use sc_db::{LibSet, LoadedLib};
+use craft_core::id::LibCellId;
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, TechRc, build_multi_rc};
 use sc_timing::Rf;
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 
 fn file(name: &str) -> SourceFile {
-    let path = sc_testdata::asap7().join(name);
+    let path = craft_testdata::asap7().join(name);
     SourceFile {
         bytes: std::fs::read(&path).unwrap(),
         path: path.display().to_string(),

@@ -7,7 +7,7 @@
 //! range followed by its spare slots.
 //!
 //! Every table is made in parallel: the length of each row, a prefix sum for the IDs, then each
-//! row written into its own slice, cut by cost (`sc_kernel::cost_ranges`). Errors are found
+//! row written into its own slice, cut by cost (`craft_kernel::cost_ranges`). Errors are found
 //! with a filter that keeps order and raised from the lowest index, phase by phase. Memory is
 //! bounded by the tables themselves plus a temporary row table of 16 bytes per arc and the
 //! merge buffer of the sorts, whatever the thread count. Serial: the cut points, the level
@@ -15,10 +15,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Csr;
-use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{
+use craft_api::diag::Diagnostic;
+use craft_db::Csr;
+use craft_db::library::ArcKind as LibArcKind;
+use craft_kernel::{
     Job, Levels, compact, cost_ranges, csr_by_rows, csr_from_pairs, exclusive_scan, fill_rows,
     for_ranges_mut, map_range, row_offsets, scatter, sort_by_key,
 };

@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::Event;
+use craft_api::diag::Diagnostic;
+use craft_api::event::Event;
 
 use super::{Sink, io_error};
 
@@ -59,7 +59,7 @@ impl Sink for JsonlSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::event::{EventBody, StepStatus, TaskKey};
+    use craft_api::event::{EventBody, StepStatus, TaskKey};
     use std::collections::BTreeMap;
 
     #[test]
@@ -78,8 +78,8 @@ mod tests {
                     task: Some(TaskKey(2)),
                     seq: 0,
                     diagnostic: Box::new(
-                        Diagnostic::new(sc_api::diag::API0001, "hello")
-                            .with_severity(sc_api::diag::Severity::Note),
+                        Diagnostic::new(craft_api::diag::API0001, "hello")
+                            .with_severity(craft_api::diag::Severity::Note),
                     ),
                 },
             },

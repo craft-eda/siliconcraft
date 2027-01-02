@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::{InstId, LayerId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_core::id::{InstId, LayerId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     ArcKind, DelayKind, FnVar, Function, Layer, LayerKind, MasterPin, Nldm, PinDirection, Sense,
     SeqKind, Sequential, Shape, Thresholds, TimingArc,
 };
-use sc_db::{Db, LibSet, MasterRef, Snapshot, Txn};
+use craft_db::{Db, LibSet, MasterRef, Snapshot, Txn};
 
 use crate::delay::testlib::{a_y, constant, library, master, nldm, pin, set};
 use crate::delay::{ArcModel, PackedLib};
@@ -68,12 +68,12 @@ impl Toy {
     pub(crate) fn inv(&mut self, name: &str) -> (SrcPin, SrcPin) {
         let c = self.cell(vec![(0, 1, LINE)]);
         let a = self.add_pin(
-            &sc_core::hier_name::object(name, "A"),
+            &craft_core::hier_name::object(name, "A"),
             PinKind::CellIn,
             Some((c, 0)),
         );
         let y = self.add_pin(
-            &sc_core::hier_name::object(name, "Y"),
+            &craft_core::hier_name::object(name, "Y"),
             PinKind::CellOut,
             Some((c, 1)),
         );
@@ -330,18 +330,18 @@ pub(crate) fn scope_for<'n>(
     t: &Txn<'_>,
     module: ModuleId,
     name: &'n str,
-) -> (sc_core::id::ScopeId, &'n str) {
-    use sc_core::names::NameLookup;
+) -> (craft_core::id::ScopeId, &'n str) {
+    use craft_core::names::NameLookup;
     let d = t.design();
-    sc_core::hier_name::scopes(name)
+    craft_core::hier_name::scopes(name)
         .find_map(|(prefix, local)| {
             (0..d.scopes.len())
-                .map(|i| sc_core::id::ScopeId::new(i + 1))
+                .map(|i| craft_core::id::ScopeId::new(i + 1))
                 .find(|&s| {
                     d.scopes.owner_of(s) == Some(module)
                         && d.scopes.path_of(s).is_some_and(|p| d.name(p) == prefix)
                 })
                 .map(|s| (s, local))
         })
-        .unwrap_or((sc_core::id::ScopeId::ROOT, name))
+        .unwrap_or((craft_core::id::ScopeId::ROOT, name))
 }

@@ -6,7 +6,7 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_bit::{BModuleId, BitIr};
+use craft_bit::{BModuleId, BitIr};
 use sc_synth::MatchLib;
 use sc_synth::inline::{find_pins, inout_warnings, pin_buffer, plan_flat};
 
@@ -117,8 +117,8 @@ fn an_inout_warning_of_a_kept_content_names_the_instance_where_the_pattern_match
 
 #[test]
 fn a_planned_buffer_that_no_copy_takes_is_an_internal_error() {
-    use sc_bit::flat::PinBuffer;
-    use sc_core::id::LibCellId;
+    use craft_bit::flat::PinBuffer;
+    use craft_core::id::LibCellId;
     use sc_synth::inline::{PinHold, copy_shared};
     let (ir, top, mid) = kept_parent();
     let leaf = ir

@@ -1,9 +1,9 @@
 //! The input of the candidate generator: one stage of a path and what it needs to know.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_buffer::{BufferCell, Sizes, StageDetail, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
 
 /// What kind of stage this is. Only [`Class::Data`] gets candidates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

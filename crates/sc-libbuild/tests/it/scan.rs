@@ -2,8 +2,8 @@
 //! the function of the cell.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Severity;
-use sc_db::library::{FnVar, Function, Master, ScanSource, SeqKind};
+use craft_api::diag::Severity;
+use craft_db::library::{FnVar, Function, Master, ScanSource, SeqKind};
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, build, build_multi};
 
 fn read(path: &std::path::Path) -> SourceFile {
@@ -16,7 +16,7 @@ fn read(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static sc_libbuild::Built {
     static B: std::sync::OnceLock<sc_libbuild::Built> = std::sync::OnceLock::new();
     B.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -35,7 +35,7 @@ fn sky130() -> &'static sc_libbuild::Built {
 fn asap7() -> &'static sc_libbuild::Built {
     static B: std::sync::OnceLock<sc_libbuild::Built> = std::sync::OnceLock::new();
     B.get_or_init(|| {
-        let dir = sc_testdata::asap7();
+        let dir = craft_testdata::asap7();
         let names = [
             "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
             "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",

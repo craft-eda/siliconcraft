@@ -1,6 +1,6 @@
 //! Trees computed by hand.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_cts::{LevelCluster, NodeKind, TreeBuilder, TreeInput, WireRc, evaluate};
 
 use crate::common::{WIRE, build, limits, model, sink};
@@ -141,7 +141,7 @@ fn the_level_builder_delays_the_registers_of_a_gate() {
             },
             &m,
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
@@ -302,7 +302,7 @@ fn the_tuning_slows_the_early_subtree_by_its_slack() {
         &m,
         &lim,
         8,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     let after = evaluate(&b, &sinks, &m, 1000.0);
@@ -343,7 +343,7 @@ fn the_balance_pads_down_to_the_resolution_of_the_knobs() {
         sc_cts::Rule::Resolution,
         8,
         None,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     let after = evaluate(&b, &sinks, &m, 1000.0);
@@ -558,7 +558,7 @@ impl sc_cts::DelayModel for GateLoaded {
         #[allow(clippy::cast_precision_loss, reason = "a test length")]
         let wire = leaves
             .iter()
-            .map(|l| sc_core::geom::manhattan(at, l.at))
+            .map(|l| craft_core::geom::manhattan(at, l.at))
             .sum::<i64>() as f64;
         let (d, slew) = match drive {
             sc_cts::model::Drive::Root(Some(3)) => {
@@ -624,7 +624,7 @@ fn gated_tree() -> (sc_cts::Built, [sc_cts::Sink; 2], GateLoaded, f64) {
 fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     let mut lim = limits();
     lim.max_slew_ps = 1.0e9;
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut b, sinks, m, floor) = gated_tree();
     let out = sc_cts::tune_to(
         &mut b,
@@ -645,7 +645,10 @@ fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     let at = b.nodes[1].at;
     assert!(at.x > 0 && at.x % 10 == 0 && at.y % 10 == 0, "{at:?}");
     assert_eq!(b.nodes.len(), 4);
-    assert_eq!(b.nodes[1].wire_dbu, sc_core::geom::manhattan(p(0, 0), at));
+    assert_eq!(
+        b.nodes[1].wire_dbu,
+        craft_core::geom::manhattan(p(0, 0), at)
+    );
     // Without sites, nothing below a delay stage moves it.
     let (mut b0, _, _, _) = gated_tree();
     sc_cts::tune_to(
@@ -674,7 +677,7 @@ fn the_stem_keeps_the_slew_limit_at_the_largest_input_slew_of_the_gate() {
     let mut lim = limits();
     let limit = 100.0;
     lim.max_slew_ps = limit / lim.share;
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut b, sinks, m, floor) = gated_tree();
     // 70 ps more than the latest needs 875 units of stem: 63.75 ps of slew at an input slew of
     // 0, 113.75 at the limit.

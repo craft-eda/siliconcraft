@@ -14,10 +14,10 @@
 
 use std::borrow::Cow;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, PinId};
-use sc_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, PinId};
+use craft_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce};
 
 use crate::rank::{TopShare, rank_desc, top_shares};
 use crate::resource::ResourceModel;

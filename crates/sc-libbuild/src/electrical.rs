@@ -7,19 +7,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::library::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::library::{
     ArcKind, ClearPresetValue, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master,
     MasterPin, MinPeriod, MinPulseWidth, Nldm, PinDirection, PinThresholds, PinUse, ScanSource,
     SdfCond, SdfEdges, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar, Thresholds,
     TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
 };
-use sc_format::{Span, Spanned};
-use sc_liberty::{
+use craft_format::{Span, Spanned};
+use craft_liberty::{
     Cell, Library, Pin, SdfEdges as LibSdfEdges, SeqKind as LibSeqKind, TableKind, Timing,
 };
-use sc_liberty::{Table as LibTable, Template, expr};
-use sc_text::num::Num;
+use craft_liberty::{Table as LibTable, Template, expr};
+use craft_text::num::Num;
 
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
@@ -1048,7 +1048,7 @@ fn clock_gate(
 
 fn sequential(
     env: &Env<'_>,
-    s: &sc_liberty::Seq,
+    s: &craft_liberty::Seq,
     resolve: &dyn Fn(&str) -> Option<FnVar>,
     ctx: &mut Ctx,
 ) -> Option<Sequential> {
@@ -1608,7 +1608,7 @@ fn table_vars_allowed(
 
 /// The `lu_table_template` of this name. A `power_lut_template` is a separate namespace in
 /// Liberty and never serves a timing table.
-fn timing_template<'a>(env: &Env<'a>, name: &str) -> Option<&'a sc_liberty::Template> {
+fn timing_template<'a>(env: &Env<'a>, name: &str) -> Option<&'a craft_liberty::Template> {
     env.lib
         .templates
         .iter()
@@ -1773,8 +1773,8 @@ fn table(env: &Env<'_>, t: &LibTable, ctx: &mut Ctx) -> Option<Table> {
 pub(crate) mod tests {
     use std::sync::OnceLock;
 
-    use sc_api::diag::{Diagnostic, Severity};
-    use sc_db::library::{ClearPresetValue, Function, TableVar};
+    use craft_api::diag::{Diagnostic, Severity};
+    use craft_db::library::{ClearPresetValue, Function, TableVar};
 
     use super::*;
     use crate::physical::tests::{TECH, lef};
@@ -1817,7 +1817,7 @@ pub(crate) mod tests {
         header: &str,
         body: &str,
         lef_src: &str,
-        change: impl FnOnce(&mut sc_liberty::Library),
+        change: impl FnOnce(&mut craft_liberty::Library),
     ) -> (Vec<Master>, Vec<Diagnostic>) {
         let (masters, mut diags) = run_all(header, body, lef_src, change);
         diags.retain(|d| !d.message.starts_with("cell without area"));
@@ -1829,10 +1829,10 @@ pub(crate) mod tests {
         header: &str,
         body: &str,
         lef_src: &str,
-        change: impl FnOnce(&mut sc_liberty::Library),
+        change: impl FnOnce(&mut craft_liberty::Library),
     ) -> (Vec<Master>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{body}\n}}\n");
-        let mut lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         change(&mut lib);
         let mut masters = masters_of(lef_src);
         let mut ctx = Ctx::new();
@@ -1844,7 +1844,7 @@ pub(crate) mod tests {
     }
 
     /// The library thresholds, without the notes for the defaults (the fixtures leave them out).
-    fn library_thresholds(lib: &sc_liberty::Library, file: &str, ctx: &mut Ctx) -> Thresholds {
+    fn library_thresholds(lib: &craft_liberty::Library, file: &str, ctx: &mut Ctx) -> Thresholds {
         let mut scratch = Ctx::new();
         let t = units::thresholds(lib, file, &mut scratch);
         for d in scratch.finish() {
@@ -1861,7 +1861,7 @@ pub(crate) mod tests {
 
     fn wire_loads_of(extra: &str) -> (WireLoads, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{NS_PF}\n{extra}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let un = units::from_liberty(&lib, "t.lib", &mut ctx).unwrap();
         let w = wire_loads(&lib, "t.lib", un, &mut ctx);
@@ -1941,7 +1941,7 @@ pub(crate) mod tests {
              cell (c) {{ pin (A) {{ direction : input; capacitance : 0.002; fanout_load : 2; }} \
              pin (Y) {{ direction : output; function : \"!A\"; max_fanout : 4; }} }} }}\n"
         );
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let un = units::from_liberty(&lib, "t.lib", &mut ctx).unwrap();
         let th = library_thresholds(&lib, "t.lib", &mut ctx);
@@ -1980,7 +1980,7 @@ pub(crate) mod tests {
         let cell = "cell (inv) { pin (A) { direction : input; capacitance : 0.002; max_transition : 0.1; } pin (Y) { direction : output; function : \"!A\"; } }";
         let (mut masters, _) = run(NS_PF, &format!("{TPL}\n{cell}"), INV_LEF);
         let src = format!("library (t) {{\n{NS_PF}\n{TPL}\n{cell}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let first = DesignRules {
             max_transition_ps: Some(1500.0),
             max_cap_ff: Some(50.0),
@@ -2568,7 +2568,7 @@ pub(crate) mod tests {
         let src = format!(
             "library (t) {{\n{NS_PF}\ntype (ty) {{ {type_attrs} }}\ncell (ram) {{ {extra} bus (d) {{ bus_type : ty; direction : input; capacitance : 1; }} }}\n}}\n"
         );
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut masters = masters_of(RAM_LEF);
         let mut ctx = Ctx::new();
         let (expanded, orders) = crate::bus::expand(&lib, "t.lib", &mut ctx);
@@ -2585,7 +2585,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_bus_order_of_the_type_is_kept_in_the_master() {
-        use sc_db::library::MasterBus;
+        use craft_db::library::MasterBus;
         // Pins are sorted by name: d[0] is pin 0, d[1] is pin 1.
         let (m, d) = run_ram("bit_width : 2; bit_from : 1; bit_to : 0;", "");
         assert!(d.is_empty(), "{d:?}");
@@ -3465,26 +3465,27 @@ pub(crate) mod tests {
     pub(crate) fn sky130() -> &'static (Vec<Master>, Vec<Diagnostic>) {
         static BUILT: OnceLock<(Vec<Master>, Vec<Diagnostic>)> = OnceLock::new();
         BUILT.get_or_init(|| {
-            let dir = sc_testdata::sky130_hd();
+            let dir = craft_testdata::sky130_hd();
             let read = |p: std::path::PathBuf| std::fs::read(p).unwrap();
-            let tech_lef = sc_lef::read(&read(dir.join("sky130_fd_sc_hd__nom.tlef")), "tech.lef")
-                .unwrap()
-                .0;
+            let tech_lef =
+                craft_lef::read(&read(dir.join("sky130_fd_sc_hd__nom.tlef")), "tech.lef")
+                    .unwrap()
+                    .0;
             let lib_src = read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"));
-            let lib = sc_liberty::read(&lib_src, "sky.lib").unwrap().0;
+            let lib = craft_liberty::read(&lib_src, "sky.lib").unwrap().0;
             let mut names: Vec<_> = std::fs::read_dir(dir.join("cells"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
                 .collect();
             names.sort();
-            let files: Vec<(String, sc_lef::Lef)> = names
+            let files: Vec<(String, craft_lef::Lef)> = names
                 .into_iter()
                 .map(|p| {
-                    let l = sc_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
+                    let l = craft_lef::read(&read(p.clone()), "cell.lef").unwrap().0;
                     (p.display().to_string(), l)
                 })
                 .collect();
-            let lefs: Vec<(&str, &sc_lef::Lef)> =
+            let lefs: Vec<(&str, &craft_lef::Lef)> =
                 files.iter().map(|(n, l)| (n.as_str(), l)).collect();
             let mut ctx = Ctx::new();
             let (dbu, _, layers, sites) = physical::tech(&tech_lef, "tech.lef", &mut ctx).unwrap();
@@ -3644,7 +3645,7 @@ pub(crate) mod tests {
             (q.when.as_deref(), q.sdf_cond.as_deref()),
             (None, Some("SE == 1'b0"))
         );
-        assert_eq!(m[0].pins[1].pulse, sc_db::library::PinPulse::default());
+        assert_eq!(m[0].pins[1].pulse, craft_db::library::PinPulse::default());
     }
 
     #[test]

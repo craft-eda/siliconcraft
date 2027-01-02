@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{LibCellId, NetId, PinId};
+use craft_db::Db;
 use sc_buffer::Sizes;
-use sc_core::id::{LibCellId, NetId, PinId};
-use sc_db::Db;
 use sc_opt::setup::{Candidate, Stage};
 use sc_timing::types::El;
 use sc_timing::{Scenario, Timer};
@@ -74,7 +74,7 @@ pub fn proposals(
             "the design has no library set",
         ));
     };
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let guard = timer.timing_ready(Scenario(0))?;
     let tr = guard.ready();
     let paths = tr.worst_paths(&[endpoint], El::Late)?;

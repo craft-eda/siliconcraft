@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_bit::BitIr;
-use sc_db::{Db, LibSet};
-use sc_pass::{IrKind, Item, PassSpec, Pipeline, run_transition};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_bit::BitIr;
+use craft_db::{Db, LibSet};
+use craft_pass::{IrKind, Item, PassSpec, Pipeline, run_transition};
 use sc_synth::codes::{SYN1501, SYN1503, SYN1504, SYN1507, SYN1510};
 
 use crate::sdc;
@@ -42,7 +42,7 @@ impl Datapathed {
     /// The canonical text of the Bit IR after the pass, then the lines of the run as `// ` comments.
     #[must_use]
     pub(crate) fn print(&self) -> String {
-        let mut out = sc_bit::text::print(&self.after, &self.db.snapshot().design);
+        let mut out = craft_bit::text::print(&self.after, &self.db.snapshot().design);
         for l in &self.lines {
             out.push_str("// ");
             out.push_str(l);
@@ -54,7 +54,7 @@ impl Datapathed {
 
 /// The environment of a datapath run: the hosted defaults and the knobs that the trial map and
 /// the timer read.
-pub(crate) fn datapath_env() -> sc_kernel::Env {
+pub(crate) fn datapath_env() -> craft_kernel::Env {
     let mut env = host_env("pass.datapath");
     for d in MapKnobs::defs()
         .into_iter()
@@ -108,8 +108,8 @@ pub(crate) fn split_extras(run: &str) -> (String, Extras) {
 ///
 /// # Panics
 /// On such a knob or value.
-pub(crate) fn set_knob(env: &mut sc_kernel::Env, name: &str, v: &str) {
-    use sc_api::knob::KnobValue;
+pub(crate) fn set_knob(env: &mut craft_kernel::Env, name: &str, v: &str) {
+    use craft_api::knob::KnobValue;
     let bad = || -> ! {
         panic!("`knob={name}:{v}` of the RUN line: no such knob, or the value does not read")
     };
@@ -190,7 +190,7 @@ fn datapath_spec(pipeline: &str) -> Result<Vec<PassSpec>, Diagnostic> {
 /// The lines of the report: the notes of the pass (`SYN14xx`; the trial map and the timer note
 /// their own things) and one line for each region.
 fn report_lines(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     out: &DatapathOut,
     tree: Option<&TreeOut>,
 ) -> Vec<String> {
@@ -291,17 +291,18 @@ fn report_lines(
 /// the parent link of a final adder to its sum region, and the number of gates that carry its tag
 /// in the Bit IR after the pass.
 fn record_lines(db: &Db) -> Vec<String> {
-    use sc_core::names::NameLookup as _;
+    use craft_core::names::NameLookup as _;
     let snap = db.snapshot();
     let d = &snap.design;
-    let bit = d.ext::<BitIr>(&sc_bit::BIT);
+    let bit = d.ext::<BitIr>(&craft_bit::BIT);
     let mut lines = Vec::new();
     for r in 0..d.dp_regions.len() {
-        let id = sc_core::id::DpRegionId::new(r);
+        let id = craft_core::id::DpRegionId::new(r);
         let Some(rec) = d.dp_regions.record(id) else {
             continue;
         };
-        let name = |x: sc_core::id::DpRegionId| d.name(*d.dp_regions.name.get(x.raw())).to_owned();
+        let name =
+            |x: craft_core::id::DpRegionId| d.name(*d.dp_regions.name.get(x.raw())).to_owned();
         let tagged = bit.map_or(0, |b| {
             b.modules()
                 .into_iter()
@@ -328,7 +329,7 @@ fn record_lines(db: &Db) -> Vec<String> {
 /// # Errors
 /// `SYN1509` for the constraints, `SYN1510` for the library set, and what the lowering raises.
 pub(crate) fn lower_into_db(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     word: &WordText,
     sdc: Option<(&str, &str)>,
     libs: &Arc<LibSet>,
@@ -336,9 +337,9 @@ pub(crate) fn lower_into_db(
 ) -> Result<(BitIr, Db), Diagnostic> {
     let dp = DatapathKnobs::from_values(&env.knobs)?;
     let dont_use = DontUse::from_knobs(&env.knobs)
-        .map_err(|d| sc_kernel::fail_in(env, d, "reading synth.dont_use"))?;
+        .map_err(|d| craft_kernel::fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
-        .map_err(|d| sc_kernel::fail_in(env, d, "reading the usable library"))?;
+        .map_err(|d| craft_kernel::fail_in(env, d, "reading the usable library"))?;
     let from = WordSubject {
         ir: word.ir.clone(),
         regions: word.regions(),
@@ -368,7 +369,7 @@ pub(crate) fn lower_into_db(
         t.set_extension(Arc::new(before.clone()))
             .map_err(Diagnostic::from)?;
         for name in blocks {
-            sc_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
+            craft_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
         }
         if let Some((text, name)) = sdc {
             let cmds = sdc::read(text, name)?;
@@ -452,7 +453,7 @@ pub(crate) fn run_datapath(
     let after = db
         .snapshot()
         .design
-        .ext::<BitIr>(&sc_bit::BIT)
+        .ext::<BitIr>(&craft_bit::BIT)
         .cloned()
         .unwrap_or_else(|| before.clone());
     let mut lines = report_lines(&mut env, &out, tree.as_ref());
@@ -473,7 +474,7 @@ pub(crate) fn run_datapath(
 /// path from a bit of that input to an output port, so a case can check how deep a late row
 /// goes into a counter tree.
 fn depth_lines(ir: &BitIr) -> Vec<String> {
-    use sc_bit::{BitPortDir, Lit, NodeId, NodeKind};
+    use craft_bit::{BitPortDir, Lit, NodeId, NodeKind};
     use std::collections::{BTreeMap, HashMap, HashSet};
     fn depth(
         ir: &BitIr,

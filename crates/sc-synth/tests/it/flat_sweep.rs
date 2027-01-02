@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 
 use crate::common::fixture::inline_flat;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, DffSpec, Lit, NodeKind, SetReset};
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, DffSpec, Lit, NodeKind, SetReset};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::run_pass;
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::run_pass;
-use sc_sat::Budget;
 use sc_synth::{BitRefinement, BitSubject, Dce, HoldInputs, SeqConstprop};
 
 fn env() -> Env {
@@ -353,7 +353,7 @@ fn after_the_inline_only_the_instance_that_holds_loses_its_registers() {
 
 #[test]
 fn the_flat_sweep_is_the_same_at_any_thread_count() {
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let (ir, top) = design();
         let flat = inline_flat(&ir, top).unwrap();
         let t = flat_top(&flat);

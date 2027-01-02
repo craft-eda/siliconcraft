@@ -1,11 +1,11 @@
 //! The step of the engine as a pass on a netlist.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::LibCellId;
+use craft_kernel::{Cx, Env, fail_in};
 use sc_buffer::Sizes;
-use sc_core::id::LibCellId;
-use sc_kernel::{Cx, Env, fail_in};
 use sc_synth::DontUse;
 
 use crate::codes::{STALL_REBUFFER, STALL_RULES_AGAIN, STALL_TAKEN_BACK, STALL_UNDO_FAILED};
@@ -14,7 +14,7 @@ use crate::hooks::{EngineFault, armed};
 use crate::pass_placer::PlacerNotes;
 use crate::setup::AREA_UNIT;
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, usable_buffers};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::path::TNS_SCALE;
 use sc_timing::{PlacedRegions, Rules, Timing};
@@ -75,7 +75,7 @@ pub struct RepairSetup {
     pub noted: PlacerNotes,
     /// The trial placement the pass reads in place of the committed one, and puts its new cells
     /// on (`legalize` off). The pass gives it back with those cells.
-    pub overlay: Option<sc_db::PlacementOverlay>,
+    pub overlay: Option<craft_db::PlacementOverlay>,
     /// The clock nets and the objects the constraints name, which no buffer removal touches.
     pub remove_guard: crate::remove::Guard,
     /// What the last run did.
@@ -416,19 +416,19 @@ impl Judge {
 /// A stall round that is not judged yet.
 struct StallRound {
     /// The mark of the journal before the rebuffer of the round.
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
     /// The state before the round with the band of its judge.
     judge: Judge,
     /// The outcome of the step before the round.
     acc: Outcome,
     /// The events of the step before the round; those of the round are in `env` until it is
     /// judged.
-    outer: sc_api::event::EventBuf,
+    outer: craft_api::event::EventBuf,
 }
 
 impl StallRound {
     /// Puts the events of the round behind those before it, for a round that is kept or failed.
-    fn show(self, env: &mut Env) -> sc_kernel::Mark {
+    fn show(self, env: &mut Env) -> craft_kernel::Mark {
         let inner = std::mem::replace(&mut env.events, self.outer);
         env.events.append(inner);
         self.mark
@@ -516,9 +516,9 @@ impl StallRound {
     /// Keeps the round: its events stay and its mark is released.
     fn keep(self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         let mark = self.show(env);
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = an.release(subject.db_mut(), mark, &mut []);
-        sc_kernel::put_back(env, an, r)
+        craft_kernel::put_back(env, an, r)
     }
 }
 
@@ -526,9 +526,9 @@ impl StallRound {
 fn take_back(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
 ) -> Result<(), Diagnostic> {
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = an
         .back_to(subject.db_mut(), mark, &mut [])
         .map(|_| ())
@@ -541,7 +541,7 @@ fn take_back(
                 ),
             )
         });
-    sc_kernel::put_back(env, an, r)
+    craft_kernel::put_back(env, an, r)
 }
 
 /// The design-rule repair of a stall round whose timing is kept and that has more design-rule
@@ -570,7 +570,7 @@ fn repair_rules(
     let e0 = snap.epoch;
     drop(snap);
     crate::restructure::repair_rules(subject, env, step.label)?;
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = (|| {
         let (key, _) = crate::restructure::timer_key(env)?;
         let db = subject.db_mut();
@@ -584,7 +584,7 @@ fn repair_rules(
         an.give_back(db, timing);
         r
     })();
-    let (fig, rules) = sc_kernel::put_back(env, an, r)?;
+    let (fig, rules) = craft_kernel::put_back(env, an, r)?;
     let db = subject.db_mut();
     v.1.note_groups(db.history().iter().filter(|g| g.epoch > e0));
     let area = crate::area::design_area(&db.snapshot())?;
@@ -609,7 +609,7 @@ fn stall_figures(
     env: &mut Env,
     report: &StepReport,
 ) -> Result<(StallFigures, i64), Diagnostic> {
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = (|| {
         let (key, _) = crate::restructure::timer_key(env)?;
         let db = subject.db_mut();
@@ -622,7 +622,7 @@ fn stall_figures(
         an.give_back(db, timing);
         r
     })();
-    let (rules, period) = sc_kernel::put_back(env, an, r)?;
+    let (rules, period) = craft_kernel::put_back(env, an, r)?;
     let fig = StallFigures {
         wns: report.end_fig.wns,
         tns: report.end_fig.tns,
@@ -640,10 +640,10 @@ impl RepairSetup {
         subject: &mut NetlistSubject,
         env: &mut Env,
         (stall, legalize, check): (Stall, bool, bool),
-        overlay: &mut Option<sc_db::PlacementOverlay>,
-        live: &sc_api::live::Live,
+        overlay: &mut Option<craft_db::PlacementOverlay>,
+        live: &craft_api::live::Live,
     ) -> Result<(StepReport, Changes), Diagnostic> {
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let cfg = SearchCfg {
             margin_fs: self.margin_fs,
             sizes: &self.sizes,
@@ -698,7 +698,7 @@ impl RepairSetup {
                 band,
             }
         };
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
         env.analyses = an;
         let round = StallRound {

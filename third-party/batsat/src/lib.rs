@@ -57,7 +57,7 @@ pub mod theory;
 
 pub use crate::{
     callbacks::{Basic as BasicCallbacks, Callbacks, ProgressStatus, Stats as StatsCallbacks},
-    clause::{display::Print, lbool, Kind as ClauseKind, LMap, LSet, Lit, VMap, Var},
+    clause::{Kind as ClauseKind, LMap, LSet, Lit, VMap, Var, display::Print, lbool},
     core::{Solver, SolverOpts},
     interface::SolverInterface,
     theory::{EmptyTheory, Theory, TheoryArg},

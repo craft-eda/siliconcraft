@@ -1,7 +1,7 @@
 //! The guard of the hold repair: the endpoints a round must not harm, the timer reads that
 //! judge a round, and the check of the ripple knob.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_timing::TimingReady;
 use sc_timing::types::El;
 
@@ -99,7 +99,7 @@ pub fn bins_of(tr: TimingReady<'_>, el: El) -> [f64; 5] {
 }
 
 /// A counter of round `round` of the command as the metric `opt.repair_timing.<name>`.
-pub fn count(cx: &mut sc_kernel::Cx<'_>, round: u32, name: &str, v: u64) {
+pub fn count(cx: &mut craft_kernel::Cx<'_>, round: u32, name: &str, v: u64) {
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     cx.env
         .events

@@ -21,7 +21,7 @@
 //! a result, a vacuous output and every difference fail it.
 //!
 //! The module and its submodules are the verdict modules. They never use `sc_check`, `sc_synth`
-//! or `sc_db::library`, directly or through another module of this crate (a test computes the
+//! or `craft_db::library`, directly or through another module of this crate (a test computes the
 //! `use` closure from the sources), so the verdict cannot share logic with our synthesis. The
 //! caller (`sec_cmd`) turns the design entries into a [`Job`].
 
@@ -2154,21 +2154,21 @@ mod tests {
     /// What in `text` reaches our synthesis, our self-check or the library reader.
     fn forbidden(text: &str) -> Vec<String> {
         let mut found = Vec::new();
-        for needle in ["sc_check", "sc_synth", "sc_db::library"] {
+        for needle in ["sc_check", "sc_synth", "craft_db::library"] {
             if text.contains(needle) {
                 found.push(needle.to_owned());
             }
         }
-        // `use sc_db::{..., library::..., ...};`
+        // `use craft_db::{..., library::..., ...};`
         let mut rest = text;
-        while let Some(i) = rest.find("sc_db::{") {
+        while let Some(i) = rest.find("craft_db::{") {
             let group = &rest[i..];
             let end = group.find("};").map_or(group.len(), |e| e + 2);
             if group[..end]
                 .split([',', '{', ' ', '\n', ':'])
                 .any(|t| t == "library")
             {
-                found.push("sc_db::{library}".to_owned());
+                found.push("craft_db::{library}".to_owned());
             }
             rest = &group[end..];
         }
@@ -2277,18 +2277,22 @@ mod tests {
         std::fs::write(src.join("sec.rs"), "use crate::helper;\nfn f() {}\n").unwrap();
         std::fs::write(src.join("sec/x.rs"), "fn g() {}\n").unwrap();
         std::fs::write(src.join("helper.rs"), "use crate::deep::run;\n").unwrap();
-        std::fs::write(src.join("deep.rs"), "use sc_db::{Db, library::Library};\n").unwrap();
+        std::fs::write(
+            src.join("deep.rs"),
+            "use craft_db::{Db, library::Library};\n",
+        )
+        .unwrap();
         let bad = closure_violations(src, "sec");
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].0.ends_with("deep.rs"));
-        assert_eq!(bad[0].1, "sc_db::{library}");
+        assert_eq!(bad[0].1, "craft_db::{library}");
         // The other ways in.
         std::fs::write(src.join("deep.rs"), "use sc_check::sweep;\n").unwrap();
         assert_eq!(closure_violations(src, "sec")[0].1, "sc_check");
         std::fs::write(src.join("deep.rs"), "fn f() { sc_synth::run(); }\n").unwrap();
         assert_eq!(closure_violations(src, "sec")[0].1, "sc_synth");
-        std::fs::write(src.join("deep.rs"), "use sc_db::library::Lib;\n").unwrap();
-        assert_eq!(closure_violations(src, "sec")[0].1, "sc_db::library");
+        std::fs::write(src.join("deep.rs"), "use craft_db::library::Lib;\n").unwrap();
+        assert_eq!(closure_violations(src, "sec")[0].1, "craft_db::library");
         // A forbidden name in the test module of a module is not a use of the verdict.
         std::fs::write(
             src.join("deep.rs"),
@@ -2297,7 +2301,7 @@ mod tests {
         .unwrap();
         assert_eq!(closure_violations(src, "sec").len(), 0);
         // A name that is not forbidden, in a group, passes.
-        std::fs::write(src.join("deep.rs"), "use sc_db::{Db, LibSet};\n").unwrap();
+        std::fs::write(src.join("deep.rs"), "use craft_db::{Db, LibSet};\n").unwrap();
         assert_eq!(closure_violations(src, "sec").len(), 0);
     }
 }

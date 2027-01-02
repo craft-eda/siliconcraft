@@ -1,6 +1,6 @@
 //! Three-valued logic and the evaluation of library functions over it.
 
-use sc_db::library::{Aig, FnVar, Function};
+use craft_db::library::{Aig, FnVar, Function};
 
 /// A value of a net under the test constants: 0, 1 or unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

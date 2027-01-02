@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::InstId;
-use sc_db::Db;
-use sc_db::MasterRef;
+use craft_core::id::InstId;
+use craft_db::Db;
+use craft_db::MasterRef;
 use sc_synth::host::{BitText, run_techmap};
 
 // ---- the map -------------------------------------------------------------------------------

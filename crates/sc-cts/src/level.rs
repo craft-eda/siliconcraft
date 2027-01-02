@@ -54,9 +54,9 @@
 //! Each level's clusters are built in parallel and kept in bisection order; the result is the
 //! same at any thread count. The arena is sized by the tree's own sinks.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::Job;
 
 use crate::build::{
     Built, BuiltNode, NodeKind, Sink, Stage, TreeBuilder, TreeInput, embed, root_buffer,
@@ -66,7 +66,7 @@ use crate::codes::INTERNAL;
 use crate::dme::{Cx, NO_CELL, NONE, Node, greedy};
 use crate::geom::Trr;
 use crate::model::{BuildLimits, DelayModel, pick_cell, stage_fits};
-use sc_core::geom::manhattan;
+use craft_core::geom::manhattan;
 
 /// The most delay buffers put on one node of a level, and the most levels of repeaters; the
 /// bound of a loop, not a choice of the build.
@@ -332,7 +332,7 @@ fn way_chain(v: &Node, at: Point, q: Point, d: i64, way: Way, m: &dyn DelayModel
 /// delay stage at the node as a further choice: the target is the latest arrival that the
 /// slowest node reaches with its fastest way, and each node takes the way closest to it (ties:
 /// no delay stage, then the weaker cells). A node with no way within the limits gets the
-/// strongest cell alone (counted). The ways are planned in parallel (`sc_kernel::try_map`, one
+/// strongest cell alone (counted). The ways are planned in parallel (`craft_kernel::try_map`, one
 /// task per node) and appended in node order.
 fn repeaters_toward(
     nodes: &mut Vec<Node>,
@@ -344,7 +344,7 @@ fn repeaters_toward(
     over: &mut u32,
 ) -> Result<Vec<Item>, Diagnostic> {
     let arena: &[Node] = nodes;
-    let planned = sc_kernel::try_map(items, |k, it| {
+    let planned = craft_kernel::try_map(items, |k, it| {
         let q = step_toward(it.sink.at, targets[k], reach);
         let d = manhattan(it.sink.at, q);
         Ok((q, d, ways(&arena[it.node as usize], d, model, lim)))
@@ -861,7 +861,7 @@ fn balance_level(
     let items = &mut items[start..];
     let top = model.assumed_slew();
     // A stem ends at the point it runs to: the budget of each node is its distance to it.
-    let planned = sc_kernel::try_map(items, |_, it| {
+    let planned = craft_kernel::try_map(items, |_, it| {
         let budget = manhattan(it.sink.at, toward).min(reach);
         Ok(plan_pad(
             &arena[it.node as usize],
@@ -873,7 +873,7 @@ fn balance_level(
             PadAim::NEAR,
         ))
     })?;
-    let planned = sc_kernel::try_map(items, |k, it| {
+    let planned = craft_kernel::try_map(items, |k, it| {
         let v = arena[it.node as usize];
         Ok(pad_chain(
             &v,

@@ -8,7 +8,7 @@
 //! the intersection of two grown regions whose radii add up to their distance is again a
 //! Manhattan arc. All coordinates are integers (`i64`), so every distance is exact.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 /// A rectangle in `(u, v) = (x + y, x - y)`, bounds included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl Trr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::manhattan;
+    use craft_core::geom::manhattan;
 
     fn p(x: i32, y: i32) -> Point {
         Point { x, y }

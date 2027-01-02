@@ -6,10 +6,10 @@
 use std::io::Read as _;
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::NetId;
-use sc_db::library::{Foreign, MasterFrame};
-use sc_db::{Design, MasterRef, RouteKind, Seg};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::NetId;
+use craft_db::library::{Foreign, MasterFrame};
+use craft_db::{Design, MasterRef, RouteKind, Seg};
 use sc_gds::parse::{Element, Library, parse};
 use sc_gds::{CellFile, CellLib};
 use sc_io::gds::Stream;
@@ -71,7 +71,7 @@ fn the_files_of_many_chunks_are_the_same_at_1_and_8_threads_plain_and_gzip() {
         for threads in [1, 8] {
             let path = s.dir.path().join(format!("c{threads}{gz}.out"));
             let p = path.display().to_string();
-            sc_kernel::run_at(threads, || sc_cmd_io::write_gds_stream(&st, gz, &p))
+            craft_kernel::run_at(threads, || sc_cmd_io::write_gds_stream(&st, gz, &p))
                 .unwrap()
                 .unwrap();
             files.push(std::fs::read(&path).unwrap());

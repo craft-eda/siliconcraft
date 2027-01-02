@@ -1,11 +1,11 @@
 //! Row 0 of the repair as the first pass: every clip of the first row routes its nets, the clips
 //! of a colour at once, and later rows leave the clips without a marker alone.
 
-use sc_api::live::Live;
-use sc_core::geom::Point;
-use sc_db::library::RightWayOnGridOnly;
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_db::library::RightWayOnGridOnly;
+use craft_kernel::Job;
 use sc_drc::shape::rect;
-use sc_kernel::Job;
 use sc_route::detailed::{
     DetailedInput, DetailedOptions, DetailedResult, Terminal, ViaOnlyPin, route,
 };
@@ -32,7 +32,7 @@ fn run(i: &DetailedInput, o: &DetailedOptions, threads: usize) -> DetailedResult
         )
         .unwrap()
     };
-    sc_kernel::run_at(threads, go).unwrap()
+    craft_kernel::run_at(threads, go).unwrap()
 }
 
 /// A net along row `y` of the die from the cell `x0` to the cell `x1` of layer 0, a pin at each
@@ -178,7 +178,7 @@ fn across_an_edge(bars: &[(i32, i32, i32)], threads: usize) -> DetailedResult {
         r[2].right_way_on_grid_only = Some(RightWayOnGridOnly { check_mask: false });
     });
     let e = store_of(t, Vec::new());
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         route(
             &i,
             e.clone(),

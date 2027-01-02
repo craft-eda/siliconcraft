@@ -63,15 +63,15 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValues, Knobs as _};
-use sc_bit::{BitIr, NodeKind};
-use sc_core::id::DpRegionId;
-use sc_db::Db;
-use sc_db::constraints::Cmd;
-use sc_kernel::{Analyses, Env};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValues, Knobs as _};
+use craft_bit::{BitIr, NodeKind};
+use craft_core::id::DpRegionId;
+use craft_db::Db;
+use craft_db::constraints::Cmd;
+use craft_kernel::{Analyses, Env};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 use sc_synth::codes::{SYN0207, SYN0934, SYN0935, SYN0937, SYN0938, SYN0939, SYN0941, SYN0947};
 use sc_synth::rewrite::RewriteRefinement;
 use sc_synth::{
@@ -351,12 +351,12 @@ impl Pass<BitSubject> for RelaxArea<'_> {
             self.metrics(env);
             return Ok(());
         }
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = {
             let _phase = env.live.phase("relax_area_trial");
             self.trial_times(subject, env, &mut an, &knobs)
         };
-        let read = sc_kernel::put_back(env, an, r)?;
+        let read = craft_kernel::put_back(env, an, r)?;
         let (worst, period) = (read.worst, read.period);
         let own = read.own;
         let gate = match decide(worst, period, margin) {
@@ -520,9 +520,9 @@ impl RelaxArea<'_> {
                 continue;
             }
             env.job.check()?;
-            let mut results: Vec<sc_bit::Lit> = ports
+            let mut results: Vec<craft_bit::Lit> = ports
                 .iter()
-                .filter(|p| p.0.is_output() && p.1.node() != sc_bit::Lit::FALSE.node())
+                .filter(|p| p.0.is_output() && p.1.node() != craft_bit::Lit::FALSE.node())
                 .map(|p| p.1)
                 .collect();
             results.sort_unstable_by_key(|l| l.raw());

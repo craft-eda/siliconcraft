@@ -9,8 +9,8 @@
 //! `critical_paths(1, ..)` gives for the endpoint, and the output does not depend on the
 //! thread count (every query writes one slot per input, in input order).
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::map_range;
+use craft_api::diag::Diagnostic;
+use craft_kernel::map_range;
 
 use crate::path::{Path, TNS_SCALE};
 use crate::scenario::Held;

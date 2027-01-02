@@ -9,14 +9,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-kernel = { path = "../craft-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt" }
-sc-pass = { path = "../sc-pass" }
+craft-pass = { path = "../craft-pass" }
 sc-synth = { path = "../sc-synth" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }

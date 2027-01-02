@@ -8,7 +8,7 @@
     reason = "exact float checks and short names in the mutation helpers; test helpers unwrap"
 )]
 
-use sc_api::diag::{Diagnostic, Location, Severity};
+use craft_api::diag::{Diagnostic, Location, Severity};
 use sc_rcx_rules::{CONSTRUCTS, Context, INVENTORY, Rules, VERSIONS, read};
 
 pub const HEAD: &str = "Extraction Rules for OpenRCX\n\nDIAGMODEL ON\n\nLayerCount 3\n\

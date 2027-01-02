@@ -16,8 +16,8 @@
 //! In both cases the centre of the object is the point that the noise moves, and every object
 //! is then clamped into the region (ours: global placement keeps objects inside the region).
 
-use sc_core::geom::Rect;
-use sc_kernel::Rng;
+use craft_core::geom::Rect;
+use craft_kernel::Rng;
 
 use crate::gp::GpState;
 use crate::knobs::GlobalKnobs;

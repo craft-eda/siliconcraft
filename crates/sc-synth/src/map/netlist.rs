@@ -13,7 +13,7 @@
 //! - the constants as the constant nets of the module (the stage `ties` follows).
 //!
 //! A flop, latch or clock gate instance is the element name with `_reg` put after it with its
-//! trailing selectors cut off, then the selectors again (see [`sc_core::reg_name::make`]).
+//! trailing selectors cut off, then the selectors again (see [`craft_core::reg_name::make`]).
 //!
 //! Every literal that a pin reads is looked up in the nets the cover makes. A literal with no
 //! net is `SYN0501`: it means the demands given to the cover and the pins written differ.
@@ -22,16 +22,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_bit::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_bit::{
     BInstId, BModuleId, BitIr, BitPortDir, CellId, CellKind, CutPoint, Lit, NodeId, NodeKind,
     TriId, TriPin,
 };
-use sc_core::hier_name::HierPath;
-use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId, ScopeId};
-use sc_db::hierarchy::NewBuffer;
-use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
-use sc_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
+use craft_core::hier_name::HierPath;
+use craft_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PortId, ScopeId};
+use craft_db::hierarchy::NewBuffer;
+use craft_db::library::{FnVar, Function, Master, PinDirection, PinUse};
+use craft_db::{BusKind, HIER, HierRecord, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::{Cover, Gate};
 use super::delay::ModuleTimes;
@@ -493,7 +493,7 @@ fn write_scopes(
             ids[row.parent as usize],
             owner,
             &row.name,
-            &sc_db::ScopeInfo {
+            &craft_db::ScopeInfo {
                 module: &row.module,
                 def: &row.module,
                 state: row.state,
@@ -611,7 +611,7 @@ impl Names {
     fn free_seq(&mut self, name: &str) -> String {
         let mut n = name.to_owned();
         while !self.used.insert(n.clone()) {
-            n = sc_core::reg_name::clash(&n);
+            n = craft_core::reg_name::clash(&n);
         }
         n
     }
@@ -657,7 +657,7 @@ struct Mw<'a> {
     /// output of a twin cell drives.
     roots: BTreeSet<u32>,
     /// The live nodes of the module.
-    nodes: Vec<sc_bit::NodeId>,
+    nodes: Vec<craft_bit::NodeId>,
     /// The output nodes of the cells and instances: `(is_cell, row)` to `(k, literal)`.
     outs: BTreeMap<(bool, u32), Vec<(u32, Lit)>>,
     names: Names,
@@ -673,7 +673,7 @@ struct Mw<'a> {
     cell_pin_nets: BTreeMap<u32, Vec<(u16, NetId)>>,
     /// The `inout` pins of the instances on wires: the instance, then the `inout` port bit of
     /// the callee and the net.
-    inst_pin_nets: BTreeMap<u32, Vec<(sc_bit::BPortId, NetId)>>,
+    inst_pin_nets: BTreeMap<u32, Vec<(craft_bit::BPortId, NetId)>>,
 }
 
 /// Puts the bits of each vector from its highest to its lowest bit, the vectors in the order of
@@ -696,7 +696,7 @@ struct Callee {
     outs: Vec<(String, Option<i32>, usize)>,
     /// The `inout` port bits of the callee: the name, the bit as the pins name it and the port
     /// bit, in the order of its port rows (a vector from its highest to its lowest bit).
-    inouts: Vec<(String, Option<i32>, sc_bit::BPortId)>,
+    inouts: Vec<(String, Option<i32>, craft_bit::BPortId)>,
 }
 
 /// A port bit as the design stores it.
@@ -873,7 +873,7 @@ impl Mw<'_> {
         let k = origin as usize;
         if let (Some(&id), Some(path)) = (self.scope_ids.get(k), self.scope_paths.get(k))
             && !id.is_root()
-            && let Some(local) = sc_core::hier_name::local_in(path.as_flat(), name)
+            && let Some(local) = craft_core::hier_name::local_in(path.as_flat(), name)
         {
             return (id, local);
         }
@@ -929,7 +929,7 @@ impl Mw<'_> {
     /// output that drives it takes the net as its own, the loads and the `inout` pins read it
     /// when their cells and instances are written.
     fn wire_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
-        use sc_bit::WireMember;
+        use craft_bit::WireMember;
         let ir = self.ir;
         // One index of the port rows by port, so a member costs a lookup.
         let by_port: BTreeMap<u32, &PortRow> = rows.iter().map(|r| (r.bport, r)).collect();
@@ -990,7 +990,7 @@ impl Mw<'_> {
     /// output), or `None` for a node that is not a source.
     /// The scope number of the origin of the source node `n`: that of its element, cell or
     /// instance (0 for a node of no scope).
-    fn source_origin(&self, n: sc_bit::NodeId) -> u32 {
+    fn source_origin(&self, n: craft_bit::NodeId) -> u32 {
         let ir = self.ir;
         match ir.node_kind(n) {
             NodeKind::CellOut => ir.cell_origin(CellId::new(ir.fanins(n).map(Lit::raw)[0])),
@@ -999,7 +999,7 @@ impl Mw<'_> {
         }
     }
 
-    fn source_name(&self, n: sc_bit::NodeId) -> Result<Option<String>, Diagnostic> {
+    fn source_name(&self, n: craft_bit::NodeId) -> Result<Option<String>, Diagnostic> {
         let ir = self.ir;
         let name = match ir.node_kind(n) {
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
@@ -1416,7 +1416,7 @@ impl Mw<'_> {
             let cell = twin.map_or(b.cell, |t| t.twin);
             let inst = self.add_cell(
                 txn,
-                &sc_core::reg_name::make(&name),
+                &craft_core::reg_name::make(&name),
                 CellName::Seq,
                 cell,
                 (region, ir.node_origin(n)),
@@ -1621,7 +1621,9 @@ impl Mw<'_> {
 }
 
 fn port_text(name: &str, bit: Option<i32>) -> String {
-    bit.map_or(name.to_owned(), |b| sc_core::names::bus_bit_name(name, b))
+    bit.map_or(name.to_owned(), |b| {
+        craft_core::names::bus_bit_name(name, b)
+    })
 }
 
 /// The output nodes of the cells and instances of a module: `(is_cell, row)` to the pairs of
@@ -1658,7 +1660,7 @@ mod tests {
             ("a\\[3\\]", "a\\[3\\]_reg"),
             ("a\\[3]", "a\\[3]_reg"),
         ] {
-            assert_eq!(sc_core::reg_name::make(from), to, "{from}");
+            assert_eq!(craft_core::reg_name::make(from), to, "{from}");
         }
     }
 

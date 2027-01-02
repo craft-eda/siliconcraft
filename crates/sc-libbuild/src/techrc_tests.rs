@@ -28,10 +28,11 @@ fn wires(layers: Vec<LayerRc>) -> TechRc {
         layers,
         vias: vec![],
         rcx: None,
+        model: None,
     }
 }
 
-fn one(rc: &TechRc, layers: &mut [Layer]) -> Vec<sc_api::diag::Diagnostic> {
+fn one(rc: &TechRc, layers: &mut [Layer]) -> Vec<craft_api::diag::Diagnostic> {
     let mut ctx = Ctx::new();
     if rc.check(&mut ctx) {
         rc.apply(layers, &mut ctx);
@@ -60,7 +61,7 @@ fn both_sources_note_both_values_and_the_parameter_wins() {
     let d = one(&wires(vec![rc("met1", 0.5, 0.25)]), &mut layers);
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "LB0076");
-    assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
     let m = &d[0].message;
     assert!(
         m.contains("`met1`") && m.contains("0.5 kOhm/um, 0.25 fF/um"),
@@ -81,6 +82,7 @@ fn a_layer_the_lef_lacks_is_lb0075() {
             resistance_kohm: 0.01,
         }],
         rcx: None,
+        model: None,
     };
     for (p, name) in [
         (wires(vec![rc("met9", 1.0, 1.0)]), "met9"),
@@ -126,6 +128,7 @@ fn via_resistance_is_stored_and_a_lef_value_is_noted() {
             resistance_kohm: 0.02,
         }],
         rcx: None,
+        model: None,
     };
     let d = one(&p, &mut layers);
     assert_eq!(d[0].code().as_str(), "LB0076");
@@ -175,6 +178,7 @@ fn the_hash_bytes_follow_the_values_and_not_the_order() {
             resistance_kohm: 0.1,
         }],
         rcx: None,
+        model: None,
     };
     assert_ne!(base.canonical_bytes(), with_via.canonical_bytes());
 }

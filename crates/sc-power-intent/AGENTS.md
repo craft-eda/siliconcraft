@@ -4,7 +4,7 @@
 
 Layer 3, see `xtask/layers.toml`. The power intent of a design: the extension `power_intent` (`record.rs`: `PowerIntent`, the section `power_intent.record`) that holds the `sc_upf::Intent`, the `DesignView` of `sc-upf` on the design and its hierarchy (`view.rs`: `DesignViewOf`), the read of UPF files into the record (`read.rs`: `read_upf`, `FolderFiles`) and the transaction hook that keeps the names of the record valid through the stage `uniquify` and `design.flatten` (`hook.rs`, `paths.rs`). `sc-app` only registers `io.read_upf`.
 
-- Depends on `sc-api`, `sc-core`, `sc-db`, `sc-format` and `sc-upf`; never on `sc-app` or `sc-floorplan`. The conversion of the record into the supply nets of the grid check is done where both crates are known.
+- Depends on `craft-api`, `craft-core`, `craft-db`, `craft-format` and `sc-upf`; never on `sc-app` or `sc-floorplan`. The conversion of the record into the supply nets of the grid check is done where both crates are known.
 - Codes keep the prefix `PWI` (`codes.rs`). One meaning per code; a new failure is a new code.
 - Test: `./dev cargo nextest run -p sc-power-intent`.
 

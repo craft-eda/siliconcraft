@@ -6,13 +6,13 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, InstId, LayerId, LibCellId, SiteId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, InstId, LayerId, LibCellId, SiteId};
+use craft_db::library::{
     DelayKind, DesignRules, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass,
     MasterPin, PinDirection, PinUse, RouteRules, Shape, Thresholds,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
 use sc_grid::capacity::{CapacityMap, LayerInput, TRACK_FRAC_BITS};
 use sc_grid::layers::{CellObs, blockers, routing_layers};
 use sc_grid::tiles::TileGrid;
@@ -51,16 +51,16 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
         fanout_load: None,
         function: None,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes,
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -72,7 +72,7 @@ fn master(name: &str, size: i32, pins: Vec<MasterPin>) -> Master {
         class: MasterClass::Block,
         size: Point { x: size, y: size },
         site: Some(SiteId::new(0)),
-        symmetry: sc_db::library::Symmetry::default(),
+        symmetry: craft_db::library::Symmetry::default(),
         area_um2: None,
         dont_use: false,
         special: Vec::new(),
@@ -88,10 +88,10 @@ fn master(name: &str, size: i32, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -137,6 +137,8 @@ fn libs() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -145,7 +147,7 @@ fn libs() -> LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -156,11 +158,11 @@ fn libs() -> LibSet {
             layer("met4", Direction::Vertical, 1000, 300),
             layer("met5", Direction::Horizontal, 1000, 300),
         ],
-        sites: vec![sc_db::library::Site {
+        sites: vec![craft_db::library::Site {
             name: "core".into(),
-            class: sc_db::library::SiteClass::Core,
+            class: craft_db::library::SiteClass::Core,
             size: Point { x: 460, y: 2720 },
-            symmetry: sc_db::library::Symmetry::default(),
+            symmetry: craft_db::library::Symmetry::default(),
         }],
         masters: vec![ram, std],
         families: Vec::new(),
@@ -180,7 +182,7 @@ fn libs() -> LibSet {
 }
 
 /// A design with `RAM` at the origin and `STD` at (12000, 0), both placed.
-fn design(l: &LibSet) -> sc_db::Design {
+fn design(l: &LibSet) -> craft_db::Design {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(l.clone()).unwrap();
@@ -189,7 +191,7 @@ fn design(l: &LibSet) -> sc_db::Design {
     for (name, cell, x) in [("ram", 0, 0), ("std", 1, 12_000)] {
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(LibCellId::new(cell)),
@@ -204,7 +206,7 @@ fn design(l: &LibSet) -> sc_db::Design {
 
 /// The free tracks (in 1/256) of the tiles 0 and 1 of every layer from `min` to `max`, over a
 /// 20000 by 20000 area cut in tiles of 10000.
-fn free(d: &sc_db::Design, l: &LibSet, min: &str, max: &str) -> Vec<[u32; 2]> {
+fn free(d: &craft_db::Design, l: &LibSet, min: &str, max: &str) -> Vec<[u32; 2]> {
     let area = rect(0, 0, 20_000, 20_000);
     let (rl, _) = routing_layers(d, l, area, min, max).unwrap();
     let ids: Vec<LayerId> = rl.iter().map(|r| r.id).collect();

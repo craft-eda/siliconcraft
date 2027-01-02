@@ -110,9 +110,9 @@ impl ClientMeta {
     /// directions missing for some layers (TIL0118), a metal layer with no preferred direction
     /// (TIL0119) and a cut layer with no metal below it (TIL0120). Each names the fallback.
     #[must_use]
-    pub fn table_notes(&self) -> Vec<sc_api::diag::Diagnostic> {
+    pub fn table_notes(&self) -> Vec<craft_api::diag::Diagnostic> {
         use crate::codes::{TIL0118, TIL0119, TIL0120};
-        use sc_api::diag::Diagnostic;
+        use craft_api::diag::Diagnostic;
         let n = self.tech.len();
         let mut out = Vec::new();
         if self.tech_routing.len() != n || self.tech_cut.len() != n || self.tech_dir.len() != n {

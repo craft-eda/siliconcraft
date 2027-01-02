@@ -9,40 +9,40 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-astli = { path = "../sc-astli" }
-sc-bit = { path = "../sc-bit" }
+craft-api = { path = "../craft-api" }
+craft-astli = { path = "../craft-astli" }
+craft-bit = { path = "../craft-bit" }
 sc-check = { path = "../sc-check" }
 sc-netlist-logic = { path = "../sc-netlist-logic" }
 sc-cmd-timing = { path = "../sc-cmd-timing" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
 sc-dft = { path = "../sc-dft" }
-sc-downto = { path = "../sc-downto" }
-sc-equiv = { path = "../sc-equiv" }
-sc-format = { path = "../sc-format" }
-sc-frontend = { path = "../sc-frontend" }
-sc-kernel = { path = "../sc-kernel" }
+craft-downto = { path = "../craft-downto" }
+fc-equiv = { path = "../fc-equiv" }
+craft-format = { path = "../craft-format" }
+craft-frontend = { path = "../craft-frontend" }
+craft-kernel = { path = "../craft-kernel" }
 sc-opt = { path = "../sc-opt" }
-sc-pass = { path = "../sc-pass" }
-sc-sat = { path = "../sc-sat" }
+craft-pass = { path = "../craft-pass" }
+craft-sat = { path = "../craft-sat" }
 sc-stil = { path = "../sc-stil" }
 sc-synth = { path = "../sc-synth" }
-sc-text = { path = "../sc-text" }
+craft-text = { path = "../craft-text" }
 sc-timing = { path = "../sc-timing" }
-sc-word = { path = "../sc-word" }
-sc-worker = { path = "../sc-worker" }
+craft-word = { path = "../craft-word" }
+craft-worker = { path = "../craft-worker" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-sc-frontend = { path = "../sc-frontend", features = ["testing"] }
+craft-frontend = { path = "../craft-frontend", features = ["testing"] }
 sc-opt = { path = "../sc-opt", features = ["testing"] }
 sc-synth = { path = "../sc-synth", features = ["testing"] }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-lit = { path = "../sc-lit" }
-sc-testdata = { path = "../sc-testdata" }
+craft-lit = { path = "../craft-lit" }
+craft-testdata = { path = "../craft-testdata" }
 datatest-stable = "0.3.3"
 tempfile = "3.27.0"
 

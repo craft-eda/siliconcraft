@@ -10,17 +10,17 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, turn_rect};
-use sc_core::id::{LayerId, NetId, SegId};
-use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaRef};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, turn_rect};
+use craft_core::id::{LayerId, NetId, SegId};
+use craft_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaRef};
+use craft_format::IO0002;
+use craft_kernel::{Csr, Ctx, csr_from_pairs};
 use sc_drc::antenna::{self, AntennaTech, Dropped, Gathered, Nets};
 use sc_drc::extract::{ViaShapes, seg_rect_at, via_shapes};
 use sc_drc::{Store, Tech};
-use sc_format::IO0002;
-use sc_kernel::{Csr, Ctx, csr_from_pairs};
 use sc_route::antenna::model::{NetBuf, ViaEl, Wire};
 use sc_route::antenna::{
     HeldHops, HopVia, LayerGeom, Options, Reason, RepairTech, Source, repair_with,
@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::{RequireParam, layer_name};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(AntennaRepairCmd));
 }
 
@@ -216,7 +216,7 @@ impl Source for DesignSource<'_> {
 /// layer of the antenna stack, the via between them (the `DEFAULT` one when there are several,
 /// else the first), and the widths and directions of the layers.
 fn repair_tech<'a>(libs: &LibSet, antenna: &'a AntennaTech, drc: &'a Tech) -> RepairTech<'a> {
-    use sc_db::library::{Direction, LayerKind};
+    use craft_db::library::{Direction, LayerKind};
     let lib_layers = libs.layers();
     let layers: Vec<Option<LayerGeom>> = lib_layers
         .iter()
@@ -358,12 +358,7 @@ pub(super) fn run_with(
     for n in notes {
         ctx.env.emit(n);
     }
-    let (mut tech, notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (mut tech, notes) = Tech::for_router(libs);
     for n in notes {
         ctx.env.emit(n);
     }
@@ -436,7 +431,7 @@ fn build_store(
     d: &Design,
     libs: &LibSet,
     tech: &Tech,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Store, Diagnostic> {
     let _p = ctx.env.live.phase("build");
     let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
@@ -529,7 +524,7 @@ fn tally(
             after: after[l],
         })
         .collect();
-    sc_kernel::sort_by(&mut left_rows, |a, b| {
+    craft_kernel::sort_by(&mut left_rows, |a, b| {
         (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
     });
     (out, left_rows)
@@ -552,7 +547,7 @@ fn write_left(path: &str, libs: &LibSet, left_rows: &[LeftRow]) -> Result<(), Di
 
 /// The metrics of the step.
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &AntennaRepairOut) {
+fn record_metrics(ev: &mut craft_api::event::EventBuf, out: &AntennaRepairOut) {
     ev.metric(
         None,
         "route.antenna.violations_before",
@@ -607,10 +602,11 @@ fn commit_hops(
     for r in &outcome.nets {
         let net = NetId::new(r.net);
         // A piece of a wire that is split keeps its mask.
-        let kept = |layer: u16, a: sc_core::geom::Point, b: sc_core::geom::Point| {
-            let within = |p: sc_core::geom::Point, q: sc_core::geom::Point, x: i32, y: i32| {
-                p.x.min(q.x) <= x && x <= p.x.max(q.x) && p.y.min(q.y) <= y && y <= p.y.max(q.y)
-            };
+        let kept = |layer: u16, a: craft_core::geom::Point, b: craft_core::geom::Point| {
+            let within =
+                |p: craft_core::geom::Point, q: craft_core::geom::Point, x: i32, y: i32| {
+                    p.x.min(q.x) <= x && x <= p.x.max(q.x) && p.y.min(q.y) <= y && y <= p.y.max(q.y)
+                };
             r.removed
                 .iter()
                 .filter(|&&row| d.segs.layer.get(row).index() == usize::from(layer))
@@ -644,7 +640,7 @@ fn commit_hops(
             let mask = lib_vias
                 .as_ref()
                 .and_then(|l| l.vias().get(v.lib as usize))
-                .map_or(sc_core::mask::ViaMask::NONE, |x| {
+                .map_or(craft_core::mask::ViaMask::NONE, |x| {
                     let lib = |l: LayerId| u16::try_from(l.index()).unwrap_or(u16::MAX);
                     masks.via(lib(x.bottom), lib(x.top), v.at)
                 });

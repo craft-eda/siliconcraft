@@ -12,10 +12,10 @@
 
 use std::hash::{Hash, Hasher};
 
-use sc_bit::{BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SetReset};
-use sc_db::DpRegionTable;
-use sc_kernel::determinism_check;
-use sc_pass::run_pass;
+use craft_bit::{BitIr, DffSpec, Lit, NodeId, NodeKind, SeqId, SetReset};
+use craft_db::DpRegionTable;
+use craft_kernel::determinism_check;
+use craft_pass::run_pass;
 use sc_synth::host::host_env;
 use sc_synth::{
     BitSubject, Carriers, DffFault, FlopKind, HoldEvidence, LegalizeDff, LegalizeRefinement,
@@ -170,7 +170,7 @@ fn legalized_quick(ir: BitIr, carriers: Carriers) -> BitIr {
     let mut env = host_env("test");
     env.knobs.insert(
         "run.self_check".to_owned(),
-        sc_api::knob::KnobValue::Bool(false),
+        craft_api::knob::KnobValue::Bool(false),
     );
     run_pass(
         &mut env,
@@ -296,7 +296,7 @@ fn subject(ir: BitIr) -> BitSubject {
 /// input only when both wide ANDs are 1 (probability `2^-80` on a pattern).
 #[test]
 fn an_error_behind_a_rare_condition_is_found_by_the_exact_proof() {
-    use sc_pass::{Check, Pass};
+    use craft_pass::{Check, Pass};
     let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
     let (ir, other) = rare_holds(4, 40);
     let before = subject(ir);
@@ -437,7 +437,7 @@ fn parity_holds(n: usize, wide: usize) -> BitIr {
 /// mismatch and never a proved flop; with the default budget every flop is proved.
 #[test]
 fn an_open_proof_is_the_warning_syn0145_with_its_count() {
-    use sc_pass::{Check, Pass};
+    use craft_pass::{Check, Pass};
     let carriers = Carriers::new(vec![FlopKind::default()]).with_clock_gate();
     let before = subject(parity_holds(4, 24));
     let mut after = before.clone();
@@ -449,7 +449,7 @@ fn an_open_proof_is_the_warning_syn0145_with_its_count() {
     // Budget 1: the proofs stay open.
     env.knobs.insert(
         "sat.inproc_conflicts".to_owned(),
-        sc_api::knob::KnobValue::Int(1),
+        craft_api::knob::KnobValue::Int(1),
     );
     let found = check.check(&before, &after, &evidence, &env, 64).unwrap();
     assert!(found.is_empty(), "{found:?}");
@@ -461,7 +461,7 @@ fn an_open_proof_is_the_warning_syn0145_with_its_count() {
     // The default budget decides them all.
     env.knobs.insert(
         "sat.inproc_conflicts".to_owned(),
-        sc_api::knob::KnobValue::Int(100_000),
+        craft_api::knob::KnobValue::Int(100_000),
     );
     let found = check.check(&before, &after, &evidence, &env, 64).unwrap();
     assert!(found.is_empty(), "{found:?}");
@@ -554,7 +554,7 @@ fn a_chain_of_four_thousand_stages_needs_no_deep_stack() {
             let mut env = host_env("test");
             env.knobs.insert(
                 "run.self_check".to_owned(),
-                sc_api::knob::KnobValue::Bool(false),
+                craft_api::knob::KnobValue::Bool(false),
             );
             let mut pass = LegalizeDff::new(carriers.clone()).with_holds(2);
             run_pass(

@@ -62,10 +62,10 @@
 //!
 //! # Parallelism
 //!
-//! Each point is independent: one `sc_kernel::map_range` over the points, then a sort by literal,
+//! Each point is independent: one `craft_kernel::map_range` over the points, then a sort by literal,
 //! so the output is the same at any thread count. Memory is one result per point.
 
-use sc_bit::Lit;
+use craft_bit::Lit;
 
 use super::delay::{FS_INF, Fs};
 
@@ -161,7 +161,7 @@ pub fn budget_point(point: &Point, window: Window, role: Role) -> Fs {
 /// Pure and parallel per point; the result does not depend on the thread count.
 #[must_use]
 pub fn budget(points: &[Point], window: Window, role: Role) -> Vec<(Lit, Fs)> {
-    let mut out = sc_kernel::map_range(points.len(), |i| {
+    let mut out = craft_kernel::map_range(points.len(), |i| {
         (points[i].lit, budget_point(&points[i], window, role))
     });
     out.sort_by_key(|&(lit, _)| lit);

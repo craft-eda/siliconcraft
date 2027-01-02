@@ -1,5 +1,5 @@
 //! Structural Verilog: the loader into the database and the writer. The scanner, the model, the
-//! reader and the construct table are the crate `sc-verilog`.
+//! reader and the construct table are the crate `craft-verilog`.
 
 pub mod load;
 pub mod models;
@@ -8,8 +8,10 @@ pub mod write;
 // Crate-private aliases keep the `super::` and `crate::verilog::` paths of the loader and the
 // writer valid.
 #[cfg(test)]
-pub(crate) use sc_verilog::{Assign, CONSTRUCTS, Conns, Decl, DeclKind, Expr, Netlist, Sel, read};
-pub(crate) use sc_verilog::{constructs, model, scan};
+pub(crate) use craft_verilog::{
+    Assign, CONSTRUCTS, Conns, Decl, DeclKind, Expr, Netlist, Sel, read,
+};
+pub(crate) use craft_verilog::{constructs, model, scan};
 
 pub use crate::codes::{
     VLG0101, VLG0102, VLG0103, VLG0104, VLG0105, VLG0106, VLG0107, VLG0108, VLG0109, VLG0110,

@@ -7,9 +7,9 @@
 
 use std::collections::HashSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{NetId, PinId};
-use sc_db::{Csr, Design};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{NetId, PinId};
+use craft_db::{Csr, Design};
 
 use crate::codes::{NOT_A_TREE, TRACE_LOOP};
 use crate::netlist::{Load, View, net_name, obj_name, pin_net};
@@ -31,7 +31,7 @@ impl AllLoads {
         const BLOCK: u32 = 1 << 16;
         let n = d.pins.len();
         let blocks: Vec<u32> = (0..n.div_ceil(BLOCK)).collect();
-        let parts = sc_kernel::try_map(&blocks, |_, &b| {
+        let parts = craft_kernel::try_map(&blocks, |_, &b| {
             let lo = b * BLOCK;
             let hi = lo.saturating_add(BLOCK).min(n);
             Ok((lo..hi)
@@ -42,7 +42,7 @@ impl AllLoads {
                 .collect::<Vec<_>>())
         })?;
         let pairs: Vec<(u32, PinId)> = parts.into_iter().flatten().collect();
-        Ok(AllLoads(sc_kernel::csr_from_pairs(
+        Ok(AllLoads(craft_kernel::csr_from_pairs(
             d.nets.len() as usize,
             &pairs,
         )?))

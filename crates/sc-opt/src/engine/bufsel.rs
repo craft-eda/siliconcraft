@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 
 /// A buffer with what the pruning reads.
 #[derive(Clone, Debug)]

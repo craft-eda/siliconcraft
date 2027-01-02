@@ -1,7 +1,7 @@
 //! The measured and required values of the violations that compare one number with a limit.
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{MinEnclosedArea, Spacing, SpacingRule, SpacingTable};
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{MinEnclosedArea, Spacing, SpacingRule, SpacingTable};
 use sc_drc::violation::canonical;
 use sc_drc::{Measure, Owner, Rule, Violation};
 
@@ -10,7 +10,7 @@ use crate::common::{measures, tech, wire};
 const M1: u16 = 0;
 const V1: u16 = 1;
 
-fn prl(r: &mut [sc_db::library::LayerRules]) {
+fn prl(r: &mut [craft_db::library::LayerRules]) {
     r[0].spacing_tables.push(SpacingTable::ParallelRunLength {
         lengths: vec![0, 500],
         widths: vec![0, 300],
@@ -130,14 +130,14 @@ fn width_and_areas_have_the_value_found() {
     );
 }
 
-fn cut_rule(min: i32, center_to_center: bool) -> impl FnOnce(&mut [sc_db::library::LayerRules]) {
+fn cut_rule(min: i32, center_to_center: bool) -> impl FnOnce(&mut [craft_db::library::LayerRules]) {
     move |r| {
         r[1].spacing.push(Spacing {
             min,
             rule: SpacingRule::Cut {
                 center_to_center,
                 same_net: false,
-                kind: sc_db::library::CutSpacing::Plain,
+                kind: craft_db::library::CutSpacing::Plain,
             },
         });
     }

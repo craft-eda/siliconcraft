@@ -6,18 +6,18 @@
 //! transaction: the signal pads move and are fixed, the supply pads are created, placed and
 //! fixed, with their supply pins connected to nothing.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::{MasterRef, PlaceStatus};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_floorplan::codes;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::pins::{PinRequireParam, context};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlacePadsCmd));
 }
 
@@ -138,7 +138,7 @@ floorplan.place_pads -require clean -label pads
                 let id = match c.inst {
                     Some(id) => id,
                     None => tx.add_inst(
-                        sc_db::ROOT_SCOPE,
+                        craft_db::ROOT_SCOPE,
                         &c.name,
                         top_id,
                         MasterRef::LibCell(c.cell),
@@ -152,7 +152,7 @@ floorplan.place_pads -require clean -label pads
                 rec.made.clone_from(&plan.made);
                 tx.set_extension(std::sync::Arc::new(rec))?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(tx);

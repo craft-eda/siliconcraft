@@ -9,7 +9,7 @@ use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_core::mask::{Mask, ViaMask};
+use craft_core::mask::{Mask, ViaMask};
 
 use crate::constructs;
 use crate::model::{DefOrient, Name, PathItems, Pt, Wire, WireItem, WireStatus};
@@ -92,7 +92,7 @@ enum Body {
     /// The number of wires, then the wires.
     Mem(Box<[u8]>, Box<[Mark]>),
     /// The number of wires, and the wires in the file [`SpillingWires`] wrote.
-    File(u64, Arc<sc_mmap::Mapped>, Box<[Mark]>),
+    File(u64, Arc<craft_mmap::Mapped>, Box<[Mark]>),
 }
 
 impl Default for Body {
@@ -467,7 +467,7 @@ pub(crate) fn set_status(w: &mut Wire, status: WireStatus) {
 pub struct SpillingWires {
     b: WiresBuilder,
     scratch: Option<PathBuf>,
-    out: Option<sc_mmap::Spill>,
+    out: Option<craft_mmap::Spill>,
 }
 
 impl SpillingWires {
@@ -580,7 +580,7 @@ impl SpillingWires {
         };
         let out = match &mut self.out {
             Some(out) => out,
-            None => self.out.insert(sc_mmap::Spill::new(dir)?),
+            None => self.out.insert(craft_mmap::Spill::new(dir)?),
         };
         out.write_all(&self.b.body)?;
         self.b.written += len64(self.b.body.len());
@@ -721,7 +721,7 @@ impl Wires {
     }
 
     /// The file of the wires, if they are in one.
-    fn map(&self) -> Option<&sc_mmap::Mapped> {
+    fn map(&self) -> Option<&craft_mmap::Mapped> {
         match &self.0 {
             Body::File(_, m, _) => Some(m),
             Body::Mem(..) => None,
@@ -741,7 +741,7 @@ pub struct WireIter<'w> {
     d: Decoder<'w>,
     left: u64,
     /// The file of the wires, whose pages the iteration lets go as it passes them.
-    map: Option<&'w sc_mmap::Mapped>,
+    map: Option<&'w craft_mmap::Mapped>,
     released: usize,
     /// The end of the bytes of the wires of the iteration.
     end: usize,

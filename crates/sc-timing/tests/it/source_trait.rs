@@ -3,10 +3,10 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_kernel::Job;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::Job;
+use craft_text::glob::Pattern;
 use sc_timing::Graph;
 use sc_timing::delay::{ArcModel, PackedLib};
 use sc_timing::graph::ArcKind;
@@ -80,7 +80,7 @@ impl ObjectIndex for ToySource {
         }
     }
 
-    fn lib_cell(&self, _cell: u32) -> Option<sc_core::id::LibCellId> {
+    fn lib_cell(&self, _cell: u32) -> Option<craft_core::id::LibCellId> {
         None
     }
 }
@@ -176,8 +176,8 @@ fn toy_source_builds_without_db() {
         .unwrap();
     assert_eq!(found, [ObjRef::Port(SrcPin(0)), ObjRef::Port(SrcPin(9))]);
     assert!(!src.objects().kinds().contains(QueryKind::Cell));
-    let snap = sc_db::Db::new().snapshot();
-    let at = sc_db::DesignPlacement::new(&snap);
+    let snap = craft_db::Db::new().snapshot();
+    let at = craft_db::DesignPlacement::new(&snap);
     assert_eq!(
         src.location(SrcPin(3), &sc_timing::para::Placed::of(&at)),
         Some(Point { x: 30, y: 0 })

@@ -218,7 +218,7 @@ Our tree: the corpus flow on sky130 up to `cts.refine` (`bench corpus pnr --stop
 | serial_link.default, `clk_reg` | 139 | 933.3 ps | 3.3 / 3.5 ps | 6.0 / 9.8 ps | 61.1 / 60.9 / 65.2 ps |
 | serial_link.default, `clk_sl` | 1,301 | 1,203.1 ps | 4.7 / 5.5 ps | 3.3 / 6.6 ps | 58.3 / 57.7 / 64.6 ps |
 
-So the two timers agree within 6 ps on the same wires and within 13 ps on wires of their own. Per um of spanning tree the clock nets have 0.21 fF in both between buffers, and 0.19 to 0.20 fF against 0.16 fF at the registers. The resistance is 0.15 to 0.16 ohm per um in our estimate and 0.8 to 1.9 ohm in the reference, which adds the vias of the tree. The wire rates matter more than the timer: with no `wire.clock_*` value set a clock net takes the signal rates, and our timer then gave a tree of ibex.minimal (commit 0e96ae78b) a mean latency of 1,449 ps where the reference, on its own estimate, has 1,740 ps.
+So the two timers agree within 6 ps on the same wires and within 13 ps on wires of their own. Per um of spanning tree the clock nets have 0.21 fF in both between buffers, and 0.19 to 0.20 fF against 0.16 fF at the registers. The resistance is 0.15 to 0.16 ohm per um in our estimate and 0.8 to 1.9 ohm in the reference, which adds the vias of the tree. The wire rates matter more than the timer: at the rates of the signal wires, which the clock nets of a kit without a clock row take ([Extraction](/design/timing/extraction/#clock-nets)), our timer gave a tree of ibex.minimal (commit 0e96ae78b) a mean latency of 1,449 ps where the reference, on its own estimate, has 1,740 ps.
 
 | ID | Question | Setup | Metric | Decision it settles |
 |---|---|---|---|---|

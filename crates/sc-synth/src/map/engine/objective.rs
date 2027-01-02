@@ -23,7 +23,7 @@
 //! - [`Objective::tie`] is in the unit of the own costs and is the tolerance under which an
 //!   exact pass takes a change of the cover for none.
 
-use sc_core::id::LibCellId;
+use craft_core::id::LibCellId;
 
 use crate::map::cost::Site;
 use crate::map::engine::cuts::MAX_LEAVES;

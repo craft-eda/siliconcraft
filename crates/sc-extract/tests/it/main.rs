@@ -11,8 +11,11 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+mod cells;
 mod common;
 mod connect;
 mod context;
 mod diagnostics;
 mod extract;
+mod file_model;
+mod model;

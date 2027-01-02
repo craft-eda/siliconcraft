@@ -8,11 +8,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{NetId, SegId, ViaId};
-use sc_core::mask::{Mask, ViaMask};
-use sc_core::names::NameLookup;
-use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{NetId, SegId, ViaId};
+use craft_core::mask::{Mask, ViaMask};
+use craft_core::names::NameLookup;
+use craft_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
 
 use super::{Pos, R, SpecialViaForm, Writer, corner, escape, fail, orient, rect_text};
 use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218, DEF0219, DEF0226};
@@ -93,7 +93,7 @@ impl Writer<'_> {
     }
 
     /// `DEF0219` for a path of zero length, which DEF forbids.
-    fn check_length(net: &str, r: &sc_db::Seg) -> R<()> {
+    fn check_length(net: &str, r: &craft_db::Seg) -> R<()> {
         if r.form == SegForm::Path && r.a == r.b {
             return fail(
                 DEF0219,
@@ -159,7 +159,8 @@ impl Writer<'_> {
             let st = status(r.status);
             match r.form {
                 SegForm::Path => {
-                    let default = self.libs.layers()[r.layer.index()].width;
+                    // What the reader gives a wire without a width.
+                    let default = self.libs.wire_width(r.layer, r.a.y == r.b.y);
                     let width = if r.width == default {
                         String::new()
                     } else if self.six {
@@ -231,7 +232,7 @@ impl Writer<'_> {
     fn special_via(
         &self,
         line: &mut String,
-        r: &sc_db::Via,
+        r: &craft_db::Via,
         open_path: Option<RouteStatus>,
     ) -> R<Option<RouteStatus>> {
         let (name, bottom) = self.via_of(r.via)?;
@@ -360,7 +361,7 @@ impl Writer<'_> {
                             line,
                             "\n   + {st}{shape}{} + RECT {layer} {}",
                             r.mask.map_or(String::new(), |m| format!(" + MASK {m}")),
-                            rect_text(sc_core::geom::Rect { lo: r.a, hi: r.b })
+                            rect_text(craft_core::geom::Rect { lo: r.a, hi: r.b })
                         );
                     }
                 }
@@ -417,7 +418,7 @@ impl Writer<'_> {
         let v = &d.vias;
         let mut out = Vec::new();
         // The library vias that the routing uses, by name.
-        let used: BTreeMap<&str, &sc_db::library::ViaDef> = (0..v.len())
+        let used: BTreeMap<&str, &craft_db::library::ViaDef> = (0..v.len())
             .filter(|&i| *v.alive.get(i))
             .filter_map(|i| match *v.via.get(i) {
                 ViaRef::Lib(l) => self.libs.vias().get(l as usize),
@@ -426,7 +427,7 @@ impl Writer<'_> {
             .map(|l| (l.name.as_str(), l))
             .collect();
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-            let def = t.row(sc_core::id::ViaDefId::new(i));
+            let def = t.row(craft_core::id::ViaDefId::new(i));
             if let Some(l) = used.get(d.name(def.name))
                 && !same_shapes(&l.shapes, &t.shapes_of(i).unwrap_or_default())
             {

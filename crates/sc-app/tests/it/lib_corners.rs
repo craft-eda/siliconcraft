@@ -5,16 +5,16 @@
 
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_core::id::LibCellId;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::id::LibCellId;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::{Value, json};
 
 fn standard() -> sc_app::Registry {
-    sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
+    sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 fn ctx() -> Ctx {
@@ -31,7 +31,7 @@ fn run(reg: &sc_app::Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Valu
 
 /// Builds the sky130 library of the Liberty file `liberty` into `dir` and returns its path.
 fn build(reg: &sc_app::Registry, ctx: &mut Ctx, dir: &Path, liberty: &str) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -129,13 +129,14 @@ fn three_corners_load_and_keep_the_checkpoint() {
     );
 
     // The checkpoint keeps the three corners.
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
     let ck = dir.path().join("c.sckpt");
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let (loaded, _) =
-        sc_db::checkpoint::read(&ck, scratch.path(), &sc_db::SectionRegistry::core()).unwrap();
+        craft_db::checkpoint::read(&ck, scratch.path(), &craft_db::SectionRegistry::core())
+            .unwrap();
     let back = loaded.snapshot();
     assert_eq!(back.design.corners.len(), 3);
     assert!(d.content_eq(&back.design));
@@ -173,10 +174,10 @@ fn one_corner_has_no_corner_output_or_sections() {
     assert!(out.get("corners").is_none(), "{out}");
     let snap = c.db.snapshot();
     assert_eq!(snap.design.corners.len(), 1);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
     let ck = dir.path().join("one.sckpt");
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     let bytes = std::fs::read(&ck).unwrap();
     assert!(!bytes.windows(7).any(|w| w == b"corner."));
 }
@@ -209,7 +210,7 @@ fn a_corner_that_lacks_a_cell_is_a_note_naming_cell_and_corner() {
     let mut c = ctx();
     let tt = build(&reg, &mut c, dir.path(), TT);
     // The last cell by name leaves the library, so no other cell ID moves.
-    let (mut lib, hash, meta) = sc_db::library::decode(&std::fs::read(&tt).unwrap()).unwrap();
+    let (mut lib, hash, meta) = craft_db::library::decode(&std::fs::read(&tt).unwrap()).unwrap();
     let gone = lib.masters.pop().unwrap().name;
     let top = u32::try_from(lib.masters.len()).unwrap();
     for f in &mut lib.footprints {
@@ -226,7 +227,11 @@ fn a_corner_that_lacks_a_cell_is_a_note_naming_cell_and_corner() {
         lib.families.pop();
     }
     let small = dir.path().join("small.sclib");
-    std::fs::write(&small, sc_db::library::encode(&lib, hash, &meta).unwrap()).unwrap();
+    std::fs::write(
+        &small,
+        craft_db::library::encode(&lib, hash, &meta).unwrap(),
+    )
+    .unwrap();
     let small = small.display().to_string();
     let params = json!({
         "corner": "tt", "sclib": [tt],

@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::id::NetId;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::id::NetId;
+use craft_kernel::Ctx;
 use sc_power::{ACTIVITY, Activity, ActivitySource, Annotation, Group, InstPower, PowerKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ mod wave_code_tests;
 #[cfg(test)]
 mod wave_tests;
 
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReportCmd));
     replay::add(reg);
 }
@@ -222,7 +222,7 @@ use sc_power::annotation::{DesignNets, net_name};
 /// # Errors
 /// `APP1440` when the file cannot be written.
 fn write_nets(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     act: &sc_power::Activities,
     path: &str,
 ) -> Result<(), Diagnostic> {
@@ -230,7 +230,7 @@ fn write_nets(
     let d = &snap.design;
     // One line per net, formatted in parallel (the work is the size of the output) and joined
     // in design order.
-    let lines: Vec<String> = sc_kernel::map_range(d.nets.len() as usize, |k| {
+    let lines: Vec<String> = craft_kernel::map_range(d.nets.len() as usize, |k| {
         let i = u32::try_from(k).unwrap_or(u32::MAX);
         let (Some(name), Some(a)) = (net_name(d, i), act.get(NetId::new(i))) else {
             return String::new();

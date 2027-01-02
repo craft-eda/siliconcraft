@@ -16,17 +16,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::InstId;
-use sc_db::library::{MasterClass, SeqKind};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::InstId;
+use craft_db::library::{MasterClass, SeqKind};
+use craft_kernel::Ctx;
+use craft_sat::SatKnobs;
 use sc_netlist_logic::model::Model;
 use sc_netlist_logic::propagate::propagate;
 use sc_netlist_logic::trace::{Kind, Roots, Traced, Tracer, clock_edge};
-use sc_sat::SatKnobs;
 use sc_synth::{CLOCK_GATING, ClockGateRecord, GateClass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ use crate::codes::{
 /// that depends on it are the same at any thread count.
 const CHUNK_INSTS: usize = 2048;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(ReportClockGatingCmd));
 }
 
@@ -210,7 +210,7 @@ synth.report_clock_gating -label gating
                 tasks.push((mi, lo, (lo + CHUNK_INSTS).min(n)));
             }
         }
-        let parts = sc_kernel::try_map_costed(
+        let parts = craft_kernel::try_map_costed(
             &tasks,
             |&(_, lo, hi)| (hi - lo) as u64 + 1,
             |_, &(mi, lo, hi)| {

@@ -23,10 +23,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sc_db::Db;
-use sc_kernel::run_at;
+use craft_db::Db;
+use craft_kernel::run_at;
+use craft_wave::Wave;
 use sc_replay::{Params, replay};
-use sc_wave::Wave;
 
 use crate::common;
 
@@ -145,7 +145,7 @@ fn phase<T: Send>(name: &str, threads: usize, f: impl FnOnce() -> T + Send) -> T
 }
 
 /// The phases of one replay at `threads` threads, then the whole replay.
-fn phases(snap: &sc_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads: usize) {
+fn phases(snap: &craft_db::Snapshot, wave: &Wave, scope: &str, clock: &str, threads: usize) {
     let nl = phase("netlist", threads, || {
         sc_replay::Netlist::new(&snap.design).unwrap()
     });
@@ -266,7 +266,7 @@ fn measure_replay_generated() {
         .unwrap();
     }
     v.push_str("endmodule\n");
-    let (parsed, _) = sc_verilog::read::read(v.as_bytes(), "gen.v").unwrap();
+    let (parsed, _) = craft_verilog::read::read(v.as_bytes(), "gen.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();

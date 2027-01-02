@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sc_api::coverage::ignored_message;
-use sc_api::diag::{Code, Diagnostic, Location};
+use craft_api::coverage::ignored_message;
+use craft_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     BLF0001, BLF0002, BLF0003, BLF0004, BLF0005, BLF0006, BLF0007, BLF0008, BLF0009, BLF0010,
@@ -108,7 +108,7 @@ pub fn read(data: &[u8], file: &str) -> Result<(Blif, Vec<Diagnostic>), Vec<Diag
             BLF0102,
             format!(
                 "{} after the first model skipped",
-                sc_api::coverage::times(u64::from(r.later_models))
+                craft_api::coverage::times(u64::from(r.later_models))
             ),
         ));
     }

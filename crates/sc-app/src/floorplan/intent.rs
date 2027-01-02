@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 use sc_floorplan::codes::DOMAIN_NO_TOP_SUPPLY;
 use sc_floorplan::supply_intent::{DomainSupplies, SupplyIntent, check_grid, check_pads};
 use sc_pins::IoRules;

@@ -2,7 +2,7 @@
 //! (`BLK0001` to `BLK0006`), the checks of the model (`BLK0010` to `BLK0035`), the checks of
 //! resolve (`BLK0041` to `BLK0053`) and its notes and warnings (`BLK0060` to `BLK0072`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The constraint file cannot be read.
 pub const READ: Code = Code::error("BLK0001");

@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_word::{OpKind, ValueId};
+use craft_word::{OpKind, ValueId};
 
 use super::ShareFault;
 use super::graph::ModGraph;

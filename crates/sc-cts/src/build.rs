@@ -18,17 +18,17 @@
 //! the R-tree of a round), and the trees of a design are built in parallel by the caller, so
 //! the peak is the threads times the largest tree.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
+use craft_kernel::Job;
 
 use crate::cluster::clusters;
 use crate::codes::INTERNAL;
 use crate::dme::{Cx, NO_CELL, NONE, Node, greedy};
 use crate::geom::Trr;
 use crate::model::{BuildLimits, DelayModel, pick_cell};
-use sc_core::geom::manhattan;
+use craft_core::geom::manhattan;
 
 /// A sink of a tree.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Job;
 use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_grid::congestion::{PlacedView, Point2};
 use sc_grid::reserve::{PIN_ACCESS_UNIT, pin_counts};
 use sc_grid::usable::{Capacity, ReserveParams, UsableParams, usable_capacity};
-use sc_kernel::Job;
 use sc_place::model::{PinOrigin, PlaceModel};
 use sc_place::source::SharedView;
 use serde_json::json;
@@ -25,7 +25,7 @@ impl PlacedView for NoPins {
         0
     }
 
-    fn pins(&self, _net: usize, out: &mut Vec<sc_core::geom::Point>) {
+    fn pins(&self, _net: usize, out: &mut Vec<craft_core::geom::Point>) {
         out.clear();
     }
 
@@ -34,7 +34,7 @@ impl PlacedView for NoPins {
     }
 }
 
-fn placed() -> sc_kernel::Ctx {
+fn placed() -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs() {
@@ -59,7 +59,12 @@ fn placed() -> sc_kernel::Ctx {
     ctx
 }
 
-fn capacity(ctx: &sc_kernel::Ctx, model: &Arc<PlaceModel>, none: bool, coarsen: i64) -> Capacity {
+fn capacity(
+    ctx: &craft_kernel::Ctx,
+    model: &Arc<PlaceModel>,
+    none: bool,
+    coarsen: i64,
+) -> Capacity {
     let snap = ctx.db.snapshot();
     let reserve = ReserveParams {
         max: 1.0,
@@ -85,7 +90,7 @@ fn capacity(ctx: &sc_kernel::Ctx, model: &Arc<PlaceModel>, none: bool, coarsen: 
         .unwrap_or_else(|_| panic!("the capacity of the fixture"))
 }
 
-fn model(ctx: &sc_kernel::Ctx) -> Arc<PlaceModel> {
+fn model(ctx: &craft_kernel::Ctx) -> Arc<PlaceModel> {
     let (m, _) = PlaceModel::build(&ctx.db.snapshot(), &Job::new(None)).unwrap();
     Arc::new(m)
 }
@@ -312,9 +317,9 @@ struct Split<'a> {
     pins: &'a SharedView,
     cells: Option<
         Vec<(
-            sc_core::id::InstId,
-            sc_core::geom::Point,
-            sc_core::geom::Orient,
+            craft_core::id::InstId,
+            craft_core::geom::Point,
+            craft_core::geom::Orient,
         )>,
     >,
 }
@@ -324,15 +329,15 @@ impl PlacedView for Split<'_> {
         self.pins.net_count()
     }
 
-    fn pins(&self, net: usize, out: &mut Vec<sc_core::geom::Point>) {
+    fn pins(&self, net: usize, out: &mut Vec<craft_core::geom::Point>) {
         self.pins.pins(net, out);
     }
 
     fn access_pins(
         &self,
         net: usize,
-        cell_pin: &dyn Fn(sc_core::id::PinId) -> bool,
-        out: &mut Vec<sc_core::geom::Point>,
+        cell_pin: &dyn Fn(craft_core::id::PinId) -> bool,
+        out: &mut Vec<craft_core::geom::Point>,
     ) {
         self.pins.access_pins(net, cell_pin, out);
     }
@@ -340,9 +345,9 @@ impl PlacedView for Split<'_> {
     fn instance_places(
         &self,
         out: &mut Vec<(
-            sc_core::id::InstId,
-            sc_core::geom::Point,
-            sc_core::geom::Orient,
+            craft_core::id::InstId,
+            craft_core::geom::Point,
+            craft_core::geom::Orient,
         )>,
     ) -> bool {
         out.clear();
@@ -393,7 +398,7 @@ fn the_obstructions_of_the_cells_follow_the_cells() {
                 let at = m.objs.at[i];
                 v.push((
                     *inst,
-                    sc_core::geom::Point {
+                    craft_core::geom::Point {
                         x: at.x + dx,
                         y: at.y,
                     },

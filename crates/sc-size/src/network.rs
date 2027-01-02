@@ -6,8 +6,8 @@
 //! their nodes; the driver sees the total capacitance and the slew is not degraded by the wire
 //! (both optimistic, see `AGENTS.md`). A cell stage takes the largest arrival over its arcs.
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{ArcKind, Sense};
+use craft_api::diag::Diagnostic;
+use craft_db::library::{ArcKind, Sense};
 
 use crate::codes::TIMING_LOOP;
 use crate::group::{Group, Model};
@@ -70,7 +70,7 @@ impl Wire {
         for (k, &c) in sink_caps.iter().enumerate() {
             cap[self.node[k + 1] as usize] += c;
         }
-        let (down, delay) = sc_core::rc::elmore(&self.parent, &self.r, &cap);
+        let (down, delay) = craft_core::rc::elmore(&self.parent, &self.r, &cap);
         (
             down[0],
             (0..sink_caps.len())
@@ -263,10 +263,10 @@ impl Network {
                 }
             }
         }
-        let order = sc_core::topo::kahn(
+        let order = craft_core::topo::kahn(
             n,
             |p, visit| succ[p].iter().for_each(|&s| visit(s as usize)),
-            sc_core::topo::Ties::First,
+            craft_core::topo::Ties::First,
         );
         let mut out = Timing {
             arrival: vec![[f64::NAN; 2]; n],

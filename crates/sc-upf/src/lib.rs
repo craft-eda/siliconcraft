@@ -1,6 +1,6 @@
 //! The UPF reader for IEEE Std 1801-2018, without the database.
 //!
-//! [`read()`] runs UPF files as Tcl in the sandbox of `sc-tclcore`, with each UPF command a Tcl
+//! [`read()`] runs UPF files as Tcl in the sandbox of `craft-tclcore`, with each UPF command a Tcl
 //! command that records into a [`Model`]. The reader keeps the [`Scope`] (`set_scope`,
 //! `load_upf -scope`), splits the file into top-level commands ([`split`]) so every record has
 //! its file and line, and fails the read on any error, also on one the file caught.

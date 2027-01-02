@@ -17,7 +17,7 @@
 //! parts that is made once for the module ([`Concats`]), so a register costs its peeled
 //! multiplexers times the logarithm of the parts of the `concat`, not the parts themselves, and a
 //! memory of `R` rows costs `R log R`. The analysis is one task for each register
-//! (`sc_kernel::try_map`, read-only, the tasks are alike: a few multiplexers each, so the cost
+//! (`craft_kernel::try_map`, read-only, the tasks are alike: a few multiplexers each, so the cost
 //! key is the same for all and the pool balances them by count); the edits are applied in register
 //! order, so the result is the same at any thread count. Memory: the table, 8 bytes for each part
 //! of a `concat` of 16 parts or more, plus one edit (16 bytes) for each arm that is changed, plus,
@@ -34,8 +34,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
 
 use super::holds::{Concats, Res, Slot, resolve};
 
@@ -129,7 +129,7 @@ pub(super) fn normalise_module(
         .collect();
     let edits = {
         let r: &WordIr = ir;
-        sc_kernel::try_map(&regs, |_, o| Ok(arm_edits(r, idx, *o)))?
+        craft_kernel::try_map(&regs, |_, o| Ok(arm_edits(r, idx, *o)))?
     };
     let mut dead = Vec::new();
     let mut arms = 0;

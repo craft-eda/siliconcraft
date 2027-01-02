@@ -11,7 +11,7 @@
 //! per cell. A query reads its rows of cells in parallel and merges them in row order, so the
 //! result does not depend on the thread count.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 /// The cells a reach may span and still be found through its item's cell.
 pub const SHORT: i64 = 8;
@@ -51,7 +51,7 @@ impl ItemGrid {
         reach: impl Fn(u32) -> [i64; 2] + Sync,
     ) -> Result<ItemGrid, Diagnostic> {
         let starts: Vec<u32> = (0..n).step_by(UNIT as usize).collect();
-        let boxes = sc_kernel::try_map(&starts, |_, &lo| {
+        let boxes = craft_kernel::try_map(&starts, |_, &lo| {
             let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
             for i in lo..n.min(lo + UNIT) {
                 let p = at(i);
@@ -91,7 +91,7 @@ impl ItemGrid {
                 .min(ny - 1);
             cy * nx + cx
         };
-        let parts = sc_kernel::try_map(&starts, |_, &lo| {
+        let parts = craft_kernel::try_map(&starts, |_, &lo| {
             let mut short = Vec::new();
             let mut long = Vec::new();
             for i in lo.max(first)..n.min(lo + UNIT) {
@@ -110,11 +110,11 @@ impl ItemGrid {
             keyed.extend(s);
             long.extend(l);
         }
-        sc_kernel::sort_by_key(&mut keyed, |&(c, i)| (c, i));
+        craft_kernel::sort_by_key(&mut keyed, |&(c, i)| (c, i));
         let cells = nx * ny;
         let cell_ids: Vec<usize> = (0..=cells).collect();
         let chunks: Vec<&[usize]> = cell_ids.chunks(4096).collect();
-        let starts_v = sc_kernel::try_map(&chunks, |_, ch| {
+        let starts_v = craft_kernel::try_map(&chunks, |_, ch| {
             Ok(ch
                 .iter()
                 .map(|&c| u32::try_from(keyed.partition_point(|e| e.0 < c)).unwrap_or(u32::MAX))
@@ -156,7 +156,7 @@ impl ItemGrid {
         } else {
             (y0..=y1).collect()
         };
-        let parts = sc_kernel::try_map(&rows, |_, &y| {
+        let parts = craft_kernel::try_map(&rows, |_, &y| {
             let a = self.start[y * self.nx + x0] as usize;
             let z = self.start[y * self.nx + x1 + 1] as usize;
             Ok(self.ids[a..z].to_vec())

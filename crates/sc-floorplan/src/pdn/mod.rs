@@ -17,13 +17,20 @@ pub mod supply;
 
 pub use data::{PDN, PdnData};
 
-pub use sc_core::names::glob;
+pub use craft_core::names::glob;
 
 /// The design, its library set and its top module, or the error of the missing one.
 pub(crate) fn context(
-    snap: &sc_db::Snapshot,
-) -> Result<(&sc_db::Design, &sc_db::LibSet, sc_core::id::ModuleId), sc_api::diag::Diagnostic> {
-    use sc_api::diag::Diagnostic;
+    snap: &craft_db::Snapshot,
+) -> Result<
+    (
+        &craft_db::Design,
+        &craft_db::LibSet,
+        craft_core::id::ModuleId,
+    ),
+    craft_api::diag::Diagnostic,
+> {
+    use craft_api::diag::Diagnostic;
     let d = &snap.design;
     let libs = d.libs.as_deref().ok_or_else(|| {
         Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
@@ -36,7 +43,7 @@ pub(crate) fn context(
 
 /// The `pdn` extension of the design, if any.
 #[must_use]
-pub fn data_of(d: &sc_db::Design) -> Option<&PdnData> {
+pub fn data_of(d: &craft_db::Design) -> Option<&PdnData> {
     d.ext::<PdnData>(&PDN)
 }
 

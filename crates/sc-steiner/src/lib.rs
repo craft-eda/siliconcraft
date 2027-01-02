@@ -29,7 +29,7 @@ mod tests;
 pub use codes::CODES;
 pub use lut::Lut;
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use flute::Ctx;
 use raw::{BRIDGE, P, Raw, VIRT, id32};
@@ -54,7 +54,9 @@ impl Tree {
     pub fn length(&self) -> i64 {
         self.edges
             .iter()
-            .map(|&(a, b)| sc_core::geom::manhattan(self.nodes[a as usize], self.nodes[b as usize]))
+            .map(|&(a, b)| {
+                craft_core::geom::manhattan(self.nodes[a as usize], self.nodes[b as usize])
+            })
             .sum()
     }
 }

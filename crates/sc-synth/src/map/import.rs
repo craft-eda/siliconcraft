@@ -4,10 +4,10 @@
 //! from its Liberty data only (the function of an output pin, the `Sequential` data of a flop,
 //! latch or clock gate). It is the second half of the self-check of the mapping: the Bit IR the
 //! mapper started from and the Bit IR read back from the netlist are compared with
-//! `sc_check::check_comb`, paired by `sc_bit::name_key` ([`check_netlist`]). Sign-off is the
+//! `sc_check::check_comb`, paired by `craft_bit::name_key` ([`check_netlist`]). Sign-off is the
 //! external checker; this is a check of our own work.
 //!
-//! What an instance becomes follows the names of the writer (`sc_core::reg_name::make`, `g<k>`,
+//! What an instance becomes follows the names of the writer (`craft_core::reg_name::make`, `g<k>`,
 //! `<port>_tri`):
 //!
 //! - a flop, latch or clock gate named `<element>_reg<selectors>` (a `_` more after `_reg` for a
@@ -34,22 +34,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{
+use craft_api::diag::Diagnostic;
+use craft_bit::{
     BInstId, BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, NodeKind, SetReset,
 };
+use craft_core::dsu::Dsu;
+use craft_core::hier_name;
+use craft_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
+use craft_db::{Design, LibSet, MasterRef, PortDir};
+use craft_kernel::{Job, try_map};
+use craft_sat::BatSolver;
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, HintCounts, PairIndex,
     Pairs, SeqPin, check_comb_outputs, comb_cut,
 };
-use sc_core::dsu::Dsu;
-use sc_core::hier_name;
-use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
-use sc_db::{Design, LibSet, MasterRef, PortDir};
-use sc_kernel::{Job, try_map};
-use sc_sat::BatSolver;
 
 use super::gates::{expand_clock_gates, read_gates_as_enables};
 use super::netlist::{TriShape, tri_shape};
@@ -67,7 +67,7 @@ use crate::matchlib::{
 };
 use crate::progress::CheckProgress;
 use crate::timing::LitNets;
-use sc_core::reg_name::element as element_name;
+use craft_core::reg_name::element as element_name;
 
 type Res<T> = Result<T, Diagnostic>;
 
@@ -351,14 +351,14 @@ struct Scope {
     /// The nets that an `inout` port or pin is on: the wires of the module.
     wire_nets: BTreeSet<u32>,
     /// The `inout` port bits made for the module, by name and bit.
-    inout_ids: BTreeMap<(String, u32), sc_bit::BPortId>,
+    inout_ids: BTreeMap<(String, u32), craft_bit::BPortId>,
     /// The members that the instances put on the wire nets, in design order: net and member.
     wire_members: Vec<(u32, Member)>,
     /// The output node that drives each wire net.
     wire_drive: BTreeMap<u32, NodeId>,
     /// The cells and instances made, by instance name.
-    made_cells: BTreeMap<String, sc_bit::CellId>,
-    made_insts: BTreeMap<String, sc_bit::BInstId>,
+    made_cells: BTreeMap<String, craft_bit::CellId>,
+    made_insts: BTreeMap<String, craft_bit::BInstId>,
 }
 
 /// A member of a wire that is read from an instance pin, before the cell or instance is made.
@@ -589,9 +589,9 @@ fn functional_consts(design: &Design) -> Result<Option<TestMode>, Vec<Diagnostic
 /// Each module reachable from `top` becomes a Bit IR module of the same name. A flop, latch or
 /// clock gate becomes an element called after the instance (see the module documentation), a
 /// combinational cell becomes logic, and a cell kept as it is a fixed cell, so
-/// `sc_bit::name_key` pairs the result with the Bit IR the netlist was written from. With
+/// `craft_bit::name_key` pairs the result with the Bit IR the netlist was written from. With
 /// `flatten` the hierarchy is joined into one module named like `top`: the names of elements
-/// and cells are the instance names joined with `/`, and `sc_bit::name_key_in` of the leaf with
+/// and cells are the instance names joined with `/`, and `craft_bit::name_key_in` of the leaf with
 /// the same path gives the same keys.
 ///
 /// # Errors
@@ -605,7 +605,7 @@ pub fn import(
     top: ModuleId,
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
-    import_counted(d, top, flatten, sc_bit::Probes::default())
+    import_counted(d, top, flatten, craft_bit::Probes::default())
 }
 
 /// As [`import`], with the work counters `probes` set on the Bit IR it builds, so a test reads
@@ -617,7 +617,7 @@ pub fn import_counted(
     d: &Design,
     top: ModuleId,
     flatten: bool,
-    probes: sc_bit::Probes,
+    probes: craft_bit::Probes,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
     import_one(d, top, flatten, (None, None), false, probes)
         .map(|(ir, m, _, _)| (ir, m))
@@ -630,7 +630,7 @@ fn import_one(
     flatten: bool,
     (hints, test): (Option<&Hints>, Option<&TestMode>),
     keep_nets: bool,
-    probes: sc_bit::Probes,
+    probes: craft_bit::Probes,
 ) -> Res<(BitIr, BModuleId, NetLits, Vec<SharedPort>)> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -695,7 +695,7 @@ impl Imp<'_> {
     fn net_text(&self, n: NetId) -> String {
         let name = self.d.net_name(n);
         match self.d.nets.bit_of(n) {
-            Some(b) => sc_core::names::bus_bit_name(&name, b),
+            Some(b) => craft_core::names::bus_bit_name(&name, b),
             None => name.into_owned(),
         }
     }
@@ -711,7 +711,7 @@ impl Imp<'_> {
         let mut rows: Vec<(usize, PortRow)> = Vec::new();
         let mut ignored: Vec<PortRow> = Vec::new();
         for &p in &self.ix.ports[dm.index()] {
-            let id = sc_core::id::PortId::new(p);
+            let id = craft_core::id::PortId::new(p);
             let name = d.name(*d.ports.name.get(p)).to_owned();
             let bit = d.ports.bit_of(id);
             let dir = *d.ports.dir.get(p);
@@ -1211,7 +1211,7 @@ impl Imp<'_> {
                         ));
                     }
                     if self.flatten {
-                        let path = sc_core::hier_name::scope_prefix(prefix, &iname);
+                        let path = craft_core::hier_name::scope_prefix(prefix, &iname);
                         let out = self.run_scope(cm, bm, &path, true)?;
                         for (key, ph) in out.inputs {
                             let net = pinmap.get(&key).copied().flatten();
@@ -1592,7 +1592,7 @@ impl Imp<'_> {
     /// (the order the writer made them): named after the net, with the ports first, then the
     /// pins in design order, the driver and the loads.
     fn build_wires(&mut self, sc: &Scope, ports: &[PortRow]) -> Res<()> {
-        use sc_bit::WireMember;
+        use craft_bit::WireMember;
         // One index of the ports and of the members by net, and one of the inout ports of each
         // callee, so a net costs its own members and not a pass over all of them.
         let mut ports_by_net: BTreeMap<u32, Vec<&PortRow>> = BTreeMap::new();
@@ -1607,7 +1607,8 @@ impl Imp<'_> {
             self.ir.note_visits(1);
             members_by_net.entry(*k).or_default().push(m);
         }
-        let mut inouts: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> = BTreeMap::new();
+        let mut inouts: BTreeMap<u32, BTreeMap<(String, u32), craft_bit::BPortId>> =
+            BTreeMap::new();
         for &net in &sc.wire_nets {
             let n = NetId::new(net);
             let mut members: Vec<(u8, WireMember)> = Vec::new();
@@ -2048,7 +2049,9 @@ fn pin_text(key: &(String, Option<i32>)) -> String {
 }
 
 fn port_text(name: &str, bit: Option<i32>) -> String {
-    bit.map_or(name.to_owned(), |b| sc_core::names::bus_bit_name(name, b))
+    bit.map_or(name.to_owned(), |b| {
+        craft_core::names::bus_bit_name(name, b)
+    })
 }
 
 /// The pins of a cell that the import turns into one thing (a gate, an element, a three-state
@@ -2116,14 +2119,14 @@ fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
         };
         let info = sink.ir().seq_info(seq);
         match (info.kind, pin) {
-            (sc_bit::NodeKind::Dff, SeqPin::D) => {
+            (craft_bit::NodeKind::Dff, SeqPin::D) => {
                 let x = crate::legalize_dff::next_state(&mut sink, &info, true)?;
                 outputs.push((p, x));
             }
-            (sc_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync) => {}
+            (craft_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync) => {}
             // An asynchronous control that is the constant 0 never acts: the mapper builds a
             // flop without one, so it has no partner in the netlist.
-            (sc_bit::NodeKind::Dff, SeqPin::Async) if l == Lit::FALSE => {}
+            (craft_bit::NodeKind::Dff, SeqPin::Async) if l == Lit::FALSE => {}
             _ => outputs.push((p, l)),
         }
     }
@@ -2229,7 +2232,7 @@ fn compare_structure(
 }
 
 /// Imports the netlist of `design` (below its top, hierarchy kept) and compares each module
-/// with the module of `gold` of the same name, paired by `sc_bit::name_key`. A register is
+/// with the module of `gold` of the same name, paired by `craft_bit::name_key`. A register is
 /// compared by its next-state value (see `folded_cut`).
 ///
 /// The names of the cells kept as they are and the order of the ports come from `gold`, so a
@@ -2445,7 +2448,7 @@ fn hold_shared_ports(
         let name = if bit == 0 {
             port.to_owned()
         } else {
-            sc_core::names::bus_bit_name(port, bit)
+            craft_core::names::bus_bit_name(port, bit)
         };
         list.push(format!("{module}.{name} = {}", u8::from(value)));
     }
@@ -2511,11 +2514,11 @@ fn register_roots(
     gold: &BitIr,
     imp: &BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-) -> Vec<sc_bit::NodeId> {
+) -> Vec<craft_bit::NodeId> {
     // The register names of the netlist, by module.
     let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
     for i in 0..imp.node_count() {
-        let n = sc_bit::NodeId::new(i);
+        let n = craft_bit::NodeId::new(i);
         if !imp.is_alive(n) || !imp.node_kind(n).is_seq() {
             continue;
         }
@@ -2531,7 +2534,7 @@ fn register_roots(
     // netlist keeps is a root, and what it reads stays.
     let mut kept = Vec::new();
     for i in 0..gold.node_count() {
-        let n = sc_bit::NodeId::new(i);
+        let n = craft_bit::NodeId::new(i);
         if !gold.is_alive(n) {
             continue;
         }
@@ -2559,15 +2562,16 @@ fn lacking(
     gold: &BitIr,
     imp: &BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-) -> Vec<(BModuleId, sc_bit::NodeId)> {
+) -> Vec<(BModuleId, craft_bit::NodeId)> {
     let roots: BTreeSet<u32> = register_roots(gold, imp, by_name)
         .iter()
         .map(|n| n.raw())
         .collect();
     let mut out = Vec::new();
     for i in 0..gold.node_count() {
-        let n = sc_bit::NodeId::new(i);
-        if !gold.is_alive(n) || gold.node_kind(n) != sc_bit::NodeKind::Dff || roots.contains(&i) {
+        let n = craft_bit::NodeId::new(i);
+        if !gold.is_alive(n) || gold.node_kind(n) != craft_bit::NodeKind::Dff || roots.contains(&i)
+        {
             continue;
         }
         let Some(m) = gold.node_module(n) else {
@@ -2615,7 +2619,7 @@ fn drop_unread(
         return 0;
     };
     // The victims by module of the Word IR side: (register bits, nodes).
-    let mut by_module: BTreeMap<u32, (u64, Vec<sc_bit::NodeId>)> = BTreeMap::new();
+    let mut by_module: BTreeMap<u32, (u64, Vec<craft_bit::NodeId>)> = BTreeMap::new();
     for n in unread {
         let Some(m) = gold.node_module(n) else {
             continue;
@@ -2629,7 +2633,7 @@ fn drop_unread(
         }
         e.1.push(n);
     }
-    let all: Vec<sc_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
+    let all: Vec<craft_bit::NodeId> = by_module.values().flat_map(|(_, v)| v.clone()).collect();
     // The netlist modules behind each module of the Word IR side: the namesake and the copies
     // of it (the `uniquify` stage of `synthesize`). An instance of a copy is an instance of its origin, so the
     // pins and ports that no instance reads are dead in the copy too, whether it is checked on
@@ -2664,7 +2668,7 @@ fn blank_dead_pins(
     gold: &mut BitIr,
     imp: &mut BitIr,
     targets: &BTreeMap<String, Vec<BModuleId>>,
-    (dead, blanked): (&[sc_bit::NodeId], &mut Blanked),
+    (dead, blanked): (&[craft_bit::NodeId], &mut Blanked),
 ) {
     let set: BTreeSet<u32> = dead.iter().map(|n| n.raw()).collect();
     if set.is_empty() {
@@ -2673,7 +2677,7 @@ fn blank_dead_pins(
     // The output port bits of a callee that nothing reads, whose driver is removed, go to 0
     // too: no instance reads them (the walk reached no instance output of the bit), and the
     // top is never blanked because its outputs are roots.
-    let mut ports_by_name: BTreeMap<u32, BTreeMap<(String, u32), sc_bit::BPortId>> =
+    let mut ports_by_name: BTreeMap<u32, BTreeMap<(String, u32), craft_bit::BPortId>> =
         BTreeMap::new();
     for gm in gold.modules() {
         let mut out_ordinal = 0u32;
@@ -2720,7 +2724,7 @@ fn blank_dead_pins(
         }
     }
     // The instances of the netlist by (module, name), built for the modules that need it.
-    let mut named: BTreeMap<u32, BTreeMap<String, sc_bit::BInstId>> = BTreeMap::new();
+    let mut named: BTreeMap<u32, BTreeMap<String, craft_bit::BInstId>> = BTreeMap::new();
     for (gm, i, k) in blank {
         let name = gold.str(gold.inst_name(i)).to_owned();
         for &im in targets
@@ -3048,8 +3052,8 @@ fn prepare_module(
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
     let ci = folded_cut(imp, im).map_err(|e| vec![e])?;
-    let kg = sc_bit::name_key(gold, gm);
-    let ki = sc_bit::name_key(imp, im);
+    let kg = craft_bit::name_key(gold, gm);
+    let ki = craft_bit::name_key(imp, im);
     if pass == Pass::Check {
         done.registers += pair_registers(&name, &cg, &kg, &ci, &ki)? as u64;
     }
@@ -3260,7 +3264,7 @@ pub(crate) fn compare_netlist(
         )]);
     };
     let mut hints = Hints::new(gold);
-    if let Some(stored) = design.ext::<BitIr>(&sc_bit::BIT) {
+    if let Some(stored) = design.ext::<BitIr>(&craft_bit::BIT) {
         hints = hints.with_pin_cells(stored);
     }
     let import_span = tracing::info_span!("phase", name = "import").entered();
@@ -3271,7 +3275,7 @@ pub(crate) fn compare_netlist(
         false,
         (Some(&hints), func.as_ref()),
         cover.is_some(),
-        sc_bit::Probes::default(),
+        craft_bit::Probes::default(),
     )
     .map_err(|e| vec![e])?;
     drop(import_span);
@@ -3493,7 +3497,7 @@ pub(crate) fn compare_netlist(
                     done.second_skipped += u64::from(rep.second_skipped);
                     done.hints = done.hints.plus(rep.hints);
                     let name = imp.module_name(p.im).to_owned();
-                    let kg = sc_bit::name_key(&gold, p.gm);
+                    let kg = craft_bit::name_key(&gold, p.gm);
                     classify(rep.diagnostics(&kg), pass, &name, &mut undecided)
                 }
                 Some(Err(e)) => vec![e],
@@ -3540,7 +3544,7 @@ pub(crate) fn compare_netlist(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::reg_name::make as reg_name;
+    use craft_core::reg_name::make as reg_name;
 
     #[test]
     fn a_bad_partition_is_syn0535_and_not_a_counterexample_fault() {

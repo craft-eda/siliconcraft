@@ -1,9 +1,10 @@
 //! The wire estimate from the extraction tables and the stored global route, for the timer:
 //! the rate field of the route and the estimated RC network of each of its nets.
 //!
-//! The source of the tables is the library (`LibSet::rcx_rules`), read by [`AppTables`], which
-//! the session gives to every command of a step with `timing.wire = table`; the argument `rules`
-//! of [`inputs`] and [`table`] is for the harness. Nothing here is fitted on a routed design.
+//! The source of the rates is the library, its model (`LibSet::rc_model`) or its extraction tables
+//! (`LibSet::rcx_rules`), read by [`AppTables`], which the session gives to every command of a
+//! step with `timing.wire = table`; the argument `data` of [`inputs`] and [`table`] is for the
+//! harness. Nothing here is fitted on a routed design.
 //!
 //! - [`inputs`] turns the stored route, the tracks of its grid and the tables into what
 //!   [`RateField::build`] reads (the occupancy of every tile and layer, the run laws, the layer
@@ -13,19 +14,18 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Point;
-use sc_core::id::NetId;
-use sc_core::id::{LayerId, PinId};
-use sc_db::library::model::{Direction, LayerKind};
-use sc_db::{Design, RcNet, RcNode, Snapshot};
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::NetId;
+use craft_core::id::{LayerId, PinId};
+use craft_db::library::model::LayerKind;
+use craft_db::{Design, RcNet, RcNode, Snapshot};
+use craft_kernel::Env;
+use craft_kernel::Job;
 use sc_grid::layers::RoutingLayer;
 use sc_grid::rates::{LayerOcc, LayerRate, LengthLaw, RateField};
 use sc_grid::tiles::TileGrid;
-use sc_kernel::Env;
-use sc_kernel::Job;
-use sc_rcx_rules::{Expect, MetalGeom, Rules};
 use sc_route::groute::{
     GROUTE, GViaRow, GWire, Groute, GrouteCapacity, GrouteGrid, GrouteLayer, NetRoute,
 };
@@ -40,6 +40,7 @@ use sc_timing::para::{RouteSource, TableWire};
 use sc_timing::wire::NetPin;
 
 use super::estimate::{model_view, prepare, scope_of};
+pub use super::table_model::{ModelRates, Rates, WireData};
 
 /// Why a table or its inputs cannot be made: the text, and the code when the case has one of its
 /// own (`APP1482` to `APP1487`).
@@ -94,8 +95,8 @@ impl From<&str> for TableError {
 
 /// What the rate field of a stored route is built from.
 pub struct Inputs {
-    /// The expected rates of the tables on the geometry of the layers.
-    pub expect: Expect,
+    /// The expected rates of the wire data on the geometry of the layers.
+    pub expect: Rates,
     /// The metal number of each library layer, from 1, for the routing layers.
     pub metal_of_layer: Vec<Option<u8>>,
     /// The library position of each layer of the route.
@@ -118,7 +119,7 @@ impl Inputs {
     pub fn field(&self) -> RateField {
         RateField::build(
             &self.grid,
-            &self.expect,
+            self.expect.as_rates(),
             &self.layers,
             &self.occ,
             &self.laws,
@@ -128,7 +129,7 @@ impl Inputs {
 
 /// The sum of the resistances of the cut layers of `range`.
 fn cut_sum<'a>(
-    range: impl Iterator<Item = &'a sc_db::library::model::Layer>,
+    range: impl Iterator<Item = &'a craft_db::library::model::Layer>,
 ) -> Result<f64, TableError> {
     range
         .filter(|l| l.kind == LayerKind::Cut)
@@ -150,10 +151,10 @@ fn cut_sum<'a>(
 /// `APP1484` for a layer with no metal number or no geometry in the tables, `APP1485` for a
 /// layer with no resistance per um, `APP1486` for a cut layer of a stack with no resistance.
 fn layer_rates(
-    lib_layers: &[sc_db::library::model::Layer],
+    lib_layers: &[craft_db::library::model::Layer],
     positions: &[usize],
     metal_of_layer: &[Option<u8>],
-    expect: &Expect,
+    expect: &Rates,
 ) -> Result<Vec<LayerRate>, TableError> {
     positions
         .iter()
@@ -170,9 +171,8 @@ fn layer_rates(
                 .map(usize::from)
                 .ok_or_else(|| no_metal("of the route has no metal number"))?;
             let width_um = expect
-                .geom(metal)
-                .ok_or_else(|| no_metal("has no geometry in the tables"))?
-                .width_um;
+                .width_um(metal)
+                .ok_or_else(|| no_metal("has no wire data in the library"))?;
             let r_kohm_per_um = expect
                 .res_per_um(metal)
                 .or(lib_layers[p].r_kohm_per_um)
@@ -202,12 +202,13 @@ fn layer_rates(
                 width_um,
                 r_kohm_per_um,
                 via_up_kohm,
+                via_c: expect.via_cap(metal, i == 0),
             })
         })
         .collect()
 }
 
-/// The inputs of the field for the route `g` of `snap` under the tables `rules`.
+/// The inputs of the field for the route `g` of `snap` under the wire data `data`.
 ///
 /// # Errors
 /// The text of the first problem: no library, a library whose routing layers are not the
@@ -215,7 +216,12 @@ fn layer_rates(
 /// inputs (read from guides), a layer of the route that the library lacks, a layer with no
 /// metal number, geometry or resistance and a cut layer with none (`APP1484` to `APP1486`), the
 /// errors of the tracks of the grid.
-pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Inputs, TableError> {
+pub fn inputs(
+    snap: &Snapshot,
+    g: &Groute,
+    data: WireData<'_>,
+    job: &Job,
+) -> Result<Inputs, TableError> {
     let d = &snap.design;
     let libs = d.libs.as_ref().ok_or("the design has no library")?;
     let lib_layers = libs.layers();
@@ -237,7 +243,9 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
             metal_of_layer.push(None);
         }
     }
-    if usize::from(next - 1) != usize::from(rules.layer_count) {
+    if let WireData::Tables(rules) = data
+        && usize::from(next - 1) != usize::from(rules.layer_count)
+    {
         return Err(format!(
             "the library has {} routing layers and the rules {} metals",
             next - 1,
@@ -255,20 +263,7 @@ pub fn inputs(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<I
         nominal,
         supply,
     } = crate::route::map::physical_tracks_of(snap, g, inputs, job).map_err(|e| e.message)?;
-    let geoms: Vec<MetalGeom> = lib_layers
-        .iter()
-        .filter(|l| l.kind == LayerKind::Routing)
-        .map(|l| {
-            let horizontal = l.direction == Some(Direction::Horizontal);
-            let pitch = if horizontal { l.pitch.y } else { l.pitch.x };
-            MetalGeom {
-                width_um: f64::from(l.width) / dbu,
-                pitch_um: f64::from(pitch) / dbu,
-                horizontal,
-            }
-        })
-        .collect();
-    let expect = Expect::new(rules, &geoms);
+    let expect = Rates::new(data, (lib_layers, libs.vias()), dbu)?;
     let positions: Vec<usize> = g
         .grid
         .layers
@@ -407,12 +402,37 @@ struct Core {
     positions: Vec<usize>,
     /// The layers of the route with their direction and length in it.
     mix: Vec<(usize, bool, f64)>,
+    /// What the wire data lacks for the layers of the route.
+    notes: Vec<Diagnostic>,
 }
 
-/// The field and the networks of the route `g` of `snap` under the tables `rules`.
-fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core, TableError> {
-    let inp = inputs(snap, g, rules, job)?;
+/// The layers of the route of `inp` without their part of the capacitance of a via (`TIM0462`).
+fn via_notes(inp: &Inputs, layers: &[craft_db::library::model::Layer]) -> Vec<Diagnostic> {
+    let metals: Vec<usize> = inp.layers.iter().map(|l| l.metal).collect();
+    let lacks = inp.expect.lacks_via_cap(&metals);
+    let names: Vec<&str> = layers
+        .iter()
+        .zip(&inp.metal_of_layer)
+        .filter(|(_, m)| m.is_some_and(|m| lacks.contains(&usize::from(m))))
+        .map(|(l, _)| l.name.as_str())
+        .collect();
+    sc_timing::wire::unit_rc::no_stack_c(&names)
+        .into_iter()
+        .collect()
+}
+
+/// The field and the networks of the route `g` of `snap` under the wire data `data`.
+fn core_of(snap: &Snapshot, g: &Groute, data: WireData<'_>, job: &Job) -> Result<Core, TableError> {
+    let inp = inputs(snap, g, data, job)?;
     let field = inp.field();
+    if let Some(l) = field.without_rate() {
+        let layers = snap.design.libs.as_ref().map_or(&[][..], |l| l.layers());
+        let name = layers.get(inp.positions[l]).map_or("", |l| &l.name);
+        return Err(TableError::coded(
+            crate::codes::WIRE_TABLE_NO_METAL,
+            format!("the wire data of the library has no capacitance for the layer {name}"),
+        ));
+    }
     let pins = pins_of(&snap.design);
     let area = inp.rg.tiles().area();
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
@@ -450,7 +470,9 @@ fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core
             (l, inp.rg.horizontal(l), len as f64)
         })
         .collect();
+    let layers = snap.design.libs.as_ref().map_or(&[][..], |l| l.layers());
     Ok(Core {
+        notes: via_notes(&inp, layers),
         field: Arc::new(field),
         layers: [usize::from(h), usize::from(v)],
         nets,
@@ -459,16 +481,16 @@ fn core_of(snap: &Snapshot, g: &Groute, rules: &Rules, job: &Job) -> Result<Core
     })
 }
 
-/// The estimate of the global route stored in `snap` under the tables `rules`: the rate field
+/// The estimate of the global route stored in `snap` under the wire data `data`: the rate field
 /// and the network of every net with two or more pins that has a route. `clock` lets the nets of
-/// the clock network take it too. The tables are the argument `rules`, the one place the source
-/// of the tables is chosen.
+/// the clock network take it too. The argument `data` is the one place the source
+/// of the wire data is chosen.
 ///
 /// # Errors
 /// As [`inputs`]; the text of the checkpoint having no global route; `STN0001`.
 pub fn table(
     snap: &Snapshot,
-    rules: &Rules,
+    data: WireData<'_>,
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, TableError> {
@@ -476,9 +498,11 @@ pub fn table(
         .design
         .ext::<Groute>(&GROUTE)
         .ok_or("the design has no global route")?;
-    let c = core_of(snap, g, rules, job)?;
+    let c = core_of(snap, g, data, job)?;
     Ok(Arc::new(
-        TableWire::new(c.field, c.layers, clock, c.nets).with_layer_mix(c.mix),
+        TableWire::new(c.field, c.layers, clock, c.nets)
+            .with_layer_mix(c.mix)
+            .with_notes(c.notes),
     ))
 }
 
@@ -490,7 +514,7 @@ pub fn table(
 /// As [`table`], and the errors of the placement model, the capacity and the router.
 pub fn table_with_source(
     snap: &Snapshot,
-    rules: &Rules,
+    data: WireData<'_>,
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, TableError> {
@@ -504,7 +528,7 @@ pub fn table_with_source(
         .as_ref()
         .ok_or("the global route has no capacity inputs (read from guides)")?;
     let (est, _) = routed_router(snap, inputs, Some(g), job)?;
-    let c = core_of(snap, g, rules, job)?;
+    let c = core_of(snap, g, data, job)?;
     let source = PatternSource {
         est,
         field: Arc::clone(&c.field),
@@ -515,6 +539,7 @@ pub fn table_with_source(
     Ok(Arc::new(
         TableWire::new(c.field, c.layers, clock, c.nets)
             .with_layer_mix(c.mix)
+            .with_notes(c.notes)
             .with_source(Arc::new(source)),
     ))
 }
@@ -522,7 +547,7 @@ pub fn table_with_source(
 /// The point of `area` nearest to `p`: a pin outside the die (a cell pin of a global placement
 /// that is not legal yet, a cell that overlaps the edge) is taken at the edge for the pattern
 /// routes and the sums over them. `route.global` after legalisation never meets one.
-fn hold_inside(p: Point, area: sc_core::geom::Rect) -> Point {
+fn hold_inside(p: Point, area: craft_core::geom::Rect) -> Point {
     Point {
         x: p.x.clamp(area.lo.x, area.hi.x),
         y: p.y.clamp(area.lo.y, area.hi.y),
@@ -535,7 +560,7 @@ fn pin_cells_match(
     stored: &[(u16, u16)],
     pins: &[PinAt],
     rg: &RouteGrid,
-    area: sc_core::geom::Rect,
+    area: craft_core::geom::Rect,
 ) -> bool {
     let mut now: Vec<(u16, u16)> = pins
         .iter()
@@ -559,7 +584,7 @@ fn pin_cells_match(
 /// that of the view.
 struct HeldInside<'a> {
     inner: sc_place::rudy::ModelView<'a>,
-    area: sc_core::geom::Rect,
+    area: craft_core::geom::Rect,
 }
 
 impl sc_grid::congestion::PlacedView for HeldInside<'_> {
@@ -583,7 +608,7 @@ impl sc_grid::congestion::PlacedView for HeldInside<'_> {
 
     fn instance_places(
         &self,
-        out: &mut Vec<(sc_core::id::InstId, Point, sc_core::geom::Orient)>,
+        out: &mut Vec<(craft_core::id::InstId, Point, craft_core::geom::Orient)>,
     ) -> bool {
         self.inner.instance_places(out)
     }
@@ -607,7 +632,7 @@ fn routed_router(
     job: &Job,
 ) -> Result<(PatternEstimator, Vec<RoutingLayer>), TableError> {
     let mut env = env_of(inputs, job);
-    let text = |d: sc_api::diag::Diagnostic| d.message;
+    let text = |d: craft_api::diag::Diagnostic| d.message;
     let scope =
         scope_of(&env, inputs.tile_um(), &inputs.min_layer, &inputs.max_layer).map_err(text)?;
     let full = (
@@ -707,13 +732,13 @@ fn env_of(inputs: &GrouteCapacity, job: &Job) -> Env {
 pub fn pattern_table(
     snap: &Snapshot,
     inputs: &GrouteCapacity,
-    rules: &Rules,
+    data: WireData<'_>,
     clock: bool,
     job: &Job,
 ) -> Result<Arc<TableWire>, TableError> {
     let (est, layers) = routed_router(snap, inputs, None, job)?;
     let g = groute_of(est.router(), &layers, inputs.clone());
-    let c = core_of(snap, &g, rules, job)?;
+    let c = core_of(snap, &g, data, job)?;
     let source = PatternSource {
         est,
         field: Arc::clone(&c.field),
@@ -724,6 +749,7 @@ pub fn pattern_table(
     Ok(Arc::new(
         TableWire::new(c.field, c.layers, clock, c.nets)
             .with_layer_mix(c.mix)
+            .with_notes(c.notes)
             .with_source(Arc::new(source)),
     ))
 }
@@ -802,7 +828,7 @@ pub struct AppTables {
 
 /// The table of one epoch and one choice of clock nets.
 struct Made {
-    epoch: sc_core::id::Epoch,
+    epoch: craft_core::id::Epoch,
     clock: bool,
     table: Arc<TableWire>,
 }
@@ -812,7 +838,7 @@ impl AppTables {
     ///
     /// # Errors
     /// The diagnostic of a `route.estimate.*` value that is not valid.
-    pub fn new(values: &sc_api::knob::KnobValues) -> Result<Self, Diagnostic> {
+    pub fn new(values: &craft_api::knob::KnobValues) -> Result<Self, Diagnostic> {
         Ok(AppTables {
             est: sc_route::RouteEstimateKnobs::from_values(values)?,
             made: std::sync::Mutex::default(),
@@ -849,28 +875,30 @@ impl AppTables {
         knobs: &sc_timing::TimingKnobs,
         job: &Job,
     ) -> Result<Arc<TableWire>, TableError> {
-        let rules = snap
-            .design
-            .libs
-            .as_ref()
-            .and_then(|l| l.rcx_rules())
-            .ok_or_else(|| {
-                TableError::coded(
-                    crate::codes::WIRE_TABLE_NO_RULES,
-                    "`timing.wire = table` needs the extraction tables in the library: build it \
-                     with the `rcx_rules` parameter of `lib.build`",
-                )
-            })?;
+        let libs = snap.design.libs.as_deref();
+        let data = match libs.and_then(craft_db::LibSet::rc_model) {
+            Some(rc) => WireData::Model(rc),
+            None => libs
+                .and_then(craft_db::LibSet::rcx_rules)
+                .map(WireData::Tables)
+                .ok_or_else(|| {
+                    TableError::coded(
+                        crate::codes::WIRE_TABLE_NO_RULES,
+                        "`timing.wire = table` needs the wire data in the library: build it with \
+                         the `rc_model` or the `rcx_rules` parameter of `lib.build`",
+                    )
+                })?,
+        };
         let stored = snap
             .design
             .ext::<Groute>(&GROUTE)
             .filter(|g| g.grid.capacity.is_some());
         match stored {
-            Some(_) => table_with_source(snap, rules, knobs.table_clock, job),
+            Some(_) => table_with_source(snap, data, knobs.table_clock, job),
             None => pattern_table(
                 snap,
                 &Self::grid_of(knobs, &self.est)?,
-                rules,
+                data,
                 knobs.table_clock,
                 job,
             ),
@@ -910,7 +938,8 @@ impl sc_timing::TableSource for AppTables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_db::library::model::Layer;
+    use craft_db::library::model::Layer;
+    use sc_rcx_rules::{Expect, MetalGeom, Rules};
 
     fn layer(name: &str, kind: LayerKind, r: Option<f64>, via: Option<f64>) -> Layer {
         Layer {
@@ -936,14 +965,14 @@ mod tests {
         ]
     }
 
-    fn expect() -> Expect {
+    fn expect() -> Rates {
         let rules = Rules::from_tables(2, false, sc_rcx_rules::SectionCounts::default(), vec![]);
         let g = |horizontal| MetalGeom {
             width_um: 0.14,
             pitch_um: 0.34,
             horizontal,
         };
-        Expect::new(&rules, &[g(true), g(false)])
+        Rates::Tables(Expect::new(&rules, &[g(true), g(false)]))
     }
 
     fn rates(layers: &[Layer], metals: &[Option<u8>]) -> Result<Vec<LayerRate>, TableError> {
@@ -983,7 +1012,7 @@ mod tests {
 
     #[test]
     fn a_pin_outside_the_die_is_held_at_its_edge() {
-        let area = sc_core::geom::Rect {
+        let area = craft_core::geom::Rect {
             lo: Point { x: 0, y: 0 },
             hi: Point { x: 100, y: 50 },
         };

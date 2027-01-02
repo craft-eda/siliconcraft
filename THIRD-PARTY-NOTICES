@@ -17,7 +17,7 @@ line "Modified for SiliconCraft.". The NOTICE of the project reads:
 Ratatui (https://github.com/ratatui/ratatui), licensed under the MIT license.
 Copyright (c) 2016-2022 Florian Dehau
 Copyright (c) 2023-2025 The Ratatui Developers
-The file crates/sc-cli/src/tui/terminal.rs is derived from ratatui::Terminal
+The file crates/craft-cli/src/tui/terminal.rs is derived from ratatui::Terminal
 through the Codex file custom_terminal.rs and keeps the MIT notice in its header.
 
 fst-reader (https://github.com/ekiwi/fst-reader), version 0.17.1, licensed under the BSD
@@ -37,8 +37,8 @@ in THIRD_PARTY.md.
 
 tree-sitter-systemverilog (https://github.com/gmlarumbe/tree-sitter-systemverilog),
 version 0.4.1, licensed under the MIT license. The file
-crates/sc-cli/src/highlight/highlights.scm is a copy of its queries/highlights.scm (with a
-header comment in front) and is built into sc-cli only with the cargo feature `highlight`.
+crates/craft-cli/src/highlight/highlights.scm is a copy of its queries/highlights.scm (with a
+header comment in front) and is built into craft-cli only with the cargo feature `highlight`.
 The license reads:
 
     MIT License
@@ -67,7 +67,7 @@ IEEE 1076 VHDL packages (https://opensource.ieee.org/vasg/Packages), tag 1076-20
 16a012320947d378611cc7457f64ed76cb52bac4, licensed under the Apache License, Version 2.0.
 Copyright 2019 IEEE P1076 WG Authors. The crate downto-stdlib of
 https://github.com/craft-eda/downto carries them unmodified, and they are built as text into a
-binary that links crates/sc-downto. The file math_real-body.vhdl carries this notice for its LOG
+binary that links crates/craft-downto. The file math_real-body.vhdl carries this notice for its LOG
 function:
 
     Copyright (c) 1992 Regents of the University of California.

@@ -385,7 +385,7 @@ fn preview_cuts_overview(
 pub fn install(ctx: &Context, catalog: &[TechnologyLayer]) {
     let scheme = selected_scheme(ctx);
     let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
-    let mut hash = sc_core::digest::StableHasher::new();
+    let mut hash = craft_core::digest::StableHasher::new();
     dark.hash(&mut hash);
     scheme.hash(&mut hash);
     for layer in catalog {
@@ -475,10 +475,10 @@ pub fn resolve(catalog: &[TechnologyLayer], dark: bool, scheme: LayerScheme) -> 
 /// the two common deficiencies.
 fn apply_macro_style(result: &mut RenderStyle, dark: bool) {
     use sc_render::ObjectRole;
-    let accent = sc_craft_adapter::theme::tokens(if dark {
-        sc_craft_adapter::theme::Brightness::Dark
+    let accent = craft_ui_adapter::theme::tokens(if dark {
+        craft_ui_adapter::theme::Brightness::Dark
     } else {
-        sc_craft_adapter::theme::Brightness::Light
+        craft_ui_adapter::theme::Brightness::Light
     })
     .accent;
     let mut others = vec![
@@ -507,10 +507,10 @@ fn apply_macro_style(result: &mut RenderStyle, dark: bool) {
 /// contrast of at least 3 on the canvas.
 fn apply_io_style(result: &mut RenderStyle, dark: bool) {
     use sc_render::ObjectRole;
-    let accent = sc_craft_adapter::theme::tokens(if dark {
-        sc_craft_adapter::theme::Brightness::Dark
+    let accent = craft_ui_adapter::theme::tokens(if dark {
+        craft_ui_adapter::theme::Brightness::Dark
     } else {
-        sc_craft_adapter::theme::Brightness::Light
+        craft_ui_adapter::theme::Brightness::Light
     })
     .accent;
     let lch = Oklch::from_color_unclamped(Srgb::new(

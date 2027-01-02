@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use sc_tiles::heat::HeatMode;
 
-use sc_craft_adapter::theme::{self, Brightness};
+use craft_ui_adapter::theme::{self, Brightness};
 
 use crate::layers::{Col, Mods2, SavedPresets};
 use crate::model::{Connected, OpenSpec};
@@ -185,7 +185,7 @@ fn route_on(c: &mut Connected, mode: HeatMode, layers: &[String]) -> Result<(), 
 /// design), so a picture depends only on its arguments.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
-    /// The theme of the workstation (`sc_craft_adapter::theme`).
+    /// The theme of the workstation (`craft_ui_adapter::theme`).
     pub brightness: Brightness,
     /// The colour scheme of the technology layers.
     pub scheme: LayerScheme,
@@ -266,7 +266,7 @@ pub fn parse_views(text: &str) -> Result<Vec<View>, String> {
 pub fn window_settings(path: Option<&Path>) -> Result<(Look, Vec<String>), String> {
     let path = match path {
         Some(p) => p.to_path_buf(),
-        None => eframe::storage_dir(sc_craft_adapter::brand::APP_NAME)
+        None => eframe::storage_dir(craft_ui_adapter::brand::APP_NAME)
             .ok_or("this system has no data folder for the window settings")?
             .join("app.ron"),
     };
@@ -304,7 +304,7 @@ pub fn window_settings(path: Option<&Path>) -> Result<(Look, Vec<String>), Strin
     })
 }
 
-/// The egui context of a picture: the theme set through `sc_craft_adapter::theme::apply`, as the
+/// The egui context of a picture: the theme set through `craft_ui_adapter::theme::apply`, as the
 /// window does, and the colour scheme of the layers.
 #[must_use]
 pub fn context(look: &Look) -> egui::Context {
@@ -671,7 +671,7 @@ fn facts(c: &Connected, size: [u32; 2], views: &[serde_json::Value]) -> serde_js
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_craft_adapter::docking::Workspace;
+    use craft_ui_adapter::docking::Workspace;
 
     fn app_ron(dir: &Path, entries: &[(&str, &str)]) -> std::path::PathBuf {
         let map: std::collections::BTreeMap<&str, &str> = entries.iter().copied().collect();

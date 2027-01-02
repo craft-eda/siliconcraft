@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::aiger::Aig;
+use craft_api::diag::Diagnostic;
+use craft_bit::aiger::Aig;
 
 use crate::codes::SYN0301;
 use crate::matchlib::MatchLib;

@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::mem::size_of;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, LibCellId, NetId, PortId};
-use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
-use sc_db::library::Master;
-use sc_db::{Design, MasterRef, PinRole, PortDir};
-use sc_kernel::{Job, JobChargeError};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::{InstId, LibCellId, NetId, PortId};
+use craft_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
+use craft_db::library::Master;
+use craft_db::{Design, MasterRef, PinRole, PortDir};
+use craft_kernel::{Job, JobChargeError};
 
 use super::build::{BoundedWriter, FlatNetlist, PreparedNetlist, SourceFailureRef, formatted_len};
 use super::{CellModel, GraphInput, PinKind, SrcCell, SrcNet, SrcPin, SrcPinRec};
@@ -146,15 +146,15 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::source::{build::PreparedNetlist,input_build::InputBuildPlan};
-/// fn inject(source: &PreparedNetlist<'_, ()>, packed: &sc_timing::delay::PackedLib, job: &sc_kernel::Job) {
+/// fn inject(source: &PreparedNetlist<'_, ()>, packed: &sc_timing::delay::PackedLib, job: &craft_kernel::Job) {
 ///     let _ = InputBuildPlan::inspect(source, packed, job);
 /// }
 /// ```
 ///
 /// ```compile_fail
 /// use sc_timing::source::{build::SourceBuildPlan,input_build::InputBuildPlan};
-/// let job = sc_kernel::Job::default();
-/// let snap = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let snap = craft_db::Db::new().snapshot();
 /// let plan;
 /// { let prepared = SourceBuildPlan::inspect(&snap,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap();
 ///   plan = InputBuildPlan::inspect(&prepared,&job).unwrap(); }
@@ -163,8 +163,8 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::source::{build::SourceBuildPlan,input_build::InputBuildPlan};
-/// let job = sc_kernel::Job::default();
-/// let mut snap = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let mut snap = craft_db::Db::new().snapshot();
 /// let prepared = SourceBuildPlan::inspect(&snap,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap();
 /// let plan = InputBuildPlan::inspect(&prepared,&job).unwrap();
 /// snap.design.libs = None;
@@ -173,8 +173,8 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::source::{build::SourceBuildPlan,input_build::InputBuildPlan};
-/// let job = sc_kernel::Job::default();
-/// let snap = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let snap = craft_db::Db::new().snapshot();
 /// let prepared = SourceBuildPlan::inspect(&snap,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap();
 /// let plan = InputBuildPlan::inspect(&prepared,&job).unwrap();
 /// drop(snap);
@@ -417,8 +417,8 @@ impl<'a> InputBuildPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::source::{build::SourceBuildPlan,input_build::InputBuildPlan};
-/// let job = sc_kernel::Job::default();
-/// let snap = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let snap = craft_db::Db::new().snapshot();
 /// let admitted;
 /// { let prepared = SourceBuildPlan::inspect(&snap,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap();
 ///   admitted = InputBuildPlan::inspect(&prepared,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap(); }
@@ -614,7 +614,7 @@ impl<'a> SourceView<'a> {
         let bit = self
             .d
             .pins
-            .bit_of(sc_core::id::PinId::new(p))
+            .bit_of(craft_core::id::PinId::new(p))
             .unwrap_or(i32::MIN);
         ports
             .get(&(sub, self.d.pins.port.get(p).raw(), bit))
@@ -667,7 +667,7 @@ impl fmt::Display for PinName<'_> {
             )?;
             let inst_name = d.inst_name(inst);
             let pin_name = d.names.get(d.pins.port.get(p).raw());
-            for part in sc_core::hier_name::object_parts(&inst_name, pin_name) {
+            for part in craft_core::hier_name::object_parts(&inst_name, pin_name) {
                 f.write_str(part)?;
             }
         }
@@ -758,7 +758,7 @@ impl Allocation {
             JobChargeError::Cancelled => ("KRN0003", CANCELLED),
             JobChargeError::Budget => ("KRN0002", BUDGET),
         };
-        let Some(code) = sc_kernel::CODES.iter().find(|c| c.code.as_str() == id) else {
+        let Some(code) = craft_kernel::CODES.iter().find(|c| c.code.as_str() == id) else {
             return InputStorageError::Capacity("kernel_code").into();
         };
         self.failure(code.code.clone(), format_args!("{text}"))
@@ -1128,7 +1128,7 @@ pub(super) fn input_walk(
     }
     let mut touched = a.vector(q, "touched")?;
     // One bidirectional terminal drives a net no strong driver is on. The weak pins arrive in
-    // the order of `sc_db::pick_driver` (the ports first, each kind by ID), so the first one
+    // the order of `craft_db::pick_driver` (the ports first, each kind by ID), so the first one
     // is the pick and the rest are sinks.
     let (cells_weak, ports_weak) = weak.split_at(weak_ports);
     for &(f, pin) in ports_weak.iter().chain(cells_weak) {
@@ -1139,12 +1139,12 @@ pub(super) fn input_walk(
         };
         debug_assert!(
             drivers[f] > 0 || {
-                let of = |p: SrcPin| sc_db::Terminal {
+                let of = |p: SrcPin| craft_db::Terminal {
                     id: p,
                     role: PinRole::DriverIfAlone,
                     port: p.0 >= flat.pin_base,
                 };
-                sc_db::pick_driver(false, [of(cur), of(pin)]) == Some(cur)
+                craft_db::pick_driver(false, [of(cur), of(pin)]) == Some(cur)
             },
             "the weak pins arrive in the order of the pick"
         );
@@ -1211,7 +1211,7 @@ pub(super) fn parallel_input(
     source: SourceView<'_>,
     job: &Job,
 ) -> Result<GraphInput, BuildFailure> {
-    use sc_kernel::{compact, csr_from_pairs, map_range};
+    use craft_kernel::{compact, csr_from_pairs, map_range};
     let SourceView { d, flat } = source;
     let a = Allocation { bounds: None };
     a.check(job, "source.input.nets.before")?;
@@ -1387,13 +1387,13 @@ pub(super) fn parallel_input(
     }
     let nets: Vec<SrcNet> = map_range(flat.net_root.len(), |f| {
         let row = groups.row(f);
-        // The driver, else the bidirectional terminals (`sc_db::pick_driver`).
+        // The driver, else the bidirectional terminals (`craft_db::pick_driver`).
         let strong = row.iter().any(|&i| pins[i as usize].kind.drives());
-        let driver = sc_db::pick_driver(
+        let driver = craft_db::pick_driver(
             strong,
             row.iter()
                 .map(|&i| &pins[i as usize])
-                .map(|r| sc_db::Terminal {
+                .map(|r| craft_db::Terminal {
                     id: r.id,
                     role: r.kind.role(),
                     port: r.kind == PinKind::InOutPort,

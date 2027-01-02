@@ -2,11 +2,11 @@
 //! is written.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use serde_json::json;
 
 fn standard() -> Registry {

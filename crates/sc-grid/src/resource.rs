@@ -34,8 +34,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::tree_reduce;
+use craft_api::diag::Diagnostic;
+use craft_kernel::tree_reduce;
 
 use crate::capacity::{CapacityMap, LayerUse, TRACK_FRAC_BITS, coarsen_sum};
 use crate::codes::{COARSEN_FACTOR, MODEL_SIZE};
@@ -336,7 +336,7 @@ impl ResourceModel {
     pub fn layer_use(&self, d: &dyn DemandView, layer: usize) -> LayerUse {
         let n = self.grid.len();
         let mut util: Vec<(f64, usize)> = vec![(f64::NEG_INFINITY, 0); n];
-        sc_kernel::for_chunks_mut(&mut util, TILE_GRAIN, |start, chunk| {
+        craft_kernel::for_chunks_mut(&mut util, TILE_GRAIN, |start, chunk| {
             for (k, v) in chunk.iter_mut().enumerate() {
                 let t = start + k;
                 #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]

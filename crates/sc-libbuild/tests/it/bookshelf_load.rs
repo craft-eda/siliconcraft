@@ -14,9 +14,9 @@ mod bookshelf {
     mod load {
         use std::sync::Arc;
 
+        use craft_core::geom::{Orient, Point, Rect};
+        use craft_db::{Db, LibSet, PlaceStatus};
         use sc_bookshelf::{Bookshelf, Masters, masters, read_nets, read_nodes, read_pl, read_scl};
-        use sc_core::geom::{Orient, Point, Rect};
-        use sc_db::{Db, LibSet, PlaceStatus};
         use sc_io::bookshelf::{BookshelfSummary, load, site_size};
         use sc_libbuild::{SyntheticKnobs, build_synthetic, source};
 
@@ -51,7 +51,7 @@ mod bookshelf {
             let built = build_synthetic(&source("b", m, site), &[], &knobs, "t").unwrap();
             LibSet::from_libraries(
                 "tt",
-                vec![sc_db::LoadedLib {
+                vec![craft_db::LoadedLib {
                     path: "b.sclib".to_owned(),
                     digest: built.digest,
                     library: Arc::new(built.library),
@@ -61,8 +61,8 @@ mod bookshelf {
         }
 
         type Loaded = Result<
-            (BookshelfSummary, Vec<sc_api::diag::Diagnostic>),
-            Vec<sc_api::diag::Diagnostic>,
+            (BookshelfSummary, Vec<craft_api::diag::Diagnostic>),
+            Vec<craft_api::diag::Diagnostic>,
         >;
 
         fn run(b: &Bookshelf, scale: u32, db: &mut Db) -> Loaded {
@@ -79,7 +79,7 @@ mod bookshelf {
         }
 
         /// A failed load changes nothing.
-        fn assert_untouched(t: &sc_db::Txn<'_>) {
+        fn assert_untouched(t: &craft_db::Txn<'_>) {
             let d = t.design();
             assert!(d.modules.is_empty() && d.insts.is_empty() && d.nets.is_empty());
             assert!(d.rows.is_empty() && d.libs.is_none());
@@ -259,7 +259,7 @@ mod bookshelf {
             let mut db = Db::new();
             run(&b, 1, &mut db).unwrap();
             let d = db.snapshot().design;
-            let nm = |n: sc_core::id::NameId| d.names.get(n.raw()).to_string();
+            let nm = |n: craft_core::id::NameId| d.names.get(n.raw()).to_string();
             let ports: Vec<String> = (0..12).map(|p| nm(*d.pins.port.get(p))).collect();
             // The library sorts by name: p10 and p11 come before p2.
             assert_eq!(&ports[..5], ["p0", "p1", "p10", "p11", "p2"]);

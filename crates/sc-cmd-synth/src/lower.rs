@@ -6,12 +6,13 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::knob::Knobs;
-use sc_bit::{BitIr, NodeKind};
-use sc_kernel::Ctx;
-use sc_pass::{run_pass, run_pass_at, run_transition};
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::knob::Knobs;
+use craft_bit::{BitIr, NodeKind};
+use craft_kernel::Ctx;
+use craft_pass::{run_pass, run_pass_at, run_transition};
+use craft_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use sc_synth::codes::{SYN0001, SYN0109, SYN0110};
 use sc_synth::pins::{meet_notes, port_meet_bits};
 use sc_synth::{
@@ -23,7 +24,6 @@ use sc_synth::{
     SplitRefinement, Sroa, SroaRefinement, TOPS, Tops, WordPassKnobs, WordRefinement, WordSubject,
     applied_in, blocks_in, has_unknown, pin_rows, registers_of, tops_in, word_ids_of,
 };
-use sc_word::{UNDEF_RECORDS, UndefRecord, UndefRecords, WORD, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ use super::lower_inline::{
 };
 use super::rtl::contract;
 use super::scan_probe::{AreaCtx, ScanReport, probe};
-use sc_kernel::fail;
+use craft_kernel::fail;
 
 /// The parameters of the stage `lower`: none. The knobs `synth`, `datapath` and `check` steer it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -134,7 +134,7 @@ fn counts(bit: &BitIr) -> Lowering {
 fn refuse(
     ctx: &mut Ctx,
     diags: Vec<Diagnostic>,
-    code: sc_api::diag::Code,
+    code: craft_api::diag::Code,
 ) -> Result<(), Diagnostic> {
     let bad: Vec<Diagnostic> = diags
         .into_iter()
@@ -159,10 +159,10 @@ fn refuse(
 /// boundary), the hierarchy pins and the merge of addend
 /// trees. The golden side of `synth.check` and the stage `dce` read it.
 fn tops_record(
-    design: &sc_db::Design,
+    design: &craft_db::Design,
     bit: &BitIr,
     word: &WordIr,
-    kept: &[sc_bit::BModuleId],
+    kept: &[craft_bit::BModuleId],
     pins: &sc_synth::PinKeep,
 ) -> Tops {
     let ids = word_ids_of(bit, word, kept);
@@ -182,8 +182,8 @@ struct Made<'a> {
     /// The first region ID of the lowering.
     base: u32,
     /// The regions of the adders, their addends and the regions that only merged modules used.
-    regions: &'a [(String, sc_db::ArithRecord)],
-    addends: &'a [Vec<sc_db::Addend>],
+    regions: &'a [(String, craft_db::ArithRecord)],
+    addends: &'a [Vec<craft_db::Addend>],
     /// The records of the expansion of free values.
     records: &'a [UndefRecord],
     /// What the pass `inline` made, and the pins it kept.
@@ -230,7 +230,7 @@ fn commit(
     };
     let bit = Arc::new(bit);
     if let Err(e) = t
-        .set_extension(bit.clone() as Arc<dyn sc_db::Extension>)
+        .set_extension(bit.clone() as Arc<dyn craft_db::Extension>)
         .and_then(|()| t.set_extension(Arc::new(made.tops.clone())))
     {
         drop(t);
@@ -361,7 +361,7 @@ impl Command<Ctx> for LowerCmd {
                 "the design holds no library set: run `lib.load` first",
             ));
         };
-        let libs: &sc_db::LibSet = libs_set;
+        let libs: &craft_db::LibSet = libs_set;
         let lib = match MatchLib::new(libs, &dont_use) {
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
@@ -746,7 +746,7 @@ impl Command<Ctx> for LowerCmd {
         }
         // The verifier of the propagated result runs whatever `run.self_check` says; only the
         // SAT comparison of the propagation follows the knob.
-        let report = sc_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref());
+        let report = craft_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref());
         refuse(ctx, report.diags, SYN0001)?;
         let mut tops_rec = tops_record(design, &subject.ir, word, &kept, &keep)
             .with_csa(csa_rec)

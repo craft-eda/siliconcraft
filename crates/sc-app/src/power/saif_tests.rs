@@ -90,7 +90,7 @@ pub(super) fn write(dir: &std::path::Path, name: &str, text: &str) -> String {
     p.display().to_string()
 }
 
-pub(super) fn start(dir: &std::path::Path) -> (crate::registry::Registry, sc_kernel::Ctx) {
+pub(super) fn start(dir: &std::path::Path) -> (crate::registry::Registry, craft_kernel::Ctx) {
     let reg = standard();
     let v = write(dir, "top.v", NETLIST);
     let sdc = write(dir, "top.sdc", SDC);
@@ -307,7 +307,7 @@ fn files_that_cannot_give_activity_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start(dir.path());
     let d = dir.path();
-    let go = |ctx: &mut sc_kernel::Ctx, text: &str, scope: &str| {
+    let go = |ctx: &mut craft_kernel::Ctx, text: &str, scope: &str| {
         let f = write(d, "x.saif", text);
         run(
             &reg,
@@ -496,7 +496,7 @@ fn a_user_value_replaces_an_annotated_one_and_a_netlist_edit_is_counted() {
 
 /// Everything a read and a report give, with the directory of the run taken out.
 fn whole_run(threads: usize) -> (Value, String, Value, String, Vec<String>) {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut ctx) = start(dir.path());
         let file = write(dir.path(), "full.saif", &full_saif());
@@ -561,17 +561,17 @@ fn the_annotation_survives_a_checkpoint() {
     )
     .unwrap();
     let cp = dir.path().join("a.sccp");
-    sc_db::checkpoint::write(
+    craft_db::checkpoint::write(
         &ctx.db,
-        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        craft_db::checkpoint::CheckpointHash::root(b"t"),
         "test",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &cp,
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
-    let get = |db: &sc_db::Db| {
+        craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+    let get = |db: &craft_db::Db| {
         let snap = db.snapshot();
         let a = snap
             .design
@@ -595,7 +595,7 @@ fn the_annotation_survives_a_checkpoint() {
 
 // ---- more netlists and helpers ----
 
-pub(super) type Ctx = sc_kernel::Ctx;
+pub(super) type Ctx = craft_kernel::Ctx;
 pub(super) type Reg = crate::registry::Registry;
 
 pub(super) fn start_with(dir: &std::path::Path, verilog: &str, sdc: &str) -> (Reg, Ctx) {
@@ -613,7 +613,7 @@ fn read_saif(
     text: &str,
     scope: &str,
     extra: &Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     let f = write(dir, "r.saif", text);
     let mut p = json!({"path": f, "scope": scope});
     for (k, v) in extra.as_object().unwrap() {
@@ -906,7 +906,7 @@ fn a_module_with_two_instances_is_refused() {
 /// instance after the read, `power.report` refuses with the one code of a module used twice.
 #[test]
 fn power_report_refuses_a_module_that_got_a_second_instance_after_the_read() {
-    use sc_core::names::NameLookup as _;
+    use craft_core::names::NameLookup as _;
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = start_with(dir.path(), HIER, SIMPLE_SDC);
     let text = file(&format!("(NET {})", e("n1", 100)));
@@ -916,14 +916,19 @@ fn power_report_refuses_a_module_that_got_a_second_instance_after_the_read() {
     let find = |name: &str| {
         (0..d.modules.len())
             .find(|&m| d.name(*d.modules.name.get(m)) == name)
-            .map(sc_core::id::ModuleId::new)
+            .map(craft_core::id::ModuleId::new)
             .unwrap()
     };
     let (top, blk) = (find("top"), find("blk"));
     drop(snap);
     let mut t = ctx.db.begin();
-    t.add_inst(sc_db::ROOT_SCOPE, "uc", top, sc_db::MasterRef::Module(blk))
-        .unwrap();
+    t.add_inst(
+        craft_db::ROOT_SCOPE,
+        "uc",
+        top,
+        craft_db::MasterRef::Module(blk),
+    )
+    .unwrap();
     let _ = t.commit("second instance");
     let e = run(&reg, "power.report", &mut ctx, json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "DB0225");
@@ -1050,10 +1055,10 @@ fn the_first_usable_entry_wins_and_duplicates_with_equal_values_are_notes() {
         diags
             .iter()
             .find(|d| d.code().as_str() == c)
-            .map(sc_api::diag::Diagnostic::severity)
+            .map(craft_api::diag::Diagnostic::severity)
     };
-    assert_eq!(sev("PWR0053"), Some(sc_api::diag::Severity::Note));
-    assert_eq!(sev("PWR0036"), Some(sc_api::diag::Severity::Warning));
+    assert_eq!(sev("PWR0053"), Some(craft_api::diag::Severity::Note));
+    assert_eq!(sev("PWR0036"), Some(craft_api::diag::Severity::Warning));
     let pw = run(
         &reg,
         "power.report",
@@ -1298,17 +1303,17 @@ fn a_netlist_edit_is_reported_and_the_vanished_nets_are_counted() {
 pub(super) fn edit(ctx: &mut Ctx, insts: &[&str], nets: &[&str]) {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    let inst_ids: Vec<sc_core::id::InstId> = (0..d.insts.len())
+    let inst_ids: Vec<craft_core::id::InstId> = (0..d.insts.len())
         .filter(|&i| {
-            d.insts.is_alive(sc_core::id::InstId::new(i)) && insts.contains(&&*d.inst_name(i))
+            d.insts.is_alive(craft_core::id::InstId::new(i)) && insts.contains(&&*d.inst_name(i))
         })
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .collect();
-    let net_ids: Vec<sc_core::id::NetId> = (0..d.nets.len())
+    let net_ids: Vec<craft_core::id::NetId> = (0..d.nets.len())
         .filter(|&i| {
             sc_power::annotation::net_name(d, i).is_some_and(|n| nets.contains(&n.as_str()))
         })
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .collect();
     assert_eq!((inst_ids.len(), net_ids.len()), (insts.len(), nets.len()));
     drop(snap);
@@ -1488,7 +1493,7 @@ fn a_name_that_an_assign_dropped_is_a_counted_entry_with_no_net() {
         .iter()
         .find(|d| d.code().as_str() == "PWR0033")
         .unwrap();
-    assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(w.severity(), craft_api::diag::Severity::Warning);
     assert!(w.message.ends_with("the first: top/n2"), "{}", w.message);
 }
 
@@ -1593,7 +1598,7 @@ fn supply_nets_are_constants_with_no_switching_and_a_class_of_their_own() {
 }
 
 /// The pin `port` of the instance `inst`.
-fn pin_of(d: &sc_db::Design, inst: &str, port: &str) -> sc_core::id::PinId {
+fn pin_of(d: &craft_db::Design, inst: &str, port: &str) -> craft_core::id::PinId {
     let p = (0..d.pins.len())
         .find(|&p| {
             d.insts.is_alive(*d.pins.inst.get(p))
@@ -1601,17 +1606,17 @@ fn pin_of(d: &sc_db::Design, inst: &str, port: &str) -> sc_core::id::PinId {
                 && **d.names.get(d.pins.port.get(p).raw()) == *port
         })
         .unwrap();
-    sc_core::id::PinId::new(p)
+    craft_core::id::PinId::new(p)
 }
 
-fn net_of(d: &sc_db::Design, name: &str) -> sc_core::id::NetId {
+fn net_of(d: &craft_db::Design, name: &str) -> craft_core::id::NetId {
     let i = (0..d.nets.len())
         .find(|&i| sc_power::annotation::net_name(d, i).as_deref() == Some(name))
         .unwrap();
-    sc_core::id::NetId::new(i)
+    craft_core::id::NetId::new(i)
 }
 
-fn fingerprint_of(d: &sc_db::Design) -> String {
+fn fingerprint_of(d: &craft_db::Design) -> String {
     sc_power::annotation::fingerprint(d, &sc_power::annotation::DesignNets::of(d).unwrap())
 }
 
@@ -1621,7 +1626,7 @@ fn the_fingerprint_does_not_depend_on_threads_and_survives_a_checkpoint() {
     let (reg, mut ctx) = start(dir.path());
     let file = write(dir.path(), "full.saif", &full_saif());
     // Read at 1 thread, report at 8: the netlist is the one of the read.
-    sc_kernel::run_at(1, || {
+    craft_kernel::run_at(1, || {
         run(
             &reg,
             "io.read_saif",
@@ -1631,28 +1636,28 @@ fn the_fingerprint_does_not_depend_on_threads_and_survives_a_checkpoint() {
     })
     .unwrap()
     .unwrap();
-    let pw = sc_kernel::run_at(8, || run(&reg, "power.report", &mut ctx, json!({})))
+    let pw = craft_kernel::run_at(8, || run(&reg, "power.report", &mut ctx, json!({})))
         .unwrap()
         .unwrap();
     assert_eq!(pw["annotation"]["netlist_changed"], false);
     let d = ctx.db.snapshot().design;
-    let one = sc_kernel::run_at(1, || fingerprint_of(&d)).unwrap();
-    let eight = sc_kernel::run_at(8, || fingerprint_of(&d)).unwrap();
+    let one = craft_kernel::run_at(1, || fingerprint_of(&d)).unwrap();
+    let eight = craft_kernel::run_at(8, || fingerprint_of(&d)).unwrap();
     assert_eq!(one, eight);
     assert_eq!(one.len(), 32);
     // After a checkpoint: the loaded design has the stored fingerprint, and the annotation
     // applied to it says the netlist did not change.
     let cp = dir.path().join("fp.sccp");
-    sc_db::checkpoint::write(
+    craft_db::checkpoint::write(
         &ctx.db,
-        sc_db::checkpoint::CheckpointHash::root(b"t"),
+        craft_db::checkpoint::CheckpointHash::root(b"t"),
         "test",
-        sc_api::fact::FactSet::new(),
+        craft_api::fact::FactSet::new(),
         &cp,
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+        craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
     let loaded = db.snapshot().design;
     assert_eq!(fingerprint_of(&loaded), one);
     let ann = loaded
@@ -1713,16 +1718,17 @@ fn a_moved_pin_and_a_swapped_master_change_the_fingerprint_with_every_count_the_
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     let inv2 = (0..libs.cell_count())
-        .map(sc_core::id::LibCellId::new)
+        .map(craft_core::id::LibCellId::new)
         .find(|&c| libs.master(c).name == "sky130_fd_sc_hd__inv_2")
         .unwrap();
     let u3 = (0..snap.design.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| *snap.design.inst_name(i) == *"u3")
         .unwrap();
     drop(snap);
     let mut t = ctx.db.begin();
-    t.set_master(u3, sc_db::MasterRef::LibCell(inv2)).unwrap();
+    t.set_master(u3, craft_db::MasterRef::LibCell(inv2))
+        .unwrap();
     let _ = t.commit("swap");
     assert_ne!(fingerprint_of(&ctx.db.snapshot().design), before);
     let pw = run(&reg, "power.report", &mut ctx, json!({})).unwrap();

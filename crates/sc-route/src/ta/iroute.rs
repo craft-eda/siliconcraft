@@ -10,8 +10,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{sort_by_key, try_map};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{sort_by_key, try_map};
 
 use super::cost::Bx;
 use super::{NONE, Shared, State, Strip};

@@ -1,5 +1,5 @@
 // Operand and result widths of some Word IR ops. The rules are the width checks of the builder
-// (`WordIr::add_op`, `crates/sc-word/src/ir.rs`) and the op table of the page; the codes are the
+// (`WordIr::add_op`, `crates/craft-word/src/ir.rs`) and the op table of the page; the codes are the
 // ones the builder raises. The server renders `extract` at its defaults, so the figure reads
 // without JavaScript; the controls appear when the script runs.
 

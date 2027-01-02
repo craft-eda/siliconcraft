@@ -1,5 +1,5 @@
 //! The hold-constant sign-off cases with the real pinned tools: the gold RTL `hold_*` of
-//! `sc-equiv-rtl` against the hand-written netlists of `sc-equiv/tests/hold`, with the own
+//! `fc-rtl` against the hand-written netlists of `fc-equiv/tests/hold`, with the own
 //! certificate checker and its solver (`CaDiCaL`). Every case is `Equivalent` with every
 //! output bit proved.
 //!
@@ -11,12 +11,12 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sc_equiv::budget::Budget;
-use sc_equiv::model::ir::{Edge, Level};
-use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{NetlistJob, run_netlist};
-use sc_equiv::verdict::{BitStatus, RunStatus};
-use sc_kernel::Job;
+use craft_kernel::Job;
+use fc_equiv::budget::Budget;
+use fc_equiv::model::ir::{Edge, Level};
+use fc_equiv::model::seq::ClockSpec;
+use fc_equiv::run::{NetlistJob, run_netlist};
+use fc_equiv::verdict::{BitStatus, RunStatus};
 
 use super::meter::JobMeter;
 use super::runner::ProcessRunner;
@@ -29,9 +29,9 @@ fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
     let lib = PathBuf::from(std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (nix develop)"))
         .join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     NetlistJob {
-        ast_json: std::fs::read(root(&format!("sc-equiv-rtl/tests/ast/{case}.json"))).unwrap(),
+        ast_json: std::fs::read(root(&format!("fc-rtl/tests/ast/{case}.json"))).unwrap(),
         bundle_hash: case.to_owned(),
-        netlist: root(&format!("sc-equiv/tests/hold/{case}.v")),
+        netlist: root(&format!("fc-equiv/tests/hold/{case}.v")),
         top: case.to_owned(),
         clock: ClockSpec::One {
             port: "clk_i".to_owned(),
@@ -53,8 +53,8 @@ fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
         bmc_depth: 8,
         x_rate_limit: (1, 2),
         seed: 7,
-        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
+        unroll_cap: fc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        gold_mul: fc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
         ignored_outputs: vec![],

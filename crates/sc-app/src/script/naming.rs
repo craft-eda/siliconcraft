@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes;
 use crate::flow::StepPath;

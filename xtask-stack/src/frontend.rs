@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 pub(crate) mod ast;
 pub(crate) mod sandbox;
-use sc_frontend::exchange::bundle::{
+use craft_frontend::exchange::bundle::{
     BundleInput, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle,
 };
 
@@ -20,11 +20,11 @@ const DEFAULT_TEXT: &str = ".scratch/refs/ieee1800/ieee1800-2023.txt";
 /// The worker sources, relative to the workspace root.
 const WORKER_DIR: &str = "workers/slang";
 /// The RTL cases of the fixtures.
-pub(crate) const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
+pub(crate) const RTL_DIR: &str = "crates/craft-frontend/tests/rtl";
 /// The exchanges that the pinned worker wrote for the cases.
-const EXCHANGE_DIR: &str = "crates/sc-frontend/tests/exchange";
+const EXCHANGE_DIR: &str = "crates/craft-frontend/tests/exchange";
 /// The Word IR text that lowering the recorded exchanges gives.
-const WORD_DIR: &str = "crates/sc-frontend/tests/word";
+const WORD_DIR: &str = "crates/craft-frontend/tests/word";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -84,7 +84,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             let path = text.clone().unwrap_or_else(|| root.join(DEFAULT_TEXT));
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            let problems = problems(sc_frontend::INVENTORY, &text);
+            let problems = problems(craft_frontend::INVENTORY, &text);
             if problems.is_empty() {
                 println!(
                     "cite-check: every cited clause is a heading of the text and holds its keywords"
@@ -442,47 +442,47 @@ fn record(root: &Path, only: Option<&str>) -> Result<()> {
 /// The Word IR text of lowering the exchange `bytes` with the knob defaults, or the reason why
 /// there is none: the first error code of the exchange reader, of lowering or of the verifier.
 fn word_text(bytes: &[u8]) -> std::result::Result<String, String> {
-    let first_error = |d: &[sc_api::diag::Diagnostic]| {
+    let first_error = |d: &[craft_api::diag::Diagnostic]| {
         d.iter()
-            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+            .find(|d| d.severity() == craft_api::diag::Severity::Error)
             .map_or_else(
                 || "an error".to_owned(),
                 |d| format!("{} {}", d.code().as_str(), d.message),
             )
     };
-    let ex = sc_frontend::exchange::read(bytes)
+    let ex = craft_frontend::exchange::read(bytes)
         .map_err(|d| format!("{} {}", d.code().as_str(), d.message))?;
     if ex
         .diags
         .iter()
-        .any(|d| d.severity == sc_frontend::exchange::model::DiagSeverity::Error)
+        .any(|d| d.severity == craft_frontend::exchange::model::DiagSeverity::Error)
     {
         return Err("the exchange holds an error diagnostic".to_owned());
     }
     let lowered =
-        sc_frontend::lower::lower(&ex, &sc_frontend::lower::LowerOptions::defaults(), None)
+        craft_frontend::lower::lower(&ex, &craft_frontend::lower::LowerOptions::defaults(), None)
             .map_err(|d| first_error(&d))?;
     if lowered
         .diags
         .iter()
-        .any(|d| d.severity() == sc_api::diag::Severity::Error)
+        .any(|d| d.severity() == craft_api::diag::Severity::Error)
     {
         return Err(first_error(&lowered.diags));
     }
-    let design = sc_db::Design::new();
-    let report = sc_word::verify(
+    let design = craft_db::Design::new();
+    let report = craft_word::verify(
         &lowered.ir,
         &design.dp_regions,
-        &sc_word::VerifyOptions::structural(0),
+        &craft_word::VerifyOptions::structural(0),
     );
     if report
         .diags
         .iter()
-        .any(|d| d.severity() == sc_api::diag::Severity::Error)
+        .any(|d| d.severity() == craft_api::diag::Severity::Error)
     {
         return Err(first_error(&report.diags));
     }
-    Ok(sc_word::print(&lowered.ir, &design))
+    Ok(craft_word::print(&lowered.ir, &design))
 }
 
 /// The offset of the first byte that differs, or `None` for equal bytes.
@@ -672,7 +672,7 @@ mod tests {
     fn text_without(skip: &[&str]) -> String {
         let mut text = String::from("front matter\n          11.4.5   a table of contents line\n");
         let mut by_clause = std::collections::BTreeMap::<&str, Vec<&str>>::new();
-        for l in sc_frontend::INVENTORY
+        for l in craft_frontend::INVENTORY
             .lines()
             .filter(|l| !l.starts_with('#'))
         {
@@ -692,11 +692,11 @@ mod tests {
     #[test]
     fn cite_check_finds_missing() {
         assert_eq!(
-            problems(sc_frontend::INVENTORY, &text_without(&["11.4.5"])),
+            problems(craft_frontend::INVENTORY, &text_without(&["11.4.5"])),
             ["clause 11.4.5 is not a heading of the text"]
         );
         assert_eq!(
-            problems(sc_frontend::INVENTORY, &text_without(&[])),
+            problems(craft_frontend::INVENTORY, &text_without(&[])),
             Vec::<String>::new()
         );
     }

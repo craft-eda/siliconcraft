@@ -1,4 +1,4 @@
-//! Self-checks of Bit IR by simulation and SAT sweeping, on the proof engine `sc-prove`.
+//! Self-checks of Bit IR by simulation and SAT sweeping, on the proof engine `craft-prove`.
 //!
 //! - [`cut`] holds the combinational cut of a module, and the pairing of two cuts by key.
 //! - [`index`] holds the dense local index of a module that the tables of a check use.
@@ -28,10 +28,10 @@ pub mod sweep;
 pub use codes::{
     CHK0001, CHK0002, CHK0003, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CODES,
 };
+pub use craft_prove::{Patterns, keyed, patterns};
 pub use cut::{Cut, CutPoint, Pair, Pairs, SeqPin, TriPin, comb_cut, id_key, pair};
 pub use index::LocalIndex;
 pub use knobs::CheckKnobs;
-pub use sc_prove::{Patterns, keyed, patterns};
 pub use sim::{ConeSim, Values, simulate};
 pub use sweep::{
     CheckOpts, CheckReport, Hint, HintCounts, MEMBER_TRIES, OutStatus, PairIndex, SharedOpts, Stop,

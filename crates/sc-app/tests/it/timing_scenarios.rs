@@ -5,15 +5,15 @@
 use std::cell::OnceCell;
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::{Value, json};
 
 fn standard() -> sc_app::Registry {
-    sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
+    sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 fn run(reg: &sc_app::Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
@@ -34,7 +34,7 @@ fn libs() -> [&'static str; 2] {
             for d in LibFitKnobs::defs() {
                 ctx.env.knobs.insert(d.name, d.default);
             }
-            let hd = sc_testdata::sky130_hd();
+            let hd = craft_testdata::sky130_hd();
             let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
@@ -175,7 +175,7 @@ fn none_declared_is_one_implicit_scenario() {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     assert_eq!(d.scenarios, Vec::new());
-    let one = sc_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
+    let one = craft_db::scenarios::effective(&d.scenarios, &d.corners, &d.constraints);
     assert_eq!(one.len(), 1);
     let s = &one[0];
     assert_eq!(
@@ -183,11 +183,11 @@ fn none_declared_is_one_implicit_scenario() {
         ("tt", "default", true, true)
     );
     // A checkpoint of a design with no scenario has no scenario section.
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let ck = dir.path().join("n.sckpt");
-    sc_db::checkpoint::write(&ctx.db, hash, "test", facts, &ck).unwrap();
+    craft_db::checkpoint::write(&ctx.db, hash, "test", facts, &ck).unwrap();
     let bytes = std::fs::read(&ck).unwrap();
     assert!(!bytes.windows(9).any(|w| w == b"scenario."));
     assert!(!bytes.windows(17).any(|w| w == b"constraints.modes"));
@@ -224,13 +224,14 @@ fn declared_scenarios_are_stored_undoable_and_kept_by_the_checkpoint() {
         ]
     );
     // The checkpoint keeps them, and the modes of the constraint files.
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
     let ck = dir.path().join("s.sckpt");
-    sc_db::checkpoint::write(&ctx.db, hash, "test", facts, &ck).unwrap();
+    craft_db::checkpoint::write(&ctx.db, hash, "test", facts, &ck).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let (loaded, _) =
-        sc_db::checkpoint::read(&ck, scratch.path(), &sc_db::SectionRegistry::core()).unwrap();
+        craft_db::checkpoint::read(&ck, scratch.path(), &craft_db::SectionRegistry::core())
+            .unwrap();
     let back = loaded.snapshot();
     assert!(snap.design.content_eq(&back.design));
     assert_eq!(back.design.constraints.file_modes, ["func", "scan"]);
@@ -246,7 +247,7 @@ fn timing_knobs(ctx: &mut Ctx) {
         .into_iter()
         .chain(sc_timing::WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
-        .chain([sc_kernel::backend_knob("sta")])
+        .chain([craft_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
@@ -410,7 +411,7 @@ fn set_io_latency_runs_once_per_mode() {
     timing_knobs(&mut ctx);
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("propagated".into()),
+        craft_api::knob::KnobValue::Str("propagated".into()),
     );
     run(
         &reg,
@@ -631,7 +632,7 @@ fn io_latency_session(mode: Option<&str>) -> (sc_app::Registry, Ctx) {
     timing_knobs(&mut ctx);
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("propagated".into()),
+        craft_api::knob::KnobValue::Str("propagated".into()),
     );
     run(
         &reg,

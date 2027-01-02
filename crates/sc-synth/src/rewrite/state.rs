@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitIr;
-use sc_core::id::{Epoch, InstId, ModuleId, NetId};
-use sc_kernel::{Analysis, Refresh, Rollback};
+use craft_api::diag::Diagnostic;
+use craft_bit::BitIr;
+use craft_core::id::{Epoch, InstId, ModuleId, NetId};
+use craft_kernel::{Analysis, Refresh, Rollback};
 
 use super::report::ScopeReport;
 use crate::net_region::{FixedCells, GateInst, NetView, design_gates, gate_inst};
@@ -157,7 +157,7 @@ impl EngineState {
     ///
     /// # Errors
     /// The errors of `design_gates`.
-    pub fn new(d: &sc_db::Design, fixed: FixedCells) -> Result<EngineState, Diagnostic> {
+    pub fn new(d: &craft_db::Design, fixed: FixedCells) -> Result<EngineState, Diagnostic> {
         Ok(EngineState {
             gates: design_gates(d, &fixed)?,
             view: NetView::new(d),
@@ -172,7 +172,7 @@ impl EngineState {
 
     /// Takes the gates `ids` (any order, a repeat counts once) out of the gate lists, and returns
     /// how many were in them: an id that is no gate of the state is left out of the count.
-    pub fn exclude(&mut self, d: &sc_db::Design, ids: &[InstId]) -> u32 {
+    pub fn exclude(&mut self, d: &craft_db::Design, ids: &[InstId]) -> u32 {
         let mut by_module: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for i in ids.iter().copied().collect::<BTreeSet<InstId>>() {
             by_module
@@ -200,7 +200,7 @@ impl EngineState {
     /// regions grow from the rest. The net is never folded.
     pub fn exclude_constants(
         &mut self,
-        d: &sc_db::Design,
+        d: &craft_db::Design,
         is_constant: impl Fn(NetId) -> bool,
     ) -> u32 {
         let mut hit: Vec<InstId> = Vec::new();
@@ -333,8 +333,8 @@ impl EngineState {
     /// The errors of `gate_inst` on a new gate; the state is then as it was.
     pub fn push_commit(
         &mut self,
-        before: &sc_db::Design,
-        after: &sc_db::Design,
+        before: &craft_db::Design,
+        after: &craft_db::Design,
         names: BTreeMap<u32, u32>,
         report: &ScopeReport,
     ) -> Result<(), Diagnostic> {
@@ -411,7 +411,7 @@ impl Rollback for EngineState {
         self.marks.push((id, self.commits.len()));
     }
 
-    fn on_back_to(&mut self, id: u64, db: &sc_db::Db) {
+    fn on_back_to(&mut self, id: u64, db: &craft_db::Db) {
         if let Some(at) = self.marks.iter().position(|m| m.0 == id) {
             let depth = self.marks[at].1;
             self.marks.truncate(at);
@@ -437,8 +437,8 @@ impl Analysis for EngineState {
     type Knobs = ();
 
     fn build(
-        db: &sc_db::Db,
-        _: &mut sc_kernel::Env,
+        db: &craft_db::Db,
+        _: &mut craft_kernel::Env,
         fixed: &FixedCells,
         (): &(),
     ) -> Result<EngineState, Diagnostic> {
@@ -457,13 +457,13 @@ impl Analysis for EngineState {
         0
     }
 
-    fn current(&self, snap: &sc_db::Snapshot) -> bool {
+    fn current(&self, snap: &craft_db::Snapshot) -> bool {
         // The name counters carry the history of the loop: a state is the one a fresh build
         // would give only when they are the ones of the design.
         self.epoch == snap.epoch && self.names == next_names(&snap.design)
     }
 
-    fn sync(&mut self, _: &sc_db::Db, _: &mut sc_kernel::Env) -> Result<Refresh, Diagnostic> {
+    fn sync(&mut self, _: &craft_db::Db, _: &mut craft_kernel::Env) -> Result<Refresh, Diagnostic> {
         // The writer patches the state; a commit it did not patch is one it cannot take.
         Ok(Refresh::Rebuild)
     }
@@ -481,8 +481,8 @@ impl Analysis for EngineState {
 mod tests {
     use super::{fixed_names, put_in, take_out};
     use crate::net_region::GateInst;
-    use sc_bit::BitIr;
-    use sc_core::id::{InstId, LibCellId};
+    use craft_bit::BitIr;
+    use craft_core::id::{InstId, LibCellId};
 
     fn gate(i: u32) -> GateInst {
         GateInst {

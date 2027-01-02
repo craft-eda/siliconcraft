@@ -15,9 +15,9 @@
 use crate::Committed;
 use std::sync::{Arc, OnceLock};
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_libbuild::{FitKnobs, LayerRc, LibInputs, SourceFile, TechRc, ViaRc, build_multi_rc};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 
@@ -46,7 +46,7 @@ const VIA: [f64; 9] = [
 ];
 
 fn file(name: &str) -> SourceFile {
-    let path = sc_testdata::asap7().join(name);
+    let path = craft_testdata::asap7().join(name);
     SourceFile {
         bytes: std::fs::read(&path).unwrap(),
         path: path.display().to_string(),
@@ -73,6 +73,7 @@ fn tech_rc() -> TechRc {
             })
             .collect(),
         rcx: None,
+        model: None,
     }
 }
 
@@ -113,8 +114,8 @@ const SDC_GENERATED: &str =
 /// The design of [`toggle`], with the net `n_div` and the pin `u_b1/A` for a buffer move.
 struct Toggle {
     db: Db,
-    n_div: sc_core::id::NetId,
-    sink: sc_core::id::PinId,
+    n_div: craft_core::id::NetId,
+    sink: craft_core::id::PinId,
 }
 
 /// A toggle divider behind two inverters, placed 15 um apart: `u_div/QN -> u_b1 -> u_b2 ->
@@ -150,10 +151,10 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     t.set_top(Some(top)).unwrap();
     let mut sink = None;
     let mut nets = std::collections::BTreeMap::new();
-    let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+    let mut net = |t: &mut craft_db::Txn<'_>, n: &str| {
         *nets
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+            .or_insert_with(|| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
     };
     let id = net(&mut t, "n_clk");
     let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
@@ -162,7 +163,7 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     t.set_io_pin_shape(
         pin,
         None,
-        sc_core::geom::Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+        craft_core::geom::Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
     )
     .unwrap();
     t.place_io_pin(pin, pt(0.0, 10.0), Orient::N, PlaceStatus::Placed)
@@ -170,7 +171,7 @@ fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     for (name, cell, pins, x) in insts {
         let cell = libs.cell(cell).unwrap();
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
             .unwrap();
         for (p, n) in pins {
             let nid = net(&mut t, n);
@@ -215,7 +216,7 @@ fn timer_with(
     libs: &LibSet,
     generated: bool,
     w: &WireKnobs,
-) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
+) -> Result<(Timer, craft_db::Snapshot), craft_api::diag::Diagnostic> {
     let k = TimingKnobs {
         // The nets of an ideal clock have no wire model.
         clocks: if generated { "propagated" } else { "ideal" }.to_owned(),
@@ -230,7 +231,7 @@ pub(crate) fn timer_knobs(
     generated: bool,
     k: &TimingKnobs,
     w: &WireKnobs,
-) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
+) -> Result<(Timer, craft_db::Snapshot), craft_api::diag::Diagnostic> {
     let d = toggle(libs, generated);
     let (mut t, _) = crate::from_db(&d.db, k, w, &Job::new(None))?;
     t.update(&Job::new(None)).unwrap();
@@ -242,9 +243,30 @@ pub(crate) fn build_notes(
     libs: &LibSet,
     k: &TimingKnobs,
     w: &WireKnobs,
-) -> Vec<sc_api::diag::Diagnostic> {
+) -> Vec<craft_api::diag::Diagnostic> {
     let d = toggle(libs, false);
     crate::from_db(&d.db, k, w, &Job::new(None)).unwrap().1
+}
+
+/// The messages of the notes `TIM0463` of the build of a timer on [`toggle`] with the clock mode
+/// `clocks`.
+pub(crate) fn clock_notes(
+    libs: &LibSet,
+    generated: bool,
+    clocks: &str,
+    w: &WireKnobs,
+) -> Vec<String> {
+    let k = TimingKnobs {
+        clocks: clocks.to_owned(),
+        ..knobs()
+    };
+    let d = toggle(libs, generated);
+    let (_, notes) = crate::from_db(&d.db, &k, w, &Job::new(None)).unwrap();
+    notes
+        .into_iter()
+        .filter(|n| n.code().as_str() == "TIM0463")
+        .map(|n| n.message)
+        .collect()
 }
 
 /// The names of a layer range knob.
@@ -256,7 +278,7 @@ fn timer(
     libs: &LibSet,
     signal: &[&str],
     clock: &[&str],
-) -> Result<(Timer, sc_db::Snapshot), sc_api::diag::Diagnostic> {
+) -> Result<(Timer, craft_db::Snapshot), craft_api::diag::Diagnostic> {
     let w = WireKnobs {
         signal_layer_range: range(signal),
         clock_layer_range: range(clock),
@@ -282,11 +304,18 @@ fn mean(n: usize, horizontal: bool) -> (f64, f64) {
     )
 }
 
+/// The clock row of the ASAP7 kit in fF per um.
+fn clock_row() -> f64 {
+    sc_timing::wire::c_table::clock_c_for_library(&with_rc().libs[0].library.name)
+        .unwrap()
+        .unwrap()
+}
+
 #[test]
 fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     let (t, snap) = timer(with_rc(), &["M1", "M4"], &[]).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     // The capacitance is the mean of the range. The resistance is that of the lowest layer of
@@ -295,12 +324,16 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     assert_eq!(p.unit.h, (RC[1].0, mean(4, true).1));
     assert_eq!(p.unit.v, (RC[0].0, mean(4, false).1));
     assert_eq!((p.unit.via.pin, p.unit.via.bend), ([VIA[0], 0.0], VIA[0]));
-    // Without a clock estimate the clock nets use the rates of the signal wires, with no via.
+    // Without a clock knob the clock nets take the clock row of the kit and the resistance of
+    // the lowest layers above M1, M2 and M3, whatever the range of the signal wires.
+    let c = clock_row();
     assert_eq!(
         p.clock_unit,
         Some(sc_timing::wire::unit_rc::UnitRc {
+            h: (RC[1].0, c),
+            v: (RC[2].0, c),
             via: sc_timing::wire::unit_rc::NO_VIA,
-            ..p.unit
+            sink_c: 0.0,
         })
     );
     assert_ne!(p.nets.len(), 0);
@@ -320,7 +353,7 @@ fn without_a_range_the_segments_are_on_the_lowest_layers_above_the_pins() {
     // layer `Pad`, which the parameter does not name, is not read.
     let (t, snap) = timer(with_rc(), &[], &[]).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     assert_eq!((p.unit.h.0, p.unit.v.0), (RC[1].0, RC[2].0));
@@ -345,7 +378,7 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
     // M1 to M9, the layers the parameter names (the range the bench kit sets).
     let (t, snap) = timer(with_rc(), &["M1", "M9"], &[]).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     assert_eq!(p.unit.h, (RC[1].0, mean(9, true).1));
@@ -353,7 +386,7 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
     // A range can leave out the lowest layers: M3 to M9. The segments are on M4 and M3.
     let (t, snap) = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     let of = |horizontal: bool| {
@@ -452,11 +485,11 @@ fn the_clock_range_changes_the_clock_nets_only() {
     let (same, snap_same) = timer(with_rc(), &["M1", "M3"], &[]).unwrap();
     let (split, snap_split) = timer(with_rc(), &["M1", "M3"], &["M1", "M8"]).unwrap();
     let a = same
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap_same))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap_same))
         .unwrap()
         .unwrap();
     let b = split
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap_split))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap_split))
         .unwrap()
         .unwrap();
     assert_eq!(a.unit, b.unit);
@@ -512,7 +545,7 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
     for libs in [with_rc(), without_rc()] {
         let (t, snap) = timer_with(libs, true, &explicit()).unwrap();
         let p = t
-            .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+            .net_parasitics(&craft_db::DesignPlacement::new(&snap))
             .unwrap()
             .unwrap();
         assert_eq!((p.unit.h, p.unit.v), (SIGNAL, SIGNAL));
@@ -542,7 +575,7 @@ fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
 }
 
 #[test]
-fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
+fn signal_rc_on_layers_without_rc_gives_the_clock_its_resistance_and_not_its_capacitance() {
     let w = WireKnobs {
         signal_r_kohm_per_um: SIGNAL.0,
         signal_c_ff_per_um: SIGNAL.1,
@@ -550,10 +583,30 @@ fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
     };
     let (t, snap) = timer_with(without_rc(), true, &w).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
-    assert_eq!(p.clock_unit, Some(p.unit));
+    let clock = p.clock_unit.unwrap();
+    assert_eq!(
+        (clock.h, clock.v),
+        ((SIGNAL.0, clock_row()), (SIGNAL.0, clock_row()))
+    );
+    // The resistance is a signal rate, so the build says so; the capacitance is not.
+    let notes = clock_notes(without_rc(), true, "propagated", &w);
+    assert_eq!(
+        notes,
+        [format!(
+            "library `{}`: the routing layers give no resistance for clock nets and no \
+             `wire.clock_*` knob is set; clock nets take the resistance per um of signal wires: \
+             0.0265684 kOhm horizontal and 0.0265684 vertical",
+            without_rc().libs[0].library.name
+        )]
+    );
+    // With layers that have a resistance, the same knobs leave the clock on the technology.
+    assert_eq!(
+        clock_notes(with_rc(), true, "propagated", &w),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -594,7 +647,7 @@ fn only_one_of_the_clock_resistance_and_capacitance_is_tim0413() {
     };
     let (t, snap) = timer_with(with_rc(), true, &w).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     assert_eq!((p.unit.h.0, p.unit.v.0), (SIGNAL.0, SIGNAL.0));
@@ -628,7 +681,7 @@ fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
     // Without one, the clock network is ideal and the setting is not read.
     let (t, snap) = timer_with(with_rc(), false, &w).unwrap();
     let p = t
-        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .net_parasitics(&craft_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
     // The error is kept, not swallowed: the clock estimate is unusable.
@@ -638,7 +691,7 @@ fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
 /// No move puts a buffer on the net of a generated clock that feeds a data pin.
 #[test]
 fn a_buffer_on_the_net_of_a_generated_clock_as_data_is_tim0615() {
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
     let libs = with_rc();
     let d = toggle(libs, true);
     let (mut t, _) =

@@ -7,8 +7,8 @@
     reason = "test code"
 )]
 
-use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
-use sc_db::{Db, MasterRef, PortDir};
+use craft_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+use craft_db::{Db, MasterRef, PortDir};
 use sc_opt::{Hier, HierDelta, NetSegments};
 
 use crate::common::{World, cell, inst, sub};
@@ -62,7 +62,10 @@ fn design(leaves: usize, nets: usize, subs: usize) -> Design {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let tn: Vec<NetId> = (0..nets)
-        .map(|i| t.add_net(sc_db::ROOT_SCOPE, &format!("n{i}"), top).unwrap())
+        .map(|i| {
+            t.add_net(craft_db::ROOT_SCOPE, &format!("n{i}"), top)
+                .unwrap()
+        })
         .collect();
     for i in 0..leaves {
         inst(
@@ -78,9 +81,9 @@ fn design(leaves: usize, nets: usize, subs: usize) -> Design {
     let mut insts = Vec::new();
     for j in 0..subs {
         let m = t.add_module(&format!("m{j}"));
-        let a = t.add_net(sc_db::ROOT_SCOPE, "a", m).unwrap();
-        let b = t.add_net(sc_db::ROOT_SCOPE, "b", m).unwrap();
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", m).unwrap();
+        let a = t.add_net(craft_db::ROOT_SCOPE, "a", m).unwrap();
+        let b = t.add_net(craft_db::ROOT_SCOPE, "b", m).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", m).unwrap();
         let pi = t.add_port(m, "i", None, PortDir::Input).unwrap();
         t.connect_port(pi, Some(a)).unwrap();
         let pq = t.add_port(m, "q", None, PortDir::Output).unwrap();
@@ -112,7 +115,7 @@ fn design(leaves: usize, nets: usize, subs: usize) -> Design {
     }
 }
 
-fn live_leaves(d: &sc_db::Design) -> Vec<InstId> {
+fn live_leaves(d: &craft_db::Design) -> Vec<InstId> {
     (0..d.insts.len())
         .map(InstId::new)
         .filter(|&i| {
@@ -121,7 +124,7 @@ fn live_leaves(d: &sc_db::Design) -> Vec<InstId> {
         .collect()
 }
 
-fn nets_of_module(d: &sc_db::Design, m: ModuleId) -> Vec<NetId> {
+fn nets_of_module(d: &craft_db::Design, m: ModuleId) -> Vec<NetId> {
     (0..d.nets.len())
         .map(NetId::new)
         .filter(|&n| d.nets.is_alive(n) && *d.nets.parent.get(n.raw()) == m)
@@ -131,7 +134,7 @@ fn nets_of_module(d: &sc_db::Design, m: ModuleId) -> Vec<NetId> {
 /// One random commit. Returns the delta and the transaction's design is committed.
 fn random_commit(
     db: &mut Db,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     ds: &Shape,
     rng: &mut Rng,
     round: usize,
@@ -165,7 +168,7 @@ fn random_commit(
                 };
                 let nets = nets_of_module(t.design(), m);
                 let fresh = t
-                    .add_net(sc_db::ROOT_SCOPE, &format!("f{round}_{k}"), m)
+                    .add_net(craft_db::ROOT_SCOPE, &format!("f{round}_{k}"), m)
                     .unwrap();
                 let a = nets[rng.below(nets.len())];
                 inst(
@@ -326,7 +329,7 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
             t.connect(p, Some(nets_top[(k as usize + 1) % nets_top.len()]))
                 .unwrap();
         }
-        let f = t.add_net(sc_db::ROOT_SCOPE, "fresh", ds.top).unwrap();
+        let f = t.add_net(craft_db::ROOT_SCOPE, "fresh", ds.top).unwrap();
         inst(
             &libs,
             &mut t,
@@ -367,7 +370,7 @@ fn the_work_of_a_patch_follows_the_edits_not_the_design() {
 /// index) and `built` is 2.
 #[test]
 fn going_back_to_a_mark_undoes_the_patches_without_a_new_build() {
-    use sc_kernel::Rollback;
+    use craft_kernel::Rollback;
     for seed in [3_u64, 11] {
         let mut ds = design(60, 40, 4);
         let libs = ds.w.libs.clone();
@@ -412,7 +415,7 @@ fn a_punched_port_and_its_undo_leave_a_patched_index_equal_to_a_fresh_one() {
     let mut t = ds.w.db.begin();
     let top_net = nets_of_module(t.design(), ds.top)[0];
     let m = ds.subs[0];
-    let n = t.add_net(sc_db::ROOT_SCOPE, "p_n", m).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "p_n", m).unwrap();
     let q = t.add_port(m, "p", None, PortDir::Input).unwrap();
     t.connect_port(q, Some(n)).unwrap();
     let pp = t.add_pin(ds.sub_insts[0], "p").unwrap();

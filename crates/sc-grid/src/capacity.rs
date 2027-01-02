@@ -45,10 +45,10 @@
 //! of 8 bytes per tile column per task. Layers are built one at a time, so the working memory
 //! is that of the largest layer; with T tasks running it grows by T row arrays only.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Rect};
-use sc_core::id::LayerId;
-use sc_kernel::{GRAIN as REDUCE_GRAIN, for_chunks_mut, sort_by, tree_reduce};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Rect};
+use craft_core::id::LayerId;
+use craft_kernel::{GRAIN as REDUCE_GRAIN, for_chunks_mut, sort_by, tree_reduce};
 
 use crate::codes::{BAD_TRACK_PATTERN, TOO_MANY_PIECES, TOO_MANY_TRACKS};
 use crate::rank::{TopShare, rank_desc, top_shares};
@@ -74,8 +74,8 @@ const GRAIN: usize = 4096;
 /// The tiles per task of the row passes, rounded to whole rows.
 const TILE_GRAIN: usize = 1 << 14;
 
-/// A track pattern, the type of `sc_db::tracks`.
-pub use sc_db::tracks::TrackPattern;
+/// A track pattern, the type of `craft_db::tracks`.
+pub use craft_db::tracks::TrackPattern;
 
 /// The tracks of one routing layer in its preferred direction.
 #[derive(Clone, Debug, PartialEq, Eq)]

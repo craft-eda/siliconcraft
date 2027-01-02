@@ -61,11 +61,11 @@ use std::cell::Cell as Flag;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, LibCellId, PortId};
-use sc_db::library::{ArcKind, Master, SdfEdges, TimingArc};
-use sc_db::{Design, LibSet, MasterRef};
-use sc_kernel::{run_at, try_map_costed};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::{InstId, LibCellId, PortId};
+use craft_db::library::{ArcKind, Master, SdfEdges, TimingArc};
+use craft_db::{Design, LibSet, MasterRef};
+use craft_kernel::{run_at, try_map_costed};
 use sc_sdf::{
     Cell, CheckKind, Divider, Edge, Entry, Header, Instance, PortSpec, PortTchk, RValue,
     ScaleNumber, ScaleUnit, Sdf, TimeScale, TimingCheck,
@@ -1526,7 +1526,7 @@ pub fn sdf_to(
     sink.header(&header)?;
     let (cells, peak, stats) =
         run_at(threads, || -> Result<(usize, usize, Stats), Diagnostic> {
-            let wave = sc_kernel::threads().max(1) * WAVE_PER_THREAD;
+            let wave = craft_kernel::threads().max(1) * WAVE_PER_THREAD;
             let insts = nl.leaf_instances();
             let chunks: Vec<Range<usize>> = (0..insts.len())
                 .step_by(CHUNK)

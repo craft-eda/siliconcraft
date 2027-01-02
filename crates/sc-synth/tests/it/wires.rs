@@ -13,16 +13,16 @@
 
 use std::sync::OnceLock;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, WireMember};
-use sc_core::id::LibCellId;
-use sc_core::names::NameLookup;
-use sc_db::{DpRegionTable, LibSet};
-use sc_synth::codes::SYN0128;
-use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, WireMember};
+use craft_core::id::LibCellId;
+use craft_core::names::NameLookup;
+use craft_db::{DpRegionTable, LibSet};
+use craft_word::{
     MemberOf, OpId, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify as word_verify,
 };
+use sc_synth::codes::SYN0128;
+use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
 
 use crate::common::fixture::libs_with_an_inout_pin;
 
@@ -82,8 +82,8 @@ fn inst(ir: &mut WordIr, m: WModuleId, callee: WModuleId, name: &str, a: ValueId
     .unwrap()
 }
 
-fn mem(of: MemberOf) -> sc_word::Member {
-    sc_word::Member { of, lo: 0, hi: 1 }
+fn mem(of: MemberOf) -> craft_word::Member {
+    craft_word::Member { of, lo: 0, hi: 1 }
 }
 
 /// `top` has the input `a`, the inout `io` and the cells `u_pad` (pad pin `B` on the wire),
@@ -96,7 +96,7 @@ fn pads() -> (WordIr, WModuleId) {
     ir.add_inout(top, "io", 1).unwrap();
     let pad = inst(&mut ir, top, c, "u_pad", a);
     let drv = inst(&mut ir, top, c, "u_drv", a);
-    let zero = sc_word::Bits::zero(1);
+    let zero = craft_word::Bits::zero(1);
     let placeholder = ir.add_op(top, OpSpec::Const(&zero), None, None).unwrap();
     let dc = val(&ir, placeholder);
     let load = inst(&mut ir, top, c, "u_load", dc);
@@ -160,12 +160,12 @@ fn lowered(ir: &WordIr) -> sc_synth::Lowered {
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let l =
         lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap_or_else(|d| panic!("{d:#?}"));
-    let report = sc_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
+    let report = craft_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     l
 }
 
-fn bit_module(l: &sc_synth::Lowered, w: &WordIr, name: &str) -> sc_bit::BModuleId {
+fn bit_module(l: &sc_synth::Lowered, w: &WordIr, name: &str) -> craft_bit::BModuleId {
     let wm = w
         .modules()
         .into_iter()
@@ -200,7 +200,7 @@ fn a_pass_through_to_a_pad_cell_is_the_wires_of_both_levels() {
     let [WireMember::Port(_), WireMember::InstPin { port, .. }] = tw[0].members[..] else {
         panic!("{:?}", tw[0].members);
     };
-    assert_eq!(l.bit.port_info(port).dir, sc_bit::BitPortDir::Inout);
+    assert_eq!(l.bit.port_info(port).dir, craft_bit::BitPortDir::Inout);
     // The inouts are no input or output of the instance: it has the one operand, `a`.
     assert_eq!(l.bit.ports_of(mid).len(), 1);
     assert_eq!(l.bit.inouts_of(mid).len(), 1);
@@ -224,7 +224,7 @@ fn a_drive_and_a_load_are_members_of_the_wire_of_the_pad() {
         panic!("{:?}", wires[0].members);
     };
     assert_eq!(b, pin("B"));
-    assert_eq!(l.bit.node_kind(x), sc_bit::NodeKind::CellOut);
+    assert_eq!(l.bit.node_kind(x), craft_bit::NodeKind::CellOut);
     // `A` is the first input of the cell, and its operand is the constant placeholder.
     assert_eq!(input, 0);
 }
@@ -250,7 +250,7 @@ fn the_flat_wires_of_the_bit_ir_are_those_of_the_word_ir() {
         assert_eq!(l.bit.flat_wires(btop, &pin_name), want);
         // The copy of the tree into one module: the same wires, with `/` in the names.
         let flat = crate::common::fixture::inline_flat(&l.bit, btop).unwrap();
-        let report = sc_bit::verify_with(&flat, &DpRegionTable::default(), Some(libs()));
+        let report = craft_bit::verify_with(&flat, &DpRegionTable::default(), Some(libs()));
         assert!(report.diags.is_empty(), "{:#?}", report.diags);
         let ft = flat.modules()[0];
         let dotted: Vec<Vec<String>> = flat
@@ -295,7 +295,7 @@ fn a_cell_that_lacks_the_inout_pin_is_syn0128_and_not_a_dropped_wire() {
 
 #[test]
 fn remove_unread_keeps_the_wires() {
-    use sc_bit::{DffSpec, Lit};
+    use craft_bit::{DffSpec, Lit};
     let (w, _) = pads();
     let mut l = lowered(&w);
     let top = bit_module(&l, &w, "top");
@@ -322,7 +322,7 @@ fn remove_unread_keeps_the_wires() {
     let wires = l.bit.wires_of(top);
     assert_eq!(wires.len(), 1);
     assert_eq!(wires[0].members.len(), 4);
-    let report = sc_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
+    let report = craft_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
 }
 
@@ -342,7 +342,7 @@ fn the_port_constants_pass_keeps_the_wires() {
         l.bit.wires_of(bit_module(&l, &w, "mid")).len(),
     );
     assert_eq!(before, after);
-    let report = sc_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
+    let report = craft_bit::verify_with(&l.bit, &DpRegionTable::default(), Some(libs()));
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
 }
 
@@ -369,7 +369,7 @@ fn the_flat_copy_refuses_a_wire_it_cannot_keep_with_its_own_code() {
 }
 
 /// The nets of the pins `inst.pin` of module `top` of the design, and of the port `name`.
-fn net_of_pin(d: &sc_db::Design, inst: &str, pin: &str) -> Option<sc_core::id::NetId> {
+fn net_of_pin(d: &craft_db::Design, inst: &str, pin: &str) -> Option<craft_core::id::NetId> {
     (0..d.pins.inst.len())
         .filter(|p| *d.pins.alive.get(*p))
         .find(|p| {
@@ -379,18 +379,21 @@ fn net_of_pin(d: &sc_db::Design, inst: &str, pin: &str) -> Option<sc_core::id::N
         .and_then(|p| *d.pins.net.get(p))
 }
 
-fn net_of_port(d: &sc_db::Design, name: &str) -> (sc_db::PortDir, Option<sc_core::id::NetId>) {
+fn net_of_port(
+    d: &craft_db::Design,
+    name: &str,
+) -> (craft_db::PortDir, Option<craft_core::id::NetId>) {
     let p = (0..d.ports.name.len())
         .find(|p| d.name(*d.ports.name.get(*p)) == name)
         .unwrap();
     (
         *d.ports.dir.get(p),
-        d.ports.net_of(sc_core::id::PortId::new(p)),
+        d.ports.net_of(craft_core::id::PortId::new(p)),
     )
 }
 
-fn mapped(ir: &sc_bit::BitIr) -> sc_db::Db {
-    let mut db = sc_db::Db::new();
+fn mapped(ir: &craft_bit::BitIr) -> craft_db::Db {
+    let mut db = craft_db::Db::new();
     {
         let mut t = db.begin();
         t.set_libs(libs().clone()).unwrap();
@@ -418,7 +421,7 @@ fn the_netlist_has_one_net_for_each_wire() {
     let d = &snap.design;
     // The inout port is an inout port, and its net is the net of the wire: named like the port.
     let (dir, net) = net_of_port(d, "io");
-    assert_eq!(dir, sc_db::PortDir::Inout);
+    assert_eq!(dir, craft_db::PortDir::Inout);
     let net = net.unwrap();
     assert_eq!(d.net_name(net), "io");
     // The pad pin, the driver output and the load input are on that net, and the load is
@@ -440,20 +443,22 @@ fn a_wire_that_no_port_names_is_a_net_of_its_own_name() {
     let snap = db.snapshot();
     let d = &snap.design;
     let (dir, net) = net_of_port(d, "p");
-    assert_eq!(dir, sc_db::PortDir::Inout);
+    assert_eq!(dir, craft_db::PortDir::Inout);
     assert_eq!(d.net_name(net.unwrap().raw()), "p");
     assert_eq!(net_of_pin(d, "u", "B"), net);
     let (dir, net) = net_of_port(d, "pad");
-    assert_eq!(dir, sc_db::PortDir::Inout);
+    assert_eq!(dir, craft_db::PortDir::Inout);
     assert_eq!(net_of_pin(d, "m", "p"), net);
 }
 
 /// The wires of every module by module name, each member as text: the names of the ports, cells
 /// and instances and the pins and outputs they use, not the row numbers, which differ between a
 /// Bit IR and the one read back from its netlist.
-fn wire_keys(ir: &sc_bit::BitIr) -> std::collections::BTreeMap<String, Vec<(String, Vec<String>)>> {
-    use sc_bit::{NodeKind, WireMember};
-    let port = |p: sc_bit::BPortId| {
+fn wire_keys(
+    ir: &craft_bit::BitIr,
+) -> std::collections::BTreeMap<String, Vec<(String, Vec<String>)>> {
+    use craft_bit::{NodeKind, WireMember};
+    let port = |p: craft_bit::BPortId| {
         let i = ir.port_info(p);
         format!("{}[{}]", ir.str(i.name), i.bit)
     };
@@ -479,12 +484,12 @@ fn wire_keys(ir: &sc_bit::BitIr) -> std::collections::BTreeMap<String, Vec<(Stri
                                 format!("load {} {input}", ir.str(ir.cell_name(cell)))
                             }
                             WireMember::Drive(n) => {
-                                let [row, k] = ir.fanins(n).map(sc_bit::Lit::raw);
+                                let [row, k] = ir.fanins(n).map(craft_bit::Lit::raw);
                                 if ir.node_kind(n) == NodeKind::CellOut {
-                                    let c = sc_bit::CellId::new(row);
+                                    let c = craft_bit::CellId::new(row);
                                     format!("drive {} {k}", ir.str(ir.cell_name(c)))
                                 } else {
-                                    let i = sc_bit::BInstId::new(row);
+                                    let i = craft_bit::BInstId::new(row);
                                     format!("drive {} {k}", ir.str(ir.inst_name(i)))
                                 }
                             }
@@ -520,7 +525,7 @@ fn the_wires_of_the_netlist_are_read_back_as_the_wires_that_were_written() {
                 .unwrap();
             assert_eq!(back.inouts_of(bm).len(), l.bit.inouts_of(m).len(), "{name}");
         }
-        let report = sc_bit::verify_with(&back, &DpRegionTable::default(), Some(libs()));
+        let report = craft_bit::verify_with(&back, &DpRegionTable::default(), Some(libs()));
         assert!(report.diags.is_empty(), "{:#?}", report.diags);
     }
 }
@@ -590,7 +595,7 @@ fn many_pads(n: u32) -> (WordIr, WModuleId) {
 
 /// `leaf` has an inout of `n` bits that nothing uses; `top` passes an inout of `n` bits to it.
 fn wide_pass_through(n: u32) -> (WordIr, WModuleId) {
-    let wide = |of| sc_word::Member { of, lo: 0, hi: n };
+    let wide = |of| craft_word::Member { of, lo: 0, hi: n };
     let mut ir = WordIr::new();
     let leaf = ir.add_module("leaf").unwrap();
     ir.add_inout(leaf, "p", n).unwrap();
@@ -625,14 +630,14 @@ fn wide_pass_through(n: u32) -> (WordIr, WModuleId) {
 /// The rows that the wire passes looked at while `f` ran with the counters it is given (the
 /// probes of the Bit IR, which the passes feed with every scan of a list for one member): the
 /// work, which does not depend on the load of the machine.
-fn work<T>(f: impl FnOnce(&sc_bit::Probes) -> T) -> (u64, T) {
-    let probes = sc_bit::Probes::counting();
+fn work<T>(f: impl FnOnce(&craft_bit::Probes) -> T) -> (u64, T) {
+    let probes = craft_bit::Probes::counting();
     let out = f(&probes);
     (probes.rows.get(), out)
 }
 
 /// The options of the lowering with the counters `p`.
-fn counted(p: &sc_bit::Probes) -> LowerOpts {
+fn counted(p: &craft_bit::Probes) -> LowerOpts {
     LowerOpts {
         probes: p.clone(),
         ..LowerOpts::default()

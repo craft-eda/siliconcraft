@@ -12,12 +12,12 @@
 mod common;
 
 use common::{build, flow_of, opts, registry_with};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::MemorySink;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -71,7 +71,7 @@ fn trace_log_gets_debug_lines_of_the_filtered_target() {
         r.add(Box::new(Traced));
     });
     let flow = Flow::parse(&flow_of(&[("s1", "t.traced", "")]), "f.toml", &reg).unwrap();
-    let mut s = Session::new(reg, build(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(reg, build(), &craft_worker::Workers::default()).unwrap();
     let r = s
         .run_flow(&flow, &opts(), &mut [Box::new(MemorySink::default())])
         .unwrap();

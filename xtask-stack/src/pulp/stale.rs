@@ -419,10 +419,10 @@ mod tests {
     #[test]
     fn crate_change_is_stale() {
         let r = repo(false, true);
-        commit_file(&r.root, "crates/sc-db/src/lib.rs", "y\n");
+        commit_file(&r.root, "crates/craft-db/src/lib.rs", "y\n");
         assert_eq!(
             reason(&r, false),
-            Some(Reason::Changed(vec!["crates/sc-db/src/lib.rs".into()]))
+            Some(Reason::Changed(vec!["crates/craft-db/src/lib.rs".into()]))
         );
     }
 
@@ -480,10 +480,10 @@ mod tests {
         let r = repo(false, true);
         as_entry(&r);
         assert_eq!(reason(&r, false), None);
-        commit_file(&r.root, "crates/sc-db/src/lib.rs", "y\n");
+        commit_file(&r.root, "crates/craft-db/src/lib.rs", "y\n");
         assert_eq!(
             reason(&r, false),
-            Some(Reason::Changed(vec!["crates/sc-db/src/lib.rs".into()]))
+            Some(Reason::Changed(vec!["crates/craft-db/src/lib.rs".into()]))
         );
         let r = repo(true, true);
         as_entry(&r);
@@ -715,7 +715,7 @@ mod tests {
         let r = orfs_repo();
         assert!(orfs_stale(&r).is_empty());
         // Our crates and the docs are no input of a result of ORFS.
-        commit_file(&r.root, "crates/sc-db/src/lib.rs", "y\n");
+        commit_file(&r.root, "crates/craft-db/src/lib.rs", "y\n");
         commit_file(&r.root, "docs/x.md", "y\n");
         assert!(orfs_stale(&r).is_empty());
     }

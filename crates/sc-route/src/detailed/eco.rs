@@ -23,7 +23,7 @@
 //! work is that of the clips that meet a changed net or a violation. The passes over the nets
 //! (plan, guides, tidy) run in chunks in parallel and read each net alone.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 use super::graph::Kit;
 use super::prep::cell_of;
@@ -32,7 +32,7 @@ use super::{
     connected, has_dangling, has_set,
 };
 use crate::guide_tree::{CellRect, region_tree};
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_drc::Store;
 
 /// The metal an ECO starts from.

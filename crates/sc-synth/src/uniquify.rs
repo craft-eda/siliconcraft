@@ -29,14 +29,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::hier_name::{self, HierPath};
-use sc_core::id::{InstId, ModuleId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, HierRecord, MasterRef};
-use sc_kernel::Env;
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::hier_name::{self, HierPath};
+use craft_core::id::{InstId, ModuleId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, HierRecord, MasterRef};
+use craft_kernel::Env;
+use craft_pass::{Check, CheckKind, IrKind, Mismatch, Pass, PassMeta};
 
 use crate::map::{ModIndex, Side, copy_origins, same_structure_between};
 use crate::netlist::NetlistSubject;
@@ -82,7 +82,7 @@ impl UniquifyFault {
 }
 
 /// The modules under the top that more than one instance has, ascending: the instances are
-/// counted in the modules reached from the top, as [`sc_db::uniquify_avoiding`] copies them, so a
+/// counted in the modules reached from the top, as [`craft_db::uniquify_avoiding`] copies them, so a
 /// module that the top does not reach (a helper nothing uses) counts nothing. A design with no
 /// top counts every live module. One pass over the instances and one walk over the modules,
 /// tables sized by the modules.
@@ -165,7 +165,7 @@ pub enum UnitRefusal {
 pub fn block_units(d: &Design) -> Result<Vec<ModuleId>, UnitRefusal> {
     // A copy of a block (`uniquify`) or a variant of it is a block too (`HierRecord::is_block`
     // resolves it to its definition): the top timer cuts it, so it is a unit of its own.
-    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let rec = d.ext::<craft_db::HierRecord>(&craft_db::HIER);
     let name_of = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
     let defs: Vec<ModuleId> = (0..d.modules.len())
         .filter(|&m| *d.modules.alive.get(m))
@@ -258,8 +258,8 @@ impl Pass<NetlistSubject> for Uniquify {
         // names) or of the Bit IR.
         let design = &before.design;
         let mut other: BTreeSet<String> = BTreeSet::new();
-        for ext in [&sc_word::WORD, &sc_word::WORD_GOLDEN] {
-            if let Some(ir) = design.ext::<sc_word::WordIr>(ext) {
+        for ext in [&craft_word::WORD, &craft_word::WORD_GOLDEN] {
+            if let Some(ir) = design.ext::<craft_word::WordIr>(ext) {
                 other.extend(
                     ir.modules()
                         .into_iter()
@@ -267,15 +267,15 @@ impl Pass<NetlistSubject> for Uniquify {
                 );
             }
         }
-        if let Some(bit) = design.ext::<sc_bit::BitIr>(&sc_bit::BIT) {
+        if let Some(bit) = design.ext::<craft_bit::BitIr>(&craft_bit::BIT) {
             other.extend(
                 bit.modules()
                     .into_iter()
                     .map(|m| bit.module_name(m).to_owned()),
             );
         }
-        let copies =
-            sc_db::uniquify_avoiding(&mut t, &|n| other.contains(n)).map_err(Diagnostic::from)?;
+        let copies = craft_db::uniquify_avoiding(&mut t, &|n| other.contains(n))
+            .map_err(Diagnostic::from)?;
         if let Some(f) = self.fault {
             apply_fault(&mut t, f, design.modules.len());
         }
@@ -292,7 +292,7 @@ impl Pass<NetlistSubject> for Uniquify {
 
 /// Breaks the result of the pass as `fault` says (a test design has no block, so no guard
 /// refuses the edit). `first` is the number of modules before.
-fn apply_fault(t: &mut sc_db::Txn, fault: UniquifyFault, first: u32) {
+fn apply_fault(t: &mut craft_db::Txn, fault: UniquifyFault, first: u32) {
     let d = t.design().clone();
     let last_copy = (first..d.modules.len())
         .rev()
@@ -528,8 +528,8 @@ impl Check<NetlistSubject> for UniquifyRefinement {
 mod tests {
     use super::*;
     use crate::netlist::with_subject;
-    use sc_db::Db;
-    use sc_pass::run_pass;
+    use craft_db::Db;
+    use craft_pass::run_pass;
 
     /// `top` with `uses` instances of `leaf` and `helper` with `helper_uses` of it; `top` is the
     /// top module, `helper` is reached by nothing.
@@ -542,7 +542,7 @@ mod tests {
         for (parent, n, tag) in [(top, uses, "u"), (helper, helper_uses, "h")] {
             for k in 0..n {
                 t.add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("{tag}{k}"),
                     parent,
                     MasterRef::Module(leaf),

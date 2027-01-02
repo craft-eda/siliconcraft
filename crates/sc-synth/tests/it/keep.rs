@@ -7,10 +7,10 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, DffSpec, Lit};
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::{Check, run_pass};
+use craft_bit::{BModuleId, BitIr, BitPortDir, DffSpec, Lit};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::{Check, run_pass};
 use sc_synth::codes::{SYN0122, SYN0126, SYN0603, SYN0607};
 use sc_synth::{
     BitRefinement, BitSubject, Dce, PinKeep, propagate_port_constants,

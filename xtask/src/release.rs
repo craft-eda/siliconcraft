@@ -6,7 +6,7 @@
 //!
 //! - `libexec/siliconcraft/sc-slang-worker`, the worker,
 //! - `libexec/siliconcraft/workers.json`, the manifest with the path relative to the manifest
-//!   and the blake3 digest of the worker (`sc_worker::Workers::locate` finds it next to the
+//!   and the blake3 digest of the worker (`craft_worker::Workers::locate` finds it next to the
 //!   executable),
 //! - `share/doc/siliconcraft/licenses/`, the licence texts of slang and of the libraries that
 //!   are linked into the worker, taken from the sources that `CMake` fetched.
@@ -334,5 +334,385 @@ mod tests {
             blake3::hash(b"abc").to_hex().to_string()
         );
         assert!(digest(&dir.path().join("none")).is_err());
+    }
+}
+
+/// The installer against a fake release: a `curl` and a `wget` that serve files of a folder and log
+/// the addresses they are asked for, so no test reaches the network. The installer runs with a
+/// path that holds links to the tools it needs and one of the two fakes, never the real `curl`
+/// or `wget`.
+#[cfg(test)]
+mod installer_tests {
+    use std::path::Path;
+    use std::process::{Command, Output};
+
+    const TARGET: &str = "x86_64-unknown-linux-gnu";
+    const BASE: &str = "https://github.com/craft-eda/siliconcraft/releases/download/v9.9.9/";
+    const LATEST: &str = "https://github.com/craft-eda/siliconcraft/releases/latest";
+    /// The tools that `installer/install.sh` starts (the rest are shell built-ins).
+    const TOOLS: [&str; 16] = [
+        "cat",
+        "uname",
+        "tar",
+        "xz",
+        "sha256sum",
+        "shasum",
+        "cut",
+        "sed",
+        "tr",
+        "tail",
+        "mktemp",
+        "rm",
+        "cp",
+        "mv",
+        "mkdir",
+        "ln",
+    ];
+
+    /// `curl`: a download is `-o FILE -w %{http_code} URL` (the answer code on standard output,
+    /// a network error is an exit code with a text on standard error); the header request
+    /// `-I` prints the headers of `latest`. `$FAKE_NET_ERROR` makes every download fail.
+    const FAKE_CURL: &str = r#"#!/bin/sh
+head=; out=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proto | -w) shift 2 ;;
+    -o) out=$2; shift 2 ;;
+    -*I*) head=1; shift ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+echo "$url" >> "$FAKE_LOG"
+if [ -n "$head" ]; then
+  printf 'HTTP/2 302\r\nlocation: %s\r\n\r\n' "$(cat "$FAKE_LATEST" 2>/dev/null || echo https://github.com/craft-eda/siliconcraft/releases)"
+  exit 0
+fi
+if [ -n "${FAKE_NET_ERROR:-}" ]; then
+  echo "curl: (6) Could not resolve host: github.com" >&2
+  exit 6
+fi
+case "$url" in
+  "https://github.com/craft-eda/siliconcraft/releases/download/v9.9.9/"*) ;;
+  *) echo 404; exit 0 ;;
+esac
+f="$FAKE_RELEASE/${url##*/}"
+if [ -f "$f" ]; then cp "$f" "$out"; echo 200; else rm -f "$out"; echo 404; fi
+"#;
+
+    /// `wget`: the same release, with the messages of wget: `-S` prints the answer headers on
+    /// standard error, a 404 is exit 8, a network error is exit 4, and a redirect that is not
+    /// followed shows its `Location` twice (the header and `Location: URL [following]`).
+    const FAKE_WGET: &str = r#"#!/bin/sh
+spider=; out=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) out=$2; shift 2 ;;
+    --spider) spider=1; shift ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+echo "$url" >> "$FAKE_LOG"
+if [ -n "$spider" ]; then
+  l=$(cat "$FAKE_LATEST" 2>/dev/null || echo https://github.com/craft-eda/siliconcraft/releases)
+  printf '  HTTP/1.1 302 Found\r\n  Location: %s\r\nLocation: %s [following]\r\n0 redirections exceeded.\r\n' "$l" "$l" >&2
+  exit 8
+fi
+if [ -n "${FAKE_NET_ERROR:-}" ]; then
+  echo "wget: unable to resolve host address 'github.com'" >&2
+  exit 4
+fi
+f="$FAKE_RELEASE/${url##*/}"
+case "$url" in
+  "https://github.com/craft-eda/siliconcraft/releases/download/v9.9.9/"*) ;;
+  *) f=/nonexistent ;;
+esac
+if [ -f "$f" ]; then
+  printf '  HTTP/1.1 200 OK\n' >&2
+  cp "$f" "$out"
+else
+  printf '  HTTP/1.1 404 Not Found\nERROR 404: Not Found.\n' >&2
+  exit 8
+fi
+"#;
+
+    const FAKE_UNAME: &str = "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; *) echo x86_64 ;; esac\n";
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tool {
+        Curl,
+        Wget,
+    }
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// A release that holds one archive for each `(archive stem, marker)`: the program of
+        /// the archive prints its marker.
+        fn new(archives: &[(&str, &str)]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let release = dir.path().join("release");
+            let bin = dir.path().join("fakebin");
+            std::fs::create_dir_all(&release).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            let path = std::env::var("PATH").unwrap_or_default();
+            for tool in TOOLS {
+                if let Some(real) = std::env::split_paths(&path)
+                    .map(|d| d.join(tool))
+                    .find(|p| p.is_file())
+                {
+                    std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
+                }
+            }
+            std::fs::remove_file(bin.join("uname")).unwrap();
+            for (name, body) in [
+                ("uname", FAKE_UNAME),
+                ("curl-fake", FAKE_CURL),
+                ("wget-fake", FAKE_WGET),
+            ] {
+                let p = bin.join(name);
+                std::fs::write(&p, body).unwrap();
+                make_executable(&p);
+            }
+            for (stem, marker) in archives {
+                let top = format!("{stem}-{TARGET}");
+                let tree = dir.path().join("tree").join(&top);
+                std::fs::create_dir_all(&tree).unwrap();
+                let exe = tree.join("siliconcraft");
+                std::fs::write(&exe, format!("#!/bin/sh\necho {marker}\n")).unwrap();
+                make_executable(&exe);
+                let archive = release.join(format!("{top}.tar.xz"));
+                let st = Command::new("tar")
+                    .arg("-cJf")
+                    .arg(&archive)
+                    .arg("-C")
+                    .arg(dir.path().join("tree"))
+                    .arg(&top)
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "tar");
+                let sum = checksum(&archive);
+                std::fs::write(
+                    release.join(format!("{top}.tar.xz.sha256")),
+                    format!("{sum}  {top}.tar.xz\n"),
+                )
+                .unwrap();
+            }
+            Self { dir }
+        }
+
+        /// The redirect that `releases/latest` answers with.
+        fn latest(&self, location: &str) {
+            std::fs::write(self.dir.path().join("latest"), location).unwrap();
+        }
+
+        fn log(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.path().join("log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// Runs the installer. `version` is `SILICONCRAFT_VERSION` (none: the latest release),
+        /// `net_error` makes every download fail with a network error.
+        fn run(&self, tool: Tool, version: Option<&str>, net_error: bool) -> Output {
+            let bin = self.dir.path().join("fakebin");
+            let name = if tool == Tool::Curl { "curl" } else { "wget" };
+            let link = bin.join(name);
+            if !link.exists() {
+                std::os::unix::fs::symlink(bin.join(format!("{name}-fake")), link).unwrap();
+            }
+            let mut c = Command::new("/bin/sh");
+            c.arg(crate::workspace_root().join("installer/install.sh"))
+                .env_clear()
+                .env("PATH", &bin)
+                .env("HOME", self.dir.path().join("home"))
+                .env("SILICONCRAFT_BIN_DIR", self.dir.path().join("bin"))
+                .env("FAKE_RELEASE", self.dir.path().join("release"))
+                .env("FAKE_LOG", self.dir.path().join("log"))
+                .env("FAKE_LATEST", self.dir.path().join("latest"))
+                .stdin(std::process::Stdio::null());
+            if let Some(v) = version {
+                c.env("SILICONCRAFT_VERSION", v);
+            }
+            if net_error {
+                c.env("FAKE_NET_ERROR", "1");
+            }
+            c.output().unwrap()
+        }
+
+        fn install(&self) -> Output {
+            self.run(Tool::Curl, Some("v9.9.9"), false)
+        }
+
+        /// The marker printed by the installed program.
+        fn installed(&self) -> String {
+            let out = Command::new(self.dir.path().join("bin/siliconcraft"))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        }
+
+        fn is_installed(&self) -> bool {
+            self.dir.path().join("bin/siliconcraft").exists()
+        }
+    }
+
+    fn make_executable(p: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn checksum(p: &Path) -> String {
+        let out = Command::new("sha256sum")
+            .arg(p)
+            .output()
+            .or_else(|_| Command::new("shasum").args(["-a", "256"]).arg(p).output())
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn text(out: &Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    fn old_url() -> String {
+        format!("{BASE}sc-cli-{TARGET}.tar.xz")
+    }
+
+    #[test]
+    fn a_release_with_the_old_archive_name_installs() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("sc-cli", "from-old")]);
+            let out = f.run(tool, Some("v9.9.9"), false);
+            assert!(out.status.success(), "{}", text(&out));
+            assert_eq!(f.installed(), "from-old");
+            assert!(f.log().contains(&old_url()), "{:?}", f.log());
+            assert!(
+                !text(&out).contains("404"),
+                "a missing file that the old name answers is not worth a word: {}",
+                text(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_with_the_new_archive_name_installs() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("siliconcraft", "from-new")]);
+            let out = f.run(tool, Some("v9.9.9"), false);
+            assert!(out.status.success(), "{}", text(&out));
+            assert_eq!(f.installed(), "from-new");
+            let log = f.log();
+            assert!(
+                !log.iter().any(|u| u.contains("sc-cli")),
+                "the old name is not asked for when the new one is offered: {log:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_with_both_names_installs_the_new_archive() {
+        let f = Fixture::new(&[("sc-cli", "from-old"), ("siliconcraft", "from-new")]);
+        let out = f.install();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(f.installed(), "from-new");
+    }
+
+    #[test]
+    fn a_release_with_neither_name_is_an_error_that_names_both() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("other", "from-other")]);
+            let out = f.run(tool, Some("v9.9.9"), false);
+            assert!(!out.status.success());
+            let msg = text(&out);
+            assert!(
+                msg.contains(&format!("siliconcraft-{TARGET}.tar.xz"))
+                    && msg.contains(&format!("sc-cli-{TARGET}.tar.xz"))
+                    && msg.contains("v9.9.9"),
+                "{msg}"
+            );
+            assert!(!f.is_installed());
+        }
+    }
+
+    #[test]
+    fn a_network_error_is_not_a_missing_file_and_says_what_failed() {
+        for (tool, cause) in [
+            (Tool::Curl, "Could not resolve host"),
+            (Tool::Wget, "unable to resolve host"),
+        ] {
+            let f = Fixture::new(&[("sc-cli", "from-old"), ("siliconcraft", "from-new")]);
+            let out = f.run(tool, Some("v9.9.9"), true);
+            assert!(!out.status.success());
+            let msg = text(&out);
+            assert!(msg.contains(cause), "the cause of the tool is shown: {msg}");
+            assert!(
+                !f.log().contains(&old_url()),
+                "no other name after a network error: {:?}",
+                f.log()
+            );
+            assert!(!f.is_installed());
+        }
+    }
+
+    #[test]
+    fn a_damaged_archive_of_the_new_name_is_not_replaced_by_the_old_one() {
+        let f = Fixture::new(&[("sc-cli", "from-old"), ("siliconcraft", "from-new")]);
+        let sum = f
+            .dir
+            .path()
+            .join(format!("release/siliconcraft-{TARGET}.tar.xz.sha256"));
+        std::fs::write(&sum, format!("{}  x\n", "0".repeat(64))).unwrap();
+        let out = f.install();
+        assert!(!out.status.success());
+        assert!(text(&out).contains("checksum"), "{}", text(&out));
+        assert!(!f.is_installed());
+    }
+
+    #[test]
+    fn the_latest_release_is_the_one_its_redirect_names() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("siliconcraft", "from-new")]);
+            f.latest("https://github.com/craft-eda/siliconcraft/releases/tag/v9.9.9");
+            let out = f.run(tool, None, false);
+            assert!(out.status.success(), "{}", text(&out));
+            assert_eq!(f.installed(), "from-new");
+            assert!(f.log().contains(&LATEST.to_owned()), "{:?}", f.log());
+        }
+    }
+
+    #[test]
+    fn a_latest_redirect_that_names_no_release_is_an_error_and_installs_nothing() {
+        for tool in [Tool::Curl, Tool::Wget] {
+            let f = Fixture::new(&[("siliconcraft", "from-new")]);
+            f.latest("https://github.com/craft-eda/siliconcraft/releases");
+            let out = f.run(tool, None, false);
+            assert!(!out.status.success());
+            let msg = text(&out);
+            assert!(
+                msg.contains("no full release") && msg.contains("SILICONCRAFT_VERSION"),
+                "{msg}"
+            );
+            assert!(!f.is_installed());
+            assert!(
+                !f.log().iter().any(|u| u.contains("/download/")),
+                "{:?}",
+                f.log()
+            );
+        }
     }
 }

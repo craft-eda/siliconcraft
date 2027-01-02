@@ -13,7 +13,7 @@
 //! written by `cargo xtask wire-fit`), a user's are the knob `wire.signal_detour_by_sinks`. A
 //! row holds from its sink count up to the next row. Clock nets never read the factor.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde_json::Value;
 
 use crate::codes::WIRE_DETOUR_ROW;

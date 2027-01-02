@@ -10,14 +10,15 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, Lit};
+use craft_core::id::InstId;
+use craft_db::{Db, Design, MasterRef};
+use craft_kernel::Job;
+use craft_pass::run_pass;
+use craft_sat::Budget;
+use craft_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use sc_check::CheckOpts;
-use sc_core::id::InstId;
-use sc_db::{Db, Design, MasterRef};
-use sc_kernel::Job;
-use sc_pass::run_pass;
-use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0533, SYN0543};
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
@@ -25,7 +26,6 @@ use sc_synth::{
     check_golden_inlined, check_golden_with, check_netlist, lower, map_design,
     propagate_port_constants,
 };
-use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 use crate::common;
 
@@ -98,7 +98,7 @@ fn design_ir_x(extra: u8) -> WordIr {
         .unwrap();
     let d = value(&ir, mx);
     let zero = {
-        let bits = sc_word::Bits::from_u64(4, 0).unwrap();
+        let bits = craft_word::Bits::from_u64(4, 0).unwrap();
         let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
         value(&ir, op)
     };
@@ -564,7 +564,7 @@ fn logic(ir: &mut WordIr, m: WModuleId, y_and: bool) -> (Vec<ValueId>, ValueId, 
         .unwrap();
     let d = value(ir, mx);
     let zero = {
-        let bits = sc_word::Bits::from_u64(4, 0).unwrap();
+        let bits = craft_word::Bits::from_u64(4, 0).unwrap();
         let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
         value(ir, op)
     };
@@ -706,7 +706,7 @@ fn the_report_does_not_depend_on_the_thread_count() {
             check_netlist(&bit, &snap.design, &opts(200_000), &Job::default()).unwrap_err();
         (messages(&checked), messages(&mapped))
     };
-    let first = sc_kernel::pool(1).unwrap().install(run);
+    let first = craft_kernel::pool(1).unwrap().install(run);
     // Every failing module, the leaf first.
     let modules: Vec<bool> = first
         .0
@@ -727,7 +727,7 @@ fn the_report_does_not_depend_on_the_thread_count() {
     );
     for threads in [2, 8] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads} threads"
         );
@@ -752,7 +752,7 @@ fn a_work_budget_gives_the_same_verdict_at_any_thread_count() {
                 .map_err(|e| messages(&e))
         }
     };
-    let tight = sc_kernel::pool(1).unwrap().install(run(1));
+    let tight = craft_kernel::pool(1).unwrap().install(run(1));
     assert!(
         tight
             .as_ref()
@@ -760,7 +760,7 @@ fn a_work_budget_gives_the_same_verdict_at_any_thread_count() {
         "{tight:?}"
     );
     for threads in [2, 8] {
-        let pool = sc_kernel::pool(threads).unwrap();
+        let pool = craft_kernel::pool(threads).unwrap();
         assert_eq!(pool.install(run(1)), tight, "{threads} threads");
         assert_eq!(pool.install(run(u64::MAX / 2)), Ok(0), "{threads} threads");
     }
@@ -1084,23 +1084,23 @@ enum How {
     OfInput,
 }
 
-fn module_named(d: &Design, name: &str) -> sc_core::id::ModuleId {
-    use sc_core::names::NameLookup;
+fn module_named(d: &Design, name: &str) -> craft_core::id::ModuleId {
+    use craft_core::names::NameLookup;
     (0..d.modules.len())
-        .map(sc_core::id::ModuleId::new)
+        .map(craft_core::id::ModuleId::new)
         .find(|&m| d.modules.is_alive(m) && d.name(*d.modules.name.get(m.raw())) == name)
         .unwrap()
 }
 
 fn port_named(
     d: &Design,
-    module: sc_core::id::ModuleId,
+    module: craft_core::id::ModuleId,
     name: &str,
     bit: Option<i32>,
-) -> sc_core::id::PortId {
-    use sc_core::names::NameLookup;
+) -> craft_core::id::PortId {
+    use craft_core::names::NameLookup;
     (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .find(|&p| {
             d.ports.is_alive(p)
                 && *d.ports.module.get(p.raw()) == module
@@ -1128,10 +1128,10 @@ fn punched(how: How) -> (WordIr, Db) {
         .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "u")
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             leaf,
             MasterRef::LibCell(cell("buf_1")),
@@ -1141,10 +1141,10 @@ fn punched(how: How) -> (WordIr, Db) {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(leaf, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1254,10 +1254,10 @@ fn punched_twins() -> (WordIr, Db) {
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             leaf,
             MasterRef::LibCell(cell("buf_1")),
@@ -1267,10 +1267,10 @@ fn punched_twins() -> (WordIr, Db) {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(leaf, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1380,17 +1380,17 @@ fn punch_twins(db: &mut Db, module: &str, inst: &str) {
         })
         .unwrap();
     let reads = ["y", "y2"].map(|n| port_named(d, top, n, Some(0)));
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", on).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", on).unwrap();
     let buf = MasterRef::LibCell(cell("buf_1"));
-    let g = t.add_inst(sc_db::ROOT_SCOPE, "g90000", on, buf).unwrap();
+    let g = t.add_inst(craft_db::ROOT_SCOPE, "g90000", on, buf).unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(on, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(on, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     for port in reads {
@@ -1434,7 +1434,7 @@ fn a_class_of_one_copy_is_joined_in_every_copy() {
     let ir = twins_through_ir(Twin::Absorbed, false, true);
     let mut db = mapped_unpropagated(&ir);
     let mut t = db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 2);
+    assert_eq!(craft_db::uniquify(&mut t).unwrap(), 2);
     let _ = t.commit("uniquify");
     let mut t = db.begin();
     let d = t.design();
@@ -1446,9 +1446,11 @@ fn a_class_of_one_copy_is_joined_in_every_copy() {
     // The optimiser merged the two ports of the leaf behind the copy.
     t.connect_port(y2, Some(y)).unwrap();
     // A buffer in the copy, so that it is checked on its own.
-    let net = t.add_net(sc_db::ROOT_SCOPE, "buffered", mid).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "buffered", mid).unwrap();
     let buf = MasterRef::LibCell(cell("buf_1"));
-    let g = t.add_inst(sc_db::ROOT_SCOPE, "g90000", mid, buf).unwrap();
+    let g = t
+        .add_inst(craft_db::ROOT_SCOPE, "g90000", mid, buf)
+        .unwrap();
     let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
     t.connect(pa, Some(q_net)).unwrap();
     t.connect(px, Some(net)).unwrap();
@@ -1494,10 +1496,10 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
     let top_y2 = port_named(d, top, "y2", Some(0));
     // The leaf drives `y2[0]` from the net of `y[0]`.
     t.connect_port(leaf_y2, Some(src)).unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             leaf,
             MasterRef::LibCell(cell("buf_1")),
@@ -1507,10 +1509,10 @@ fn a_punched_port_that_joins_ports_merged_by_the_netlist_passes_the_check() {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(leaf, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1536,10 +1538,10 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
         .unwrap();
     let top_y = port_named(d, top, "y", Some(0));
     let top_q = port_named(d, top, "q", Some(0));
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             leaf,
             MasterRef::LibCell(cell("buf_1")),
@@ -1549,10 +1551,10 @@ fn joining_the_loads_of_ports_that_differ_fails_the_check() {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(leaf, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1582,10 +1584,10 @@ fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
     let top_y = port_named(d, top, "y", Some(0));
     let top_y2 = port_named(d, top, "y2", Some(0));
     t.connect_port(leaf_y2, Some(src)).unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", leaf).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             leaf,
             MasterRef::LibCell(cell("buf_1")),
@@ -1595,10 +1597,10 @@ fn joining_ports_that_the_netlist_merges_wrongly_fails_the_check_of_the_leaf() {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(leaf, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
-    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let b = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let pin = t.add_pin(u, "sc_hfn0").unwrap();
     t.connect(pin, Some(b)).unwrap();
     t.connect_port(top_y, Some(b)).unwrap();
@@ -1624,17 +1626,17 @@ fn an_extra_port_that_copies_no_port_is_syn0528() {
 
 #[test]
 fn an_extra_top_port_that_copies_a_port_is_syn0528() {
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let ir = hier_ir(false, false);
     let mut db = mapped(&ir);
     let mut t = db.begin();
     let d = t.design();
     let top = module_named(d, "top");
     let src = d.ports.net_of(port_named(d, top, "z", Some(0))).unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g90000",
             top,
             MasterRef::LibCell(cell("buf_1")),
@@ -1644,7 +1646,7 @@ fn an_extra_top_port_that_copies_a_port_is_syn0528() {
     t.connect(pa, Some(src)).unwrap();
     t.connect(px, Some(m)).unwrap();
     let q = t
-        .add_port(top, "sc_hfn0", None, sc_db::PortDir::Output)
+        .add_port(top, "sc_hfn0", None, craft_db::PortDir::Output)
         .unwrap();
     t.connect_port(q, Some(m)).unwrap();
     let _ = t.commit("top port");
@@ -1753,10 +1755,10 @@ fn copied(edit: CopyEdit) -> (WordIr, Db, BitIr, LitNets, InstId) {
 /// [`copied`] for the netlist that `ir` maps to: `leaf` is instantiated twice and its copy
 /// `leaf_1` is edited. `copies` is the number of copies that the `uniquify` stage of `synthesize` makes.
 fn copied_of(ir: &WordIr, edit: CopyEdit, copies: u32) -> (Db, BitIr, LitNets, InstId) {
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let (mut db, bit, table) = mapped_with_table(ir);
     let mut t = db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), copies);
+    assert_eq!(craft_db::uniquify(&mut t).unwrap(), copies);
     let _ = t.commit("uniquify");
     let mut t = db.begin();
     let d = t.design();
@@ -1837,7 +1839,7 @@ fn the_hints_of_a_copy_changed_apart_are_read_by_name() {
 fn a_wrong_copy_still_fails_with_the_hints_read_by_name() {
     // The table read by name hints the copy's gate with the node of the origin's gate; the
     // copy computes another function there, so the hint is refuted and the output differs.
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let (ir, db, bit, table, gate) = copied(CopyEdit::Dual);
     let snap = db.snapshot();
     // The output net of the wrong gate has a hint: the table of `leaf` read by name in the copy.
@@ -2144,12 +2146,12 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
     propagate_port_constants(&mut l.bit, sc_synth::Fixed::new(&[], &kept)).unwrap();
     let mut s = BitSubject {
         ir: l.bit,
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         libs: None,
         tops: Vec::new(),
         kept,
     };
-    let mut env = sc_kernel::Env::default();
+    let mut env = craft_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
@@ -2175,7 +2177,7 @@ fn mapped_after_removal_with_pins(ir: &WordIr, pinned: &[&str]) -> Db {
                 .bit
                 .ports_of(m)
                 .into_iter()
-                .filter(|&p| l.bit.port_info(p).dir == sc_bit::BitPortDir::In)
+                .filter(|&p| l.bit.port_info(p).dir == craft_bit::BitPortDir::In)
                 .count();
             pins.extend((0..n).map(|k| (m, false, k)));
         }
@@ -2184,12 +2186,12 @@ fn mapped_after_removal_with_pins(ir: &WordIr, pinned: &[&str]) -> Db {
         .unwrap();
     let mut s = BitSubject {
         ir: l.bit,
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         libs: None,
         tops: Vec::new(),
         kept: Vec::new(),
     };
-    let mut env = sc_kernel::Env::default();
+    let mut env = craft_kernel::Env::default();
     for d in sc_synth::dev_knob_defs() {
         env.knobs.insert(d.name, d.default);
     }
@@ -2244,7 +2246,7 @@ fn a_netlist_that_dropped_a_register_the_top_reads_is_still_syn0530() {
 /// The design of `db` with the definition `module` marked as a block (`design.block`).
 fn block(db: &mut Db, module: &str) {
     let mut t = db.begin();
-    sc_db::set_block(&mut t, module).unwrap();
+    craft_db::set_block(&mut t, module).unwrap();
     let _ = t.commit("keep");
 }
 
@@ -2254,7 +2256,7 @@ fn apply_kept(db: &mut Db, ir: &WordIr, names: &[&str]) {
         .modules()
         .into_iter()
         .filter(|&m| names.contains(&ir.module_name(m)))
-        .map(sc_word::WModuleId::raw)
+        .map(craft_word::WModuleId::raw)
         .collect();
     let mut t = db.begin();
     t.set_extension(std::sync::Arc::new(
@@ -2284,7 +2286,7 @@ fn apply_sealed(db: &mut Db, ir: &WordIr, names: &[&str]) {
         .modules()
         .into_iter()
         .filter(|&m| names.contains(&ir.module_name(m)))
-        .map(sc_word::WModuleId::raw)
+        .map(craft_word::WModuleId::raw)
         .collect();
     // The first four input bits of each module (the modules here have no more).
     let pins: Vec<(u32, u32)> = ids
@@ -2344,7 +2346,7 @@ fn tied_ir() -> WordIr {
     let top = ir.add_module("top").unwrap();
     let x = input(&mut ir, top, "x", 1);
     let zero = {
-        let bits = sc_word::Bits::from_u64(1, 0).unwrap();
+        let bits = craft_word::Bits::from_u64(1, 0).unwrap();
         let op = ir.add_op(top, OpSpec::Const(&bits), None, None).unwrap();
         value(&ir, op)
     };
@@ -2535,7 +2537,7 @@ fn reaching_sum() -> WordIr {
     };
     let (za, zb) = (ext(&mut ir, a, 4), ext(&mut ir, b, 4));
     let two = {
-        let bits = sc_word::Bits::from_u64(4, 2).unwrap();
+        let bits = craft_word::Bits::from_u64(4, 2).unwrap();
         let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
         ir.op_results(op).next().map(ValueId::new).unwrap()
     };

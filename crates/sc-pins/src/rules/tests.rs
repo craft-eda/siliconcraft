@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::TrackDir;
-use sc_db::library::{Direction, Layer, LayerKind};
-use sc_db::tracks::TrackPattern;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::TrackDir;
+use craft_db::library::{Direction, Layer, LayerKind};
+use craft_db::tracks::TrackPattern;
 
 use super::*;
 use crate::slots::Edge;
@@ -454,8 +454,8 @@ fn pin_shapes_follow_the_layer_of_the_slot() {
 
 /// The rules of `stack`: `met1` has an area of 0.0676 um2 and `met2` 0.24 um2, at 1000 DBU per
 /// micron.
-fn with_areas() -> Vec<sc_db::library::LayerRules> {
-    let mut v = vec![sc_db::library::LayerRules::default(); stack().len()];
+fn with_areas() -> Vec<craft_db::library::LayerRules> {
+    let mut v = vec![craft_db::library::LayerRules::default(); stack().len()];
     v[0].area_um2 = Some(0.0676);
     v[2].area_um2 = Some(0.24);
     v
@@ -559,7 +559,7 @@ fn pin_rules_slot_count_matches_grid_len() {
 #[test]
 fn the_area_of_a_layer_is_the_strictest_of_area_and_lef58_area() {
     let l = stack();
-    let rule = |area_um2| sc_db::library::AreaRule {
+    let rule = |area_um2| craft_db::library::AreaRule {
         area_um2,
         mask: None,
         except_min_width: None,
@@ -569,7 +569,7 @@ fn the_area_of_a_layer_is_the_strictest_of_area_and_lef58_area() {
         rect_width: None,
         except_rectangle: false,
     };
-    let mut rules = vec![sc_db::library::LayerRules::default(); l.len()];
+    let mut rules = vec![craft_db::library::LayerRules::default(); l.len()];
     rules[0].area_rules = vec![rule(0.04), rule(0.02)];
     rules[2].area_um2 = Some(0.05);
     rules[2].area_rules = vec![rule(0.03)];

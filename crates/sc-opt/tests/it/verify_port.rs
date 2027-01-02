@@ -6,9 +6,9 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{NetId, PortId};
-use sc_db::{PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{NetId, PortId};
+use craft_db::{PortDir, Txn};
 use sc_opt::{Hier, Verified, verify};
 
 use crate::common::{World, inst};
@@ -27,9 +27,9 @@ fn ports() -> Ports {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net_in = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
+    let net_in = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "m", top).unwrap();
     let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
     t.connect_port(i, Some(net_in)).unwrap();
     let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
@@ -66,7 +66,7 @@ fn run(
     let hier = Hier::new(&before, &libs).unwrap();
     let top = before.top.unwrap();
     let mut t = p.w.db.begin();
-    let nn = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let nn = t.add_net(craft_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
     inst(&libs, &mut t, top, "g0", "BUF1", &[("A", from), ("X", nn)]);
     mutate(&mut t, nn);
     verify(&hier, &t)

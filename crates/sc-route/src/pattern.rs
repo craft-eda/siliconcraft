@@ -35,7 +35,7 @@
     reason = "the notation of the program: nodes, edges, layers and costs"
 )]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use crate::cost::CostModel;
 use crate::grid::{DemandMap, GIdx, Leg, MAX_LAYERS, RouteGrid};

@@ -8,7 +8,7 @@ use flate2::read::MultiGzDecoder;
 /// The first two bytes of a gzip member (RFC 1952).
 const MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-/// The longest text of a reader that keeps `u32` offsets (`sc_format::check_len`).
+/// The longest text of a reader that keeps `u32` offsets (`craft_format::check_len`).
 pub const LIMIT_U32: u64 = 0xffff_ffff;
 
 /// The bytes of an input file: the file itself, or, when it starts with the gzip magic, all

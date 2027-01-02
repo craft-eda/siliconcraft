@@ -14,12 +14,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_core::id::InstId;
-use sc_core::names::NameLookup;
-use sc_db::view::{ViewOpts, view};
-use sc_db::{Design, MasterRef};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::id::InstId;
+use craft_core::names::NameLookup;
+use craft_db::view::{ViewOpts, view};
+use craft_db::{Design, MasterRef};
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::synth_check::{call, ctx, emitted, registry};
@@ -173,7 +173,7 @@ fn start_default(
     // The cases are pinned at the packed placement of the density 1.
     c.env.knobs.insert(
         "place.global.target_density".to_owned(),
-        sc_api::knob::KnobValue::Float(1.0),
+        craft_api::knob::KnobValue::Float(1.0),
     );
     call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
     if legal {
@@ -225,7 +225,7 @@ fn run(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Va
     if params.get("legalize_changed").is_none() {
         params["legalize_changed"] = json!(false);
     }
-    let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", params))
+    let out = craft_kernel::run_at(threads, || call(reg, c, "optimize", params))
         .unwrap()
         .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
     out["phases"][0][phase.as_str()].clone()
@@ -265,7 +265,7 @@ fn run_rows(
 /// returns the rows and the stop codes.
 fn check_loop(
     log: &crate::common::StreamLog,
-    kind: &'static sc_api::progress::Kind,
+    kind: &'static craft_api::progress::Kind,
 ) -> (Vec<(u32, Vec<f64>)>, Vec<String>) {
     let (rows, stops, details) = log.loop_events(kind.name);
     assert!(!rows.is_empty(), "{}: no rows", kind.name);
@@ -280,9 +280,9 @@ fn check_loop(
         );
     }
     for (_, values) in &rows {
-        assert!(sc_api::progress::check_row(kind, values), "{values:?}");
+        assert!(craft_api::progress::check_row(kind, values), "{values:?}");
     }
-    let sc_api::progress::Detail::Histogram { labels, .. } = kind.detail else {
+    let craft_api::progress::Detail::Histogram { labels, .. } = kind.detail else {
         panic!("the kind has a histogram");
     };
     // One detail per round and for the start; the repeated last row has none.
@@ -310,11 +310,11 @@ fn check_loop(
 /// repair has its own kind.
 #[test]
 fn repair_rows_match_their_kind_and_stop_is_named() {
-    use sc_api::progress::{
+    use craft_api::progress::{
         timing_repair_hold_iter as hold_kind, timing_repair_iter as setup_kind,
     };
     let field =
-        |k: &sc_api::progress::Kind, n: &str| k.fields.iter().position(|f| f.name == n).unwrap();
+        |k: &craft_api::progress::Kind, n: &str| k.fields.iter().position(|f| f.name == n).unwrap();
     let sk = setup_kind();
     // A run that ends with an undone round.
     let dir = tempfile::tempdir().unwrap();
@@ -455,7 +455,7 @@ fn stopped_rows(
 /// worst-slack phase ends by patience instead and the total phase goes on: `no_move` here).
 #[test]
 fn repair_rows_name_no_move() {
-    let sk = sc_api::progress::timing_repair_iter();
+    let sk = craft_api::progress::timing_repair_iter();
     let (out, log) = stopped_rows(&stuck(120, 12), &[]);
     let (rows, stops) = check_loop(&log, sk);
     assert_eq!(stops, ["no_move"], "{out}");
@@ -483,7 +483,7 @@ fn repair_rows_name_no_move() {
 /// limit, and with no setup room to pay for a buffer it stops for want of a move.
 #[test]
 fn hold_rows_name_limit_and_no_move() {
-    let hk = sc_api::progress::timing_repair_hold_iter();
+    let hk = craft_api::progress::timing_repair_hold_iter();
     let mut v = String::from("module top (input clk, input a, output z);\n  wire w;\n");
     v.push_str("  assign z = 1'b0;\n");
     writeln!(v, "  {BUF} d (.A(a), .X(w));").unwrap();
@@ -586,7 +586,7 @@ fn a_net_at_the_strip_bound_is_named_by_the_phases_that_time_with_the_bound() {
             let dir = tempfile::tempdir().unwrap();
             let (reg, mut c) = start(dir.path(), 60, 1.0, "");
             knob(&mut c, "timing.hfn.threshold", KnobValue::Int(threshold));
-            sc_kernel::run_at(1, || {
+            craft_kernel::run_at(1, || {
                 call(&reg, &mut c, "optimize", json!({"phases": [phase]}))
             })
             .unwrap()
@@ -638,7 +638,7 @@ fn the_band_sizing_runs_before_the_search_by_default_and_not_with_its_knob_off()
         } else {
             start_v(dir.path(), &v, &s, true)
         };
-        let out = sc_kernel::run_at(1, || {
+        let out = craft_kernel::run_at(1, || {
             call(
                 &reg,
                 &mut c,
@@ -678,7 +678,7 @@ fn the_joint_sizing_runs_after_the_search_by_default_and_not_with_its_knob_off()
         if !on {
             knob(&mut c, "opt.sizing.joint", KnobValue::Bool(false));
         }
-        let out = sc_kernel::run_at(1, || {
+        let out = craft_kernel::run_at(1, || {
             call(
                 &reg,
                 &mut c,
@@ -721,7 +721,7 @@ fn the_setup_sizing_runs_with_its_knob_on_and_not_with_it_off() {
         } else {
             start_v(dir.path(), &v, &s, true)
         };
-        let out = sc_kernel::run_at(1, || {
+        let out = craft_kernel::run_at(1, || {
             call(
                 &reg,
                 &mut c,
@@ -1572,7 +1572,7 @@ fn a_swap_with_legalize_changed_is_kept_and_the_wirelength_reads_the_new_nets() 
     assert_eq!(out["swapped_pins"], 1, "{out}");
     assert_eq!(pin_net(&c, "x", "A"), "c5");
     let snap = c.db.snapshot();
-    let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    let (m, _) = sc_place::PlaceModel::build(&snap, &craft_kernel::Job::new(None)).unwrap();
     let wire = sc_place::hpwl(&m, &m.objs.at, &m.objs.orient).dbu();
     assert_eq!(f(&out["legalized"]["hpwl_dbu"]), wire, "{out}");
     let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
@@ -1650,7 +1650,7 @@ fn the_repair_goes_on_after_the_worst_slack_reaches_zero_until_the_margin() {
 }
 
 /// What the analysis manager did with `name`, zero for a type it never saw.
-fn analysis(c: &Ctx, name: &str) -> sc_kernel::Stats {
+fn analysis(c: &Ctx, name: &str) -> craft_kernel::Stats {
     c.env
         .analyses
         .stats()
@@ -1696,7 +1696,7 @@ fn faulted_codes(v: &str, s: &str, fault: Option<sc_opt::hooks::Fault>) -> (Valu
     // A dense floorplan keeps the nets short, so the driver of a wall is not overloaded by the
     // capacitance of the kit's table and the cases keep their one-move structure.
     let (reg, mut c) = start_u(dir.path(), v, s, true, 0.8);
-    let out = sc_kernel::run_at(1, || {
+    let out = craft_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
         call(
             &reg,
@@ -1795,7 +1795,7 @@ fn a_second_search_after_the_sizing_repeats_no_note_of_the_start() {
         knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.4));
         knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.4));
         let params = json!({"phases": ["setup"], "legalize_changed": true});
-        let out = sc_kernel::run_at(1, || call(&reg, &mut c, "optimize", params))
+        let out = craft_kernel::run_at(1, || call(&reg, &mut c, "optimize", params))
             .unwrap()
             .unwrap();
         let diags: Vec<String> = emitted(&mut c)
@@ -1939,7 +1939,7 @@ fn the_setup_sizing_does_not_overload_the_net_in_front_of_an_input() {
             true,
             0.5,
         );
-        let out = sc_kernel::run_at(1, || {
+        let out = craft_kernel::run_at(1, || {
             call(
                 &reg,
                 &mut c,
@@ -2326,7 +2326,7 @@ fn a_second_endpoint_is_repaired_while_the_worst_slack_stays() {
         let dir = tempfile::tempdir().unwrap();
         // A dense floorplan keeps the nets short: the worst endpoint stays without a move.
         let (reg, mut c) = start_u(dir.path(), &v, &s, true, 0.8);
-        let out = sc_kernel::run_at(1, || {
+        let out = craft_kernel::run_at(1, || {
             let _armed = fault.map(sc_opt::hooks::arm);
             call(
                 &reg,
@@ -2449,24 +2449,37 @@ fn start_hier(dir: &Path, v: &str, s: &str) -> (std::sync::Arc<sc_app::Registry>
     let mut k = 0;
     for i in (0..d.insts.len()).map(InstId::new) {
         if d.insts.is_alive(i) && matches!(*d.insts.master.get(i.raw()), MasterRef::LibCell(_)) {
-            let at = sc_core::geom::Point {
+            let at = craft_core::geom::Point {
                 x: 6000 * (k % 8),
                 y: 6000 * (k / 8),
             };
-            t.place(i, at, sc_core::geom::Orient::N, sc_db::PlaceStatus::Placed)
-                .unwrap();
+            t.place(
+                i,
+                at,
+                craft_core::geom::Orient::N,
+                craft_db::PlaceStatus::Placed,
+            )
+            .unwrap();
             k += 1;
         }
     }
-    for (j, p) in (0..d.ports.len()).map(sc_core::id::PortId::new).enumerate() {
+    for (j, p) in (0..d.ports.len())
+        .map(craft_core::id::PortId::new)
+        .enumerate()
+    {
         if d.ports.is_alive(p) && Some(*d.ports.module.get(p.raw())) == d.top {
             let io = t.add_io_pin(p).unwrap();
-            let at = sc_core::geom::Point {
+            let at = craft_core::geom::Point {
                 x: -2000,
                 y: 6000 * i32::try_from(j).unwrap(),
             };
-            t.place_io_pin(io, at, sc_core::geom::Orient::N, sc_db::PlaceStatus::Placed)
-                .unwrap();
+            t.place_io_pin(
+                io,
+                at,
+                craft_core::geom::Orient::N,
+                craft_db::PlaceStatus::Placed,
+            )
+            .unwrap();
         }
     }
     let _ = t.commit("place by hand");
@@ -2526,7 +2539,7 @@ fn crossing_run(
     knob(&mut c, "timing.check_full", KnobValue::Bool(true));
     knob(&mut c, "run.self_check", KnobValue::Bool(true));
     let before = text(&c.db.snapshot().design);
-    let out = sc_kernel::run_at(1, || {
+    let out = craft_kernel::run_at(1, || {
         let _armed = fault.map(sc_opt::hooks::arm);
         call(
             &reg,
@@ -2546,7 +2559,7 @@ fn crossing_run(
     let snap = c.db.snapshot();
     let d = &snap.design;
     let ports = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .filter(|&p| {
             d.ports.is_alive(p)
                 && c.db

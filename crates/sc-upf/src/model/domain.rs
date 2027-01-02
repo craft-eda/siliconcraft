@@ -5,7 +5,7 @@
 //! gave while `Some` of an empty list is `{}` written on purpose (5.9.1 i, m): the two mean
 //! different things. [`domains`] collapses a domain and its `-update` commands (8.3.2 b).
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use super::supply::{Direction, Function, Ref};
 use super::{CommandKind, Model};

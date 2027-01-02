@@ -898,9 +898,239 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-aiger"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "proptest",
+]
+
+[[package]]
+name = "craft-alloc-probe"
+version = "0.0.0"
+
+[[package]]
+name = "craft-api"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "craft-core",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "craft-astli"
+version = "0.0.0"
+dependencies = [
+ "astli-ir",
+ "astli-parse",
+ "astli-preproc",
+ "astli-sema",
+ "astli-syntax",
+ "astli-text",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-frontend",
+ "craft-kernel",
+ "craft-word",
+ "rayon",
+]
+
+[[package]]
+name = "craft-bdd"
+version = "0.0.0"
+
+[[package]]
+name = "craft-bit"
+version = "0.0.0"
+dependencies = [
+ "craft-aiger",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-irtext",
+ "divan",
+ "hashbrown 0.17.1",
+ "proptest",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-blast"
+version = "0.0.0"
+
+[[package]]
+name = "craft-bv"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-blast",
+ "craft-core",
+ "craft-kernel",
+ "craft-lrat",
+ "craft-sat",
+ "hashbrown 0.17.1",
+ "nix",
+ "num-bigint",
+ "rustc-hash 2.1.3",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-cli"
+version = "0.0.1-rc.1"
+dependencies = [
+ "annotate-snippets",
+ "blake3",
+ "clap",
+ "craft-api",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-frontend",
+ "craft-kernel",
+ "craft-liberty",
+ "craft-mmap",
+ "craft-tcl",
+ "craft-testdata",
+ "craft-worker",
+ "crossterm",
+ "proptest",
+ "ratatui",
+ "ratatui-textarea",
+ "rayon",
+ "rustix 1.1.6",
+ "sc-app",
+ "sc-server",
+ "sc-tiles",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "streaming-iterator",
+ "tempfile",
+ "terminal_size",
+ "toml",
+ "tree-sitter",
+ "tree-sitter-systemverilog",
+ "unicode-width",
+]
+
+[[package]]
+name = "craft-cmd-base"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-kernel",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "craft-core"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "nucleo-matcher",
+ "proptest",
+ "schemars 1.2.3",
+ "serde",
+]
+
+[[package]]
+name = "craft-db"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-mmap",
+ "divan",
+ "hashbrown 0.17.1",
+ "libm",
+ "postcard",
+ "proptest",
+ "rayon",
+ "sc-rckit",
+ "sc-rcx-rules",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-downto"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-astli",
+ "craft-core",
+ "craft-db",
+ "craft-frontend",
+ "craft-word",
+ "downto",
+]
+
+[[package]]
 name = "craft-fonts-build"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=60ede99985ef1e5df87a2aca66ed538eb23dec99#60ede99985ef1e5df87a2aca66ed538eb23dec99"
+
+[[package]]
+name = "craft-format"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-frontend"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-frontend",
+ "craft-ghdl",
+ "craft-kernel",
+ "craft-slang",
+ "craft-word",
+ "craft-worker",
+ "proptest",
+ "rpds",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-ghdl"
+version = "0.0.0"
+dependencies = [
+ "craft-worker",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "craft-i18n"
@@ -926,6 +1156,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-irtext"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "proptest",
+]
+
+[[package]]
+name = "craft-kernel"
+version = "0.0.0"
+dependencies = [
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "divan",
+ "proptest",
+ "rayon",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "craft-keymap"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=60ede99985ef1e5df87a2aca66ed538eb23dec99#60ede99985ef1e5df87a2aca66ed538eb23dec99"
@@ -934,6 +1189,67 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "craft-lean"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-kernel",
+ "craft-word",
+ "rayon",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-lef"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-format",
+ "craft-testdata",
+ "craft-text",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-liberty"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-format",
+ "craft-testdata",
+ "craft-text",
+ "proptest",
+ "winnow",
+]
+
+[[package]]
+name = "craft-lit"
+version = "0.0.0"
+
+[[package]]
+name = "craft-logic"
+version = "0.0.0"
+dependencies = [
+ "craft-aiger",
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-lit",
+ "craft-logic",
+ "craft-sat",
+ "craft-sim",
+ "datatest-stable",
+ "fc-cert",
+]
+
+[[package]]
+name = "craft-lrat"
+version = "0.0.0"
 
 [[package]]
 name = "craft-menu"
@@ -949,6 +1265,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-mmap"
+version = "0.0.0"
+dependencies = [
+ "libmimalloc-sys",
+ "memmap2",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-model"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-format",
+ "craft-liberty",
+ "craft-model",
+ "craft-model-aig",
+]
+
+[[package]]
+name = "craft-model-aig"
+version = "0.0.0"
+dependencies = [
+ "craft-aiger",
+ "flussab",
+ "flussab-aiger",
+ "serde_json",
+ "vcd",
+]
+
+[[package]]
+name = "craft-pass"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-kernel",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-prove"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-kernel",
+ "craft-sat",
+ "craft-sim",
+ "hashbrown 0.17.1",
+ "tracing",
+]
+
+[[package]]
 name = "craft-quit"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=60ede99985ef1e5df87a2aca66ed538eb23dec99#60ede99985ef1e5df87a2aca66ed538eb23dec99"
@@ -957,6 +1326,79 @@ dependencies = [
  "egui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+]
+
+[[package]]
+name = "craft-sat"
+version = "0.0.0"
+dependencies = [
+ "batsat",
+ "craft-api",
+ "craft-core",
+ "craft-kernel",
+ "proptest",
+]
+
+[[package]]
+name = "craft-sim"
+version = "0.0.0"
+dependencies = [
+ "craft-core",
+ "craft-kernel",
+ "multiversion",
+]
+
+[[package]]
+name = "craft-slang"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-worker",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-tcl"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-bit",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-kernel",
+ "craft-tclcore",
+ "craft-word",
+ "craft-worker",
+ "molt-forked",
+ "rayon",
+ "sc-app",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-tclcore"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "molt-forked",
+]
+
+[[package]]
+name = "craft-testdata"
+version = "0.0.0"
+
+[[package]]
+name = "craft-text"
+version = "0.0.0"
+dependencies = [
+ "craft-core",
 ]
 
 [[package]]
@@ -981,6 +1423,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-ui-adapter"
+version = "0.0.0"
+dependencies = [
+ "craft-keymap",
+ "craft-menu",
+ "craft-ui",
+ "craft-window",
+ "egui",
+ "egui_extras",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-verilog"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-format",
+ "craft-testdata",
+ "proptest",
+]
+
+[[package]]
+name = "craft-wave"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-core",
+ "fst-reader",
+ "rayon",
+]
+
+[[package]]
 name = "craft-window"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=60ede99985ef1e5df87a2aca66ed538eb23dec99#60ede99985ef1e5df87a2aca66ed538eb23dec99"
@@ -989,6 +1465,46 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "wayland-client",
+]
+
+[[package]]
+name = "craft-word"
+version = "0.0.0"
+dependencies = [
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-irtext",
+ "craft-word",
+ "divan",
+ "num-bigint",
+ "proptest",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "craft-word-model"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-model",
+ "craft-word",
+]
+
+[[package]]
+name = "craft-worker"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "craft-api",
+ "craft-core",
+ "craft-kernel",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1616,6 +2132,72 @@ name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
+
+[[package]]
+name = "fc-cert"
+version = "0.0.0"
+dependencies = [
+ "craft-lrat",
+ "rustc-hash 2.1.3",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fc-equiv"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "craft-api",
+ "craft-kernel",
+ "craft-lef",
+ "craft-liberty",
+ "craft-model",
+ "craft-model-aig",
+ "craft-prove",
+ "craft-verilog",
+ "craft-word-model",
+ "fc-cert",
+ "fc-equiv",
+ "fc-netlist",
+ "fc-rtl",
+ "fc-search",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fc-netlist"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-liberty",
+ "craft-model",
+ "craft-verilog",
+]
+
+[[package]]
+name = "fc-rtl"
+version = "0.0.0"
+dependencies = [
+ "craft-api",
+ "craft-model",
+ "fc-rtl",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fc-search"
+version = "0.0.0"
+dependencies = [
+ "craft-core",
+ "craft-kernel",
+ "craft-model-aig",
+ "craft-sat",
+ "craft-sim",
+]
 
 [[package]]
 name = "fdeflate"
@@ -5171,53 +5753,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-aiger"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "sc-api",
-]
-
-[[package]]
-name = "sc-alloc-probe"
-version = "0.0.0"
-
-[[package]]
-name = "sc-api"
-version = "0.0.0"
-dependencies = [
- "clap",
- "sc-core",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "sc-app"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-aiger",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-bit",
+ "craft-bv",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-frontend",
+ "craft-kernel",
+ "craft-lean",
+ "craft-lef",
+ "craft-liberty",
+ "craft-mmap",
+ "craft-model",
+ "craft-pass",
+ "craft-sat",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
+ "craft-wave",
+ "craft-word",
+ "craft-worker",
+ "fc-equiv",
+ "fc-rtl",
  "flate2",
  "nix",
  "parquet",
  "proptest",
  "rayon",
- "sc-aiger",
- "sc-alloc-probe",
- "sc-api",
- "sc-bit",
  "sc-blif",
  "sc-blocks",
  "sc-bookshelf",
  "sc-buffer",
  "sc-bundle",
- "sc-bv",
  "sc-check",
- "sc-cmd-base",
  "sc-cmd-blocks",
  "sc-cmd-io",
  "sc-cmd-offload",
@@ -5225,58 +5801,39 @@ dependencies = [
  "sc-cmd-synth",
  "sc-cmd-timing",
  "sc-cmd-view",
- "sc-core",
  "sc-ctree",
  "sc-cts",
- "sc-db",
  "sc-def",
  "sc-dft",
  "sc-drc",
- "sc-equiv",
- "sc-equiv-model",
- "sc-equiv-rtl",
  "sc-extract",
  "sc-floorplan",
- "sc-format",
- "sc-frontend",
  "sc-gds",
  "sc-grid",
  "sc-io",
- "sc-kernel",
- "sc-lef",
  "sc-libbuild",
- "sc-liberty",
  "sc-macro",
- "sc-mmap",
  "sc-netlist-logic",
  "sc-opt",
- "sc-pass",
  "sc-pins",
  "sc-place",
  "sc-power",
  "sc-power-intent",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-replay",
  "sc-route",
  "sc-routefmt",
  "sc-saif",
- "sc-sat",
  "sc-sdc",
  "sc-sdf",
  "sc-size",
  "sc-spef",
  "sc-steiner",
  "sc-synth",
- "sc-testdata",
- "sc-text",
  "sc-tiles",
  "sc-timing",
  "sc-upf",
- "sc-verilog",
- "sc-wave",
- "sc-word",
- "sc-word-lean",
- "sc-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5289,68 +5846,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-astli"
-version = "0.0.0"
-dependencies = [
- "astli-ir",
- "astli-parse",
- "astli-preproc",
- "astli-sema",
- "astli-syntax",
- "astli-text",
- "rayon",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-frontend",
- "sc-kernel",
- "sc-word",
-]
-
-[[package]]
-name = "sc-bdd"
-version = "0.0.0"
-
-[[package]]
-name = "sc-bit"
-version = "0.0.0"
-dependencies = [
- "divan",
- "hashbrown 0.17.1",
- "proptest",
- "sc-aiger",
- "sc-alloc-probe",
- "sc-api",
- "sc-bit",
- "sc-core",
- "sc-db",
- "sc-irtext",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-blast"
-version = "0.0.0"
-
-[[package]]
 name = "sc-blif"
 version = "0.0.0"
 dependencies = [
+ "craft-aiger",
+ "craft-api",
  "proptest",
- "sc-aiger",
- "sc-api",
 ]
 
 [[package]]
 name = "sc-blocks"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-kernel",
  "rayon",
- "sc-api",
  "sc-bundle",
- "sc-core",
- "sc-kernel",
  "serde",
  "tempfile",
  "toml",
@@ -5360,21 +5872,21 @@ dependencies = [
 name = "sc-bookshelf"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-format",
+ "craft-text",
  "proptest",
- "sc-api",
- "sc-core",
- "sc-format",
- "sc-text",
 ]
 
 [[package]]
 name = "sc-buffer"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "sc-steiner",
 ]
 
@@ -5384,28 +5896,10 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "bytemuck",
+ "craft-api",
+ "craft-core",
  "rayon",
- "sc-api",
- "sc-core",
  "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-bv"
-version = "0.0.0"
-dependencies = [
- "hashbrown 0.17.1",
- "nix",
- "num-bigint",
- "rustc-hash 2.1.3",
- "sc-api",
- "sc-blast",
- "sc-core",
- "sc-kernel",
- "sc-lrat",
- "sc-sat",
  "serde_json",
  "tempfile",
 ]
@@ -5414,76 +5908,24 @@ dependencies = [
 name = "sc-check"
 version = "0.0.0"
 dependencies = [
- "sc-alloc-probe",
- "sc-api",
- "sc-bit",
- "sc-core",
- "sc-kernel",
- "sc-prove",
- "sc-sat",
- "sc-sim",
-]
-
-[[package]]
-name = "sc-cli"
-version = "0.0.1-rc.1"
-dependencies = [
- "annotate-snippets",
- "blake3",
- "clap",
- "crossterm",
- "mimalloc",
- "proptest",
- "ratatui",
- "ratatui-textarea",
- "rayon",
- "rustix 1.1.6",
- "sc-api",
- "sc-app",
- "sc-cmd-base",
- "sc-core",
- "sc-db",
- "sc-format",
- "sc-frontend",
- "sc-kernel",
- "sc-liberty",
- "sc-mmap",
- "sc-server",
- "sc-tcl",
- "sc-testdata",
- "sc-tiles",
- "sc-worker",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "signal-hook",
- "streaming-iterator",
- "tempfile",
- "terminal_size",
- "toml",
- "tree-sitter",
- "tree-sitter-systemverilog",
- "unicode-width",
-]
-
-[[package]]
-name = "sc-cmd-base"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-kernel",
- "serde_json",
- "toml",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-kernel",
+ "craft-prove",
+ "craft-sat",
+ "craft-sim",
 ]
 
 [[package]]
 name = "sc-cmd-blocks"
 version = "0.0.0"
 dependencies = [
- "sc-api",
+ "craft-api",
+ "craft-kernel",
  "sc-blocks",
  "sc-bundle",
- "sc-kernel",
  "schemars 1.2.3",
  "serde",
 ]
@@ -5492,22 +5934,25 @@ dependencies = [
 name = "sc-cmd-io"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-kernel",
+ "craft-lean",
+ "craft-mmap",
+ "craft-wave",
+ "craft-word",
  "flate2",
- "sc-api",
- "sc-bit",
  "sc-bookshelf",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-def",
  "sc-dft",
  "sc-floorplan",
- "sc-format",
  "sc-gds",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
- "sc-mmap",
  "sc-power",
  "sc-power-intent",
  "sc-saif",
@@ -5517,9 +5962,6 @@ dependencies = [
  "sc-synth",
  "sc-timing",
  "sc-upf",
- "sc-wave",
- "sc-word",
- "sc-word-lean",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5529,9 +5971,9 @@ dependencies = [
 name = "sc-cmd-offload"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-kernel",
- "sc-worker",
+ "craft-api",
+ "craft-kernel",
+ "craft-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5543,12 +5985,12 @@ dependencies = [
 name = "sc-cmd-pass"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-db",
- "sc-kernel",
+ "craft-api",
+ "craft-db",
+ "craft-kernel",
+ "craft-pass",
  "sc-libbuild",
  "sc-opt",
- "sc-pass",
  "sc-synth",
  "schemars 1.2.3",
  "serde",
@@ -5558,33 +6000,33 @@ dependencies = [
 name = "sc-cmd-synth"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-astli",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-downto",
+ "craft-format",
+ "craft-frontend",
+ "craft-kernel",
+ "craft-lit",
+ "craft-pass",
+ "craft-sat",
+ "craft-testdata",
+ "craft-text",
+ "craft-word",
+ "craft-worker",
  "datatest-stable",
- "sc-api",
- "sc-astli",
- "sc-bit",
+ "fc-equiv",
  "sc-check",
  "sc-cmd-timing",
- "sc-core",
- "sc-db",
  "sc-dft",
- "sc-downto",
- "sc-equiv",
- "sc-format",
- "sc-frontend",
- "sc-kernel",
  "sc-libbuild",
- "sc-lit",
  "sc-netlist-logic",
  "sc-opt",
- "sc-pass",
- "sc-sat",
  "sc-stil",
  "sc-synth",
- "sc-testdata",
- "sc-text",
  "sc-timing",
- "sc-word",
- "sc-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5595,27 +6037,27 @@ dependencies = [
 name = "sc-cmd-timing"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-lit",
+ "craft-pass",
+ "craft-sat",
+ "craft-testdata",
  "datatest-stable",
- "sc-api",
  "sc-buffer",
  "sc-check",
  "sc-cmd-io",
  "sc-cmd-timing",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-def",
  "sc-floorplan",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
- "sc-lit",
  "sc-opt",
- "sc-pass",
- "sc-sat",
  "sc-size",
  "sc-synth",
- "sc-testdata",
  "sc-timing",
  "schemars 1.2.3",
  "serde",
@@ -5627,44 +6069,19 @@ name = "sc-cmd-view"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-text",
  "fst",
  "rayon",
  "regex-automata",
- "sc-api",
- "sc-cmd-base",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-grid",
- "sc-kernel",
- "sc-text",
  "sc-tiles",
  "schemars 1.2.3",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "sc-core"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "nucleo-matcher",
- "proptest",
- "schemars 1.2.3",
- "serde",
-]
-
-[[package]]
-name = "sc-craft-adapter"
-version = "0.0.0"
-dependencies = [
- "craft-keymap",
- "craft-menu",
- "craft-ui",
- "craft-window",
- "egui",
- "egui_extras",
  "serde",
  "serde_json",
 ]
@@ -5673,12 +6090,12 @@ dependencies = [
 name = "sc-ctree"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "postcard",
  "proptest",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
  "serde",
  "tempfile",
 ]
@@ -5687,52 +6104,28 @@ dependencies = [
 name = "sc-cts"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-kernel",
  "proptest",
  "rstar",
- "sc-api",
  "sc-buffer",
- "sc-core",
- "sc-kernel",
  "sc-steiner",
-]
-
-[[package]]
-name = "sc-db"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "bytemuck",
- "divan",
- "hashbrown 0.17.1",
- "libm",
- "postcard",
- "proptest",
- "rayon",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-mmap",
- "sc-rcx-rules",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "sc-def"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-format",
+ "craft-mmap",
+ "craft-testdata",
+ "craft-text",
  "hashbrown 0.17.1",
  "memchr",
  "proptest",
- "sc-api",
- "sc-core",
- "sc-format",
- "sc-mmap",
- "sc-testdata",
- "sc-text",
  "tempfile",
 ]
 
@@ -5740,155 +6133,46 @@ dependencies = [
 name = "sc-dft"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-sat",
+ "craft-text",
  "pathfinding",
  "postcard",
  "rstar",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
  "sc-netlist-logic",
  "sc-replay",
- "sc-sat",
  "sc-stil",
- "sc-text",
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "sc-downto"
-version = "0.0.0"
-dependencies = [
- "downto",
- "sc-api",
- "sc-astli",
- "sc-core",
- "sc-db",
- "sc-frontend",
- "sc-word",
 ]
 
 [[package]]
 name = "sc-drc"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "rstar",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
-]
-
-[[package]]
-name = "sc-equiv"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "sc-api",
- "sc-equiv",
- "sc-equiv-aig",
- "sc-equiv-cert",
- "sc-equiv-model",
- "sc-equiv-net",
- "sc-equiv-rtl",
- "sc-equiv-search",
- "sc-equiv-word",
- "sc-kernel",
- "sc-lef",
- "sc-liberty",
- "sc-prove",
- "sc-verilog",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-equiv-aig"
-version = "0.0.0"
-dependencies = [
- "flussab",
- "flussab-aiger",
- "sc-aiger",
- "serde_json",
- "vcd",
-]
-
-[[package]]
-name = "sc-equiv-cert"
-version = "0.0.0"
-dependencies = [
- "rustc-hash 2.1.3",
- "sc-lrat",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-equiv-model"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-core",
- "sc-equiv-aig",
- "sc-equiv-model",
- "sc-format",
- "sc-liberty",
-]
-
-[[package]]
-name = "sc-equiv-net"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-core",
- "sc-equiv-model",
- "sc-liberty",
- "sc-verilog",
-]
-
-[[package]]
-name = "sc-equiv-rtl"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-equiv-model",
- "sc-equiv-rtl",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "sc-equiv-search"
-version = "0.0.0"
-dependencies = [
- "sc-core",
- "sc-equiv-aig",
- "sc-kernel",
- "sc-sat",
- "sc-sim",
-]
-
-[[package]]
-name = "sc-equiv-word"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-equiv-model",
- "sc-word",
 ]
 
 [[package]]
 name = "sc-extract"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "rstar",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-drc",
- "sc-kernel",
+ "sc-rckit",
+ "sc-rcmodel",
  "sc-rcx-rules",
 ]
 
@@ -5896,67 +6180,26 @@ dependencies = [
 name = "sc-floorplan"
 version = "0.0.0"
 dependencies = [
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "postcard",
  "rayon",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-drc",
- "sc-kernel",
  "sc-pins",
  "serde",
-]
-
-[[package]]
-name = "sc-format"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "serde_json",
-]
-
-[[package]]
-name = "sc-frontend"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "proptest",
- "rpds",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-frontend",
- "sc-ghdl",
- "sc-kernel",
- "sc-slang",
- "sc-word",
- "sc-worker",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
 name = "sc-gds"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-format",
+ "craft-testdata",
  "roxmltree",
- "sc-api",
- "sc-format",
- "sc-testdata",
-]
-
-[[package]]
-name = "sc-ghdl"
-version = "0.0.0"
-dependencies = [
- "sc-worker",
- "schemars 1.2.3",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5971,11 +6214,11 @@ name = "sc-grid"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "libm",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
  "sc-rcx-rules",
 ]
 
@@ -5983,60 +6226,23 @@ dependencies = [
 name = "sc-io"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
  "flate2",
  "hashbrown 0.17.1",
  "proptest",
  "rayon",
- "sc-api",
  "sc-bookshelf",
- "sc-core",
- "sc-db",
  "sc-def",
- "sc-format",
  "sc-gds",
  "sc-sdc",
- "sc-testdata",
- "sc-text",
- "sc-verilog",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "sc-irtext"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "sc-api",
- "sc-core",
- "sc-db",
-]
-
-[[package]]
-name = "sc-kernel"
-version = "0.0.0"
-dependencies = [
- "divan",
- "proptest",
- "rayon",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-db",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-lef"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "sc-api",
- "sc-format",
- "sc-testdata",
- "sc-text",
- "serde_json",
 ]
 
 [[package]]
@@ -6044,123 +6250,78 @@ name = "sc-libbuild"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-lef",
+ "craft-liberty",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
  "flate2",
  "libm",
  "proptest",
  "rayon",
- "sc-api",
  "sc-bookshelf",
- "sc-core",
- "sc-db",
- "sc-format",
  "sc-io",
- "sc-lef",
- "sc-liberty",
+ "sc-rckit",
+ "sc-rcmodel",
  "sc-rcx-rules",
- "sc-testdata",
- "sc-text",
- "sc-verilog",
  "serde_json",
 ]
-
-[[package]]
-name = "sc-liberty"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "sc-api",
- "sc-format",
- "sc-testdata",
- "sc-text",
- "winnow",
-]
-
-[[package]]
-name = "sc-lit"
-version = "0.0.0"
-
-[[package]]
-name = "sc-logic"
-version = "0.0.0"
-dependencies = [
- "datatest-stable",
- "sc-aiger",
- "sc-api",
- "sc-bit",
- "sc-core",
- "sc-db",
- "sc-equiv-cert",
- "sc-kernel",
- "sc-lit",
- "sc-logic",
- "sc-sat",
- "sc-sim",
-]
-
-[[package]]
-name = "sc-lrat"
-version = "0.0.0"
 
 [[package]]
 name = "sc-macro"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "libm",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-floorplan",
- "sc-kernel",
  "sc-place",
-]
-
-[[package]]
-name = "sc-mmap"
-version = "0.0.0"
-dependencies = [
- "libmimalloc-sys",
- "memmap2",
- "tempfile",
 ]
 
 [[package]]
 name = "sc-netlist-logic"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
- "sc-sat",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-sat",
 ]
 
 [[package]]
 name = "sc-opt"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-lit",
+ "craft-pass",
+ "craft-sat",
+ "craft-testdata",
+ "craft-word",
  "datatest-stable",
- "sc-api",
- "sc-bit",
  "sc-buffer",
  "sc-check",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-floorplan",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
- "sc-lit",
  "sc-opt",
- "sc-pass",
  "sc-pins",
  "sc-place",
- "sc-sat",
  "sc-steiner",
  "sc-synth",
- "sc-testdata",
  "sc-timing",
- "sc-word",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -6168,24 +6329,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-pass"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-kernel",
- "serde_json",
-]
-
-[[package]]
 name = "sc-pins"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
  "pathfinding",
  "postcard",
  "rayon",
- "sc-api",
- "sc-core",
- "sc-db",
  "serde",
  "toml",
 ]
@@ -6194,17 +6346,17 @@ dependencies = [
 name = "sc-place"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
  "libm",
  "pathfinding",
  "proptest",
  "rustfft",
- "sc-api",
  "sc-bookshelf",
- "sc-core",
- "sc-db",
  "sc-grid",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
  "toml",
 ]
@@ -6214,52 +6366,61 @@ name = "sc-power"
 version = "0.0.0"
 dependencies = [
  "blake3",
- "sc-api",
- "sc-core",
- "sc-db",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-testdata",
+ "craft-verilog",
+ "craft-wave",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
  "sc-saif",
- "sc-testdata",
  "sc-timing",
- "sc-verilog",
- "sc-wave",
 ]
 
 [[package]]
 name = "sc-power-intent"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
  "postcard",
  "rayon",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-upf",
  "serde",
  "tempfile",
 ]
 
 [[package]]
-name = "sc-prove"
+name = "sc-rckit"
 version = "0.0.0"
 dependencies = [
- "hashbrown 0.17.1",
- "sc-api",
- "sc-kernel",
- "sc-sat",
- "sc-sim",
- "tracing",
+ "craft-api",
+ "sc-rckit",
+ "sc-rcmodel",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-rcmodel"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "sc-rcx-rules"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-format",
  "proptest",
- "sc-api",
- "sc-format",
  "schemars 1.2.3",
  "serde",
 ]
@@ -6275,18 +6436,18 @@ dependencies = [
 name = "sc-replay"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-sim",
+ "craft-testdata",
+ "craft-verilog",
+ "craft-wave",
  "rayon",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
  "sc-power",
- "sc-sim",
- "sc-testdata",
- "sc-verilog",
- "sc-wave",
 ]
 
 [[package]]
@@ -6294,20 +6455,20 @@ name = "sc-route"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-sat",
  "dary_heap",
  "libm",
  "postcard",
  "rstar",
  "rustc-hash 2.1.3",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-drc",
  "sc-gpu",
  "sc-grid",
- "sc-kernel",
  "sc-rcx-rules",
- "sc-sat",
  "sc-steiner",
  "serde",
 ]
@@ -6316,40 +6477,29 @@ dependencies = [
 name = "sc-routefmt"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-format",
+ "craft-api",
+ "craft-format",
 ]
 
 [[package]]
 name = "sc-saif"
 version = "0.0.0"
 dependencies = [
- "sc-api",
- "sc-core",
- "sc-format",
-]
-
-[[package]]
-name = "sc-sat"
-version = "0.0.0"
-dependencies = [
- "batsat",
- "proptest",
- "sc-api",
- "sc-core",
- "sc-kernel",
+ "craft-api",
+ "craft-core",
+ "craft-format",
 ]
 
 [[package]]
 name = "sc-sdc"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-format",
+ "craft-testdata",
+ "craft-text",
  "proptest",
- "sc-api",
- "sc-core",
- "sc-format",
- "sc-testdata",
- "sc-text",
  "serde_json",
 ]
 
@@ -6357,7 +6507,7 @@ dependencies = [
 name = "sc-sdf"
 version = "0.0.0"
 dependencies = [
- "sc-api",
+ "craft-api",
  "sc-sdf",
 ]
 
@@ -6365,22 +6515,22 @@ dependencies = [
 name = "sc-server"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-worker",
  "http-body-util",
  "hyper",
  "hyper-util",
  "rayon",
  "rustix 1.1.6",
- "sc-api",
  "sc-app",
- "sc-cmd-base",
  "sc-cmd-view",
- "sc-core",
- "sc-db",
- "sc-kernel",
  "sc-route",
  "sc-server",
  "sc-tiles",
- "sc-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -6390,46 +6540,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-sim"
-version = "0.0.0"
-dependencies = [
- "multiversion",
- "sc-core",
- "sc-kernel",
-]
-
-[[package]]
 name = "sc-size"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-testdata",
  "libm",
- "sc-api",
- "sc-core",
- "sc-db",
  "sc-libbuild",
- "sc-testdata",
-]
-
-[[package]]
-name = "sc-slang"
-version = "0.0.0"
-dependencies = [
- "sc-api",
- "sc-worker",
- "schemars 1.2.3",
- "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "sc-spef"
 version = "0.0.0"
 dependencies = [
+ "craft-api",
+ "craft-core",
+ "craft-format",
  "proptest",
  "rayon",
- "sc-api",
- "sc-core",
- "sc-format",
  "tempfile",
  "zstd",
 ]
@@ -6439,10 +6569,10 @@ name = "sc-steiner"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-core",
  "proptest",
- "sc-api",
  "sc-bookshelf",
- "sc-core",
 ]
 
 [[package]]
@@ -6457,33 +6587,33 @@ name = "sc-synth"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-bit",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-lit",
+ "craft-logic",
+ "craft-pass",
+ "craft-prove",
+ "craft-sat",
+ "craft-sim",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
+ "craft-word",
+ "craft-word-model",
  "datatest-stable",
  "rustc-hash 2.1.3",
- "sc-alloc-probe",
- "sc-api",
- "sc-bit",
  "sc-buffer",
  "sc-check",
- "sc-core",
- "sc-db",
  "sc-dft",
- "sc-equiv-word",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
- "sc-lit",
- "sc-logic",
- "sc-pass",
  "sc-power-intent",
- "sc-prove",
- "sc-sat",
- "sc-sim",
  "sc-synth",
- "sc-testdata",
- "sc-text",
  "sc-timing",
- "sc-verilog",
- "sc-word",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -6494,63 +6624,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "sc-tcl"
-version = "0.0.0"
-dependencies = [
- "molt-forked",
- "rayon",
- "sc-api",
- "sc-app",
- "sc-bit",
- "sc-cmd-base",
- "sc-core",
- "sc-db",
- "sc-format",
- "sc-kernel",
- "sc-tclcore",
- "sc-word",
- "sc-worker",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-tclcore"
-version = "0.0.0"
-dependencies = [
- "molt-forked",
- "sc-api",
-]
-
-[[package]]
-name = "sc-testdata"
-version = "0.0.0"
-
-[[package]]
-name = "sc-text"
-version = "0.0.0"
-dependencies = [
- "sc-core",
-]
-
-[[package]]
 name = "sc-tiles"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-mmap",
  "http-body-util",
  "hyper",
  "mimalloc",
  "png 0.18.1",
  "proptest",
  "rayon",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-kernel",
- "sc-mmap",
  "tempfile",
  "thiserror 2.0.21",
  "zstd",
@@ -6561,24 +6649,25 @@ name = "sc-timing"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
+ "craft-kernel",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
  "libm",
  "proptest",
- "sc-alloc-probe",
- "sc-api",
  "sc-buffer",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-grid",
  "sc-io",
- "sc-kernel",
  "sc-libbuild",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-sdf",
  "sc-steiner",
- "sc-testdata",
- "sc-text",
- "sc-verilog",
  "serde_json",
  "tempfile",
 ]
@@ -6588,7 +6677,12 @@ name = "sc-ui"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-db",
  "craft-ui",
+ "craft-ui-adapter",
  "eframe",
  "egui",
  "egui-wgpu",
@@ -6599,11 +6693,6 @@ dependencies = [
  "palette",
  "png 0.18.1",
  "ron",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-craft-adapter",
- "sc-db",
  "sc-render",
  "sc-route",
  "sc-server",
@@ -6621,78 +6710,16 @@ dependencies = [
 name = "sc-upf"
 version = "0.0.0"
 dependencies = [
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-core",
+ "craft-format",
+ "craft-tclcore",
  "postcard",
  "proptest",
  "rayon",
  "regex",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-format",
- "sc-tclcore",
  "serde",
-]
-
-[[package]]
-name = "sc-verilog"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "sc-api",
- "sc-format",
- "sc-testdata",
-]
-
-[[package]]
-name = "sc-wave"
-version = "0.0.0"
-dependencies = [
- "fst-reader",
- "rayon",
- "sc-api",
- "sc-core",
-]
-
-[[package]]
-name = "sc-word"
-version = "0.0.0"
-dependencies = [
- "divan",
- "num-bigint",
- "proptest",
- "sc-alloc-probe",
- "sc-api",
- "sc-core",
- "sc-db",
- "sc-irtext",
- "sc-word",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "sc-word-lean"
-version = "0.0.0"
-dependencies = [
- "rayon",
- "sc-api",
- "sc-kernel",
- "sc-word",
- "tempfile",
-]
-
-[[package]]
-name = "sc-worker"
-version = "0.0.0"
-dependencies = [
- "blake3",
- "rustix 1.1.6",
- "sc-api",
- "sc-core",
- "sc-kernel",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -6974,6 +7001,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "siliconcraft"
+version = "0.0.1-rc.1"
+dependencies = [
+ "craft-cli",
+ "craft-cmd-base",
+ "craft-worker",
+ "mimalloc",
+ "sc-app",
+ "sc-server",
+ "sc-tiles",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -8946,63 +8988,64 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "craft-aiger",
+ "craft-alloc-probe",
+ "craft-api",
+ "craft-bit",
+ "craft-cli",
+ "craft-cmd-base",
+ "craft-core",
+ "craft-db",
+ "craft-format",
+ "craft-frontend",
+ "craft-kernel",
+ "craft-lef",
+ "craft-liberty",
+ "craft-logic",
+ "craft-sat",
+ "craft-tcl",
+ "craft-testdata",
+ "craft-text",
+ "craft-verilog",
+ "craft-wave",
+ "craft-word",
+ "craft-worker",
+ "fc-rtl",
  "icns",
  "nix",
  "parquet",
  "pulldown-cmark",
  "regex",
  "resvg",
- "sc-aiger",
- "sc-alloc-probe",
- "sc-api",
  "sc-app",
- "sc-bit",
  "sc-blif",
  "sc-bookshelf",
  "sc-buffer",
  "sc-bundle",
  "sc-check",
- "sc-cli",
- "sc-cmd-base",
  "sc-cmd-timing",
  "sc-cmd-view",
- "sc-core",
  "sc-ctree",
- "sc-db",
  "sc-def",
  "sc-drc",
- "sc-equiv-rtl",
  "sc-extract",
- "sc-format",
- "sc-frontend",
  "sc-gds",
  "sc-grid",
  "sc-io",
- "sc-kernel",
- "sc-lef",
  "sc-libbuild",
- "sc-liberty",
- "sc-logic",
+ "sc-rckit",
  "sc-rcx-rules",
  "sc-route",
  "sc-routefmt",
  "sc-saif",
- "sc-sat",
  "sc-sdc",
  "sc-size",
  "sc-spef",
  "sc-steiner",
  "sc-synth",
- "sc-tcl",
- "sc-testdata",
- "sc-text",
  "sc-tiles",
  "sc-timing",
  "sc-upf",
- "sc-verilog",
- "sc-wave",
- "sc-word",
- "sc-worker",
  "schemars 1.2.3",
  "serde",
  "serde_json",

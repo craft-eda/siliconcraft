@@ -337,7 +337,7 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     let nv = graph.vertices();
     let mut tied = vec![false; nv];
     // The constant nets are the cone of the constants; found in parallel.
-    for n in sc_kernel::compact(graph.nets.tie.len(), |n| graph.nets.tie[n]) {
+    for n in craft_kernel::compact(graph.nets.tie.len(), |n| graph.nets.tie[n]) {
         for &s in graph.nets.sinks.row(n as usize) {
             tied[s as usize] = true;
         }
@@ -347,7 +347,7 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     }
     // A level reads only lower levels and each vertex writes its own flag, so a level runs in
     // parallel. Levels run in order, with their barrier between them.
-    let tied: Vec<AtomicBool> = sc_kernel::map_range(nv, |v| AtomicBool::new(tied[v]));
+    let tied: Vec<AtomicBool> = craft_kernel::map_range(nv, |v| AtomicBool::new(tied[v]));
     let flag = |v: usize| tied[v].load(Ordering::Relaxed);
     let step = |v: usize| {
         if flag(v) || clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE))) {
@@ -374,16 +374,16 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     };
     for l in 0..graph.levels() {
         let verts = graph.level_verts(l);
-        if verts.len() < sc_kernel::GRAIN {
+        if verts.len() < craft_kernel::GRAIN {
             for &v in &verts {
                 step(v as usize);
             }
         } else {
-            let _: Vec<()> = sc_kernel::map_range(verts.len(), |i| step(verts[i] as usize));
+            let _: Vec<()> = craft_kernel::map_range(verts.len(), |i| step(verts[i] as usize));
         }
     }
     // A vertex of the clock network is never tied.
-    sc_kernel::map_range(nv, |v| {
+    craft_kernel::map_range(nv, |v| {
         flag(v) && !clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE)))
     })
 }

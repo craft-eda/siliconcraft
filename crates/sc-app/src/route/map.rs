@@ -24,13 +24,13 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
-use sc_cmd_base::served::{BuildError, ServedModel};
-use sc_db::Snapshot;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues, Knobs as _};
+use craft_cmd_base::served::{BuildError, ServedModel};
+use craft_db::Snapshot;
+use craft_kernel::Job;
 use sc_grid::SourceFactory as _;
 use sc_grid::capacity::{CapacityMap, TRACK_FRAC_BITS};
-use sc_kernel::Job;
 use sc_place::ModelSource;
 use sc_route::groute::{GROUTE, Groute, GrouteCapacity, GrouteLayer, capacity_digest};
 use sc_tiles::heat::{HeatTile, MAX_CELLS};
@@ -183,7 +183,7 @@ impl RouteMapModel {
             let (nx2, ny2) = (nx.div_ceil(2), ny.div_ceil(2));
             let rows: Vec<usize> = (0..ny2).collect();
             // One task per row of blocks; the rows are joined in order.
-            let parts = sc_kernel::try_map(&rows, |_, &j| {
+            let parts = craft_kernel::try_map(&rows, |_, &j| {
                 let mut row: Vec<[Vec<u64>; 3]> = (0..n)
                     .map(|_| [Vec::with_capacity(nx2), Vec::new(), Vec::new()])
                     .collect();
@@ -359,7 +359,7 @@ impl ServedModel for RouteMapModel {
         self
     }
 
-    fn provide(self: Arc<Self>, key: &str, into: &mut sc_kernel::provided::Provided) {
+    fn provide(self: Arc<Self>, key: &str, into: &mut craft_kernel::provided::Provided) {
         into.put_keyed(key, self);
     }
 }
@@ -399,7 +399,7 @@ pub fn capacity_of(
 ) -> Result<(CapacityMap, Vec<(String, String)>), Diagnostic> {
     let opened = ModelSource::open(snap, job)?;
     let model = opened.extra;
-    let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(snap));
+    let mut ctx = craft_kernel::Ctx::new(craft_db::Db::from_snapshot(snap));
     ctx.env.knobs = knobs_of(inputs);
     ctx.env.job = job.clone();
     let cap = super::estimate::usable_capacity(
@@ -464,10 +464,10 @@ pub fn physical_tracks_of(
 ) -> Result<TrackMaps, Diagnostic> {
     let opened = ModelSource::open(snap, job)?;
     let model = opened.extra;
-    let mut env = sc_kernel::Env {
+    let mut env = craft_kernel::Env {
         job: job.clone(),
         knobs: knobs_of(inputs),
-        ..sc_kernel::Env::default()
+        ..craft_kernel::Env::default()
     };
     for name in ["reserve_max", "reserve_min"] {
         env.knobs

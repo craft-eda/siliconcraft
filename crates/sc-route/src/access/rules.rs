@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Dbu, Rect};
-use sc_db::library::LayerKind;
+use craft_core::geom::{Dbu, Rect};
+use craft_db::library::LayerKind;
 use sc_drc::rules::Axis;
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech};
 

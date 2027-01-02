@@ -8,9 +8,9 @@
 //! largest result counts: the rows of a span length table and the spacings of a `TWOWIDTHS` table
 //! have no order, so the last row is not the worst.
 
-use sc_core::geom::Dbu;
-use sc_core::mask::Mask;
-use sc_db::library::{
+use craft_core::geom::Dbu;
+use craft_core::mask::Mask;
+use craft_db::library::{
     RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthTable, SpanRowEol,
 };
 

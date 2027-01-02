@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A step times one scenario of a design that has more (the prefix is the one of the command
 /// crates, which raise it through `ctx::note_first_scenario`).
@@ -127,6 +127,12 @@ pub const SEGMENT_NO_LAYER: Code = Code::error("TIM0458");
 pub const NO_CUT_LAYER: Code = Code::warning("TIM0459");
 /// `timing.wire = table` and the command that builds the timer gives it no source of the tables.
 pub const TABLE_NO_SOURCE: Code = Code::error("TIM0460");
+/// A wire knob gives a value and the library has a model of its wires.
+pub const WIRE_RC_AND_MODEL: Code = Code::error("TIM0461");
+/// The model of the wires lacks a number for the capacitance of the via stacks of signal wires.
+pub const NO_STACK_C: Code = Code::warning("TIM0462");
+/// The nets of the clock network take a rate per um of the signal wires.
+pub const WIRE_CLOCK_AS_SIGNAL: Code = Code::note("TIM0463");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1292,7 +1298,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_C_NO_LAYER_MEAN,
         summary: "no layer mean of the wire capacitance, a wire without a net length takes the last row of the kit table",
-        explanation: "The resistance of signal wires is the user's and their capacitance comes from the table of the kit by net length. A wire that has no net length (a rate per um that plans a repair before a net exists, and the clock estimate when it has no knobs of its own) then takes the mean capacitance of the routing layers. In this library the routing layers give no mean (a routing layer has no resistance or capacitance, or none has a direction), and such a wire takes the rate of the last row of the table, that of the longest nets. The message names the library, the reason the mean could not be made and the rate. The nets with a length are not affected. To choose the value, set `wire.signal_c_ff_per_um`, which takes the place of the table for every length. Severity: note.",
+        explanation: "The resistance of signal wires is the user's and their capacitance comes from the table of the kit by net length. A wire that has no net length (a rate per um that plans a repair before a net exists, and the clock estimate when it has no knobs of its own and the kit has no clock row) then takes the mean capacitance of the routing layers. In this library the routing layers give no mean (a routing layer has no resistance or capacitance, or none has a direction), and such a wire takes the rate of the last row of the table, that of the longest nets. The message names the library, the reason the mean could not be made and the rate. The nets with a length are not affected. To choose the value, set `wire.signal_c_ff_per_um`, which takes the place of the table for every length. Severity: note.",
     },
     CodeInfo {
         code: WIRE_NO_SLOPE,
@@ -1375,6 +1381,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`timing.wire = table` times the wires with the estimate from the extraction tables of the library and the global route of the design. The command that builds the timer has to give it the source that builds the tables (the session does for every command of a step); this timer was built by a caller that did not. Use `timing.wire = steiner`, or run the command in a step. Severity: error.",
     },
     CodeInfo {
+        code: WIRE_CLOCK_AS_SIGNAL,
+        summary: "the nets of the clock network take a rate per um of the signal wires",
+        explanation: "A net of the clock network with a wire on the estimate takes its resistance and capacitance per um from `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um`, else from the layers of `wire.clock_layer_range`, else its capacitance from the clock row of the kit (the library whose name starts with the name of the stored file) and its resistance from the lowest horizontal and vertical routing layer above the pin layer. No knob is set, and the kit has no clock row, or its layers give no resistance. The nets then take the rates of the signal wires, with no via: both without a clock row, the resistance alone when only the layers fail. Routed clock nets can use other layers than signal nets, so the latency and the skew of the clock can be wrong. The message names the library and gives the rates. Set the two `wire.clock_` values or `wire.clock_layer_range`; a clock row of a kit is made by `cargo xtask wire-fit`. It is given at the build of a timer that has such a net, and by the clock tree builder; an ideal clock network has no wire and no note. Severity: note.",
+    },
+    CodeInfo {
         code: SEGMENT_NO_LAYER,
         summary: "no routing layer of a direction for the signal wires",
         explanation: "The resistance of a signal wire is computed per segment, on one routing layer per direction: the lowest horizontal and the lowest vertical routing layer of `wire.signal_layer_range`, or, with no range, above the lowest routing layer, which holds the pins. Those layers have no horizontal or no vertical layer. The message names the direction and says whether a range is set. Set a range that holds a layer of each direction, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. Severity: error.",
@@ -1396,6 +1407,16 @@ pub const CODES: &[CodeInfo] = &[
                       and a pin of the net has none: its instance or port is not placed. The \
                       message names the pin and the net. Place the design, or set \
                       `timing.wire = none`. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_RC_AND_MODEL,
+        summary: "wire RC knob on a library with a model of its wires",
+        explanation: "The library was built with `rc_model`, so the resistance and capacitance of its wires come from that model only, and a knob of the namespace `wire` gives another value: an explicit resistance or capacitance of signal or clock wires, the rise of the capacitance with the wire density, or the stub of a sink pin. The message names the knobs. Leave them unset, or use a library without a model. The layer ranges and the detour factors are no wire data and stay allowed. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_STACK_C,
+        summary: "via stack of signal wires without a part of its capacitance",
+        explanation: "The library was built with `rc_model`, and the estimate of signal wires has the ends of the wires and the landings at each via from that model. The model leaves out a layer of the stacks (that of the pins, for example), has no number for the end of a wire of a layer, or does not say what the layer and the next one are to each other, so this part counts 0 and the estimate is low. The message names the layers. Severity: warning.",
     },
     CodeInfo {
         code: LAYER_NO_RC,
@@ -2479,9 +2500,9 @@ mod tests {
             assert!(!c.summary.is_empty(), "{name}");
             let last = c.explanation.rsplit(". ").next().unwrap_or_default();
             let sev = match c.severity() {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             assert_eq!(last, format!("Severity: {sev}."), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
@@ -2510,21 +2531,21 @@ mod tests {
                 "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
                 "TIM0442", "TIM0443", "TIM0448", "TIM0449", "TIM0450", "TIM0451", "TIM0452",
                 "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458", "TIM0459",
-                "TIM0460", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
-                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613",
-                "TIM0614", "TIM0615", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712",
-                "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721",
-                "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728",
-                "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806",
-                "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813",
-                "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820",
-                "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827",
-                "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836",
-                "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844",
-                "TIM0845"
+                "TIM0460", "TIM0461", "TIM0462", "TIM0463", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0615", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
+                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
+                "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
+                "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
+                "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
+                "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
+                "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824",
+                "TIM0825", "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832",
+                "TIM0833", "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840",
+                "TIM0841", "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

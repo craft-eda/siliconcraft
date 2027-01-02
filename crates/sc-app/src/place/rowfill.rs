@@ -1,7 +1,7 @@
 //! The rows of a design with the boxes of its placed instances: what `finish.fillers` fills and
 //! what the row checks of `place.check` (`require_filled`, the tap distance) read.
 //!
-//! The walks over the instance table go in blocks (`sc_kernel::map_range`) that join in block
+//! The walks over the instance table go in blocks (`craft_kernel::map_range`) that join in block
 //! order, the work of a row is one task, and the work of a block of boxes is one task, so the
 //! output is the same at any thread count. Memory is the boxes (one per placed library
 //! instance), the spans of the rows (about one per box), and per task its own row or block; the
@@ -9,12 +9,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::LibCellId;
-use sc_core::names::NameLookup;
-use sc_db::library::MasterClass;
-use sc_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::LibCellId;
+use craft_core::names::NameLookup;
+use craft_db::library::MasterClass;
+use craft_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
 use sc_place::codes::{NO_LIBRARY_SET, NO_ROWS, ROW_SHAPE, ROW_SITE};
 
 /// One live horizontal row.
@@ -50,7 +50,7 @@ pub(crate) struct Placed {
 /// blockages of a snapshot.
 pub(crate) struct Layout<'a> {
     pub snap: &'a Snapshot,
-    libs: &'a sc_db::LibSet,
+    libs: &'a craft_db::LibSet,
     pub rows: Vec<Row>,
     pub boxes: Vec<Placed>,
     /// The hard placement blockages: nothing is placed under them, not even a filler.
@@ -142,7 +142,7 @@ impl<'a> Layout<'a> {
         let it = &d.insts;
         let total = it.len() as usize;
         let tap_master = recorded_tap_master(snap);
-        let chunks = sc_kernel::map_range(total.div_ceil(BLOCK), |k| {
+        let chunks = craft_kernel::map_range(total.div_ceil(BLOCK), |k| {
             let mut out = Chunk {
                 boxes: Vec::new(),
                 fills: Vec::new(),
@@ -166,7 +166,7 @@ impl<'a> Layout<'a> {
                     continue;
                 };
                 let m = libs.master(c);
-                let (w, h) = if sc_core::geom::sideways(*it.orient.get(i)) {
+                let (w, h) = if craft_core::geom::sideways(*it.orient.get(i)) {
                     (m.size.y, m.size.x)
                 } else {
                     (m.size.x, m.size.y)
@@ -212,7 +212,7 @@ impl<'a> Layout<'a> {
     }
 
     /// The library set.
-    pub fn libs(&self) -> &sc_db::LibSet {
+    pub fn libs(&self) -> &craft_db::LibSet {
         self.libs
     }
 
@@ -252,8 +252,8 @@ fn spans_in(bands: &[Rect], mut rects: Vec<Rect>) -> Vec<Vec<Span>> {
     let (tall, mut small): (Vec<Rect>, Vec<Rect>) = rects
         .drain(..)
         .partition(|r| i64::from(r.hi.y) - i64::from(r.lo.y) > cut);
-    sc_kernel::sort_by_key(&mut small, |r| r.lo.y);
-    sc_kernel::map_range(bands.len(), |k| {
+    craft_kernel::sort_by_key(&mut small, |r| r.lo.y);
+    craft_kernel::map_range(bands.len(), |k| {
         let b = &bands[k];
         let from = small.partition_point(|r| i64::from(r.lo.y) + cut <= i64::from(b.lo.y));
         let to = small.partition_point(|r| r.lo.y < b.hi.y);
@@ -400,7 +400,7 @@ pub(crate) fn check_cover(lay: &Layout<'_>) -> Cover {
     let spans = lay.row_spans();
     let hard = lay.row_hard();
     let rows = &lay.rows;
-    let per_row = sc_kernel::map_range(rows.len(), |k| {
+    let per_row = craft_kernel::map_range(rows.len(), |k| {
         let r = &rows[k];
         coverage(r.rect.lo.x, r.rect.hi.x, r.sw, &spans[k], &hard[k])
     });
@@ -528,7 +528,7 @@ pub(crate) fn check_taps(lay: &Layout<'_>, dist: Dbu) -> TapReach {
     };
     let d = &lay.snap.design;
     let blocks = lay.boxes.len().div_ceil(BLOCK);
-    let per_block = sc_kernel::map_range(blocks, |k| {
+    let per_block = craft_kernel::map_range(blocks, |k| {
         let mut r = TapReach::default();
         for b in lay.boxes[k * BLOCK..((k + 1) * BLOCK).min(lay.boxes.len())]
             .iter()
@@ -570,7 +570,7 @@ pub(crate) fn has_taps(snap: &Snapshot) -> bool {
     let it = &d.insts;
     let total = it.len() as usize;
     let tap_master = recorded_tap_master(snap);
-    sc_kernel::map_range(total.div_ceil(BLOCK), |k| {
+    craft_kernel::map_range(total.div_ceil(BLOCK), |k| {
         (k * BLOCK..((k + 1) * BLOCK).min(total)).any(|i| {
             u32::try_from(i).is_ok_and(|i| {
                 *it.alive.get(i)

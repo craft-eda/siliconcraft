@@ -10,24 +10,25 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-buffer = { path = "../sc-buffer" }
-sc-core = { path = "../sc-core" }
+craft-core = { path = "../craft-core" }
 sc-ctree = { path = "../sc-ctree" }
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }
 sc-grid = { path = "../sc-grid" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 sc-sdf = { path = "../sc-sdf" }
 sc-steiner = { path = "../sc-steiner" }
-sc-text = { path = "../sc-text" }
+craft-text = { path = "../craft-text" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-sc-api = { path = "../sc-api", features = ["testing"] }
-sc-alloc-probe = { path = "../sc-alloc-probe" }
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
+craft-api = { path = "../craft-api", features = ["testing"] }
+craft-alloc-probe = { path = "../craft-alloc-probe" }
 sc-io = { path = "../sc-io" }
-sc-testdata = { path = "../sc-testdata" }
-sc-verilog = { path = "../sc-verilog" }
+craft-testdata = { path = "../craft-testdata" }
+craft-verilog = { path = "../craft-verilog" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }

@@ -18,10 +18,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
+use craft_core::id::LayerId;
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_core::id::LayerId;
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -288,11 +288,11 @@ pub struct PinAt {
     /// The port index in the list given to [`bind`].
     pub port: usize,
     /// The point.
-    pub at: sc_core::geom::Point,
+    pub at: craft_core::geom::Point,
     /// The layer, `None` for a pin without one.
     pub layer: Option<LayerId>,
     /// The shape relative to the point, `None` for a pin without one.
-    pub shape: Option<sc_core::geom::Rect>,
+    pub shape: Option<craft_core::geom::Rect>,
 }
 
 /// Ties `rules` to the ports `ports` (names, by index), the pin geometry `geo` and the

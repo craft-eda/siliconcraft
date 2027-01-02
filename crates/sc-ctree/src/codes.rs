@@ -2,7 +2,7 @@
 //! `CTR01xx` the transaction hooks and other reasons a record is dropped, `CTR02xx` removal,
 //! `CTR03xx` the user data and the report.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The design is not flat: the record needs the cells in one top module.
 pub const NOT_FLAT: Code = Code::error("CTR0001");
@@ -220,9 +220,9 @@ mod tests {
             assert!(c.code.is_valid(), "{name}");
             assert!(name.starts_with("CTR"), "{name}");
             let sev = match c.code.severity() {
-                Some(sc_api::diag::Severity::Error) => "error",
-                Some(sc_api::diag::Severity::Warning) => "warning",
-                Some(sc_api::diag::Severity::Note) => "note",
+                Some(craft_api::diag::Severity::Error) => "error",
+                Some(craft_api::diag::Severity::Warning) => "warning",
+                Some(craft_api::diag::Severity::Note) => "note",
                 None => panic!("{name} has no severity"),
             };
             let want = format!("Severity: {sev}.");

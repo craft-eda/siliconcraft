@@ -1,8 +1,8 @@
 //! Block shapes: a shape is a list of rectangles that may touch but not overlap, one connected
-//! region, placed by mirroring it inside its bounding box (the maps of `sc_core::geom`).
+//! region, placed by mirroring it inside its bounding box (the maps of `craft_core::geom`).
 //! Areas are exact integers.
 
-use sc_core::geom::{Orient, Point, Rect, place_rect};
+use craft_core::geom::{Orient, Point, Rect, place_rect};
 
 /// The most rectangles of one shape. The checks of a shape compare its rectangles in pairs,
 /// so the bound keeps them small.
@@ -91,12 +91,12 @@ pub fn first_overlap(rects: &[Rect]) -> Option<(usize, usize)> {
 
 /// The number of connected regions of rectangles that do not overlap: two rectangles are in
 /// one region when they share a piece of an edge of non-zero length (touching at a corner
-/// only does not join them). Union-find (`sc_kernel::union_find`) over the pairs, quadratic in
+/// only does not join them). Union-find (`craft_kernel::union_find`) over the pairs, quadratic in
 /// the rectangles, which
 /// [`MAX_RECTS`] bounds.
 #[must_use]
 pub fn regions(rects: &[Rect]) -> usize {
-    use sc_kernel::union_find::{find, union};
+    use craft_kernel::union_find::{find, union};
     let n = u32::try_from(rects.len()).unwrap_or(u32::MAX);
     let up: Vec<std::sync::atomic::AtomicU32> =
         (0..n).map(std::sync::atomic::AtomicU32::new).collect();
@@ -152,7 +152,7 @@ pub fn carry(r: Rect, from: Rect, from_o: Orient, to: Rect, to_o: Orient) -> Opt
     };
     flips(from_o)?;
     flips(to_o)?;
-    place_rect(rel, size, sc_core::geom::compose(from_o, to_o), to.lo)
+    place_rect(rel, size, craft_core::geom::compose(from_o, to_o), to.lo)
 }
 
 /// The flips of a mirror orientation: (x flips, y flips); `None` for a turned one.

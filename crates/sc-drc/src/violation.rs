@@ -1,7 +1,7 @@
 //! A violation: the rule kind, the layer, the rectangle and the owners.
 
-use sc_api::diag::Code;
-use sc_core::geom::Rect;
+use craft_api::diag::Code;
+use craft_core::geom::Rect;
 
 use crate::codes;
 use crate::shape::Owner;
@@ -281,7 +281,7 @@ pub struct Violation {
 /// Sorts `v` and keeps one violation per (layer, rectangle, rule, owners): the one with the
 /// largest requirement.
 pub fn canonical(v: &mut Vec<Violation>) {
-    sc_kernel::sort_by_key(v, |x| *x);
+    craft_kernel::sort_by_key(v, |x| *x);
     v.dedup_by(|later, kept| {
         let same = (later.layer, later.rect, later.rule, later.owners)
             == (kept.layer, kept.rect, kept.rule, kept.owners);

@@ -32,7 +32,7 @@ pub(crate) enum Kit {
 fn edited(kit: Kit) -> (tempfile::TempDir, &'static str) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = Vec::new();
     for e in std::fs::read_dir(hd.join("cells")).unwrap() {
         let p = e.unwrap().path();
@@ -93,7 +93,7 @@ fn kit(k: Kit) -> &'static str {
     lib.with(|l| l.get_or_init(|| edited(k)).1)
 }
 
-pub(crate) fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> sc_kernel::Ctx {
+pub(crate) fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -126,11 +126,11 @@ pub(crate) fn long() -> String {
     t
 }
 
-fn diodes(ctx: &mut sc_kernel::Ctx, p: Value) -> Result<Value, sc_api::diag::Diagnostic> {
+fn diodes(ctx: &mut craft_kernel::Ctx, p: Value) -> Result<Value, craft_api::diag::Diagnostic> {
     run(&standard(), "route.diodes", ctx, p)
 }
 
-fn count_diodes(ctx: &sc_kernel::Ctx) -> usize {
+fn count_diodes(ctx: &craft_kernel::Ctx) -> usize {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     (0..d.insts.len())
@@ -220,7 +220,7 @@ fn the_result_is_the_same_at_one_and_eight_threads() {
     let at = |threads: usize| {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = loaded(&long(), dir.path(), Kit::Area);
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             diodes(
                 &mut ctx,
                 json!({"require": "clean", "fillers": "refuse", "reach_um": 0.0}),
@@ -365,7 +365,7 @@ fn the_netlist_writer_keeps_the_diode_on_its_net_and_its_pin_has_a_capacitance()
     let snap = ctx.db.snapshot();
     let libs = snap.design.libs.as_ref().unwrap();
     let m = (0..libs.cell_count())
-        .map(|i| libs.master(sc_core::id::LibCellId::new(i)))
+        .map(|i| libs.master(craft_core::id::LibCellId::new(i)))
         .find(|m| m.name == DIODE)
         .unwrap();
     let cap = m.pins.iter().find(|p| p.name == "DIODE").unwrap().cap_ff;

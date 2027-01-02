@@ -64,4 +64,4 @@ The resolver for files on disk (`FolderIncludes`) takes a file name only, no pat
 
 ECSM groups are not read. None of the published references at hand describes them, so the inventory has no row for them, and a group of that kind is an unknown construct (`LIB0006`). A test fails when an ECSM row appears in the inventory, so the groups are implemented when a reference is added.
 
-See the [Liberty coverage](/coverage/liberty/) and the codes with prefix `LIB` in the [code reference](/reference/codes/). Code: `crates/sc-liberty/src/`.
+See the [Liberty coverage](/coverage/liberty/) and the codes with prefix `LIB` in the [code reference](/reference/codes/). Code: `crates/craft-liberty/src/`.

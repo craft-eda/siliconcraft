@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use sc_core::id::InstId;
+use craft_core::id::InstId;
 use sc_dft::functional::{FunctionalMode, functional_mode};
 use sc_dft::{InsertOpts, ScanRecord};
 

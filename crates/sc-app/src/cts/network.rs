@@ -201,8 +201,8 @@ impl NetCache {
     pub fn net(
         &self,
         root: u32,
-        make: impl FnOnce() -> Result<super::cut::Net, sc_api::diag::Diagnostic>,
-    ) -> Result<std::sync::Arc<super::cut::Net>, sc_api::diag::Diagnostic> {
+        make: impl FnOnce() -> Result<super::cut::Net, craft_api::diag::Diagnostic>,
+    ) -> Result<std::sync::Arc<super::cut::Net>, craft_api::diag::Diagnostic> {
         if let Some(n) = self
             .nets
             .lock()

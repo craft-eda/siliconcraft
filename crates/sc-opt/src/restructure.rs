@@ -10,10 +10,10 @@
 //! of a region in one form and chooses cells for that form. The form is chosen before it: a
 //! region whose cover misses a required time is also covered in its arrival-driven form, in
 //! which the AND trees are built again with the latest leaf nearest the output
-//! (`sc_synth::map::decompose`: the balancing of `sc_logic::balance`, the port of
+//! (`sc_synth::map::decompose`: the balancing of `craft_logic::balance`, the port of
 //! `Abc_NtkBalance` of ABC, with the arrival of each leaf as its level in gate delays of the
 //! cover model), and with `opt.restructure.sop` a third time in its sum-of-products form (the
-//! SOP balancing of `sc_logic::sop_balance`, which also looks through the complemented edges
+//! SOP balancing of `craft_logic::sop_balance`, which also looks through the complemented edges
 //! of a chain of selects), and the cover with the highest worst output slack by its own times
 //! is spliced.
 //! The region check compares the region as it was with the spliced cells, so it covers the
@@ -149,7 +149,7 @@
 //! tables of the timer view, the diagnostics of the repairs of one round (held until the
 //! round is judged) and the journal of the database. A group of the journal keeps the design
 //! before and after its commit, which share every chunk of a column the commit did not write
-//! (`sc_db::Column`, 65 536 rows a chunk): a commit costs a copy of each chunk it writes, not
+//! (`craft_db::Column`, 65 536 rows a chunk): a commit costs a copy of each chunk it writes, not
 //! its edits, and the setup repair commits once for each move. So the journal of a block that
 //! is open is its commits times the chunks one writes (measured on the design page), the
 //! working set of its repair, and it is needed until the block is judged, because a block
@@ -164,19 +164,19 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_bit::{BIT, BitIr};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_bit::{BIT, BitIr};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_core::names::NameLookup as _;
+use craft_db::library::PinDirection;
+use craft_db::{InstOrigin, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::{Analyses, Cx, Env, fail_in};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
+use craft_sat::SatKnobs;
 use sc_check::CheckKnobs;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup as _;
-use sc_db::library::PinDirection;
-use sc_db::{InstOrigin, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::{Analyses, Cx, Env, fail_in};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
-use sc_sat::SatKnobs;
 use sc_synth::NetlistSubject;
 use sc_synth::net_region::NetView;
 use sc_synth::rewrite::{
@@ -386,11 +386,11 @@ impl Pass<NetlistSubject> for RestructureTiming {
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = None;
         // The commits of the rounds, to take back when the pass fails.
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let start = an.mark(subject.db_mut(), &mut []);
         env.analyses = an;
         let r = rounds(subject, env, self.band);
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = match r {
             Ok(o) => an.release(subject.db_mut(), start, &mut []).map(|()| o),
             Err(mut e) => {
@@ -403,7 +403,7 @@ impl Pass<NetlistSubject> for RestructureTiming {
                 Err(e)
             }
         };
-        self.out = Some(sc_kernel::put_back(env, an, r)?);
+        self.out = Some(craft_kernel::put_back(env, an, r)?);
         Ok(())
     }
 }
@@ -614,11 +614,11 @@ struct RegionRead {
 /// leaf is left with its times. Work: the nets of the region.
 fn region_delay(
     view: &mut PlacedRegions<'_>,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     module: ModuleId,
     roots: &[NetId],
     leaves: &[NetId],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Option<f64>, Diagnostic> {
     // A repair takes out nets with the buffers it removes: the read is of the nets that are left.
     let alive = |n: &&NetId| d.nets.is_alive(**n);
@@ -725,7 +725,7 @@ fn rounds(
     // The highest worst slack at the start of a round so far ([`Block::judge_top`]).
     let mut top: Option<i64> = None;
     while round <= limit {
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
         let r = covers(
             &mut Cx {
@@ -740,11 +740,11 @@ fn rounds(
             Ok(Covered::Block(b)) => b,
             Ok(Covered::Stop(why)) => {
                 let r = an.release(subject.db_mut(), mark, &mut []);
-                sc_kernel::put_back(env, an, r)?;
+                craft_kernel::put_back(env, an, r)?;
                 stop = why;
                 break;
             }
-            Err(e) => return sc_kernel::put_back(env, an, Err(e)),
+            Err(e) => return craft_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
         top = higher(top, block.before.wns_fixed);
@@ -789,9 +789,9 @@ fn rounds(
             stop = why;
             break;
         }
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = keep_block(&mut an, subject.db_mut(), mark);
-        sc_kernel::put_back(env, an, r)?;
+        craft_kernel::put_back(env, an, r)?;
         env.emit(kept_note(Kind::Covers, &what, j.by_total));
         out.kept_rounds += 1;
         out.regions += u64::from(block.spliced);
@@ -848,7 +848,7 @@ fn regions_again(
     if block.region_reads.is_empty() {
         return Ok(None);
     }
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = region_verdict(
         &mut Cx {
             db: subject.db_mut(),
@@ -857,7 +857,7 @@ fn regions_again(
         &mut an,
         block,
     );
-    let g = sc_kernel::put_back(env, an, r)?;
+    let g = craft_kernel::put_back(env, an, r)?;
     Ok((g.faster > 0 && g.slower + g.unread > 0).then_some(g))
 }
 
@@ -910,8 +910,8 @@ pub const BLOCK_LABEL: &str = "opt.restructure.block";
 /// chunk they write per commit; the joined group keeps the two ends.
 fn keep_block(
     an: &mut Analyses,
-    db: &mut sc_db::Db,
-    mark: sc_kernel::Mark,
+    db: &mut craft_db::Db,
+    mark: craft_kernel::Mark,
 ) -> Result<(), Diagnostic> {
     an.release_joined(db, mark, &mut [], BLOCK_LABEL)
         .map(|_| ())
@@ -966,7 +966,7 @@ fn repair_rounds(
     let mut stop = "limit";
     let mut round = 1;
     while round <= limit || armed(RestructureFault::NoRepairRoundLimit) {
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
         let r = repair_round_start(
             &mut Cx {
@@ -980,11 +980,11 @@ fn repair_rounds(
             Ok(Ok(b)) => b,
             Ok(Err(why)) => {
                 let r = an.release(subject.db_mut(), mark, &mut []);
-                sc_kernel::put_back(env, an, r)?;
+                craft_kernel::put_back(env, an, r)?;
                 stop = why;
                 break;
             }
-            Err(e) => return sc_kernel::put_back(env, an, Err(e)),
+            Err(e) => return craft_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
         top = higher(top, block.before.wns_fixed);
@@ -1012,9 +1012,9 @@ fn repair_rounds(
             break;
         }
         env.events.append(std::mem::take(&mut j.repairs));
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = keep_block(&mut an, subject.db_mut(), mark);
-        sc_kernel::put_back(env, an, r)?;
+        craft_kernel::put_back(env, an, r)?;
         env.emit(kept_note(Kind::Repair, &what, j.by_total));
         out.kept_repair_rounds += 1;
         out.end = after;
@@ -1123,7 +1123,7 @@ struct Judgement {
     /// Whether the timing is a gain of the total negative slack alone.
     by_total: bool,
     /// What the repairs emitted, held until the block is kept or taken back.
-    repairs: sc_api::event::EventBuf,
+    repairs: craft_api::event::EventBuf,
     /// What the rebuffer of a repair round did, none for a block with no rebuffer.
     trees: Option<RoundTrees>,
 }
@@ -1149,7 +1149,7 @@ fn repair_and_judge(
     (round, kind, trees, band): (u32, Kind, bool, bool),
     block: &Block,
 ) -> Result<Judgement, Diagnostic> {
-    let mut repairs = sc_api::event::EventBuf::default();
+    let mut repairs = craft_api::event::EventBuf::default();
     let first = if armed(RestructureFault::NoRepair) {
         Ok(None)
     } else {
@@ -1279,13 +1279,17 @@ fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
         for_rules,
         keep: armed(RestructureFault::KeepWithoutGain) || (timing && !for_rules),
         by_total: gain == Gain::Total,
-        repairs: sc_api::event::EventBuf::default(),
+        repairs: craft_api::event::EventBuf::default(),
         trees: None,
     }
 }
 
 /// Runs `f` with the events of `env` going to the end of `into`.
-fn held<T>(env: &mut Env, into: &mut sc_api::event::EventBuf, f: impl FnOnce(&mut Env) -> T) -> T {
+fn held<T>(
+    env: &mut Env,
+    into: &mut craft_api::event::EventBuf,
+    f: impl FnOnce(&mut Env) -> T,
+) -> T {
     let outer = std::mem::take(&mut env.events);
     let r = f(env);
     into.append(std::mem::replace(&mut env.events, outer));
@@ -1305,7 +1309,7 @@ fn read_block(
     env: &mut Env,
     block: &Block,
 ) -> Result<((Figures, u64, u64), f64), Diagnostic> {
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = judge(
         &mut Cx {
             db: subject.db_mut(),
@@ -1315,7 +1319,7 @@ fn read_block(
         block,
     )
     .and_then(|v| Ok((v, crate::area::design_area(&subject.db_mut().snapshot())?)));
-    sc_kernel::put_back(env, an, r)
+    craft_kernel::put_back(env, an, r)
 }
 
 /// What round `round` did, for its note.
@@ -1342,13 +1346,13 @@ fn round_text(round: u32, block: &Block, j: &Judgement) -> String {
 fn take_back(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
     (round, kind): (u32, Kind),
     what: &str,
     block: &Block,
     (j, retry, quiet): (&Judgement, bool, bool),
 ) -> Result<Option<&'static str>, Diagnostic> {
-    let mut an = sc_kernel::take(env);
+    let mut an = craft_kernel::take(env);
     let r = an
         .back_to(subject.db_mut(), mark, &mut [])
         .map(|_| ())
@@ -1368,7 +1372,7 @@ fn take_back(
                 ),
             )
         });
-    sc_kernel::put_back(env, an, r)?;
+    craft_kernel::put_back(env, an, r)?;
     // The caller says what follows.
     if quiet {
         return Ok(None);
@@ -1484,8 +1488,8 @@ fn judge(
 /// round.
 struct Setup<'a> {
     /// The design the round reads.
-    snap: &'a sc_db::Snapshot,
-    libs: &'a sc_db::LibSet,
+    snap: &'a craft_db::Snapshot,
+    libs: &'a craft_db::LibSet,
     /// The usable library.
     /// The cells `synth.dont_use` takes out. The usable library is built from it after the
     /// stop of a design with no slack to gain, so such a design pays nothing for it and does
@@ -1637,8 +1641,8 @@ fn round_start(
 }
 
 /// The arrival-driven decomposition of each region before its cover (the balancing of
-/// `sc_logic::balance`, the port of `Abc_NtkBalance` of ABC, and with `opt.restructure.sop` the
-/// SOP balancing of `sc_logic::sop_balance`, through `sc_synth::map::decompose`), with arrivals
+/// `craft_logic::balance`, the port of `Abc_NtkBalance` of ABC, and with `opt.restructure.sop` the
+/// SOP balancing of `craft_logic::sop_balance`, through `sc_synth::map::decompose`), with arrivals
 /// in gate delays of the cover model `line`; none when the model has no gate delay (`OPT0166`,
 /// once).
 fn decomposition(
@@ -1665,8 +1669,8 @@ fn decomposition(
 /// Says how many combinational cells are in no region on purpose (`OPT0250`), when there are
 /// any. One pass over the instances of the design, once per run of the phase.
 fn left_out_note(
-    env: &mut sc_kernel::Env,
-    d: &sc_db::Design,
+    env: &mut craft_kernel::Env,
+    d: &craft_db::Design,
     fixed: &sc_synth::net_region::FixedCells,
 ) -> Result<(), Diagnostic> {
     let left = sc_synth::net_region::left_out(d, fixed)?;
@@ -1694,7 +1698,7 @@ fn left_out_note(
 fn guards(
     st: &mut EngineState,
     view: &mut PlacedRegions<'_>,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     out: &mut RestructureOut,
 ) -> Result<crate::guard::Blocked, Diagnostic> {
     let marks = view.timer()?.dont_touch();
@@ -1745,7 +1749,7 @@ fn cover_line(s: &Setup<'_>, lib: &MatchLib) -> CellLine {
 /// The job of the reads of the regions, with `opt.restructure.region_judge` and no fault, in
 /// the first run of a round: a second run is never followed by another, so its regions are
 /// not read.
-fn region_job(s: &Setup<'_>, env: &Env) -> Option<sc_kernel::Job> {
+fn region_job(s: &Setup<'_>, env: &Env) -> Option<craft_kernel::Job> {
     (s.first_run() && s.rk.region_judge && !armed(RestructureFault::NoRegionJudge))
         .then(|| env.job.clone())
 }
@@ -1753,7 +1757,7 @@ fn region_job(s: &Setup<'_>, env: &Env) -> Option<sc_kernel::Job> {
 /// The second run of a round under the judge of the regions: every gate that is not in
 /// `only` is out, so the regions grow in the cells that ended faster; with `None` every gate
 /// stays. Work: the gates, once.
-fn only_gates(st: &mut EngineState, d: &sc_db::Design, only: Option<&[InstId]>) {
+fn only_gates(st: &mut EngineState, d: &craft_db::Design, only: Option<&[InstId]>) {
     let Some(only) = only else {
         return;
     };
@@ -1769,7 +1773,7 @@ fn only_gates(st: &mut EngineState, d: &sc_db::Design, only: Option<&[InstId]>) 
 /// `synth.dont_use` leaves. Work: the cells times the families, once per round that sizes.
 fn new_cell_sizes(
     rk: &OptRestructureKnobs,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     dont_use: &DontUse,
 ) -> Option<sc_buffer::Sizes> {
     (rk.size_new && !armed(RestructureFault::NewCellsUnsized))
@@ -2014,7 +2018,7 @@ struct CoverRound<'a, 'v> {
     view: &'a mut PlacedRegions<'v>,
     st: &'a mut EngineState,
     /// The design the round reads, for the places of the cells it replaces.
-    before: Option<sc_db::Snapshot>,
+    before: Option<craft_db::Snapshot>,
     /// The nets the round touched: the leaf nets of its regions and the nets on the pins of
     /// the cells it made (the output nets and the new inner nets). Sized by the round.
     rule_nets: Vec<NetId>,
@@ -2034,7 +2038,7 @@ struct CoverRound<'a, 'v> {
     /// The note of that sizing, which the block carries to its judge.
     sized: Option<Diagnostic>,
     /// With `opt.restructure.region_judge`: the job of the reads of the regions.
-    region_job: Option<sc_kernel::Job>,
+    region_job: Option<craft_kernel::Job>,
     /// The spliced regions with their delay before the covers.
     region_reads: Vec<RegionRead>,
 }
@@ -2147,7 +2151,7 @@ impl RoundHooks for CoverRound<'_, '_> {
     /// reads the round with their wires and a round that is taken back takes them along.
     fn before_commit(
         &mut self,
-        t: &mut sc_db::Txn<'_>,
+        t: &mut craft_db::Txn<'_>,
         rep: &ScopeReport,
     ) -> Result<(), Diagnostic> {
         if armed(RestructureFault::CellsUnplaced) {
@@ -2287,7 +2291,7 @@ impl RoundHooks for CoverRound<'_, '_> {
 }
 
 /// The middle of the cell of instance `inst` in `design`, when the instance has a place.
-fn middle(design: &sc_db::Design, libs: &sc_db::LibSet, inst: InstId) -> Option<(i64, i64)> {
+fn middle(design: &craft_db::Design, libs: &craft_db::LibSet, inst: InstId) -> Option<(i64, i64)> {
     let insts = &design.insts;
     if *insts.status.get(inst.raw()) == PlaceStatus::Unplaced {
         return None;
@@ -2315,7 +2319,7 @@ pub type PortPlaces = BTreeMap<u32, Vec<(Point, PortDir)>>;
 /// The places of the placed I/O pins of `d` by the net of their port. One pass over the I/O
 /// pins, once per run: the rounds make and delete no port.
 #[must_use]
-pub fn port_places(d: &sc_db::Design) -> PortPlaces {
+pub fn port_places(d: &craft_db::Design) -> PortPlaces {
     let mut out = PortPlaces::new();
     for k in 0..d.io_pins.len() {
         if !*d.io_pins.alive.get(k) || *d.io_pins.status.get(k) == PlaceStatus::Unplaced {
@@ -2337,9 +2341,9 @@ pub fn port_places(d: &sc_db::Design) -> PortPlaces {
 /// The direction of pin `p` of a library cell of `d`, by the name of its port; `None` for a pin
 /// of a module instance or a port the cell does not have.
 fn pin_direction(
-    d: &sc_db::Design,
-    libs: &sc_db::LibSet,
-    p: sc_core::id::PinId,
+    d: &craft_db::Design,
+    libs: &craft_db::LibSet,
+    p: craft_core::id::PinId,
 ) -> Option<PinDirection> {
     let inst = *d.pins.inst.get(p.raw());
     let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
@@ -2380,7 +2384,7 @@ pub type Anchors = BTreeMap<u32, (i64, i64)>;
 /// # Errors
 /// The errors of the database.
 pub fn place_created(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     nets: &NetView,
     ports: &PortPlaces,
     created: &[InstId],
@@ -2394,7 +2398,7 @@ pub fn place_created(
             place_one(t, nets, ports, i, anchors)?;
         }
     }
-    let unplaced = |t: &sc_db::Txn<'_>, i: InstId| {
+    let unplaced = |t: &craft_db::Txn<'_>, i: InstId| {
         *t.design().insts.status.get(i.raw()) == PlaceStatus::Unplaced
     };
     let mut left: std::collections::BTreeSet<u32> = created
@@ -2438,7 +2442,7 @@ pub fn place_created(
 /// Places the new cell `inst` of [`place_created`] by its anchor or at the centroid of its
 /// neighbours that have a place; `false` when it has neither and stays as it is.
 fn place_one(
-    txn: &mut sc_db::Txn<'_>,
+    txn: &mut craft_db::Txn<'_>,
     nets: &NetView,
     ports: &PortPlaces,
     inst: InstId,
@@ -2452,7 +2456,7 @@ fn place_one(
         return Ok(false);
     };
     let master = libs.master(cell);
-    let dir = |d: &sc_db::Design, p: sc_core::id::PinId| pin_direction(d, libs, p);
+    let dir = |d: &craft_db::Design, p: craft_core::id::PinId| pin_direction(d, libs, p);
     let (mut sx, mut sy, mut n) = (0_i64, 0_i64, 0_i64);
     let anchor = d.pins_of(inst).into_iter().find_map(|p| {
         let net = (*d.pins.net.get(p.raw()))?;

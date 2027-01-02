@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use sc_liberty::{Cell, TableKind};
+use craft_liberty::{Cell, TableKind};
 
 use super::profile::FurtherRow;
 
@@ -97,13 +97,13 @@ pub struct Macro {
     pub supply_v: f64,
 }
 
-fn first(v: &[sc_text::num::Num]) -> Result<f64> {
+fn first(v: &[craft_text::num::Num]) -> Result<f64> {
     v.first()
         .map(|n| n.value)
         .ok_or_else(|| anyhow!("empty table"))
 }
 
-fn three(v: &[sc_text::num::Num]) -> Result<[f64; 3]> {
+fn three(v: &[craft_text::num::Num]) -> Result<[f64; 3]> {
     match v {
         [a, b, c] => Ok([a.value, b.value, c.value]),
         _ => bail!("expected three numbers, found {}", v.len()),
@@ -186,7 +186,7 @@ fn log_shape(log: &str) -> Result<(u32, u32, u32)> {
     Ok((r, c, m))
 }
 
-fn pin<'a>(cell: &'a Cell, bus: &str) -> Result<&'a sc_liberty::Bus> {
+fn pin<'a>(cell: &'a Cell, bus: &str) -> Result<&'a craft_liberty::Bus> {
     cell.buses
         .iter()
         .find(|b| b.attrs.name == bus)
@@ -209,8 +209,9 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     let lef_bytes = rd(".lef")?;
     let lib_bytes = rd("_TT_1p8V_25C.lib")?;
     let log = String::from_utf8(rd(".log")?)?;
-    let (lef, _) = sc_lef::read(&lef_bytes, name).map_err(|d| anyhow!("{name}.lef: {d:?}"))?;
-    let (lib, _) = sc_liberty::read(&lib_bytes, name).map_err(|d| anyhow!("{name} lib: {d:?}"))?;
+    let (lef, _) = craft_lef::read(&lef_bytes, name).map_err(|d| anyhow!("{name}.lef: {d:?}"))?;
+    let (lib, _) =
+        craft_liberty::read(&lib_bytes, name).map_err(|d| anyhow!("{name} lib: {d:?}"))?;
     let m = lef.macros.first().ok_or_else(|| anyhow!("no macro"))?;
     let (w, h) = m.size.ok_or_else(|| anyhow!("no SIZE"))?;
     let cell = lib.cells.first().ok_or_else(|| anyhow!("no cell"))?;
@@ -222,7 +223,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         );
     }
     let dout = pin(cell, "dout0")?;
-    let table = |kind: TableKind| -> Result<(Vec<sc_text::num::Num>, String)> {
+    let table = |kind: TableKind| -> Result<(Vec<craft_text::num::Num>, String)> {
         let t = dout.pins[0]
             .timing
             .first()
@@ -239,7 +240,7 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
         .ok_or_else(|| anyhow!("no template {template}"))?;
     let load_pf = three(&tpl.index[1])?;
     // The tables are flat in the input slew: the three rows are the same.
-    let row = |v: &[sc_text::num::Num]| -> Result<[f64; 3]> {
+    let row = |v: &[craft_text::num::Num]| -> Result<[f64; 3]> {
         let rows: Vec<[f64; 3]> = v.chunks(3).map(three).collect::<Result<_>>()?;
         let first = *rows.first().ok_or_else(|| anyhow!("empty table"))?;
         if rows.len() != 3
@@ -253,8 +254,8 @@ pub fn read_macro(dir: &Path, name: &str) -> Result<Macro> {
     };
     let delay_ns = row(&rise)?;
     let transition_ns = row(&tran)?;
-    let pct = |rise: &Option<sc_format::Spanned<sc_text::num::Num>>,
-               fall: &Option<sc_format::Spanned<sc_text::num::Num>>,
+    let pct = |rise: &Option<craft_format::Spanned<craft_text::num::Num>>,
+               fall: &Option<craft_format::Spanned<craft_text::num::Num>>,
                what: &str|
      -> Result<f64> {
         match (rise, fall) {

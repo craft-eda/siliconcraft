@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
-use sc_db::PlaceStatus;
-use sc_db::checkpoint::{CheckpointHash, write};
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::PlaceStatus;
+use craft_db::checkpoint::{CheckpointHash, write};
+use craft_kernel::Ctx;
 use sc_pins::{PinBoundary, PinRecord};
 use serde_json::json;
 
@@ -166,7 +166,7 @@ fn rules_place_check_remove_and_a_checkpoint_round_trip() {
         )]
     );
     let snap = ctx.db.snapshot();
-    let pins = snap.design.io_pins_of(sc_core::id::PortId::new(0));
+    let pins = snap.design.io_pins_of(craft_core::id::PortId::new(0));
     assert_eq!(pins.len(), 1);
     assert_eq!(
         *snap.design.io_pins.status.get(pins[0].raw()),
@@ -217,7 +217,7 @@ fn rules_place_check_remove_and_a_checkpoint_round_trip() {
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+        craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
     let back = sc_pins::record_of(&db.snapshot().design).unwrap().clone();
     assert_eq!(back, record(&ctx));
     assert_eq!(back.rules.groups[0].name, "data_in");
@@ -265,7 +265,7 @@ fn init_keeps_fixed_pins_and_removes_placed_ones_on_request() {
     run(&reg, "floorplan.init", &mut ctx, args()).unwrap();
     // Fix clk where init put it, then drop the others: they are placed, not fixed.
     let snap = ctx.db.snapshot();
-    let pin = snap.design.io_pins_of(sc_core::id::PortId::new(0))[0];
+    let pin = snap.design.io_pins_of(craft_core::id::PortId::new(0))[0];
     let at = *snap.design.io_pins.at.get(pin.raw());
     drop(snap);
     let um = |v: i32| f64::from(v) / 1000.0;
@@ -436,7 +436,7 @@ fn a_given_size_sets_the_shape() {
     let port = (0..d.ports.len())
         .find(|&i| d.port_names(i).0 == "y")
         .unwrap();
-    let pin = d.io_pins_of(sc_core::id::PortId::new(port))[0];
+    let pin = d.io_pins_of(craft_core::id::PortId::new(port))[0];
     let s = *d.io_pins.shape.get(pin.raw());
     assert_eq!((s.lo.x, s.lo.y, s.hi.x, s.hi.y), (-100, 0, 100, 500));
 }
@@ -522,7 +522,7 @@ fn io_tables_are_stored_and_survive_a_checkpoint_and_a_later_init() {
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
+        craft_db::checkpoint::read(&cp, dir.path(), &crate::sections::section_registry()).unwrap();
     assert_eq!(
         sc_pins::record_of(&db.snapshot().design).unwrap(),
         &record(&ctx)

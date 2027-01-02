@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
+use craft_word::{OpId, OpKind, ValueId, WModuleId, WordIr};
 
 /// What a pattern computes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

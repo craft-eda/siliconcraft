@@ -10,7 +10,7 @@
     reason = "test code over bit positions and widths"
 )]
 
-use sc_bit::{BitIr, Lit, NodeKind};
+use craft_bit::{BitIr, Lit, NodeKind};
 use sc_synth::adders::{BitSink, build_adder};
 use sc_synth::prefix::{AdderArch, GateSink, PrefixGraph};
 

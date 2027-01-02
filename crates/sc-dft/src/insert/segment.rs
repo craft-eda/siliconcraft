@@ -5,9 +5,9 @@
 //! inverts it. Plans are made per segment in parallel; the serial apply (`apply.rs`) does the
 //! edits. Memory: one plan per flop of the segment, so threads times the largest segment.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, PinId};
-use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, PinId};
+use craft_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 
 use super::cells::mux_roles;
 use crate::codes::{DATA_POLARITY, NO_MUX, NO_STATE_FUNCTION, POLARITY_TOO_WIDE};

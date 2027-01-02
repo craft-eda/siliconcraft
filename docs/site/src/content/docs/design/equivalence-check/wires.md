@@ -9,7 +9,7 @@ A design with pads has wires that no logic reads or drives: an `inout` port of t
 
 Two checks, one cut.
 
-**The structural check of the wires** is the checker's own code (`sc_equiv_model::wires`). Each side keeps its wires in the model (`Model::wires`: for each module, one wire for each wire bit, with its members), and the check flattens them through the `inout` ports of the modules in between. A flat wire is the set of its leaves:
+**The structural check of the wires** is the checker's own code (`craft_model::wires`). Each side keeps its wires in the model (`Model::wires`: for each module, one wire for each wire bit, with its members), and the check flattens them through the `inout` ports of the modules in between. A flat wire is the set of its leaves:
 
 - an `inout` port bit of the top (the port name and the bit),
 - an `inout` pin of a library cell instance,
@@ -33,8 +33,8 @@ The mappings read their sides on their own. The RTL mapping reads the connection
 
 ## Evidence
 
-- Cost: each member is a union-find node and the flat result is built once. The model tests are in `crates/sc-equiv-model/tests/it/wires.rs`. The RTL mapping of OpenTitan Earl Grey is refused before the wire check (a strength, `EQV0134`, and an assignment whose element is chosen by an index in a form the mapping does not place, `EQV0101`), so the check has not run on that chip; the netlist side maps with its wires.
-- The agreement tests are `crates/sc-equiv/tests/it/net_wires.rs` (the RTL pads ring against netlists: right, a swapped pad pin, a moved load, a missing driver, logic on a wire), `crates/sc-equiv-word/tests/it/wires.rs` (the Word IR against `WordIr::flat_wires`) and the mapping tests of each side. The mutations that were tried: a load kept as a connection (on each of the three sides), the occurrence ignored in the flat path, a role changed, and the first difference dropped; each fails a test.
+- Cost: each member is a union-find node and the flat result is built once. The model tests are in `crates/craft-model/tests/it/wires.rs`. The RTL mapping of OpenTitan Earl Grey is refused before the wire check (a strength, `EQV0134`, and an assignment whose element is chosen by an index in a form the mapping does not place, `EQV0101`), so the check has not run on that chip; the netlist side maps with its wires.
+- The agreement tests are `crates/fc-equiv/tests/it/net_wires.rs` (the RTL pads ring against netlists: right, a swapped pad pin, a moved load, a missing driver, logic on a wire), `crates/craft-word-model/tests/it/wires.rs` (the Word IR against `WordIr::flat_wires`) and the mapping tests of each side. The mutations that were tried: a load kept as a connection (on each of the three sides), the occurrence ignored in the flat path, a role changed, and the first difference dropped; each fails a test.
 
 ## What would change it
 

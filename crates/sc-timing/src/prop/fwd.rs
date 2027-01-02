@@ -33,9 +33,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
+use craft_api::diag::Diagnostic;
+use craft_db::library::ArcKind as LibArcKind;
+use craft_kernel::{Job, exclusive_scan, for_chunks_mut};
 
 use super::delays::ArcDelays;
 use super::exc;
@@ -1146,7 +1146,7 @@ fn slew_corners(env: &Env<'_>, rec: &ArcRec, out_rf: Rf, top: f64) -> Vec<f64> {
     let mut xs = vec![0.0, top];
     if let Some(t) = &rec.delay[out_rf.idx()] {
         let data = &env.lib.data;
-        let slew = sc_db::library::TableVar::InputSlewPs;
+        let slew = craft_db::library::TableVar::InputSlewPs;
         if t.var1 == Some(slew) {
             xs.extend_from_slice(&data[t.i1.start as usize..t.i1.end as usize]);
         } else if t.var2 == Some(slew) {

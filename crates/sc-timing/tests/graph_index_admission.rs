@@ -1,5 +1,5 @@
 //! The graph prefix admits its complete backing before construction.
-use sc_kernel::Job;
+use craft_kernel::Job;
 use sc_timing::graph::index_build::{
     GraphIndexAdmissionError, GraphIndexPlan, GraphIndexPlanError,
 };
@@ -7,21 +7,21 @@ use sc_timing::source::{build::SourceBuildPlan, input_build::InputBuildPlan};
 use std::cell::Cell;
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
-fn snapshot(ports: usize) -> sc_db::Snapshot {
-    let mut db = sc_db::Db::new();
+fn snapshot(ports: usize) -> craft_db::Snapshot {
+    let mut db = craft_db::Db::new();
     let mut tx = db.begin();
     let top = tx.add_module("top");
     tx.set_top(Some(top))
         .unwrap_or_else(|e| panic!("fixture: {e:?}"));
-    tx.set_libs(sc_db::LibSet {
+    tx.set_libs(craft_db::LibSet {
         corner: String::new(),
         libs: Vec::new(),
     })
     .unwrap_or_else(|e| panic!("fixture: {e:?}"));
     for i in 0..ports {
-        tx.add_port(top, &format!("port{i}"), None, sc_db::PortDir::Output)
+        tx.add_port(top, &format!("port{i}"), None, craft_db::PortDir::Output)
             .unwrap_or_else(|e| panic!("fixture: {e:?}"));
     }
     let _ = tx.commit("graph index admission");
@@ -44,7 +44,7 @@ fn refusal_and_pre_cancel_have_zero_owned_allocations_and_no_work() {
     let job = Job::new(Some(0));
     job.set_total(71);
     let calls = Cell::new(0);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let plan =
             GraphIndexPlan::inspect(&pair, &job).unwrap_or_else(|e| panic!("inspect: {e:?}"));
         let bound = plan.bounds();
@@ -92,7 +92,7 @@ fn nonempty_peak_minus_one_refuses_before_source_ids_and_guard_sees_no_payload()
         .unwrap_or_else(|e| panic!("fixture: {e:?}"));
     let job = Job::new(Some(0));
     let calls = Cell::new(0);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let plan =
             GraphIndexPlan::inspect(&pair, &job).unwrap_or_else(|e| panic!("inspect: {e:?}"));
         let b = plan.bounds();

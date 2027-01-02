@@ -10,7 +10,8 @@
     reason = "tests"
 )]
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
+use craft_kernel::{Job, run_at};
 use sc_grid::TileGrid;
 use sc_grid::congestion::{
     CongestionEstimator, CostClass, DirtySet, EstimatorMeta, LayerDetail, Need, PlacedView, Point2,
@@ -18,7 +19,6 @@ use sc_grid::congestion::{
 };
 use sc_grid::resource::ResourceModel;
 use sc_grid::rudy::{DEMAND_FRAC_BITS, NetBox, RudyEstimator, rudy_boxes};
-use sc_kernel::{Job, run_at};
 
 /// Nets as pin lists in doubled coordinates; `pins` gives them halved and rounded down.
 struct Nets(Vec<Vec<Point2>>);

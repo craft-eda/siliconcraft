@@ -1,20 +1,20 @@
 //! The projection of a design to rectangles: rows, instances, blockages, and on technology layers
 //! pin shapes, I/O pins, cell obstructions, route segments and vias.
 //!
-//! Shapes are placed with `sc_core::geom::place_rect` (cells, LEF/DEF lower-left bounding-box
+//! Shapes are placed with `craft_core::geom::place_rect` (cells, LEF/DEF lower-left bounding-box
 //! convention) and `turn_rect` (vias and I/O pins, about their origin). Route segments follow the
 //! DEF rules of the route segment page: the default extension of a path is half its width for
 //! regular wiring and 0 for special wiring, a `RECT` is itself and a `VIRTUAL` has no metal.
 //! Data a projection cannot place is counted in [`Notes`], never dropped silently.
 
+use craft_core::geom::{Dbu, Orient, Point, Rect, place_rect, sideways, turn_rect};
+use craft_core::id::{InstId, LayerId, NameId, NetId};
+use craft_db::library::Master;
+use craft_db::library::{IoRole, MasterClass, Role};
+use craft_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
+use craft_db::route_tables::{RouteShape, RouteStatus};
+use craft_db::{Cold, Design, LibSet, MasterRef, PlaceStatus};
 use rayon::prelude::*;
-use sc_core::geom::{Dbu, Orient, Point, Rect, place_rect, sideways, turn_rect};
-use sc_core::id::{InstId, LayerId, NameId, NetId};
-use sc_db::library::Master;
-use sc_db::library::{IoRole, MasterClass, Role};
-use sc_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
-use sc_db::route_tables::{RouteShape, RouteStatus};
-use sc_db::{Cold, Design, LibSet, MasterRef, PlaceStatus};
 
 use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, kind};
 
@@ -177,7 +177,7 @@ const INST_CHUNKS: usize = 2;
 /// The columns a job reads, each through the chunks it read last ([`Column::cold`]): a pass over
 /// a design opened lazily keeps none of its rows.
 ///
-/// [`Column::cold`]: sc_db::Column::cold
+/// [`Column::cold`]: craft_db::Column::cold
 struct Readers<'a> {
     inst_alive: Cold<'a, bool>,
     inst_master: Cold<'a, MasterRef>,
@@ -293,7 +293,7 @@ fn context(d: &Design) -> Ctx<'_> {
         cut: libs.map_or_else(Vec::new, |l| {
             l.layers()
                 .iter()
-                .map(|l| l.kind == sc_db::library::LayerKind::Cut)
+                .map(|l| l.kind == craft_db::library::LayerKind::Cut)
                 .collect()
         }),
     }
@@ -612,7 +612,7 @@ fn io_pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     // A pin without a layer is kept on no technology layer.
     let tech = d
         .io_pins
-        .layer_of(sc_core::id::IoPinId::new(pin))
+        .layer_of(craft_core::id::IoPinId::new(pin))
         .map_or(Layer::NONE, |l| c.tech(l, notes));
     push(
         out,
@@ -769,7 +769,7 @@ fn via(c: &Ctx<'_>, r: &mut Readers<'_>, row: u32, out: &mut Vec<Leaf>, notes: &
 /// The technology layers of the archive: those of the library in order, then one named `L<index>`
 /// for each index below `min_len` that the library does not list (shapes refer to it by index).
 pub(crate) fn tech_table(d: &Design, min_len: usize) -> Vec<TechLayer> {
-    use sc_db::library::{Direction, LayerKind};
+    use craft_db::library::{Direction, LayerKind};
     let mut out: Vec<TechLayer> = d
         .libs
         .as_deref()

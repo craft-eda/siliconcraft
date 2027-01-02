@@ -6,11 +6,12 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_db::{RouteKind, RouteStatus, Via, ViaRef};
+use craft_kernel::Ctx;
 use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
 use sc_floorplan::pdn::build::{DefRef, build_replace};
 use sc_floorplan::pdn::check::check_with;
@@ -21,11 +22,10 @@ use sc_floorplan::pdn::plan::{
 };
 use sc_floorplan::pdn::remove::{ShapeUse, remove};
 use sc_floorplan::pdn::supply::supply_nets;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The default power grid plan: rails along the rows and two layers of straps over every
     /// supply net. The defaults are the sky130 high-density plan of the open reference flow.
     pub struct PdnKnobs in "pdn" {
@@ -54,8 +54,8 @@ sc_api::knobs! {
     }
 }
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, PdnKnobs::defs());
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, PdnKnobs::defs());
     reg.add(Box::new(SupplyNetsCmd));
     reg.add(Box::new(PdnPlanCmd));
     reg.add(Box::new(PdnCmd));
@@ -170,10 +170,10 @@ impl Command<Ctx> for SupplyNetsCmd {
         let mut t = ctx.db.begin();
         let applied = (|| {
             for n in &plan.add_nets {
-                t.add_net(sc_db::ROOT_SCOPE, n, top)?;
+                t.add_net(craft_db::ROOT_SCOPE, n, top)?;
             }
             t.set_extension(Arc::new(plan.data.clone()))?;
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);
@@ -880,7 +880,7 @@ floorplan.pdn -strategies core_ring -replace true -label again
                         d.top,
                         d.rects
                             .iter()
-                            .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))
+                            .map(|&(l, r)| craft_db::library::Shape::unmasked(l, r))
                             .collect(),
                         d.params.as_ref(),
                     )?,
@@ -895,18 +895,18 @@ floorplan.pdn -strategies core_ring -replace true -label again
                     DefRef::New(i) => ids[i],
                 };
                 t.add_via(Via {
-                    mask: sc_core::mask::ViaMask::NONE,
+                    mask: craft_core::mask::ViaMask::NONE,
                     net: v.net,
                     via: ViaRef::Design(def),
                     at: v.at,
-                    orient: sc_core::geom::Orient::N,
+                    orient: craft_core::geom::Orient::N,
                     kind: RouteKind::Special,
                     status: RouteStatus::Fixed,
                     shape: v.shape,
                 })?;
             }
             t.set_extension(Arc::new(plan.data.clone()))?;
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);
@@ -1268,7 +1268,7 @@ floorplan.pdn_remove -use stripe -label remove
                 t.delete_via_def(d)?;
             }
             t.set_extension(Arc::new(plan.data.clone()))?;
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

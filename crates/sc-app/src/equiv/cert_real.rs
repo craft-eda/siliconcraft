@@ -13,15 +13,15 @@ use std::time::Duration;
 
 use super::meter::JobMeter;
 use super::runner::{ProcessRunner, TOOLS_VAR};
-use sc_equiv::budget::Budget;
-use sc_equiv::cones::Fault;
-use sc_equiv::model::ir::{Edge, Level};
-use sc_equiv::model::rules::Rules;
-use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{FrontendJob, NetlistJob, Report, run_frontend, run_netlist_with_faults};
-use sc_equiv::runner::{Runner, Tool};
-use sc_equiv::verdict::{BitStatus, RunStatus};
-use sc_kernel::Job;
+use craft_kernel::Job;
+use fc_equiv::budget::Budget;
+use fc_equiv::cones::Fault;
+use fc_equiv::model::ir::{Edge, Level};
+use fc_equiv::model::rules::Rules;
+use fc_equiv::model::seq::ClockSpec;
+use fc_equiv::run::{FrontendJob, NetlistJob, Report, run_frontend, run_netlist_with_faults};
+use fc_equiv::runner::{Runner, Tool};
+use fc_equiv::verdict::{BitStatus, RunStatus};
 
 fn runner() -> ProcessRunner {
     ProcessRunner::from_env().unwrap_or_else(|e| {
@@ -55,7 +55,7 @@ fn pin_check_covers_the_check_script() {
 }
 
 fn ast(case: &str) -> Vec<u8> {
-    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-rtl/tests/ast");
+    let dir = Path::new(crate::manifest_dir()).join("../fc-rtl/tests/ast");
     std::fs::read(dir.join(format!("{case}.json"))).unwrap()
 }
 
@@ -87,8 +87,8 @@ fn job(dir: &Path, case: &str, word: &str) -> FrontendJob {
         bmc_depth: 4,
         x_rate_limit: (1, 2),
         seed: 7,
-        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
+        unroll_cap: fc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        gold_mul: fc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
     }
@@ -205,7 +205,7 @@ fn run_facts(dir: &tempfile::TempDir, faults: &[Fault]) -> Report {
     run_netlist_with_faults(&j, &runner(), &meter, &Rules::exact(), faults)
 }
 
-/// The solver answers claims, and `sc-lrat` checks its proofs.
+/// The solver answers claims, and `craft-lrat` checks its proofs.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn accepts_a_certificate_with_a_fact_that_the_solver_decides() {
@@ -243,7 +243,7 @@ fn the_time_limit_stops_the_solver() {
     let cert = dir.path().join("equiv/cert");
     let script = runner().identify(Tool::Certifaiger).unwrap().path;
     let check = |time| {
-        sc_equiv::cert::check_cones(
+        fc_equiv::cert::check_cones(
             (&script, &runner()),
             [
                 &cert.join("step.aig"),

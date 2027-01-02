@@ -47,9 +47,9 @@
 //! all linear in the changed cells or the window rows and small next to the Abacus work around
 //! them: the merge of the window intervals, the grouping of the tiles and the apply loop.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_kernel::{Job, map_range, sort_by_key, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_kernel::{Job, map_range, sort_by_key, try_map};
 
 use crate::codes::{ILLEGAL_RESULT, NO_SEGMENT, WINDOW_PARAMS};
 use crate::model::{PlaceModel, Segment};

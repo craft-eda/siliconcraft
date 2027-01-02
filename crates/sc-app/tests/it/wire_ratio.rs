@@ -9,12 +9,12 @@
     reason = "test code"
 )]
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-fn placed() -> sc_kernel::Ctx {
+fn placed() -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs() {
@@ -40,7 +40,7 @@ fn placed() -> sc_kernel::Ctx {
     ctx
 }
 
-fn check(ctx: &mut sc_kernel::Ctx, extra: &Value) -> Value {
+fn check(ctx: &mut craft_kernel::Ctx, extra: &Value) -> Value {
     let mut p = json!({"require": "report"});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -111,7 +111,7 @@ fn the_notes_and_metrics_carry_the_values() {
         "{}",
         n.message
     );
-    assert_eq!(n.severity(), sc_api::diag::Severity::Note);
+    assert_eq!(n.severity(), craft_api::diag::Severity::Note);
     let s = note("PLC0113");
     // 20 cells in a core of 29.9 by 10.88 um: the utilisation counts every instance.
     let util = out["utilisation_with_taps"].as_f64().unwrap();
@@ -134,7 +134,7 @@ fn the_notes_and_metrics_carry_the_values() {
     assert!(codes_of(&diags).iter().all(|c| c != "PLC0115"));
 }
 
-fn codes_of<K, N>(diags: &[(K, N, sc_api::diag::Diagnostic)]) -> Vec<String> {
+fn codes_of<K, N>(diags: &[(K, N, craft_api::diag::Diagnostic)]) -> Vec<String> {
     diags
         .iter()
         .map(|d| d.2.code().as_str().to_owned())
@@ -157,8 +157,8 @@ fn without_the_layers_there_is_no_ratio_and_a_note() {
 #[test]
 fn the_values_do_not_depend_on_the_thread_count() {
     let mut a = placed();
-    let one = sc_kernel::run_at(1, || check(&mut a, &layers())).unwrap();
+    let one = craft_kernel::run_at(1, || check(&mut a, &layers())).unwrap();
     let mut b = placed();
-    let eight = sc_kernel::run_at(8, || check(&mut b, &layers())).unwrap();
+    let eight = craft_kernel::run_at(8, || check(&mut b, &layers())).unwrap();
     assert_eq!(one.to_string(), eight.to_string());
 }

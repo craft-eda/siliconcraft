@@ -1893,14 +1893,14 @@ fn whole_ps(id: &str, clock: &str, ps: f64) -> Result<u64> {
 pub(crate) fn knobs(
     slang_flags: &[String],
     frontend_flags: &[String],
-) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
-    use sc_api::knob::KnobValue;
+) -> Result<Vec<(String, craft_api::knob::KnobValue)>> {
+    use craft_api::knob::KnobValue;
     let mut out: Vec<(String, KnobValue)> = Vec::new();
     let mut set = |name: &str, v: KnobValue| {
         out.retain(|(n, _)| n != name);
         out.push((name.to_owned(), v));
     };
-    let formats = &sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS;
+    let formats = &craft_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS;
     let mut i = 0;
     while i < slang_flags.len() {
         let f = slang_flags[i].as_str();
@@ -1968,14 +1968,14 @@ impl Variant {
     ///
     /// # Errors
     /// An option has no meaning for our frontend yet.
-    pub(crate) fn knobs(&self) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
+    pub(crate) fn knobs(&self) -> Result<Vec<(String, craft_api::knob::KnobValue)>> {
         let mut k = knobs(&self.slang_flags, &self.frontend_flags)?;
         // The package defines `SYNTHESIS` itself where it needs it (with its value), so the
         // frontend does not define it a second time.
         if self.defines.contains_key("SYNTHESIS") {
             k.push((
                 "frontend.synthesis_define".to_owned(),
-                sc_api::knob::KnobValue::Bool(false),
+                craft_api::knob::KnobValue::Bool(false),
             ));
         }
         Ok(k)
@@ -2702,7 +2702,7 @@ mod tests {
 
     #[test]
     fn the_flags_of_the_package_become_knobs_in_the_order_of_the_manifest() {
-        use sc_api::knob::KnobValue::{Bool, Int, Str};
+        use craft_api::knob::KnobValue::{Bool, Int, Str};
         let slang = strings(&[
             "--compat=vcs",
             "--allow-use-before-declare",
@@ -2750,7 +2750,7 @@ mod tests {
         let mut v = variant("a.v");
         let off = (
             "frontend.synthesis_define".to_owned(),
-            sc_api::knob::KnobValue::Bool(false),
+            craft_api::knob::KnobValue::Bool(false),
         );
         assert!(v.knobs().unwrap().contains(&off));
         v.defines.remove("SYNTHESIS");

@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point};
+use craft_core::geom::{Orient, Point};
+use craft_db::{MasterRef, PlaceStatus};
 use sc_ctree::{ClockTreeRecord, Obj, Role, State, UserData};
-use sc_db::{MasterRef, PlaceStatus};
 
 use crate::common::{cell, pin_of};
 use crate::sample::{adopted, record, sources};
 
 /// The record adopted again from the design as it is: what the hook must give.
-fn fresh(db: &sc_db::Db, s: &crate::sample::Sample) -> ClockTreeRecord {
+fn fresh(db: &craft_db::Db, s: &crate::sample::Sample) -> ClockTreeRecord {
     let d = db.snapshot().design;
     sc_ctree::adopt(&d, &sources(s), Arc::new(UserData::default()))
         .unwrap()
@@ -23,7 +23,7 @@ fn a_commit_that_does_not_touch_a_tree_keeps_the_value() {
     let before = Arc::clone(&s.db.snapshot().design.extensions["ctree"]);
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let x = t.add_net(sc_db::ROOT_SCOPE, "x", top).unwrap();
+    let x = t.add_net(craft_db::ROOT_SCOPE, "x", top).unwrap();
     cell(
         &mut t,
         top,
@@ -75,7 +75,7 @@ fn resize_move_insert_and_remove_of_repeaters_are_absorbed() {
     let r1clk = pin_of(&s.db, s.r[1], "CLK");
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(r1clk, Some(m)).unwrap();
     let nb = cell(
         &mut t,
@@ -153,7 +153,7 @@ fn a_gate_put_on_a_clock_net_drops_the_trees_with_a_note_naming_it() {
     let r1clk = pin_of(&s.db, s.r[1], "CLK");
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(r1clk, Some(m)).unwrap();
     cell(
         &mut t,
@@ -294,7 +294,7 @@ fn a_repeater_whose_output_is_connected_takes_its_new_loads() {
     assert_eq!(rec.trees()[n.tree as usize].net(n.node), None);
     let x = pin_of(&s.db, dummy, "X");
     let mut t = s.db.begin();
-    let m = t.add_net(sc_db::ROOT_SCOPE, "m", top).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "m", top).unwrap();
     t.connect(x, Some(m)).unwrap();
     let late = cell(
         &mut t,
@@ -315,16 +315,16 @@ fn a_repeater_whose_output_is_connected_takes_its_new_loads() {
 /// The sample with a second clock port `clk2` driving register `q2`.
 fn two_clocks() -> (
     crate::sample::Sample,
-    sc_core::id::PortId,
-    sc_core::id::NetId,
-    sc_core::id::InstId,
+    craft_core::id::PortId,
+    craft_core::id::NetId,
+    craft_core::id::InstId,
 ) {
     let mut s = crate::sample::build();
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
-    let clk2 = t.add_net(sc_db::ROOT_SCOPE, "clk2", top).unwrap();
+    let clk2 = t.add_net(craft_db::ROOT_SCOPE, "clk2", top).unwrap();
     let port = t
-        .add_port(top, "clk2", None, sc_db::PortDir::Input)
+        .add_port(top, "clk2", None, craft_db::PortDir::Input)
         .unwrap();
     t.connect_port(port, Some(clk2)).unwrap();
     let q2 = cell(
@@ -389,9 +389,9 @@ fn a_sink_moved_to_another_tree_is_absorbed_and_trees_that_meet_are_dropped() {
 
 #[test]
 fn io_pin_edits_of_a_port_node_move_it() {
-    use sc_core::geom::Rect;
+    use craft_core::geom::Rect;
     let (mut s, _) = adopted();
-    let root = |db: &sc_db::Db| {
+    let root = |db: &craft_db::Db| {
         let r = record(db);
         let f = r.find(Obj::Port(s.clk_port)).unwrap();
         r.trees()[f.tree as usize].at(f.node)
@@ -426,12 +426,14 @@ fn io_pin_edits_of_a_port_node_move_it() {
 fn a_record_on_a_design_without_a_library_drops_with_its_own_code() {
     // A record in a design with no library set, as a crafted checkpoint could give.
     let (_, rec) = adopted();
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let clk = t.add_net(sc_db::ROOT_SCOPE, "clk", top).unwrap();
-    let port = t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+    let clk = t.add_net(craft_db::ROOT_SCOPE, "clk", top).unwrap();
+    let port = t
+        .add_port(top, "clk", None, craft_db::PortDir::Input)
+        .unwrap();
     t.connect_port(port, Some(clk)).unwrap();
     t.set_extension(Arc::new(rec)).unwrap();
     let _ = t.commit("crafted");

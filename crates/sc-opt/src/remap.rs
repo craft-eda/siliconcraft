@@ -31,18 +31,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_api::progress::{Kind, remap_timing_iter};
-use sc_bit::{BIT, BitIr};
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_api::progress::{Kind, remap_timing_iter};
+use craft_bit::{BIT, BitIr};
+use craft_core::id::{InstId, LibCellId};
+use craft_db::MasterRef;
+use craft_kernel::{Analyses, Cx, Env, Job, fail_in};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
+use craft_sat::SatKnobs;
 use sc_buffer::Sizes;
 use sc_check::CheckKnobs;
-use sc_core::id::{InstId, LibCellId};
-use sc_db::MasterRef;
-use sc_kernel::{Analyses, Cx, Env, Job, fail_in};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
-use sc_sat::SatKnobs;
 use sc_synth::NetlistSubject;
 use sc_synth::rewrite::{
     Contest, EngineState, Flow, Next, NoopWhy, RemapGenerator, RoundEdit, RoundError, RoundHooks,
@@ -90,7 +90,7 @@ pub struct FitTimer<'a> {
     /// The scenarios the move is judged in, in order.
     pub scenarios: &'a [sc_timing::types::Scenario],
     /// The placement of the last sync of the timer.
-    pub place: &'a dyn sc_db::PlacementView,
+    pub place: &'a dyn craft_db::PlacementView,
     /// The estimator of the wires of the timer (its scratch masters are put back).
     pub wires: &'a mut sc_timing::Estimator,
     /// The setup slack in ps an endpoint is held to: one at or above it stays at or above it,
@@ -114,9 +114,9 @@ pub struct FitTimer<'a> {
 /// a move depend on the moves accepted before it.
 pub fn downsize_fits(
     timing: &mut GainView,
-    place: &dyn sc_db::PlacementView,
+    place: &dyn craft_db::PlacementView,
     inst: InstId,
-    to: sc_core::id::LibCellId,
+    to: craft_core::id::LibCellId,
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<bool, Diagnostic> {
@@ -152,7 +152,7 @@ pub enum Fit {
 pub fn downsize_fits_on(
     on: &mut FitTimer<'_>,
     inst: InstId,
-    to: sc_core::id::LibCellId,
+    to: craft_core::id::LibCellId,
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<bool, Diagnostic> {
@@ -170,7 +170,7 @@ pub fn downsize_fits_on(
 pub fn downsize_judged_on(
     on: &mut FitTimer<'_>,
     inst: InstId,
-    to: sc_core::id::LibCellId,
+    to: craft_core::id::LibCellId,
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<Fit, Diagnostic> {
@@ -193,7 +193,7 @@ pub fn downsize_judged_on(
 /// As [`downsize_fits`].
 pub fn downsize_set_room_on(
     on: &mut FitTimer<'_>,
-    moves: &[(InstId, sc_core::id::LibCellId)],
+    moves: &[(InstId, craft_core::id::LibCellId)],
     budget: &mut SlackBudget,
     job: &Job,
 ) -> Result<(Fit, f64), Diagnostic> {
@@ -503,7 +503,7 @@ pub fn run(cx: &mut Cx<'_>, an: &mut Analyses) -> Result<RemapTimingOut, Diagnos
 fn undo_run(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    start: sc_kernel::Mark,
+    start: craft_kernel::Mark,
     e: &mut Diagnostic,
 ) -> Diagnostic {
     if let Err(u) = an.back_to(cx.db, start, &mut []) {
@@ -518,7 +518,7 @@ fn undo_run(
 /// The definitions of the blocks when the design is remapped as units: the remap is enabled and a
 /// module has several instances, each such module being a block (`sc_synth::block_units`).
 /// The check of `opt.remap_timing.enabled` comes first, so a disabled remap builds nothing.
-fn unit_defs(cx: &Cx<'_>) -> Result<Option<Vec<sc_core::id::ModuleId>>, Diagnostic> {
+fn unit_defs(cx: &Cx<'_>) -> Result<Option<Vec<craft_core::id::ModuleId>>, Diagnostic> {
     if !OptRemapTimingKnobs::from_values(&cx.env.knobs)?.enabled {
         return Ok(None);
     }
@@ -546,7 +546,7 @@ fn unit_defs(cx: &Cx<'_>) -> Result<Option<Vec<sc_core::id::ModuleId>>, Diagnost
 fn run_units(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    defs: &[sc_core::id::ModuleId],
+    defs: &[craft_core::id::ModuleId],
 ) -> Result<RemapTimingOut, Diagnostic> {
     let start = an.mark(cx.db, &mut []);
     match units_body(cx, an, defs) {
@@ -558,9 +558,9 @@ fn run_units(
 fn units_body(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
-    defs: &[sc_core::id::ModuleId],
+    defs: &[craft_core::id::ModuleId],
 ) -> Result<RemapTimingOut, Diagnostic> {
-    use sc_core::names::NameLookup as _;
+    use craft_core::names::NameLookup as _;
     let unseeded = armed(RemapUnitFault::Unseeded);
     let top_keeps_blocks = armed(RemapUnitFault::TopKeepsBlocks);
     let stale_top_seeds = armed(RemapUnitFault::StaleTopSeeds);
@@ -569,11 +569,11 @@ fn units_body(
         crate::area::design_area(&snap0)?,
         two_output_cells(&snap0.design),
     );
-    let name_of = |d: &sc_db::Design, m: sc_core::id::ModuleId| {
+    let name_of = |d: &craft_db::Design, m: craft_core::id::ModuleId| {
         d.name(*d.modules.name.get(m.raw())).to_owned()
     };
     let counts = crate::units::definition_instance_counts(&snap0.design);
-    let instances = |m: sc_core::id::ModuleId| counts.get(&m).copied().unwrap_or(0);
+    let instances = |m: craft_core::id::ModuleId| counts.get(&m).copied().unwrap_or(0);
     let mut units = crate::units::Units::build(cx.env, cx.db, defs, false)
         .map_err(crate::units::needs_copies_first)?;
     let mut rows_out: Vec<UnitRemap> = Vec::with_capacity(defs.len() + 1);
@@ -617,7 +617,7 @@ fn units_body(
     } else {
         second.for_top
     };
-    let frozen: Vec<sc_core::id::ModuleId> = if top_keeps_blocks {
+    let frozen: Vec<craft_core::id::ModuleId> = if top_keeps_blocks {
         Vec::new()
     } else {
         let mut f: Vec<_> = units
@@ -792,7 +792,7 @@ impl Pass<NetlistSubject> for RemapTiming {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = None;
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = run(
             &mut Cx {
                 db: subject.db_mut(),
@@ -800,7 +800,7 @@ impl Pass<NetlistSubject> for RemapTiming {
             },
             &mut an,
         );
-        self.out = Some(sc_kernel::put_back(env, an, r)?);
+        self.out = Some(craft_kernel::put_back(env, an, r)?);
         Ok(())
     }
 }
@@ -824,7 +824,7 @@ pub struct UnitRun<'a> {
     pub unit: Option<(bool, sc_timing::Seeding)>,
     /// The modules whose gates no round may change, ascending: the members of the blocks that the top unit
     /// cuts. The timer of that unit has no gate of them.
-    pub frozen: &'a [sc_core::id::ModuleId],
+    pub frozen: &'a [craft_core::id::ModuleId],
 }
 
 impl UnitRun<'_> {
@@ -924,7 +924,7 @@ fn show_ps(v: Option<f64>) -> String {
 }
 
 /// The count of cells with two outputs in the design.
-fn two_output_cells(d: &sc_db::Design) -> u64 {
+fn two_output_cells(d: &craft_db::Design) -> u64 {
     let Some(libs) = d.libs.as_deref() else {
         return 0;
     };
@@ -936,7 +936,7 @@ fn two_output_cells(d: &sc_db::Design) -> u64 {
                 .master(c)
                 .pins
                 .iter()
-                .filter(|p| p.direction == sc_db::library::PinDirection::Output)
+                .filter(|p| p.direction == craft_db::library::PinDirection::Output)
                 .count()
                 > 1
         {
@@ -953,7 +953,7 @@ fn forms(
     env: &mut Env,
     mode: &str,
     line: &CellLine,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     lib: &MatchLib,
 ) -> Option<Decompose> {
     if mode == "none" || sc_synth::rewrite::Hooks::current().no_forms() {
@@ -1315,9 +1315,9 @@ fn body(
 /// seeds, so it would hold a stale timer of the unit).
 fn end_timer(
     an: &mut Analyses,
-    db: &sc_db::Db,
+    db: &craft_db::Db,
     unit: &UnitRun<'_>,
-    prov: sc_kernel::Lease<Timing>,
+    prov: craft_kernel::Lease<Timing>,
 ) {
     if unit.unit.is_some() {
         an.discard(prov);
@@ -1351,7 +1351,7 @@ struct RemapRounds<'a> {
     made: BTreeSet<InstId>,
     blocked: &'a mut crate::Blocked,
     noted_epsilon: &'a mut bool,
-    marks: &'a sc_db::dont_touch::DontTouch,
+    marks: &'a craft_db::dont_touch::DontTouch,
     sizes: &'a Sizes,
     gain_target: f64,
     /// The band inside which the two ways of a round have the same worst slack
@@ -1413,7 +1413,7 @@ impl RoundHooks for RemapRounds<'_> {
         true
     }
 
-    fn notes(&mut self, env: &mut sc_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
+    fn notes(&mut self, env: &mut craft_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
         emit_notes(env, rep, self.noted_epsilon);
     }
 
@@ -1655,7 +1655,7 @@ impl RoundHooks for RemapRounds<'_> {
         self.tie_band_fs
     }
 
-    fn contested(&mut self, env: &mut sc_kernel::Env, round: u32, c: &Contest) {
+    fn contested(&mut self, env: &mut craft_kernel::Env, round: u32, c: &Contest) {
         env.emit(Diagnostic::new(REMAP_BOTH_WAYS, both_ways_text(round, c)));
     }
 
@@ -1690,7 +1690,7 @@ pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
     MapOpts {
         cut_size: u8::try_from(map.cut_size).unwrap_or(4),
         priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
-        node_limit: sc_bit::MAX_NODES,
+        node_limit: craft_bit::MAX_NODES,
         multi_output: map.multi_output == "on",
         scan: None,
         exact_passes: 2,
@@ -1779,7 +1779,7 @@ impl RoundHooks for AreaRemap<'_> {
         (&mut *self.prov, &mut *self.st)
     }
 
-    fn notes(&mut self, env: &mut sc_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
+    fn notes(&mut self, env: &mut craft_kernel::Env, _: Option<&NoopWhy>, rep: &ScopeReport) {
         emit_notes(env, rep, self.noted_epsilon);
     }
 
@@ -1895,7 +1895,7 @@ impl RoundHooks for AreaRemap<'_> {
 }
 
 /// Emits the notes of a round, the note about the epsilon (`SYN0461`, `SYN0465`) once.
-fn emit_notes(env: &mut sc_kernel::Env, rep: &ScopeReport, noted_epsilon: &mut bool) {
+fn emit_notes(env: &mut craft_kernel::Env, rep: &ScopeReport, noted_epsilon: &mut bool) {
     for n in &rep.notes {
         let epsilon = matches!(n.code().as_str(), "SYN0461" | "SYN0465");
         if epsilon && *noted_epsilon {
@@ -1951,7 +1951,7 @@ pub fn no_worse_above(now: &Figures, base: &Figures, floor_fixed: i64) -> bool {
 
 /// Whether the drive `to` is below `floor`, the master a cell that only grows had before the
 /// round (none for a cell the round made): smaller by area.
-fn below_floor(libs: &sc_db::LibSet, floor: Option<LibCellId>, to: LibCellId) -> bool {
+fn below_floor(libs: &craft_db::LibSet, floor: Option<LibCellId>, to: LibCellId) -> bool {
     floor.is_some_and(|f| {
         let area = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
         area(to) < area(f) - 1e-9
@@ -2001,7 +2001,7 @@ fn recover_area(
             break;
         };
         // One placement view for the pass: the committed design as it is now.
-        let place = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
+        let place = craft_db::DesignPlacement::of(ctx.db.id(), &snap);
         let area = |c: LibCellId| libs.master(c).area_um2.unwrap_or(0.0);
         let mut budget = SlackBudget::default();
         let mut picks: Vec<(InstId, LibCellId)> = Vec::new();
@@ -2082,9 +2082,9 @@ fn recover_area(
 fn take_back(
     ctx: &mut Cx<'_>,
     an: &mut Analyses,
-    mark: sc_kernel::Mark,
+    mark: craft_kernel::Mark,
     prov: &mut GainView,
-    held: &mut [&mut dyn sc_kernel::Rollback],
+    held: &mut [&mut dyn craft_kernel::Rollback],
     code: &Code,
     what: &str,
 ) -> Result<(), Diagnostic> {
@@ -2192,7 +2192,7 @@ mod tests {
 #[cfg(test)]
 mod model_tests {
     use super::*;
-    use sc_api::knob::{KnobValue, KnobValues};
+    use craft_api::knob::{KnobValue, KnobValues};
     use sc_synth::WireModel as _;
 
     #[test]

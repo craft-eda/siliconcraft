@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_core::id::InstId;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_core::id::InstId;
+use craft_kernel::Ctx;
 use sc_dft::ScanRecord;
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, flow_with, proved, registry, rig, stage};
@@ -115,9 +115,9 @@ fn an_inserted_cell_on_a_functional_cone_is_an_error() {
             .map(InstId::new)
             .find(|&i| {
                 d.insts.is_alive(i)
-                    && matches!(*d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(m)
+                    && matches!(*d.insts.master.get(i.raw()), craft_db::MasterRef::LibCell(m)
                         if libs.master(m).seq.is_none()
-                            && libs.master(m).class == sc_db::library::MasterClass::Core
+                            && libs.master(m).class == craft_db::library::MasterClass::Core
                             && !libs.master(m).name.contains("conb"))
             })
             .unwrap();
@@ -174,7 +174,7 @@ fn dft_check_fails_a_cut_link_and_names_chain_and_position() {
         let rec = ScanRecord::of(d).unwrap();
         let pin = rec.chains[0].cells[1].si;
         let net = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.nets.is_alive(n) && d.net_name(n) == "d" && d.nets.bit_of(n) == Some(0))
             .unwrap();
         (pin, net)
@@ -194,7 +194,7 @@ fn dft_check_fails_a_cut_link_and_names_chain_and_position() {
 
 /// Puts the cells of `chain` (`(cell, output pin)`, input pin `A`) in series on the net that the
 /// pin `pin` reads: the pin then reads the output of the last cell.
-fn buffer_pin(c: &mut Ctx, pin: sc_core::id::PinId, chain: &[(&str, &str)]) {
+fn buffer_pin(c: &mut Ctx, pin: craft_core::id::PinId, chain: &[(&str, &str)]) {
     let (inst, old, name) = {
         let snap = c.db.snapshot();
         let d = &snap.design;
@@ -207,15 +207,15 @@ fn buffer_pin(c: &mut Ctx, pin: sc_core::id::PinId, chain: &[(&str, &str)]) {
     let mut net = old;
     for (k, (cell, out)) in chain.iter().enumerate() {
         let onet = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_{k}_o"), parent)
+            .add_net(craft_db::ROOT_SCOPE, &format!("{name}_{k}_o"), parent)
             .unwrap();
         let lc = t.design().libs.as_deref().unwrap().cell(cell).unwrap();
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("{name}_{k}"),
                 parent,
-                sc_db::MasterRef::LibCell(lc),
+                craft_db::MasterRef::LibCell(lc),
             )
             .unwrap();
         let a = t.add_pin(i, "A").unwrap();
@@ -224,9 +224,9 @@ fn buffer_pin(c: &mut Ctx, pin: sc_core::id::PinId, chain: &[(&str, &str)]) {
         t.connect(x, Some(onet)).unwrap();
         t.place(
             i,
-            sc_core::geom::Point { x: 0, y: 0 },
-            sc_core::geom::Orient::N,
-            sc_db::PlaceStatus::Unplaced,
+            craft_core::geom::Point { x: 0, y: 0 },
+            craft_core::geom::Orient::N,
+            craft_db::PlaceStatus::Unplaced,
         )
         .unwrap();
         net = onet;
@@ -251,7 +251,7 @@ fn proves_after(edit: impl FnOnce(&mut Ctx)) {
     assert_eq!(out["links_undecided"], 0, "{out}");
 }
 
-fn si_pins(c: &Ctx) -> Vec<sc_core::id::PinId> {
+fn si_pins(c: &Ctx) -> Vec<craft_core::id::PinId> {
     let snap = c.db.snapshot();
     let rec = ScanRecord::of(&snap.design).unwrap();
     rec.chains
@@ -282,13 +282,13 @@ fn synth_check_proves_a_stitched_netlist_with_an_inverter_pair_on_a_link() {
 fn synth_check_proves_with_a_buffered_scan_enable() {
     proves_after(|c| {
         // Every reader of the scan enable port reads it through a buffer.
-        let pins: Vec<sc_core::id::PinId> = {
+        let pins: Vec<craft_core::id::PinId> = {
             let snap = c.db.snapshot();
             let d = &snap.design;
             let rec = ScanRecord::of(d).unwrap();
             let se = d.ports.net_of(rec.ports.scan_enable).unwrap();
             (0..d.pins.len())
-                .map(sc_core::id::PinId::new)
+                .map(craft_core::id::PinId::new)
                 .filter(|&p| {
                     *d.pins.alive.get(p.raw())
                         && d.insts.is_alive(*d.pins.inst.get(p.raw()))

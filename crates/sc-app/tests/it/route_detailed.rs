@@ -3,17 +3,17 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::Knobs as _;
-use sc_db::RouteKind;
+use craft_api::knob::Knobs as _;
+use craft_db::RouteKind;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-pub(crate) fn placed() -> sc_kernel::Ctx {
+pub(crate) fn placed() -> craft_kernel::Ctx {
     placed_with(sclib(&standard()))
 }
 
-fn placed_with(lib: &str) -> sc_kernel::Ctx {
+fn placed_with(lib: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -27,7 +27,7 @@ fn placed_with(lib: &str) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,
@@ -49,11 +49,11 @@ fn placed_with(lib: &str) -> sc_kernel::Ctx {
     ctx
 }
 
-fn routed() -> (sc_kernel::Ctx, serde_json::Value) {
+fn routed() -> (craft_kernel::Ctx, serde_json::Value) {
     routed_with(sclib(&standard()))
 }
 
-fn routed_with(lib: &str) -> (sc_kernel::Ctx, serde_json::Value) {
+fn routed_with(lib: &str) -> (craft_kernel::Ctx, serde_json::Value) {
     let reg = standard();
     let mut ctx = placed_with(lib);
     run(
@@ -209,7 +209,7 @@ fn each_iteration_of_the_repair_records_one_set_of_metrics_in_order() {
 fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
     use std::collections::BTreeMap;
 
-    use sc_db::ViaRef;
+    use craft_db::ViaRef;
     let (mut ctx, out) = routed();
     let (_, metrics) = ctx.env.events.take_sorted();
     let counted: Vec<(u32, u64)> = metrics
@@ -246,11 +246,11 @@ fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
-    let name = |l: sc_core::id::LayerId| libs.layers()[l.index()].name.clone();
+    let name = |l: craft_core::id::LayerId| libs.layers()[l.index()].name.clone();
     let mut wire: BTreeMap<String, u64> = BTreeMap::new();
     for r in 0..d.segs.len() {
         if *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular {
-            let s = d.segs.row(sc_core::id::SegId::new(r));
+            let s = d.segs.row(craft_core::id::SegId::new(r));
             let len = (s.a.x - s.b.x).unsigned_abs() + (s.a.y - s.b.y).unsigned_abs();
             *wire.entry(name(s.layer)).or_default() += u64::from(len);
         }
@@ -258,7 +258,7 @@ fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
     let mut vias: BTreeMap<String, u64> = BTreeMap::new();
     for r in 0..d.vias.len() {
         if *d.vias.alive.get(r) && *d.vias.kind.get(r) == RouteKind::Regular {
-            let bottom = match d.vias.row(sc_core::id::ViaId::new(r)).via {
+            let bottom = match d.vias.row(craft_core::id::ViaId::new(r)).via {
                 ViaRef::Lib(i) => libs.vias()[i as usize].bottom,
                 ViaRef::Design(def) => *d.via_defs.bottom.get(def.raw()),
             };
@@ -388,7 +388,7 @@ fn without_the_repair_pass_one_has_the_final_count() {
     let mut ctx = placed();
     ctx.env.knobs.insert(
         "route.detailed.iterations".to_owned(),
-        sc_api::knob::KnobValue::Int(0),
+        craft_api::knob::KnobValue::Int(0),
     );
     // A value given by a flow wins over the level of effort.
     ctx.env.knobs.mark_given("route.detailed.iterations");
@@ -491,7 +491,7 @@ fn the_def_it_writes_reads_back_with_the_same_wiring() {
 #[test]
 fn the_route_is_the_same_at_any_thread_count() {
     let wiring = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (ctx, out) = routed();
             let snap = ctx.db.snapshot();
             let d = &snap.design;
@@ -542,7 +542,7 @@ fn a_net_with_one_cell_pin_is_not_routed_with_or_without_the_repair_of_access_po
         .unwrap();
         ctx.env.knobs.insert(
             "route.detailed.repair_access".into(),
-            sc_api::knob::KnobValue::Bool(repair_access),
+            craft_api::knob::KnobValue::Bool(repair_access),
         );
         let out = run(&reg, "route.detailed", &mut ctx, json!({})).unwrap();
         assert_eq!(out["opens"].as_u64(), Some(0), "{out}");
@@ -576,9 +576,9 @@ fn a_net_with_one_cell_pin_is_not_routed_with_or_without_the_repair_of_access_po
 /// The DEF text and the output of a `route.detailed` run on the global route of the 20-cell
 /// design, with `knobs` set and `params` given.
 fn detailed_with(
-    knobs: &[(&str, sc_api::knob::KnobValue)],
+    knobs: &[(&str, craft_api::knob::KnobValue)],
     params: serde_json::Value,
-) -> Result<(String, serde_json::Value), sc_api::diag::Diagnostic> {
+) -> Result<(String, serde_json::Value), craft_api::diag::Diagnostic> {
     let reg = standard();
     let mut ctx = placed();
     run(
@@ -596,7 +596,7 @@ fn detailed_with(
     ] {
         ctx.env
             .knobs
-            .insert(name.to_owned(), sc_api::knob::KnobValue::Int(v));
+            .insert(name.to_owned(), craft_api::knob::KnobValue::Int(v));
         ctx.env.knobs.mark_given(name);
     }
     for (name, v) in knobs {
@@ -618,7 +618,7 @@ fn detailed_with(
 
 #[test]
 fn a_run_resumed_at_a_row_writes_the_def_of_the_run_that_saved_the_rows() {
-    use sc_api::knob::KnobValue::{Bool, Int};
+    use craft_api::knob::KnobValue::{Bool, Int};
     let dir = tempfile::tempdir().unwrap();
     let rows = dir.path().join("rows.bin").display().to_string();
     // The whole run, the run cut after row 1 that saves its rows, and the run that goes on.
@@ -638,7 +638,7 @@ fn a_run_resumed_at_a_row_writes_the_def_of_the_run_that_saved_the_rows() {
     );
     assert!(std::path::Path::new(&rows).exists());
     for threads in [1, 16] {
-        let (def, out) = sc_kernel::run_at(threads, || {
+        let (def, out) = craft_kernel::run_at(threads, || {
             detailed_with(
                 &[("route.detailed.start_row", Int(2))],
                 json!({"rows_in": rows}),
@@ -658,8 +658,8 @@ fn a_run_resumed_at_a_row_writes_the_def_of_the_run_that_saved_the_rows() {
 
 #[test]
 fn the_saved_rows_knobs_and_files_must_go_together() {
-    use sc_api::knob::KnobValue::{Bool, Int};
-    let refused = |knobs: &[(&str, sc_api::knob::KnobValue)], params: serde_json::Value| {
+    use craft_api::knob::KnobValue::{Bool, Int};
+    let refused = |knobs: &[(&str, craft_api::knob::KnobValue)], params: serde_json::Value| {
         let e = detailed_with(knobs, params).unwrap_err();
         assert_eq!(e.code().as_str(), "RTE0043", "{}", e.message);
         e.message
@@ -677,7 +677,7 @@ fn two_mask_sclib(dir: &std::path::Path) -> String {
 
 /// [`two_mask_sclib`] with the lines `rules` added to both layers.
 fn two_mask_sclib_with(dir: &std::path::Path, rules: &str) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let tlef = std::fs::read_to_string(hd.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
     let mut masked = String::new();
     let mut layers = 0;
@@ -725,7 +725,7 @@ fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let lib = two_mask_sclib(dir.path());
-    let finish = |(mut ctx, out): (sc_kernel::Ctx, serde_json::Value), name: &str| {
+    let finish = |(mut ctx, out): (craft_kernel::Ctx, serde_json::Value), name: &str| {
         let def = dir.path().join(name);
         run(
             &reg,
@@ -788,7 +788,7 @@ fn masks_leave_the_route_alone_and_only_route_check_asks_for_them() {
 const MASK_RULES: &str = "  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE PARALLELRUNLENGTH SAMEMASK 0 WIDTH 0 0.28 ;\" ;\n  PROPERTY LEF58_RIGHTWAYONGRIDONLY \"RIGHTWAYONGRIDONLY CHECKMASK ;\" ;\n";
 
 /// Placed, with the tracks of the floorplan (which have masks) and a global route, then routed.
-fn routed_on_masked_tracks(lib: &str, threads: usize) -> (sc_kernel::Ctx, serde_json::Value) {
+fn routed_on_masked_tracks(lib: &str, threads: usize) -> (craft_kernel::Ctx, serde_json::Value) {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
@@ -811,16 +811,17 @@ fn routed_on_masked_tracks(lib: &str, threads: usize) -> (sc_kernel::Ctx, serde_
 }
 
 /// The mask of the track of `layer` at `across`, as the design stores it.
-fn track_mask(d: &sc_db::Design, layer: sc_core::id::LayerId, across: i32) -> Option<u8> {
+fn track_mask(d: &craft_db::Design, layer: craft_core::id::LayerId, across: i32) -> Option<u8> {
     let libs = d.libs.as_deref().unwrap();
     let l = &libs.layers()[layer.index()];
-    let dir = if l.direction == Some(sc_db::library::Direction::Horizontal) {
-        sc_db::TrackDir::Y
+    let dir = if l.direction == Some(craft_db::library::Direction::Horizontal) {
+        craft_db::TrackDir::Y
     } else {
-        sc_db::TrackDir::X
+        craft_db::TrackDir::X
     };
     let die = d.die.unwrap();
-    let sc_db::tracks::Tracks::Design(patterns) = sc_db::tracks::tracks_of(d, layer, l, dir, die)
+    let craft_db::tracks::Tracks::Design(patterns) =
+        craft_db::tracks::tracks_of(d, layer, l, dir, die)
     else {
         panic!("no tracks")
     };
@@ -832,7 +833,7 @@ fn track_mask(d: &sc_db::Design, layer: sc_core::id::LayerId, across: i32) -> Op
 
 /// The number of regular wires of `met1` and `met2` per mask, each with the mask of the track of
 /// its line.
-fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
+fn wires_by_mask(d: &craft_db::Design) -> [u32; 2] {
     let libs = d.libs.as_deref().unwrap();
     let mut count = [0; 2];
     for r in 0..d.segs.len() {
@@ -847,7 +848,7 @@ fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
             continue;
         }
         let (a, b) = (*d.segs.a.get(r), *d.segs.b.get(r));
-        let horizontal = l.direction == Some(sc_db::library::Direction::Horizontal);
+        let horizontal = l.direction == Some(craft_db::library::Direction::Horizontal);
         let across = if horizontal {
             (a.y.min(b.y), a.y.max(b.y))
         } else {
@@ -868,7 +869,7 @@ fn wires_by_mask(d: &sc_db::Design) -> [u32; 2] {
     count
 }
 
-fn def_of(ctx: &mut sc_kernel::Ctx, path: &std::path::Path) -> String {
+fn def_of(ctx: &mut craft_kernel::Ctx, path: &std::path::Path) -> String {
     run(
         &standard(),
         "io.write_def",
@@ -910,11 +911,11 @@ fn wires_on_masked_tracks_take_their_masks_and_keep_the_mask_rules() {
         if !*d.vias.alive.get(r) {
             continue;
         }
-        let sc_db::ViaRef::Lib(v) = *d.vias.via.get(r) else {
+        let craft_db::ViaRef::Lib(v) = *d.vias.via.get(r) else {
             continue;
         };
         let v = &libs.vias()[v as usize];
-        let name = |l: sc_core::id::LayerId| libs.layers()[l.index()].name.as_str();
+        let name = |l: craft_core::id::LayerId| libs.layers()[l.index()].name.as_str();
         let mask = *d.vias.mask.get(r);
         let two = |n: &str| matches!(n, "met1" | "met2");
         assert_eq!(mask.bottom().is_some(), two(name(v.bottom)), "{}", v.name);
@@ -929,6 +930,31 @@ fn wires_on_masked_tracks_take_their_masks_and_keep_the_mask_rules() {
     assert_eq!(one, def_of(&mut many, &dir.path().join("many.def")));
 }
 
+/// Breaks when the rules that the router reads with masks do not say on which layers a wire against the direction is wider:
+/// it would then make such wires with the width of the layer.
+#[test]
+fn on_masked_tracks_no_wire_runs_against_the_direction_where_it_would_be_wider() {
+    let dir = tempfile::tempdir().unwrap();
+    let wider = "  PROPERTY LEF58_MINWIDTH \"MINWIDTH 0.24 WRONGDIRECTION ;\" ;\n";
+    let lib = two_mask_sclib_with(dir.path(), wider);
+    let (mut ctx, _) = routed_on_masked_tracks(&lib, 1);
+    let (said, _) = ctx.env.events.take_sorted();
+    let off: Vec<&str> = said
+        .iter()
+        .filter(|d| d.2.code().as_str() == "RTE0038")
+        .map(|d| d.2.message.as_str())
+        .collect();
+    assert_eq!(off.len(), 2, "{off:?}");
+    for (said, layer) in off.iter().zip(["met1", "met2"]) {
+        assert!(said.contains(&format!("on layer {layer}:")), "{said}");
+    }
+    let snap = ctx.db.snapshot();
+    let count = wires_by_mask(&snap.design);
+    assert!(count[0] > 0 && count[1] > 0, "{count:?}");
+    // DEF 5.8 refuses a wire that is narrower than its layer and direction ask for.
+    def_of(&mut ctx, &dir.path().join("out.def"));
+}
+
 /// `route.eco` gives kept wiring without masks the masks of its lines, says so, and leaves
 /// wiring that has them as it is.
 #[test]
@@ -937,7 +963,7 @@ fn eco_routing_gives_kept_wiring_its_masks() {
     let lib = two_mask_sclib_with(dir.path(), MASK_RULES);
     let (mut ctx, _) = routed_on_masked_tracks(&lib, 4);
     let routed = def_of(&mut ctx, &dir.path().join("routed.def"));
-    let eco = |ctx: &mut sc_kernel::Ctx| {
+    let eco = |ctx: &mut craft_kernel::Ctx| {
         let _ = ctx.env.events.take_sorted();
         run(&standard(), "route.eco", ctx, json!({})).unwrap();
         let (said, _) = ctx.env.events.take_sorted();
@@ -954,7 +980,7 @@ fn eco_routing_gives_kept_wiring_its_masks() {
     let mut t = ctx.db.begin();
     for r in 0..d.segs.len() {
         if *d.segs.alive.get(r) && d.segs.mask.get(r).is_some() {
-            let mut seg = sc_db::Seg::wire(
+            let mut seg = craft_db::Seg::wire(
                 *d.segs.net.get(r),
                 *d.segs.layer.get(r),
                 *d.segs.a.get(r),
@@ -962,7 +988,7 @@ fn eco_routing_gives_kept_wiring_its_masks() {
                 *d.segs.width.get(r),
             );
             seg.mask = None;
-            t.delete_seg(sc_core::id::SegId::new(r)).unwrap();
+            t.delete_seg(craft_core::id::SegId::new(r)).unwrap();
             t.add_seg(seg).unwrap();
         }
     }

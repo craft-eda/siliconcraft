@@ -6,11 +6,11 @@
     reason = "small numbers in test code"
 )]
 
-use sc_api::live::Live;
-use sc_core::geom::Point;
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Shape};
-use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
 use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{
@@ -224,7 +224,7 @@ fn the_eco_is_the_same_at_any_thread_count() {
     j.nets[8].wires.push((1, 3, 4, 4));
     let fixed = vec![pin_shape(2, 3500, 5500), pin_shape(8, 6500, 8900)];
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let e = eco(&j, fixed.clone(), &r0.routes);
             (e.result.routes, e.report.changed, e.report.rerouted)
         })
@@ -456,7 +456,7 @@ fn a_net_with_a_new_pin_is_the_same_at_one_and_eight_threads() {
     j.nets[0].wires.push((1, 11, 0, 0));
     let fixed = vec![pin_shape(0, 22500, 1100)];
     let at = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let e = eco(&j, fixed.clone(), &metal);
             (e.result.routes, e.report.changed, e.report.fell_back)
         })
@@ -641,7 +641,7 @@ fn a_removal_that_leaves_more_violations_in_the_last_iteration_is_taken_back() {
     metal[1].vias.extend([via(50500), via(50700)]);
     metal[1].wires.sort_unstable();
     metal[1].vias.sort_unstable();
-    let area = |rules: &mut [sc_db::library::LayerRules]| rules[2].area_um2 = Some(0.15);
+    let area = |rules: &mut [craft_db::library::LayerRules]| rules[2].area_um2 = Some(0.15);
     let t = tech(area);
     let last = DetailedOptions {
         iterations: 0,

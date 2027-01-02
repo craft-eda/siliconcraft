@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{NetId, SegId, ViaDefId, ViaId};
-use sc_core::names::NameLookup;
-use sc_db::{RouteKind, Snapshot, ViaRef};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{NetId, SegId, ViaDefId, ViaId};
+use craft_core::names::NameLookup;
+use craft_db::{RouteKind, Snapshot, ViaRef};
 
 use super::data::{PatternKind, PdnData, ViaRec};
 use super::supply::top_net;

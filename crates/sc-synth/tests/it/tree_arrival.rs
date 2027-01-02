@@ -14,12 +14,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_bit::{BModuleId, BitIr, name_key};
+use craft_bit::{BModuleId, BitIr, name_key};
+use craft_core::id::DpRegionId;
+use craft_db::{ArithKind, Db, DpRegionTable};
+use craft_kernel::{Job, run_at};
+use craft_sat::{BatSolver, Budget};
 use sc_check::{CheckOpts, check_comb, comb_cut, pair};
-use sc_core::id::DpRegionId;
-use sc_db::{ArithKind, Db, DpRegionTable};
-use sc_kernel::{Job, run_at};
-use sc_sat::{BatSolver, Budget};
 use sc_synth::datapath::adder_sites;
 use sc_synth::host::WordText;
 use sc_synth::tdm::{self, CounterModel, GateArcs, TdmFault};
@@ -220,9 +220,9 @@ fn every_form_of_addend_is_rebuilt_with_the_function_it_had() {
         assert!(done.open.is_empty(), "{name}");
         assert!(same(&bit, &ir), "{name}: the rebuilt sum differs");
         assert!(
-            sc_bit::verify(&ir, &regions).diags.is_empty(),
+            craft_bit::verify(&ir, &regions).diags.is_empty(),
             "{name}: {:?}",
-            sc_bit::verify(&ir, &regions).diags
+            craft_bit::verify(&ir, &regions).diags
         );
     }
 }

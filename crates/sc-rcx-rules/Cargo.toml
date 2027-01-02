@@ -11,8 +11,8 @@ workspace = true
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 schemars = "1.2.3"
-sc-api = { path = "../sc-api" }
-sc-format = { path = "../sc-format" }
+craft-api = { path = "../craft-api" }
+craft-format = { path = "../craft-format" }
 
 [dev-dependencies]
 proptest = "1.12.0"

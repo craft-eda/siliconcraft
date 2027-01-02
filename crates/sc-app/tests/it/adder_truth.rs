@@ -14,9 +14,9 @@
 
 use std::fmt::Write as _;
 
-use sc_api::knob::KnobValue;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_opt::datapath::truth::BenchTruth;
 use sc_synth::adders::{adder_module, pick};
 use sc_synth::prefix::AdderArch;
@@ -44,12 +44,15 @@ fn by_commands(arch: AdderArch, w: usize, arrive: &[(f64, f64)]) -> (f64, f64) {
     let libs = sky130();
     let (ir, ..) = adder_module(arch, w, false).unwrap();
     let mut c = Ctx::new(Db::new());
-    let mut knobs = sc_api::knob::KnobValues::new();
+    let mut knobs = craft_api::knob::KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     knobs.insert(
         "timing.delay_calc".to_owned(),
         KnobValue::Str("correlate".to_owned()),

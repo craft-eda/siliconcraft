@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate, and the list of all code tables.
 
-use sc_api::command::CrateCodes;
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::command::CrateCodes;
+use craft_api::diag::{Code, CodeInfo};
 
 /// The codes of the timing commands that a bad request of the viewer raises: a request the caller
 /// can change (a name that is no pin or clock, a page or a walk above the limit).
@@ -356,7 +356,7 @@ pub const EXTRACT_NO_RULES: Code = Code::error("APP1481");
 pub const WIRE_TABLE_NO_RULES: Code = Code::error("APP1482");
 /// `timing.wire = table` on a design with no stored global route and no grid inputs.
 pub const WIRE_TABLE_NO_GRID: Code = Code::error("APP1483");
-/// A layer of the wire table has no metal number or no geometry in the extraction tables.
+/// A layer of the wire table has no metal number or no wire data.
 pub const WIRE_TABLE_NO_METAL: Code = Code::error("APP1484");
 /// A layer of the wire table has no resistance per um.
 pub const WIRE_TABLE_NO_WIRE_R: Code = Code::error("APP1485");
@@ -366,6 +366,18 @@ pub const WIRE_TABLE_NO_CUT_R: Code = Code::error("APP1486");
 pub const WIRE_TABLE_NO_DBU: Code = Code::error("APP1487");
 /// The wire table of `timing.wire = table` cannot be built.
 pub const WIRE_TABLE_BUILD: Code = Code::error("APP1488");
+/// `route.extract` has a parameter of the source that it does not use.
+pub const EXTRACT_OTHER_SOURCE: Code = Code::error("APP1489");
+/// `route.extract` has a model file and no temperature.
+pub const EXTRACT_NO_TEMPERATURE: Code = Code::error("APP1490");
+/// An entry of `layer_map` of `route.extract` cannot be used.
+pub const EXTRACT_LAYER_MAP: Code = Code::error("APP1491");
+/// `route.extract` has a model file and no corner.
+pub const EXTRACT_NO_CORNER: Code = Code::error("APP1492");
+/// A parameter gives wire data and the library has a model of its wires.
+pub const EXTRACT_MODEL_IN_LIBRARY: Code = Code::error("APP1493");
+/// The corners of one RC corner have libraries with different models of the wires.
+pub const EXTRACT_TWO_MODELS: Code = Code::error("APP1494");
 /// `power.report` names a scenario the design does not have.
 pub const UNKNOWN_POWER_SCENARIO: Code = Code::error("APP1441");
 /// `power.report` cannot write the file of `nets_out`.
@@ -1240,7 +1252,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_TABLE_NO_RULES,
         summary: "timing.wire = table and the library has no extraction tables",
-        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology), or time with `timing.wire = steiner`. Severity: error.",
+        explanation: "`timing.wire = table` estimates the wires from the extraction pattern tables of the loaded library. The library was built without them. Build it with the `rcx_rules` parameter of `lib.build` (the OpenRCX rules file of the technology) or with `rc_model` (an interconnect model file), or time with `timing.wire = steiner`. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_GRID,
@@ -1249,8 +1261,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: WIRE_TABLE_NO_METAL,
-        summary: "a layer of the wire table has no metal number or no geometry in the tables",
-        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, or the tables have no row for its metal. The message names the layer. Use the rules file of the technology of the library. Severity: error.",
+        summary: "a layer of the wire table has no metal number or no wire data",
+        explanation: "The estimate from the extraction tables numbers the routing layers of the library from the bottom and reads the width of each layer from the tables. A layer of the global route is no routing layer of the library, the tables have no row for its metal, or the model of the library leaves the layer out. The message names the layer. Use the rules file or the model of the technology of the library. Severity: error.",
     },
     CodeInfo {
         code: WIRE_TABLE_NO_WIRE_R,
@@ -1271,6 +1283,36 @@ pub const CODES: &[CodeInfo] = &[
         code: WIRE_TABLE_BUILD,
         summary: "the wire table of timing.wire = table cannot be built",
         explanation: "The table could not be made from the placement, the library and the global route; the message gives the first problem (no library, a library whose routing layers are not the metals of the tables, a route read from guides that has no capacity inputs, a layer of the route that the library lacks, an error of the router). Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_OTHER_SOURCE,
+        summary: "parameter of the other source of the extraction",
+        explanation: "`route.extract` takes the resistance and capacitance from the pattern tables or, with `model`, from an interconnect model file. `rules` and `terms` belong to the tables; `model_corner`, `temp_c`, `layer_map`, `nets`, `coupling` and `spef` belong to a model. The call has a parameter of the source that it does not use. The message names these parameters. Leave them out, or choose the other source. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_NO_TEMPERATURE,
+        summary: "model file without a temperature",
+        explanation: "The resistance in an interconnect model file depends on the temperature, and there is no default. The call has `model` and no `temp_c`, or one that is not a finite number. Give the temperature of the RC corner in degrees Celsius. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_LAYER_MAP,
+        summary: "entry of the layer map not usable",
+        explanation: "An entry of `layer_map` of `route.extract` is `layer=name`: a routing layer of the library and its name in the model file, or `layer=` for a layer to leave out. The entry has no `=`, its layer is no routing layer of the library, or another entry has the same layer. The message gives the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_NO_CORNER,
+        summary: "model file without the name of a corner",
+        explanation: "An interconnect model file has one model for each corner of the technology, and there is no default, also for a file with one. The call has `model` and no `model_corner`. Give the name of the corner in the file; a name that the file does not have (`RCM0301`) lists those it has. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_MODEL_IN_LIBRARY,
+        summary: "source of wire data beside the model of the library",
+        explanation: "The library was built with `rc_model`, so the resistance and capacitance of its wires come from that model only. The call of `route.extract` or `route.repair_setup` has a parameter that chooses another source or changes the choices of the build: `rules`, `terms`, `model`, `model_corner`, `temp_c` or `layer_map`. The message names these parameters. Leave them out, or load a library without a model. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTRACT_TWO_MODELS,
+        summary: "corners of one RC corner with different wire models",
+        explanation: "Two corners of the design read the parasitics of the same RC corner, and their libraries have different models of the wires, or one has none: another corner of the file, another temperature or another file. One set of networks cannot have both. The message names the two corners. Give each corner an RC corner of its own, or build the libraries with the same `rc_model`. Severity: error.",
     },
     CodeInfo {
         code: UNKNOWN_POWER_SCENARIO,
@@ -1669,68 +1711,68 @@ pub const CODES: &[CodeInfo] = &[
     },
 ];
 
-/// The code tables of the five `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
+/// The code tables of the five equivalence crates that raise codes, from `fc_equiv::ALL_CODES`.
 fn equiv_codes() -> Vec<CrateCodes> {
     vec![
         CrateCodes {
-            krate: "sc-equiv",
+            krate: "fc-equiv",
             about: "The equivalence run (`EQV0001` to `EQV0099`).",
-            codes: &sc_equiv::ALL_CODES[0..1],
+            codes: &fc_equiv::ALL_CODES[0..1],
         },
         CrateCodes {
-            krate: "sc-equiv-rtl",
+            krate: "fc-rtl",
             about: "The equivalence RTL mapping (`EQV0100` to `EQV0199`).",
-            codes: &sc_equiv::ALL_CODES[1..2],
+            codes: &fc_equiv::ALL_CODES[1..2],
         },
         CrateCodes {
-            krate: "sc-equiv-word",
+            krate: "craft-word-model",
             about: "The equivalence Word IR mapping (`EQV0200` to `EQV0299`).",
-            codes: &sc_equiv::ALL_CODES[2..3],
+            codes: &fc_equiv::ALL_CODES[2..3],
         },
         CrateCodes {
-            krate: "sc-equiv-model",
+            krate: "craft-model",
             about: "The equivalence model (`EQV0300` to `EQV0399`).",
-            codes: &sc_equiv::ALL_CODES[3..4],
+            codes: &fc_equiv::ALL_CODES[3..4],
         },
         CrateCodes {
-            krate: "sc-equiv-net",
+            krate: "fc-netlist",
             about: "The equivalence netlist mapping (`EQV0400` to `EQV0499`).",
-            codes: &sc_equiv::ALL_CODES[4..5],
+            codes: &fc_equiv::ALL_CODES[4..5],
         },
     ]
 }
 
 /// The codes of every crate that has any, in a fixed order: the platform crates from the lowest
-/// layer up, then the equivalence group (`EQV`, in the order of `sc_equiv::ALL_CODES`), then
+/// layer up, then the equivalence group (`EQV`, in the order of `fc_equiv::ALL_CODES`), then
 /// `sc-app` last. A group of crates with one prefix is registered together, as a block.
 #[must_use]
 #[allow(clippy::too_many_lines, reason = "one table entry per crate")]
 pub fn registered() -> Vec<CrateCodes> {
     let mut all = vec![
         CrateCodes {
-            krate: "sc-api",
+            krate: "craft-api",
             about: "Commands, knobs and metrics (`API`).",
-            codes: &[sc_api::diag::CODES],
+            codes: &[craft_api::diag::CODES],
         },
         CrateCodes {
-            krate: "sc-kernel",
+            krate: "craft-kernel",
             about: "Kernel building blocks, backends and budgets (`KRN`).",
-            codes: &[sc_kernel::CODES],
+            codes: &[craft_kernel::CODES],
         },
         CrateCodes {
-            krate: "sc-format",
+            krate: "craft-format",
             about: "File access (`IO`).",
-            codes: &[sc_format::CODES],
+            codes: &[craft_format::CODES],
         },
         CrateCodes {
-            krate: "sc-liberty",
+            krate: "craft-liberty",
             about: "The Liberty reader (`LIB`).",
-            codes: &[sc_liberty::CODES],
+            codes: &[craft_liberty::CODES],
         },
         CrateCodes {
-            krate: "sc-verilog",
+            krate: "craft-verilog",
             about: "The Verilog reader (`VLG0001` to `VLG0006`).",
-            codes: &[sc_verilog::CODES],
+            codes: &[craft_verilog::CODES],
         },
         CrateCodes {
             krate: "sc-bookshelf",
@@ -1753,9 +1795,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_def::CODES],
         },
         CrateCodes {
-            krate: "sc-lef",
+            krate: "craft-lef",
             about: "The LEF reader (`LEF`).",
-            codes: &[sc_lef::CODES],
+            codes: &[craft_lef::CODES],
         },
         CrateCodes {
             krate: "sc-sdc",
@@ -1793,9 +1835,14 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_replay::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-wave",
+            krate: "craft-wave",
             about: "The VCD and FST reader (`WAV`).",
-            codes: &[sc_wave::codes::CODES],
+            codes: &[craft_wave::codes::CODES],
+        },
+        CrateCodes {
+            krate: "sc-rckit",
+            about: "The reader of interconnect model files (`RCM`).",
+            codes: &[sc_rckit::CODES],
         },
         CrateCodes {
             krate: "sc-rcx-rules",
@@ -1808,9 +1855,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_extract::CODES],
         },
         CrateCodes {
-            krate: "sc-db",
+            krate: "craft-db",
             about: "The database (`DB`) and the `.sclib` reader and writer (`SCL`).",
-            codes: &[sc_db::CODES, sc_db::library::format::CODES],
+            codes: &[craft_db::CODES, craft_db::library::format::CODES],
         },
         CrateCodes {
             krate: "sc-libbuild",
@@ -1823,19 +1870,19 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_tiles::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-word",
+            krate: "craft-word",
             about: "The Word IR (`WRD`).",
-            codes: &[sc_word::CODES],
+            codes: &[craft_word::CODES],
         },
         CrateCodes {
-            krate: "sc-word-lean",
+            krate: "craft-lean",
             about: "The Lean export of the Word IR (`WLN`).",
-            codes: &[sc_word_lean::codes::CODES],
+            codes: &[craft_lean::codes::CODES],
         },
         CrateCodes {
-            krate: "sc-aiger",
+            krate: "craft-aiger",
             about: "AIGER reading and writing (`BIT`).",
-            codes: &[sc_aiger::CODES],
+            codes: &[craft_aiger::CODES],
         },
         CrateCodes {
             krate: "sc-blif",
@@ -1843,24 +1890,24 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_blif::CODES],
         },
         CrateCodes {
-            krate: "sc-bit",
+            krate: "craft-bit",
             about: "The Bit IR and the AIGER conversions (`BIT`).",
-            codes: &[sc_bit::CODES],
+            codes: &[craft_bit::CODES],
         },
         CrateCodes {
-            krate: "sc-worker",
+            krate: "craft-worker",
             about: "Worker processes (`WRK`).",
-            codes: &[sc_worker::CODES],
+            codes: &[craft_worker::CODES],
         },
         CrateCodes {
-            krate: "sc-sat",
+            krate: "craft-sat",
             about: "SAT solving (`SAT`).",
-            codes: &[sc_sat::CODES],
+            codes: &[craft_sat::CODES],
         },
         CrateCodes {
-            krate: "sc-bv",
+            krate: "craft-bv",
             about: "The bit-vector solver (`SBV`).",
-            codes: &[sc_bv::cadical::CODES, sc_bv::solve::CODES],
+            codes: &[craft_bv::cadical::CODES, craft_bv::solve::CODES],
         },
         CrateCodes {
             krate: "sc-check",
@@ -1943,9 +1990,9 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_power::CODES],
         },
         CrateCodes {
-            krate: "sc-frontend",
+            krate: "craft-frontend",
             about: "The RTL frontend (`RTL`).",
-            codes: &[sc_frontend::CODES],
+            codes: &[craft_frontend::CODES],
         },
         CrateCodes {
             krate: "sc-place",
@@ -1975,9 +2022,9 @@ pub fn registered() -> Vec<CrateCodes> {
     ];
     all.extend(equiv_codes());
     all.push(CrateCodes {
-        krate: "sc-cmd-base",
+        krate: "craft-cmd-base",
         about: "Shared items of the command crates (`APP`).",
-        codes: &[sc_cmd_base::CODES],
+        codes: &[craft_cmd_base::CODES],
     });
     all.push(CrateCodes {
         krate: "sc-cmd-pass",
@@ -2016,17 +2063,17 @@ mod tests {
         let names: Vec<&str> = registered().iter().map(|c| c.krate).collect();
         let first = names
             .iter()
-            .position(|n| *n == "sc-equiv")
-            .expect("sc-equiv registered");
+            .position(|n| *n == "fc-equiv")
+            .expect("fc-equiv registered");
         assert_eq!(
             names[first..],
             [
-                "sc-equiv",
-                "sc-equiv-rtl",
-                "sc-equiv-word",
-                "sc-equiv-model",
-                "sc-equiv-net",
-                "sc-cmd-base",
+                "fc-equiv",
+                "fc-rtl",
+                "craft-word-model",
+                "craft-model",
+                "fc-netlist",
+                "craft-cmd-base",
                 "sc-cmd-pass",
                 "sc-cmd-io",
                 "sc-cmd-synth",

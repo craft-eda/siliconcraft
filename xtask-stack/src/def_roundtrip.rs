@@ -41,7 +41,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_db::{Db, LibSet};
+use craft_db::{Db, LibSet};
 use sc_def::Version;
 use sc_io::def::{self, LoadOptions, SpecialViaForm, SupplyNet, SupplyUse, WriteOptions};
 
@@ -324,7 +324,7 @@ fn supply_nets(db: &Db, text: &str) -> Result<Vec<SupplyNet>> {
             }
             if let Some(use_) = use_ {
                 let net = (0..d.nets.len())
-                    .map(sc_core::id::NetId::new)
+                    .map(craft_core::id::NetId::new)
                     .find(|n| d.net_name(n) == name)
                     .with_context(|| format!("special net {name} is not a net of the design"))?;
                 out.push(SupplyNet { net, use_, pins });
@@ -380,11 +380,11 @@ fn diff_nets(a: &Routing, b: &Routing, what: &str, conns: bool) -> Option<String
 /// The route rows of the regular nets of the design in the same form, without connections.
 /// Nets without rows are left out, as `parse_nets` keeps them empty (see `non_empty`).
 fn design_routing(db: &Db) -> Result<Routing> {
-    use sc_core::id::{SegId, ViaId};
-    use sc_db::{RouteKind, SegForm, ViaRef};
+    use craft_core::id::{SegId, ViaId};
+    use craft_db::{RouteKind, SegForm, ViaRef};
     let d = db.snapshot().design;
     let libs = d.libs.as_ref().context("no libraries")?;
-    let net = |n: sc_core::id::NetId| d.net_name(n).into_owned();
+    let net = |n: craft_core::id::NetId| d.net_name(n).into_owned();
     let mut out = Routing::new();
     for i in 0..d.segs.len() {
         let r = d.segs.row(SegId::new(i));
@@ -499,10 +499,14 @@ fn load_db(libs: &LibSet, text: &str, what: &str) -> Result<Db> {
 }
 
 /// Writes a design as DEF 5.8 text; the real writer, or a broken one in a control.
-type Writer<'a> = &'a dyn Fn(&sc_db::Design, &[SupplyNet], SpecialViaForm) -> Result<String>;
+type Writer<'a> = &'a dyn Fn(&craft_db::Design, &[SupplyNet], SpecialViaForm) -> Result<String>;
 
 /// The DEF 5.8 writer of `sc_io`, with the given form of the vias of special wiring.
-fn real_writer(d: &sc_db::Design, supplies: &[SupplyNet], form: SpecialViaForm) -> Result<String> {
+fn real_writer(
+    d: &craft_db::Design,
+    supplies: &[SupplyNet],
+    form: SpecialViaForm,
+) -> Result<String> {
     def::write_opts(
         d,
         Version::V5_8,

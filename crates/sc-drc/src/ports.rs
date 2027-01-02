@@ -16,13 +16,13 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Orient, Point, Rect, place_rect};
-use sc_core::id::{IoPinId, LibCellId, NetId, PinId, PortId};
-use sc_db::library::{LayerKind, Master, MasterPin};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
-use sc_kernel::try_map;
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Orient, Point, Rect, place_rect};
+use craft_core::id::{IoPinId, LibCellId, NetId, PinId, PortId};
+use craft_db::library::{LayerKind, Master, MasterPin};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
+use craft_kernel::try_map;
 
 use crate::antenna::union::pairs_within;
 use crate::extract::io_pin_shape;
@@ -113,7 +113,7 @@ pub(crate) struct PlacedPin<'a> {
 
 impl PlacedPin<'_> {
     /// `s` on its layer in the design.
-    pub(crate) fn place(&self, s: &sc_db::library::Shape) -> Option<(u16, Rect)> {
+    pub(crate) fn place(&self, s: &craft_db::library::Shape) -> Option<(u16, Rect)> {
         Some((
             u16::try_from(s.layer.index()).ok()?,
             place_rect(s.rect, self.size, self.orient, self.at)?,
@@ -145,7 +145,7 @@ fn pin_terminals(d: &Design, libs: &LibSet, pin: PinId, out: &mut Vec<Terminal>)
     let Some(p) = placed_pin(d, libs, pin) else {
         return;
     };
-    let (mp, place) = (p.mp, |s: &sc_db::library::Shape| p.place(s));
+    let (mp, place) = (p.mp, |s: &craft_db::library::Shape| p.place(s));
     // A port without a shape is marked at the first shape of its pin.
     let first = mp.shapes.first().and_then(place);
     for group in mp.ports() {

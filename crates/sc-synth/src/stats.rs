@@ -22,10 +22,10 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use sc_core::id::{LibCellId, ModuleId};
-use sc_core::names::NameLookup as _;
-use sc_db::library::{Master, MasterClass, PinDirection, PinUse, Repeater, SeqKind};
-use sc_db::{Csr, Db, Design, MasterRef, PortDir};
+use craft_core::id::{LibCellId, ModuleId};
+use craft_core::names::NameLookup as _;
+use craft_db::library::{Master, MasterClass, PinDirection, PinUse, Repeater, SeqKind};
+use craft_db::{Csr, Db, Design, MasterRef, PortDir};
 
 /// The cells of the netlist by what they do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
@@ -431,12 +431,12 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
     // Without a library there are no cells to classify: no statistics, not zeros.
     let libs = d.libs.as_deref()?;
     let modules = d.modules.len() as usize;
-    let cells: Vec<Cell> = sc_kernel::map_range(libs.cell_count() as usize, |i| {
+    let cells: Vec<Cell> = craft_kernel::map_range(libs.cell_count() as usize, |i| {
         classify(libs.master(LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX))))
     });
     let by = Grouped::new(d);
     let mut per: Vec<ModuleStats> =
-        sc_kernel::map_range(modules, |m| module_stats(d, &cells, &by, m));
+        craft_kernel::map_range(modules, |m| module_stats(d, &cells, &by, m));
     let mult = multiplicities(d, &per);
     walk_dead(d, &mult, &mut per);
     let mut out = NetlistStats::default();
@@ -548,7 +548,7 @@ impl Grouped {
     fn new(d: &Design) -> Self {
         let modules = d.modules.len() as usize;
         let pairs = |n: u32, f: &(dyn Fn(u32) -> Option<u32> + Sync)| -> Vec<(u32, u32)> {
-            sc_kernel::map_range(n as usize, |i| {
+            craft_kernel::map_range(n as usize, |i| {
                 let i = u32::try_from(i).unwrap_or(u32::MAX);
                 f(i).map(|m| (m, i))
             })
@@ -557,7 +557,7 @@ impl Grouped {
             .collect()
         };
         let rows = |n: u32, f: &(dyn Fn(u32) -> Option<u32> + Sync)| -> Csr<u32> {
-            sc_kernel::csr_from_pairs(modules, &pairs(n, f)).unwrap_or_else(|_| {
+            craft_kernel::csr_from_pairs(modules, &pairs(n, f)).unwrap_or_else(|_| {
                 // A module row out of range cannot happen in a design the database holds.
                 Csr {
                     offsets: vec![0; modules + 1],
@@ -568,23 +568,23 @@ impl Grouped {
         let in_range = |m: u32| (m < d.modules.len()).then_some(m);
         let insts = rows(d.insts.len(), &|i| {
             d.insts
-                .is_alive(sc_core::id::InstId::new(i))
+                .is_alive(craft_core::id::InstId::new(i))
                 .then(|| in_range(d.insts.parent.get(i).raw()))
                 .flatten()
         });
         let nets = rows(d.nets.len(), &|i| {
             d.nets
-                .is_alive(sc_core::id::NetId::new(i))
+                .is_alive(craft_core::id::NetId::new(i))
                 .then(|| in_range(d.nets.parent.get(i).raw()))
                 .flatten()
         });
         let ports = rows(d.ports.len(), &|i| {
             d.ports
-                .is_alive(sc_core::id::PortId::new(i))
+                .is_alive(craft_core::id::PortId::new(i))
                 .then(|| in_range(d.ports.module.get(i).raw()))
                 .flatten()
         });
-        let port_dirs = sc_kernel::map_range(modules, |m| {
+        let port_dirs = craft_kernel::map_range(modules, |m| {
             let mut v: Vec<(u32, i32, PortDir)> = ports
                 .row(m)
                 .iter()
@@ -635,7 +635,7 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     }
     let nets = by.nets.row(module);
     st.nets = nets.len() as u64;
-    let local = |n: sc_core::id::NetId| nets.binary_search(&n.raw()).ok();
+    let local = |n: craft_core::id::NetId| nets.binary_search(&n.raw()).ok();
     let mut loads = vec![0_u32; nets.len()];
     // Output ports are loads of their net.
     for &port in by.ports.row(module) {
@@ -678,7 +678,7 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     // The flops with a row and bit index, for the census of read trees: key, row, bit, Q net.
     let mut census_flops: Vec<(String, u32, u32, usize)> = Vec::new();
     for &i in by.insts.row(module) {
-        let pins = d.pins_of(sc_core::id::InstId::new(i));
+        let pins = d.pins_of(craft_core::id::InstId::new(i));
         match *d.insts.master.get(i) {
             MasterRef::Module(callee) => {
                 children.push((callee.raw(), 1));
@@ -1105,7 +1105,7 @@ fn walk_dead(d: &Design, mult: &[u64], per: &mut [ModuleStats]) {
             read[m].sort_unstable();
             read[m].dedup();
         }
-        let done = sc_kernel::map_range(level.len(), |k| {
+        let done = craft_kernel::map_range(level.len(), |k| {
             let m = level[k];
             let s = &per[m];
             let mut live = s.fixed_root.clone();

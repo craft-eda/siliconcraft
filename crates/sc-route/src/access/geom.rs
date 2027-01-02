@@ -1,6 +1,6 @@
 //! Small helpers on rectangles.
 
-use sc_core::geom::{Dbu, Point, Rect};
+use craft_core::geom::{Dbu, Point, Rect};
 
 /// True when `a` and `b` overlap or touch.
 #[must_use]

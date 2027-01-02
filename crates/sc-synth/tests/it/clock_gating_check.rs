@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use sc_bit::{BModuleId, BitIr, Lit, SetReset};
-use sc_kernel::Env;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
+use craft_bit::{BModuleId, BitIr, Lit, SetReset};
+use craft_kernel::Env;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, PassReport, run_pass};
 use sc_synth::{
     BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, GateOp, GateRecord, RelKind,
     Relation, Why,
@@ -45,7 +45,7 @@ impl Pass<BitSubject> for Corrupt<'_> {
         &mut self,
         subject: &mut BitSubject,
         env: &mut Env,
-    ) -> Result<Arc<GateRecord>, sc_api::diag::Diagnostic> {
+    ) -> Result<Arc<GateRecord>, craft_api::diag::Diagnostic> {
         let ran = self.inner.run(subject, env)?;
         let mut record: GateRecord = (*ran).clone();
         (self.edit)(subject, &mut record);
@@ -62,7 +62,7 @@ fn knob_env() -> Env {
 }
 
 struct Run {
-    result: Result<PassReport, sc_api::diag::Diagnostic>,
+    result: Result<PassReport, craft_api::diag::Diagnostic>,
     before: BitSubject,
     after: BitSubject,
     gate: Corrupt<'static>,

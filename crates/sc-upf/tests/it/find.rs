@@ -55,7 +55,7 @@ fn check(setup: &str, cmd: &str, want: &[&str]) {
     assert!(
         notes
             .iter()
-            .all(|n| n.severity() == sc_api::diag::Severity::Note),
+            .all(|n| n.severity() == craft_api::diag::Severity::Note),
         "{cmd}: {notes:#?}"
     );
 }
@@ -65,7 +65,7 @@ fn fails(text: &str, code: &str) -> String {
     let d = run.errs();
     let first = d
         .iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
         .unwrap();
     assert_eq!(first.code().as_str(), code, "{d:#?}");
     first.message.clone()

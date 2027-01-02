@@ -10,7 +10,7 @@
     reason = "test code"
 )]
 
-use sc_db::InstOrigin;
+use craft_db::InstOrigin;
 use sc_opt::remove::{self, Guard, Scope};
 use sc_opt::{BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, apply};
 
@@ -24,7 +24,7 @@ fn a_planted_buffer_is_removed() {
     let mut f = flat();
     let before = f.w.db.snapshot().design;
     let libs = f.w.libs.clone();
-    let plain = |d: &sc_db::Design| {
+    let plain = |d: &craft_db::Design| {
         remove::candidates(
             d,
             d.libs.as_deref().unwrap(),
@@ -62,7 +62,7 @@ fn a_planted_buffer_is_removed() {
         &[plan],
         &[],
         PLANT_ORIGIN,
-        &sc_db::dont_touch::DontTouch::none(),
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let _ = t.commit("plant");

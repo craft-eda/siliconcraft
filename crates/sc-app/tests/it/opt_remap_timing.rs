@@ -8,10 +8,10 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
-use sc_core::id::{InstId, NetId};
-use sc_db::{MasterRef, Txn};
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::id::{InstId, NetId};
+use craft_db::{MasterRef, Txn};
+use craft_kernel::Ctx;
 use sc_synth::rewrite::{Armed, Hooks};
 use serde_json::{Value, json};
 
@@ -52,7 +52,7 @@ fn remap_hooked(
     hooks: impl FnOnce() -> Option<Armed> + Send,
 ) -> Value {
     let reg = registry();
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let _fault = hooks();
         crate::synth_check::stage(&reg, c, "remap", json!({}))
     })
@@ -416,11 +416,11 @@ fn the_rows_have_a_baseline_a_row_per_round_an_area_row_and_one_stop() {
     c.env.live = live_to(&reg, "s", "synthesize", &log);
     let _s = c.env.live.step_span().entered();
     let out = remap(&mut c);
-    let kind = sc_api::progress::remap_timing_iter();
+    let kind = craft_api::progress::remap_timing_iter();
     let (rows, stops, _) = log.loop_events(kind.name);
     assert_eq!(rows[0].0, 0, "the first row is the start");
     for (_, v) in &rows {
-        assert!(sc_api::progress::check_row(kind, v), "{v:?}");
+        assert!(craft_api::progress::check_row(kind, v), "{v:?}");
     }
     let rounds = out["rounds"].as_array().unwrap().len();
     // The area remap has a row when it spliced a region; one whose covers are all no smaller
@@ -477,20 +477,20 @@ fn fanout_named(n: usize, nand: &str, period: f64, sink: &str) -> Ctx {
     let mut t = c.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
-        let x = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, port: Option<craft_db::PortDir>| -> NetId {
+        let x = t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = port {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(x)).unwrap();
         }
         x
     };
-    let a = net(&mut t, "a", Some(sc_db::PortDir::Input));
-    let b = net(&mut t, "b", Some(sc_db::PortDir::Input));
+    let a = net(&mut t, "a", Some(craft_db::PortDir::Input));
+    let b = net(&mut t, "b", Some(craft_db::PortDir::Input));
     let m = net(&mut t, "m", None);
     let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
             .unwrap();
         for &(p, x) in pins {
             let pin = t.add_pin(i, p).unwrap();
@@ -500,7 +500,7 @@ fn fanout_named(n: usize, nand: &str, period: f64, sink: &str) -> Ctx {
     };
     put(&mut t, "g0", nand, &[("A", a), ("B", b), ("Y", m)]);
     for k in 0..n {
-        let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
+        let y = net(&mut t, &format!("y{k}"), Some(craft_db::PortDir::Output));
         put(
             &mut t,
             &format!("{sink}{k}"),
@@ -537,7 +537,7 @@ fn only_the_larger_drive_meets_the_required_time() {
         libs.master(libs.cell(&format!("sky130_fd_sc_hd__{name}")).unwrap())
             .pins
             .iter()
-            .filter(|p| p.direction == sc_db::library::PinDirection::Input && p.cap_ff > 0.0)
+            .filter(|p| p.direction == craft_db::library::PinDirection::Input && p.cap_ff > 0.0)
             .map(|p| p.cap_ff)
             .fold(f64::INFINITY, f64::min)
     };
@@ -706,7 +706,7 @@ fn a_region_left_as_it_is_only_grows() {
 
 #[test]
 fn the_stops_of_the_loop_say_what_they_mean() {
-    let kind = sc_api::progress::remap_timing_iter();
+    let kind = craft_api::progress::remap_timing_iter();
     let text = |code: &str| kind.stops.iter().find(|s| s.code == code).unwrap().text;
     assert_eq!(text("met"), "the worst slack is met");
     assert_eq!(text("no_gate"), "a round made no edit");
@@ -856,22 +856,22 @@ fn two_drivers_ctx_with(
     let mut t = c.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let net = |t: &mut Txn<'_>, name: &str, port: Option<sc_db::PortDir>| -> NetId {
-        let x = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+    let net = |t: &mut Txn<'_>, name: &str, port: Option<craft_db::PortDir>| -> NetId {
+        let x = t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         if let Some(d) = port {
             let p = t.add_port(top, name, None, d).unwrap();
             t.connect_port(p, Some(x)).unwrap();
         }
         x
     };
-    let a = net(&mut t, "a", Some(sc_db::PortDir::Input));
-    let b = net(&mut t, "b", Some(sc_db::PortDir::Input));
-    let cc = net(&mut t, "c", Some(sc_db::PortDir::Input));
+    let a = net(&mut t, "a", Some(craft_db::PortDir::Input));
+    let b = net(&mut t, "b", Some(craft_db::PortDir::Input));
+    let cc = net(&mut t, "c", Some(craft_db::PortDir::Input));
     let n1 = net(&mut t, "n1", None);
     let m = net(&mut t, "m", None);
     let put = |t: &mut Txn<'_>, name: &str, c: &str, pins: &[(&str, NetId)]| {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell(c)))
             .unwrap();
         for &(p, x) in pins {
             let pin = t.add_pin(i, p).unwrap();
@@ -887,7 +887,7 @@ fn two_drivers_ctx_with(
         put(&mut t, "g9", cell, &[("A", a), ("B", cc), ("Y", n9)]);
         // Sinks of the leaf net outside the regions: its driver has to grow to carry them.
         for k in 0..4 {
-            let o = net(&mut t, &format!("l{k}"), Some(sc_db::PortDir::Output));
+            let o = net(&mut t, &format!("l{k}"), Some(craft_db::PortDir::Output));
             put(&mut t, &format!("q{k}"), "inv_4", &[("A", n9), ("Y", o)]);
         }
         n9
@@ -896,11 +896,11 @@ fn two_drivers_ctx_with(
     };
     put(&mut t, "g1", "nand2_1", &[("A", a1), ("B", cc), ("Y", n1)]);
     for k in 0..s_sinks {
-        let y = net(&mut t, &format!("y{k}"), Some(sc_db::PortDir::Output));
+        let y = net(&mut t, &format!("y{k}"), Some(craft_db::PortDir::Output));
         put(&mut t, &format!("s{k}"), "inv_4", &[("A", m), ("Y", y)]);
     }
     for k in 0..r_sinks {
-        let z = net(&mut t, &format!("z{k}"), Some(sc_db::PortDir::Output));
+        let z = net(&mut t, &format!("z{k}"), Some(craft_db::PortDir::Output));
         put(&mut t, &format!("r{k}"), "inv_4", &[("A", n1), ("Y", z)]);
     }
     let sdc = format!(
@@ -1044,8 +1044,8 @@ fn a_driver_in_the_tree_regime_does_not_shrink() {
 /// `copies` copies of a half adder (`c`, `s`), `y` the AND of `c` with four more inputs and a
 /// side path `z`, the AND of three inputs, with its own slack. The ports of copy `k` carry the
 /// suffix `k` (none for the first).
-fn split_side_design(copies: usize) -> sc_bit::BitIr {
-    let mut ir = sc_bit::BitIr::new();
+fn split_side_design(copies: usize) -> craft_bit::BitIr {
+    let mut ir = craft_bit::BitIr::new();
     let m = ir.add_module("top");
     let sfx = |k: usize| if k == 0 { String::new() } else { k.to_string() };
     // The inputs first, as the netlist lists its ports.

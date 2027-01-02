@@ -14,10 +14,10 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlaceStatus, PortDir, Snapshot};
-use sc_kernel::{Job, run_at};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlaceStatus, PortDir, Snapshot};
+use craft_kernel::{Job, run_at};
 
 use crate::checks::flop::CheckLabel;
 use crate::codes::{LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH};
@@ -790,7 +790,7 @@ fn wired_knobs(check_full: bool) -> TimingKnobs {
 
 /// Moves the instance made `index`th to `x` um in one commit.
 fn move_to(db: &mut Db, index: usize, x: i32) {
-    let inst = sc_core::id::InstId::new(u32::try_from(index).unwrap());
+    let inst = craft_core::id::InstId::new(u32::try_from(index).unwrap());
     let mut t = db.begin();
     t.place(
         inst,
@@ -865,7 +865,7 @@ use crate::incr::tests::common;
 /// earlier than the enable-to-output launch. A hold check behind the latch reads that time.
 #[test]
 fn early_output_of_a_sky130_latch_takes_the_data_path() {
-    use sc_db::MasterRef;
+    use craft_db::MasterRef;
     let libs = common::sky130().clone();
     let latch = libs.cell("sky130_fd_sc_hd__dlxtp_1").unwrap();
     let mut db = Db::new();
@@ -873,9 +873,9 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
     t.set_libs(libs).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let ck = t.add_net(sc_db::ROOT_SCOPE, "n_ck", top).unwrap();
-    let d = t.add_net(sc_db::ROOT_SCOPE, "n_d", top).unwrap();
-    let q = t.add_net(sc_db::ROOT_SCOPE, "n_q", top).unwrap();
+    let ck = t.add_net(craft_db::ROOT_SCOPE, "n_ck", top).unwrap();
+    let d = t.add_net(craft_db::ROOT_SCOPE, "n_d", top).unwrap();
+    let q = t.add_net(craft_db::ROOT_SCOPE, "n_q", top).unwrap();
     for (name, dir, n) in [
         ("ck", PortDir::Input, ck),
         ("din", PortDir::Input, d),
@@ -885,7 +885,7 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
         t.connect_port(p, Some(n)).unwrap();
     }
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, "u_l", top, MasterRef::LibCell(latch))
+        .add_inst(craft_db::ROOT_SCOPE, "u_l", top, MasterRef::LibCell(latch))
         .unwrap();
     for (p, n) in [("GATE", ck), ("D", d), ("Q", q)] {
         let pin = t.add_pin(i, p).unwrap();
@@ -1094,7 +1094,7 @@ fn sync_move(
     t: &mut Timer,
     index: usize,
     x: i32,
-) -> Result<(u64, u64), sc_api::diag::Diagnostic> {
+) -> Result<(u64, u64), craft_api::diag::Diagnostic> {
     let job = Job::new(None);
     let before = t.incr_stats();
     move_to(db, index, x);

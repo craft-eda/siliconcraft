@@ -1,16 +1,16 @@
 //! Where the pins of a net are, and what an instance is connected to: the data of the net
 //! highlight and of the fly-lines.
 //!
-//! A point is [`sc_db::Design::pin_point`] for an instance pin and
-//! [`sc_db::Design::port_point`] for a port. A pin without a point is still listed, with the
+//! A point is [`craft_db::Design::pin_point`] for an instance pin and
+//! [`craft_db::Design::port_point`] for a port. A pin without a point is still listed, with the
 //! reason, so a count of pins stays a count of pins.
 
 use std::collections::BinaryHeap;
 
-use sc_core::id::{InstId, PinId, PortId};
-use sc_db::library::PinDirection;
-use sc_db::tables::PortDir;
-use sc_db::{Design, MasterRef};
+use craft_core::id::{InstId, PinId, PortId};
+use craft_db::library::PinDirection;
+use craft_db::tables::PortDir;
+use craft_db::{Design, MasterRef};
 
 use super::net::{Endpoint, endpoint_row, net_endpoints_in};
 use super::properties::instance_rect;
@@ -201,7 +201,9 @@ fn visit(
     }
     state.total += 1;
     let dist = match (place, state.anchor) {
-        (Some(at), Some(from)) => sc_core::geom::manhattan2(at.map(i64::from), from.map(i64::from)),
+        (Some(at), Some(from)) => {
+            craft_core::geom::manhattan2(at.map(i64::from), from.map(i64::from))
+        }
         // No place: after those that have a distance.
         (None, _) => i64::MAX,
         // Nothing to measure from: creation order.
@@ -275,7 +277,7 @@ pub fn instance_connections(
         .map(|p| {
             (
                 p.raw(),
-                d.pins.net.get(p.raw()).map(sc_core::id::NetId::raw),
+                d.pins.net.get(p.raw()).map(craft_core::id::NetId::raw),
             )
         })
         .collect();

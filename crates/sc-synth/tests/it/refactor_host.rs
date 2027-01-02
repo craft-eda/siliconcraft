@@ -1,7 +1,7 @@
 //! `refactor` on the whole stored body through the rewrite driver (`LogicCommand` for `refactor`
 //! and `refactor -z`, `RefactorGen` on `BitTarget`): the function is kept, the result is the same
 //! at any thread count, a decision that loses a claim is made again in a later wave, and the
-//! decisions are those of the port (`sc_logic::refactor::evaluate`).
+//! decisions are those of the port (`craft_logic::refactor::evaluate`).
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
@@ -9,13 +9,13 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr};
-use sc_db::Db;
-use sc_logic::AigOps as _;
-use sc_logic::refactor::RefactorParams;
-use sc_pass::Pass;
-use sc_pass::rewrite::{RoundCfg, RoundOut, run_round};
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr};
+use craft_db::Db;
+use craft_logic::AigOps as _;
+use craft_logic::refactor::RefactorParams;
+use craft_pass::Pass;
+use craft_pass::rewrite::{RoundCfg, RoundOut, run_round};
 use sc_synth::rewrite::{BitCfg, BitFaults, BitTarget, RefactorGen};
 use sc_synth::{LogicCommand, ScriptCommand, StepReport};
 
@@ -23,7 +23,7 @@ use super::logic_command::{env, live_gates, random_module, subject};
 use super::rewrite_host::truth;
 
 fn text(ir: &BitIr) -> String {
-    sc_bit::text::print(ir, &Db::new().snapshot().design)
+    craft_bit::text::print(ir, &Db::new().snapshot().design)
 }
 
 fn run_with(ir: &BitIr, mut pass: LogicCommand) -> (BitIr, StepReport) {
@@ -86,7 +86,7 @@ fn the_result_is_the_same_text_at_1_8_and_16_threads() {
         let (ir, _, _) = random_module(seed, 14, 3000, 8);
         for command in [ScriptCommand::Refactor, ScriptCommand::RefactorZ] {
             let at = |threads: usize| {
-                sc_kernel::run_at(threads, || {
+                craft_kernel::run_at(threads, || {
                     let (after, rep) = run_host(&ir, command);
                     (text(&after), rep.spliced, rep.conflicts)
                 })
@@ -140,9 +140,9 @@ fn decisions_that_meet_in_a_wave_apply_over_two_waves_like_a_serial_apply() {
 /// The cone of `o0` is redundant (`(a & b) & (a & c)` over `a & b & c`), so `refactor` rewrites
 /// it; region 0 holds it and an array read on a gate of its own freezes the region.
 fn frozen_region() -> (BitIr, BModuleId) {
-    use sc_bit::Lit;
-    use sc_core::id::DpRegionId;
-    use sc_db::Role;
+    use craft_bit::Lit;
+    use craft_core::id::DpRegionId;
+    use craft_db::Role;
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let r = Some(DpRegionId::new(0));

@@ -1,7 +1,7 @@
 //! The region index: queries against a brute-force scan, the size of the keys and the thread
 //! count.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use sc_drc::index::{Bins, Index, Item, ItemKind, meets};
 use sc_drc::shape::rect;
 
@@ -160,7 +160,7 @@ fn a_key_takes_four_bytes() {
 fn the_index_is_the_same_at_any_thread_count() {
     let all = items(20_000);
     let qs = queries();
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let ix = Index::build(all.clone(), area(), &[1, 40, 1, 100]).unwrap();
         (
             ix.entries(),
@@ -182,7 +182,7 @@ fn the_bins_hold_their_entries_ascending_at_any_thread_count() {
     };
     let n = 600_000;
     let side = i32::try_from(side).unwrap();
-    let got = sc_kernel::determinism_check(|| {
+    let got = craft_kernel::determinism_check(|| {
         let bins = Bins::build(n, place, rect(0, 0, side, side), &[1]).unwrap();
         assert!(bins.bins() > 1 << 16, "{}", bins.bins());
         let mut want = vec![Vec::new(); bins.bins()];

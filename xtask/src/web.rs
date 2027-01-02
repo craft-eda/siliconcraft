@@ -158,7 +158,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
                 "-p",
                 "sc-ui",
                 "-p",
-                "sc-cli",
+                "siliconcraft",
                 "--bin",
                 "sc-ui",
                 "--bin",

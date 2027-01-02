@@ -30,11 +30,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_kernel::{Env, try_map_costed};
-use sc_sat::{Budget, SatKnobs};
-use sc_word::{OpId, OpKind, OpSpec, Ty, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, try_map_costed};
+use craft_sat::{Budget, SatKnobs};
+use craft_word::{OpId, OpKind, OpSpec, Ty, ValueId, WModuleId, WordIr};
 
 use super::{Built, Demand, RowHooks, Rows, Side, Unit, Verdict, check_unit, miter_units};
 use crate::codes::SYN1702;

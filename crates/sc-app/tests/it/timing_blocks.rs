@@ -8,11 +8,11 @@
     reason = "test code: the fixtures name their values by one letter"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, Knobs as _};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_kernel::Ctx;
+use craft_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_app::Registry;
-use sc_kernel::Ctx;
-use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
 
 use super::synth_blocks::{call, ctx_of_libs, input, nary, read_sdc, registry, steps};
@@ -139,7 +139,7 @@ fn flow_libs(
     d: (WordIr, WModuleId),
     sdc: &str,
     uniquified: bool,
-    libs: sc_db::LibSet,
+    libs: craft_db::LibSet,
 ) -> Ctx {
     let mut c = ctx_of_libs(reg, &[], d, libs);
     read_sdc(reg, &mut c, sdc);
@@ -244,7 +244,7 @@ fn a_copy_of_a_block_is_a_unit_of_its_own() {
     let defs = sc_synth::block_units(d).unwrap();
     let mut names: Vec<String> = defs
         .iter()
-        .map(|m| sc_core::names::NameLookup::name(d, *d.modules.name.get(m.raw())).to_owned())
+        .map(|m| craft_core::names::NameLookup::name(d, *d.modules.name.get(m.raw())).to_owned())
         .collect();
     names.sort();
     assert_eq!(names, ["adder", "adder_1", "adder_2"]);
@@ -514,7 +514,7 @@ fn unequal_contexts_give_the_worst_fanout_of_the_block() {
 /// A limit of the library (`default_max_fanout`) is read as the one of the constraints is.
 #[test]
 fn a_library_fanout_limit_gives_the_counts_of_the_uniquified_run() {
-    use sc_db::{LibSet, LoadedLib};
+    use craft_db::{LibSet, LoadedLib};
     let reg = registry();
     let sdc = sdc_equal("");
     let mut lib = (*crate::synth_lower::sky130().libs[0].library).clone();
@@ -645,7 +645,7 @@ fn one_and_eight_threads_give_the_same_output() {
     let reg = registry();
     let sdc = sdc_equal(CAP);
     let at = |n: usize| {
-        sc_kernel::run_at(n, || {
+        craft_kernel::run_at(n, || {
             let mut c = flow(&reg, design(3, 4), &sdc, false);
             both(&reg, &mut c)
         })

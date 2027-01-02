@@ -29,15 +29,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
 
 use crate::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606, SYN0607};
-use sc_api::knob::KnobValues;
-use sc_pass::{
+use craft_api::knob::KnobValues;
+use craft_pass::{
     Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta, SelfCheck, Subject, SubjectCodes,
 };
 
@@ -48,8 +48,8 @@ pub struct BitSubject {
     pub ir: BitIr,
     /// The datapath regions of the design.
     pub regions: DpRegionTable,
-    /// The library set of the fixed cells, for the loops of the verifier (`sc_bit::verify_with`).
-    pub libs: Option<std::sync::Arc<sc_db::LibSet>>,
+    /// The library set of the fixed cells, for the loops of the verifier (`craft_bit::verify_with`).
+    pub libs: Option<std::sync::Arc<craft_db::LibSet>>,
     /// The modules that count as tops besides those nothing instantiates: their output port
     /// bits are read (`elaborate` records them, `tops_in`).
     pub tops: Vec<BModuleId>,
@@ -74,7 +74,7 @@ fn registers(ir: &BitIr) -> u32 {
 
 impl Subject for BitSubject {
     fn verify(&self) -> Vec<Diagnostic> {
-        sc_bit::verify_with(&self.ir, &self.regions, self.libs.as_deref()).diags
+        craft_bit::verify_with(&self.ir, &self.regions, self.libs.as_deref()).diags
     }
 
     fn metrics(&self) -> Vec<(&'static str, f64)> {
@@ -520,8 +520,8 @@ impl Check<BitSubject> for BitRefinement {
 mod touched_tests {
     use std::sync::Arc;
 
-    use sc_core::id::NameId;
-    use sc_pass::Subject;
+    use craft_core::id::NameId;
+    use craft_pass::Subject;
 
     use super::*;
 
@@ -559,7 +559,7 @@ mod touched_tests {
         s.regions.name.push(NameId::new(0));
         assert_eq!(s.touched(&since), None, "regions");
         let mut s = since.clone();
-        s.libs = Some(Arc::new(sc_db::LibSet {
+        s.libs = Some(Arc::new(craft_db::LibSet {
             corner: "c".to_owned(),
             libs: vec![],
         }));

@@ -11,9 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 
 use super::IncrStats;
 use super::edit::tests::{add_sdc_rows, add_sdc_rows_as, insert_buffer, knobs, timer};
@@ -49,7 +49,7 @@ pub(crate) fn fixture() -> Db {
         "n_clk", "n_in0", "n1", "n2", "n3", "n4", "n5", "n6", "n9", "n10", "n_l", "n_q2", "n_q3",
         "n_g5", "n_g6", "n_dummy", "n_in1", "n_q5", "n_q6",
     ] {
-        nets.insert(n, t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
+        nets.insert(n, t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap());
     }
     for (name, dir, n) in [
         ("clk", PortDir::Input, "n_clk"),
@@ -107,7 +107,7 @@ pub(crate) fn fixture() -> Db {
         ("g6", buf, &[("A", "n10"), ("X", "n_g6")]),
     ];
     for (name, master, pins) in insts {
-        let i = t.add_inst(sc_db::ROOT_SCOPE, name, top, master).unwrap();
+        let i = t.add_inst(craft_db::ROOT_SCOPE, name, top, master).unwrap();
         for &(p, n) in pins {
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(nets[n])).unwrap();
@@ -127,7 +127,7 @@ pub(crate) fn connect(db: &mut Db, inst: &str, pin: &str, net: &str) {
     let snap = db.snapshot();
     let d = &snap.design;
     let n = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&i| d.nets.is_alive(i) && d.net_name(i) == net)
         .unwrap();
     let mut x = db.begin();
@@ -136,7 +136,7 @@ pub(crate) fn connect(db: &mut Db, inst: &str, pin: &str, net: &str) {
 }
 
 /// The error of a sync as `code message`.
-fn text(e: &sc_api::diag::Diagnostic) -> String {
+fn text(e: &craft_api::diag::Diagnostic) -> String {
     format!("{} {}", e.code().as_str(), e.message)
 }
 
@@ -1022,8 +1022,8 @@ fn a_resize_and_a_hit_in_one_commit_patch_like_a_fresh_timer() {
         let mut x = db.begin();
         x.set_master(g1, MasterRef::LibCell(inv2)).unwrap();
         let top = x.design().top.unwrap();
-        let b = x.add_inst(sc_db::ROOT_SCOPE, "g9", top, buf).unwrap();
-        let out = x.add_net(sc_db::ROOT_SCOPE, "g9_x", top).unwrap();
+        let b = x.add_inst(craft_db::ROOT_SCOPE, "g9", top, buf).unwrap();
+        let out = x.add_net(craft_db::ROOT_SCOPE, "g9_x", top).unwrap();
         let pa = x.add_pin(b, "A").unwrap();
         x.connect(pa, Some(n)).unwrap();
         let py = x.add_pin(b, "X").unwrap();

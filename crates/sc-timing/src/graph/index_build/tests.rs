@@ -3,7 +3,7 @@ use super::*;
 use crate::source::{CellModel, PinKind, SrcCell, SrcPinRec, TimingSource};
 use crate::source::{build::SourceBuildPlan, input_build::InputBuildPlan, netlist::NetlistSource};
 use crate::testdb::{Fixture, leaf};
-use sc_db::{PortDir, Snapshot};
+use craft_db::{PortDir, Snapshot};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -100,7 +100,7 @@ fn sparse(dead: usize, live: usize, ports_only: bool) -> Snapshot {
     let top = fx.top;
     let cell = fx.cell("INV");
     fx.edit(|tx| {
-        let net = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+        let net = tx.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
         for i in 0..dead {
             let inst = leaf(tx, top, &format!("dead{i}"), cell, &[("A", net)]);
             tx.delete_inst(inst).unwrap();
@@ -111,10 +111,10 @@ fn sparse(dead: usize, live: usize, ports_only: bool) -> Snapshot {
             }
             let inst = tx
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     "disconnected",
                     top,
-                    sc_db::MasterRef::LibCell(cell),
+                    craft_db::MasterRef::LibCell(cell),
                 )
                 .unwrap();
             tx.add_pin(inst, "Y").unwrap();
@@ -140,21 +140,26 @@ fn hierarchy_preserves_leaf_ids_holes_and_ports_after_raw_pin_base() {
     let cell = fx.cell("INV");
     fx.edit(|t| {
         let sub = t.add_module("sub");
-        let n = t.add_net(sc_db::ROOT_SCOPE, "n", sub).unwrap();
-        let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "n", sub).unwrap();
+        let m = t.add_net(craft_db::ROOT_SCOPE, "m", sub).unwrap();
         let p = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         let q = t.add_port(sub, "q", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         t.connect_port(q, Some(m)).unwrap();
         leaf(t, sub, "g", cell, &[("A", n), ("Y", m)]);
-        let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
-        let b = t.add_net(sc_db::ROOT_SCOPE, "b", top).unwrap();
+        let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
+        let b = t.add_net(craft_db::ROOT_SCOPE, "b", top).unwrap();
         let i = t.add_port(top, "i", None, PortDir::Input).unwrap();
         let o = t.add_port(top, "o", None, PortDir::Output).unwrap();
         t.connect_port(i, Some(a)).unwrap();
         t.connect_port(o, Some(b)).unwrap();
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::Module(sub))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                "u",
+                top,
+                craft_db::MasterRef::Module(sub),
+            )
             .unwrap();
         for (name, net) in [("p", a), ("q", b)] {
             let p = t.add_pin(inst, name).unwrap();
@@ -199,7 +204,7 @@ fn empty_pair_has_zero_array_backing_and_only_error_allowance() {
         .unwrap();
     let job = Job::new(Some(0));
     let b = GraphIndexPlan::inspect(&pair, &job).unwrap().bounds();
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let owner = GraphIndexPlan::inspect(&pair, &job)
             .unwrap()
             .materialize(&job, |_| Ok::<_, ()>(()))
@@ -226,7 +231,7 @@ fn prior_packed_and_source_failures_are_the_same_borrowed_diagnostic_without_adm
         let top = fx.top;
         let cell = fx.cell("INV");
         fx.edit(|tx| {
-            let n = tx.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+            let n = tx.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
             leaf(tx, top, "bad", cell, &[("missing", n)]);
         });
         let mut snap = fx.snap();
@@ -260,7 +265,7 @@ fn prior_packed_and_source_failures_are_the_same_borrowed_diagnostic_without_adm
             e => panic!("unexpected failure {e:?}"),
         };
         let job = Job::new(Some(0));
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let Err(err) = GraphIndexPlan::inspect(&pair, &job) else {
                 panic!("prior failure accepted");
             };
@@ -290,7 +295,7 @@ fn late_error_overlaps_all_three_arrays_and_callback_cancel_uses_charged_text() 
         let held = Cell::new(0);
         let pair_live = Cell::new(true);
         let mut retained = 0;
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let owner = plan
                 .materialize(&job, |n| {
                     held.set(n);
@@ -319,7 +324,7 @@ fn late_error_overlaps_all_three_arrays_and_callback_cancel_uses_charged_text() 
             );
             retained = owner.retained_bytes();
             assert_eq!(retained, expected.len());
-            assert_eq!(sc_alloc_probe::current_live_bytes(), Some(retained));
+            assert_eq!(craft_alloc_probe::current_live_bytes(), Some(retained));
             drop(owner);
         });
         assert!(seen.valid);
@@ -523,7 +528,7 @@ impl Drop for Credit<'_> {
         if !std::thread::panicking() {
             assert!(self.pair.get());
             assert_eq!(
-                sc_alloc_probe::current_live_bytes(),
+                craft_alloc_probe::current_live_bytes(),
                 Some(0),
                 "prefix payload outlived credit"
             );
@@ -552,12 +557,13 @@ fn whole_prefix_peak_and_retained_backing_keep_the_pair_credit_alive() {
             .unwrap();
         let job = Job::new(Some(0));
         let held = Cell::new(0);
-        let (bounds, inspection) =
-            sc_alloc_probe::measure_peak(|| GraphIndexPlan::inspect(&pair, &job).unwrap().bounds());
+        let (bounds, inspection) = craft_alloc_probe::measure_peak(|| {
+            GraphIndexPlan::inspect(&pair, &job).unwrap().bounds()
+        });
         assert!(inspection.valid);
         assert_eq!((inspection.peak_bytes, inspection.live_bytes), (0, 0));
         let mut retained = 0;
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let owner = GraphIndexPlan::inspect(&pair, &job)
                 .unwrap()
                 .materialize(&job, |n| {
@@ -570,7 +576,7 @@ fn whole_prefix_peak_and_retained_backing_keep_the_pair_credit_alive() {
                 .unwrap();
             owner.outcome().unwrap();
             retained = owner.retained_bytes();
-            assert_eq!(sc_alloc_probe::current_live_bytes(), Some(retained));
+            assert_eq!(craft_alloc_probe::current_live_bytes(), Some(retained));
             assert_eq!(held.get(), bounds.peak);
             assert!(retained <= bounds.retained);
             drop(owner);
@@ -614,7 +620,7 @@ fn late_cancellation_and_each_reservation_failure_destroy_partial_payload_before
             let pair_live = Cell::new(true);
             CANCEL_AT.with(|v| *v.borrow_mut() = Some((stage, 2, job.clone())));
             FAIL_AT.with(|v| v.set(fail));
-            let ((), seen) = sc_alloc_probe::measure_peak(|| {
+            let ((), seen) = craft_alloc_probe::measure_peak(|| {
                 let owner = plan
                     .materialize(&job, |n| {
                         held.set(n);
@@ -635,7 +641,7 @@ fn late_cancellation_and_each_reservation_failure_destroy_partial_payload_before
                     e @ BuildFailure::Storage(_) => panic!("unexpected failure {e:?}"),
                 }
                 assert_eq!(
-                    sc_alloc_probe::current_live_bytes(),
+                    craft_alloc_probe::current_live_bytes(),
                     Some(owner.retained_bytes())
                 );
                 drop(owner);
@@ -669,7 +675,7 @@ fn all_three_array_reservations_and_late_semantic_message_can_refuse() {
             let held = Cell::new(0);
             let pair_live = Cell::new(true);
             FAIL_AT.with(|v| v.set(Some(at)));
-            let ((), seen) = sc_alloc_probe::measure_peak(|| {
+            let ((), seen) = craft_alloc_probe::measure_peak(|| {
                 let owner = plan
                     .materialize(&job, |n| {
                         held.set(n);
@@ -733,7 +739,7 @@ fn isolated_ledger_term(site: &'static str) {
         .unwrap()
         .bounds();
     let a = Allocation { bounds: Some(b) };
-    let ((), seen) = sc_alloc_probe::measure_peak(|| match site {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| match site {
         "source_ids" => drop(a.vector::<SrcPin>(b.counts.pins, site).unwrap()),
         "positions" => drop(a.vector::<u32>(b.counts.positions, site).unwrap()),
         "cell_pairs" => drop(a.vector::<CellPair>(b.counts.pairs, site).unwrap()),

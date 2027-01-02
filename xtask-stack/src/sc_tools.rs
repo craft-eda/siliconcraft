@@ -10,7 +10,7 @@ use crate::corpus::{Job, step_text};
 use crate::pulp::kit_table::{CONFIG, Config};
 
 /// The cargo arguments of the release `siliconcraft`.
-pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "--locked"];
+pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "siliconcraft", "--locked"];
 
 /// The release `siliconcraft` binary, built now, in a target folder that this source tree owns
 /// ([`xtask::claim::claim_target`]).
@@ -20,12 +20,40 @@ pub const SC_RELEASE_BUILD: &[&str] = &["build", "--release", "-p", "sc-cli", "-
 pub fn sc_binary(root: &Path) -> Result<PathBuf> {
     let target = xtask::claim::target_dir(root);
     xtask::claim::claim_target(root, &target)?;
-    crate::cmd::run("cargo", SC_RELEASE_BUILD)?;
-    let bin = target.join("release").join("siliconcraft");
+    // The executable is the one cargo says it built, not a fixed path: a binary that was renamed
+    // or built into another place cannot leave an old file in use.
+    let out = Command::new("cargo")
+        .args(SC_RELEASE_BUILD)
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("cannot run cargo")?;
+    if !out.status.success() {
+        bail!("`cargo build` of siliconcraft failed ({})", out.status);
+    }
+    let bin = executable_of(&String::from_utf8_lossy(&out.stdout), "siliconcraft")
+        .context("cargo built no `siliconcraft` executable")?;
     if !bin.is_file() {
         bail!("{} was not built", bin.display());
     }
     Ok(bin)
+}
+
+/// The executable of the last `compiler-artifact` message of the binary target `name` in the
+/// JSON output of `cargo build --message-format json`.
+#[must_use]
+pub fn executable_of(json_lines: &str, name: &str) -> Option<PathBuf> {
+    json_lines
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == name)
+        .filter(|v| {
+            v["target"]["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|x| x == "bin"))
+        })
+        .filter_map(|v| v["executable"].as_str().map(PathBuf::from))
+        .next_back()
 }
 
 /// Runs `siliconcraft` with `args` and returns its output, or an error with it when `siliconcraft` fails.
@@ -303,6 +331,27 @@ pub(crate) fn tail(log: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::executable_of;
+
+    #[test]
+    fn the_executable_is_the_one_cargo_names_for_the_binary_target() {
+        let json = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"siliconcraft","kind":["lib"]},"executable":null}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"other","kind":["bin"]},"executable":"/t/release/other"}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"siliconcraft","kind":["bin"]},"executable":"/t/release/renamed"}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+            "\n",
+        );
+        assert_eq!(
+            executable_of(json, "siliconcraft"),
+            Some(std::path::PathBuf::from("/t/release/renamed"))
+        );
+        assert_eq!(executable_of("not json\n", "siliconcraft"), None);
+    }
+
     #[test]
     fn dont_use_set_is_a_json_list_of_the_knob() {
         let list = ["a__x".to_owned(), "b\"q".to_owned()];

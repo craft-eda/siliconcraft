@@ -4,7 +4,7 @@ title: Masks and spacing of cell shapes
 
 ## Decision
 
-The compiled library keeps the mask data of the LEF files: the mask count of each layer, the mask of each pin, obstruction and fixed via shape, `FIXEDMASK`, the layer mask shift statements and the mask clauses of the rules it reads [@lefdef60, p. 49; @lefdef58wn, pp. 9 to 11]. The fields are listed on the [LEF page](/formats/lef/#masks) and in the library format of `sc-db`. The floorplan reads the masks of the pins to choose the masks of the [routing tracks](/design/floorplan/routing-tracks/), the [detailed router](/design/routing/detailed-routing/#masks) gives its wires the masks of their tracks, and the [rule checker](/design/routing/rule-checker/#masks) judges a masked layout. Nothing places by the masks and cuts are given none; the warning `DB0041` and the notes `DRC0101` name what a technology holds and is not honoured.
+The compiled library keeps the mask data of the LEF files: the mask count of each layer, the mask of each pin, obstruction and fixed via shape, `FIXEDMASK`, the layer mask shift statements and the mask clauses of the rules it reads [@lefdef60, p. 49; @lefdef58wn, pp. 9 to 11]. The fields are listed on the [LEF page](/formats/lef/#masks) and in the library format of `craft-db`. The floorplan reads the masks of the pins to choose the masks of the [routing tracks](/design/floorplan/routing-tracks/), the [detailed router](/design/routing/detailed-routing/#masks) gives its wires the masks of their tracks, and the [rule checker](/design/routing/rule-checker/#masks) judges a masked layout. Nothing places by the masks and cuts are given none; the warning `DB0041` and the notes `DRC0101` name what a technology holds and is not honoured.
 
 - **A field of the shape.** `Shape::mask` is part of every library shape, not a side list by index, so a shape and its mask cannot come apart when shapes are copied, sorted or filtered.
 - **No mask is a value.** A shape without `MASK` is `None`. It is not mask 1: the reference leaves the mask of such a shape open, so a later colouring step must still choose it.
@@ -19,7 +19,7 @@ The compiled library keeps the mask data of the LEF files: the mask count of eac
 
 - The mask clauses are part of the 5.8 syntax of layers, macros and vias [@lefdef58wn, pp. 9 to 11].
 - A mask is a field of each shape in the encoding, one byte for a shape without a mask.
-- Tests: `crates/sc-libbuild/tests/it/masks.rs` builds the synthetic two-mask technology (`crates/sc-io/testdata/lef/synth/two_mask_*.lef`, invented values), asserts every stored mask after a round trip through the file, and each diagnostic; `crafted_masks_rejected` (`sc-db`) asserts that the load rejects each bad value.
+- Tests: `crates/sc-libbuild/tests/it/masks.rs` builds the synthetic two-mask technology (`crates/sc-io/testdata/lef/synth/two_mask_*.lef`, invented values), asserts every stored mask after a round trip through the file, and each diagnostic; `crafted_masks_rejected` (`craft-db`) asserts that the load rejects each bad value.
 
 ## Revisit when
 

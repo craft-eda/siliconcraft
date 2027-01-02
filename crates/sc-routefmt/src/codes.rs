@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A line of a route guide file that fits no form of the format.
 pub const GDE0001: Code = Code::error("GDE0001");

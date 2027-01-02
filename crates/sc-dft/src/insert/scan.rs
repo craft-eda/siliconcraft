@@ -13,10 +13,10 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{ModuleId, NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{ModuleId, NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, PortDir};
 
 use crate::codes::INTERNAL;
 
@@ -34,28 +34,28 @@ fn chunks(len: u32, size: u32) -> Vec<Range<u32>> {
 /// `f` on every chunk of a table of `len` rows, in parallel, in row order.
 fn par<R: Send>(len: u32, size: u32, f: impl Fn(Range<u32>) -> R + Sync) -> Vec<R> {
     let cs = chunks(len, size);
-    sc_kernel::map_range(cs.len(), |i| f(cs[i].clone()))
+    craft_kernel::map_range(cs.len(), |i| f(cs[i].clone()))
 }
 
 /// The next free names of the touched modules.
 #[derive(Clone, Debug)]
-pub(super) struct Namer(sc_db::Names);
+pub(super) struct Namer(craft_db::Names);
 
 impl Default for Namer {
     fn default() -> Namer {
-        Namer(sc_db::Names::none())
+        Namer(craft_db::Names::none())
     }
 }
 
 impl Namer {
     /// Scans `d` for the names of the modules in `touched`.
     pub(super) fn scan(d: &Design, touched: &[ModuleId], size: u32) -> Namer {
-        let mut all = sc_db::Names::new(touched);
+        let mut all = craft_db::Names::new(touched);
         let parts = par(
             d.insts.len().max(d.nets.len()).max(d.ports.len()),
             size,
             |r| {
-                let mut n = sc_db::Names::new(touched);
+                let mut n = craft_db::Names::new(touched);
                 n.scan_insts(d, r.clone());
                 n.scan_nets(d, r.clone());
                 n.scan_ports(d, r);
@@ -68,7 +68,7 @@ impl Namer {
         Namer(all)
     }
 
-    fn err(e: sc_db::NotScanned) -> Diagnostic {
+    fn err(e: craft_db::NotScanned) -> Diagnostic {
         Diagnostic::new(INTERNAL, e.to_string())
     }
 
@@ -177,7 +177,7 @@ pub(super) fn unread(d: &Design, ports: &[PortId], size: u32) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_db::Db;
+    use craft_db::Db;
 
     #[test]
     fn chunks_cover_the_table_once() {
@@ -199,7 +199,7 @@ mod tests {
         for (m, base) in [(top, 0), (sub, 100)] {
             for k in 0..9 {
                 let n = t
-                    .add_net(sc_db::ROOT_SCOPE, &format!("sc_hfn{}", base + k), m)
+                    .add_net(craft_db::ROOT_SCOPE, &format!("sc_hfn{}", base + k), m)
                     .unwrap();
                 let p = t
                     .add_port(m, &format!("p{k}"), None, PortDir::Input)
@@ -213,8 +213,8 @@ mod tests {
             }
         }
         let (a, b) = (
-            t.add_net(sc_db::ROOT_SCOPE, "g40", top).unwrap(),
-            t.add_net(sc_db::ROOT_SCOPE, "x", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "g40", top).unwrap(),
+            t.add_net(craft_db::ROOT_SCOPE, "x", top).unwrap(),
         );
         let q = t.add_port(top, "q", None, PortDir::Output).unwrap();
         t.connect_port(q, Some(a)).unwrap();

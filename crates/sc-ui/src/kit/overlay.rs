@@ -285,7 +285,7 @@ impl<'a> Overlay<'a> {
         let color = color.unwrap_or(self.style.highlight);
         let g = self.painter.layout_no_wrap(
             text.to_owned(),
-            FontId::new(10.0, sc_craft_adapter::theme::semibold(10.0).family),
+            FontId::new(10.0, craft_ui_adapter::theme::semibold(10.0).family),
             self.style.back,
         );
         let w = g.size().x + 12.0;

@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core", features = ["serde"] }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core", features = ["serde"] }
 # The hash of each column file; `rayon` hashes one large column on all threads.
 blake3 = { version = "1.8.7", features = ["rayon"] }
 # Column bytes read into and written from typed slices without a copy (`Pod` types only).

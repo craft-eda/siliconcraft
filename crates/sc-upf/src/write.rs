@@ -34,7 +34,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 use crate::expr::{Edge, Expr, Literal, Name as ExprName, Rel};
 use crate::intent::{
@@ -163,10 +163,10 @@ fn esc(seg: &str) -> String {
 fn abs(p: &HierPath) -> String {
     let mut name = String::new();
     for s in p.segments() {
-        sc_core::hier_name::push_join(&mut name);
+        craft_core::hier_name::push_join(&mut name);
         name.push_str(&esc(s));
     }
-    sc_core::hier_name::rooted(&name)
+    craft_core::hier_name::rooted(&name)
 }
 
 /// The rooted name of the member `name` (already escaped) of the instance `p`: `/name` for the
@@ -174,7 +174,7 @@ fn abs(p: &HierPath) -> String {
 fn abs_member(p: &HierPath, name: &str) -> String {
     let mut out = abs(p);
     if !p.is_root() {
-        sc_core::hier_name::push_join(&mut out);
+        craft_core::hier_name::push_join(&mut out);
     }
     out.push_str(name);
     out
@@ -200,7 +200,7 @@ fn parent(p: &HierPath) -> HierPath {
 }
 
 fn num(r: Real) -> String {
-    sc_core::float::fmt_f64(r.get())
+    craft_core::float::fmt_f64(r.get())
 }
 
 fn paths(v: &[HierPath]) -> String {

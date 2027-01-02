@@ -34,15 +34,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_bit::{
+use craft_bit::{
     BIT0002, BModuleId, BitIr, CutPoint, Lit, MAX_NODES, NodeId, NodeKind, SeqId, SeqInfo, SetReset,
 };
+use craft_core::id::{DpRegionId, LibCellId};
+use craft_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
+use craft_kernel::{TASK_COST, cost_ranges_by, map_range, row_offsets};
 use sc_check::comb_cut;
-use sc_core::id::{DpRegionId, LibCellId};
-use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
-use sc_kernel::{TASK_COST, cost_ranges_by, map_range, row_offsets};
 
 use super::cost::{CostModel, MinArea};
 use super::engine::body::Body;
@@ -1426,7 +1426,7 @@ impl SeqPending {
 
     /// As [`SeqPending::price`], with the cost model given as a type (static calls in the loop
     /// over cuts) and the cost of a chunk of the waves that enumerate the cuts and take their
-    /// depths (`sc_kernel::TASK_COST` for a module that runs alone; `u64::MAX` for one that runs
+    /// depths (`craft_kernel::TASK_COST` for a module that runs alone; `u64::MAX` for one that runs
     /// as one task among others, so that its waves run on its thread).
     #[must_use]
     #[allow(
@@ -1878,7 +1878,7 @@ fn plan_all(
         let name = ir.str(ir.seq_name(seq));
         match info.kind {
             NodeKind::Dff => {
-                let reg = sc_core::reg_name::make(name);
+                let reg = craft_core::reg_name::make(name);
                 let excluded = sh.scan.as_ref().is_some_and(|c| names.hit(&c.map, &reg));
                 match plan_dff(&info, excluded, sh) {
                 Ok((shapes, mode)) => {
@@ -2047,10 +2047,10 @@ mod tests {
         reason = "m, a, b, d, k, q are the module, two inputs, the data, the register index and its output"
     )]
     fn the_pricing_does_not_depend_on_the_chunks_or_the_thread_count() {
-        use sc_bit::DffSpec;
-        use sc_kernel::determinism_check;
+        use craft_bit::DffSpec;
+        use craft_kernel::determinism_check;
         use std::sync::Arc;
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
@@ -2066,12 +2066,12 @@ mod tests {
             tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
-        let lib = sc_db::LoadedLib {
+        let lib = craft_db::LoadedLib {
             path: "sky130".to_owned(),
             digest: [0; 32],
             library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
         };
-        let set = sc_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
+        let set = craft_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
         let ml = MatchLib::new(&set, &crate::DontUse::none()).unwrap();
         let mut ir = BitIr::new();
         let m = ir.add_module("top");
@@ -2115,7 +2115,7 @@ mod tests {
     #[test]
     fn shared_logic_is_charged_once_over_its_registers() {
         use std::sync::Arc;
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
@@ -2131,12 +2131,12 @@ mod tests {
             tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
-        let lib = sc_db::LoadedLib {
+        let lib = craft_db::LoadedLib {
             path: "sky130".to_owned(),
             digest: [0; 32],
             library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
         };
-        let set = sc_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
+        let set = craft_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
         let ml = MatchLib::new(&set, &crate::DontUse::none()).unwrap();
         let mut ir = BitIr::new();
         let m = ir.add_module("top");
@@ -2255,8 +2255,8 @@ mod tests {
         let mut cell = SeqCell {
             cell: LibCellId::new(0),
             area: 1.0,
-            seq: sc_db::library::Sequential {
-                kind: sc_db::library::SeqKind::Latch,
+            seq: craft_db::library::Sequential {
+                kind: craft_db::library::SeqKind::Latch,
                 clocked_on: Some(table(vec![FnVar::Pin(0)], |x| x(0))),
                 next_state: Some(table(vec![FnVar::Pin(1)], |x| x(0))),
                 clear: None,

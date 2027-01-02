@@ -1,0 +1,21 @@
+[package]
+name = "craft-downto"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+downto = { workspace = true }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-frontend = { path = "../craft-frontend" }
+craft-word = { path = "../craft-word" }
+
+[dev-dependencies]
+craft-astli = { path = "../craft-astli" }
+craft-db = { path = "../craft-db" }
+craft-frontend = { path = "../craft-frontend", features = ["testing"] }

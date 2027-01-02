@@ -5,9 +5,9 @@
     clippy::many_single_char_names,
     reason = "short names of cells and pins in small test netlists"
 )]
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{ModuleId, NetId, PinId};
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{ModuleId, NetId, PinId};
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir, Txn};
 use sc_netlist_logic::model::Model;
 use sc_netlist_logic::propagate::propagate;
 use sc_netlist_logic::trace::{Kind, Roots, Traced, Tracer};
@@ -15,7 +15,7 @@ use sc_netlist_logic::trace::{Kind, Roots, Traced, Tracer};
 use crate::libset;
 
 fn net(t: &mut Txn<'_>, m: ModuleId, name: &str) -> NetId {
-    t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap()
+    t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap()
 }
 
 fn port(t: &mut Txn<'_>, m: ModuleId, name: &str, dir: PortDir, n: NetId) {
@@ -33,7 +33,7 @@ fn cell(
 ) -> Vec<(String, PinId)> {
     let c = t.design().libs.as_deref().unwrap().cell(master).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(c))
+        .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(c))
         .unwrap();
     let out = pins
         .iter()
@@ -52,7 +52,7 @@ fn pin_of(pins: &[(String, PinId)], name: &str) -> PinId {
     pins.iter().find(|p| p.0 == name).unwrap().1
 }
 
-fn named(d: &sc_db::Design, name: &str) -> NetId {
+fn named(d: &craft_db::Design, name: &str) -> NetId {
     (0..d.nets.len())
         .map(NetId::new)
         .find(|&n| d.nets.is_alive(n) && d.net_name(n) == name)
@@ -263,7 +263,7 @@ fn hier() -> Hier {
     port(&mut t, top, "clk", PortDir::Input, clk);
     port(&mut t, top, "d", PortDir::Input, d);
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
+        .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(sub))
         .unwrap();
     let mut pins = Vec::new();
     for (p, n) in [("i", clk), ("o", uo), ("d", d)] {

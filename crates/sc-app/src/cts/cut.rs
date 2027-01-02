@@ -20,10 +20,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use sc_ctree::record::{Role, Tree};
 use sc_ctree::{ClockTreeRecord, Obj};
-use sc_kernel::Ctx;
 use sc_timing::skew::{PinClockTimes, SinkKind, SinkLatency};
 use sc_timing::{ClockId, El, Rf, VertexId};
 use schemars::JsonSchema;
@@ -167,7 +167,7 @@ impl TreeAgg {
     pub fn build(t: &Tree, mut sink_arr: Vec<(u32, [f32; 4])>) -> TreeAgg {
         use rayon::prelude::*;
         let n = t.len() as usize;
-        sc_kernel::sort_by_key(&mut sink_arr, |p| p.0);
+        craft_kernel::sort_by_key(&mut sink_arr, |p| p.0);
         let arr: Vec<[f32; 4]> = (0..t.len())
             .into_par_iter()
             .with_min_len(UNIT as usize)
@@ -224,7 +224,7 @@ pub fn sink_arrivals(
     clocks: &[ClockId],
 ) -> Result<Vec<(u32, [f32; 4])>, Diagnostic> {
     let starts: Vec<usize> = (0..pins.len()).step_by(UNIT as usize).collect();
-    let parts = sc_kernel::try_map(&starts, |_, &lo| {
+    let parts = craft_kernel::try_map(&starts, |_, &lo| {
         let hi = pins.len().min(lo + UNIT as usize);
         let mut out = Vec::new();
         for &(_, v, node) in &pins[lo..hi] {
@@ -862,7 +862,7 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
 pub(crate) fn build_agg(
     t: &mut sc_timing::Timer,
     tree: &std::sync::Arc<Tree>,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<TreeAgg, Diagnostic> {
     let trees = [std::sync::Arc::clone(tree)];
     let pins = super::sink_pins(&*t, &trees, None)?;
@@ -887,7 +887,7 @@ pub(crate) fn build_agg(
     let mut arr = sink_arrivals(&pins, &sinks, &clocks)?;
     // The pins that are not register sinks.
     let starts: Vec<u32> = (0..tree.len()).step_by(UNIT as usize).collect();
-    let found = sc_kernel::try_map(&starts, |_, &lo| {
+    let found = craft_kernel::try_map(&starts, |_, &lo| {
         Ok((lo..tree.len().min(lo + UNIT))
             .filter(|&i| !matches!(tree.role(i), Role::Sink | Role::Steiner))
             .filter_map(|i| super::ClockQuery::obj_vertex(&*t, tree.obj(i)).map(|v| (i, v)))

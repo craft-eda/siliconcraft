@@ -10,11 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, PlaceStatus};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, PlaceStatus};
 
 use crate::codes::{
     LB0148, LB0149, LB0150, LB0151, LB0152, LB0153, LB0154, LB0155, LB0160, LB0164,
@@ -474,11 +474,11 @@ impl Extras {
 }
 
 /// The name of a port of the top module as a `pin` line writes it: `a` or `a[3]`.
-fn port_name(d: &sc_db::Design, p: u32) -> String {
+fn port_name(d: &craft_db::Design, p: u32) -> String {
     let n = d.name(*d.ports.name.get(p));
     match *d.ports.bit.get(p) {
         i32::MIN => n.to_owned(),
-        b => sc_core::names::bus_bit_name(n, b),
+        b => craft_core::names::bus_bit_name(n, b),
     }
 }
 
@@ -486,7 +486,7 @@ fn port_name(d: &sc_db::Design, p: u32) -> String {
 /// in the module of the instance `u0`. A module with more than one instance has no path for
 /// what is in it (the leaf instances are one object of the database for all of them), so it
 /// and what is below it are left out.
-fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
+fn inst_paths(d: &craft_db::Design) -> Vec<(String, InstId)> {
     let Some(top) = d.top else {
         return Vec::new();
     };
@@ -501,7 +501,7 @@ fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
             .entry(d.insts.parent.get(i).raw())
             .or_default()
             .push(id);
-        if let sc_db::MasterRef::Module(m) = *d.insts.master.get(i) {
+        if let craft_db::MasterRef::Module(m) = *d.insts.master.get(i) {
             *uses.entry(m.raw()).or_default() += 1;
         }
     }
@@ -511,12 +511,12 @@ fn inst_paths(d: &sc_db::Design) -> Vec<(String, InstId)> {
         for &id in by_module.get(&m.raw()).into_iter().flatten() {
             let path = format!("{prefix}{}", d.inst_name(id));
             match *d.insts.master.get(id.raw()) {
-                sc_db::MasterRef::Module(sub) => {
+                craft_db::MasterRef::Module(sub) => {
                     if uses.get(&sub.raw()) == Some(&1) {
-                        stack.push((sub, sc_core::hier_name::prefix_of(&path)));
+                        stack.push((sub, craft_core::hier_name::prefix_of(&path)));
                     }
                 }
-                sc_db::MasterRef::LibCell(_) => out.push((path, id)),
+                craft_db::MasterRef::LibCell(_) => out.push((path, id)),
             }
         }
     }
@@ -556,7 +556,7 @@ fn apply_extras(
         cmds = c;
     }
     let mut t = db.begin();
-    let fail = |e: sc_db::DbError, line: usize| line_error(LB0150, file, line, &format!("{e}"));
+    let fail = |e: craft_db::DbError, line: usize| line_error(LB0150, file, line, &format!("{e}"));
     if !cmds.is_empty() {
         let line = x.sdc.first().map_or(0, |(l, _)| *l);
         t.add_constraints("netlist.sdc", "default", cmds)
@@ -662,12 +662,12 @@ impl NetlistText {
             "pass.netlist",
         )?;
         let mut notes = built.diags;
-        let loaded = sc_db::LoadedLib {
+        let loaded = craft_db::LoadedLib {
             path: "pass.netlist".to_owned(),
             digest: built.digest,
             library: std::sync::Arc::new(built.library),
         };
-        let libs = sc_db::LibSet::from_libraries("tt", vec![loaded]).map_err(|e| {
+        let libs = craft_db::LibSet::from_libraries("tt", vec![loaded]).map_err(|e| {
             line_error(
                 LB0150,
                 file,
@@ -676,7 +676,7 @@ impl NetlistText {
             )
         })?;
         let mut db = Db::new();
-        let (netlist, d) = sc_verilog::read(&text.as_bytes()[head.offset..], file)?;
+        let (netlist, d) = craft_verilog::read(&text.as_bytes()[head.offset..], file)?;
         notes.extend(d);
         let mut t = db.begin();
         t.set_libs(libs).map_err(|e| {
@@ -733,11 +733,11 @@ impl NetlistText {
     pub fn read_with_libs(
         text: &str,
         file: &str,
-        libs: sc_db::LibSet,
+        libs: craft_db::LibSet,
     ) -> Result<NetlistText, Vec<Diagnostic>> {
         let (header_line, offset) = find_header(text, file)?;
         let mut db = Db::new();
-        let (netlist, mut notes) = sc_verilog::read(&text.as_bytes()[offset..], file)?;
+        let (netlist, mut notes) = craft_verilog::read(&text.as_bytes()[offset..], file)?;
         let mut t = db.begin();
         t.set_libs(libs).map_err(|e| {
             line_error(

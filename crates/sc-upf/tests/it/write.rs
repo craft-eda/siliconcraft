@@ -20,7 +20,7 @@ pub fn normalized(i: &Intent) -> Intent {
     i.loads.clear();
     // A legacy command may update from another scope, which the written form cannot.
     for t in &mut i.transitions {
-        t.scope = sc_core::hier_name::HierPath::root();
+        t.scope = craft_core::hier_name::HierPath::root();
     }
     macro_rules! strip {
         ($($f:ident),*) => {$(for p in &mut i.$f { p.at = no_place(); })*};

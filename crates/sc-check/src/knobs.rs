@@ -1,7 +1,7 @@
 //! The knobs of the self-checks. `sc-app` registers them (`sc-cmd-synth` and `sc-cmd-timing` read them); the stage `lower` reads `sim_words`,
 //! The stage `map` and `synth.check` read all.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the simulation and SAT self-checks.
     pub struct CheckKnobs in "check" {
         /// The number of 64-pattern words that simulation runs before SAT is asked. More
@@ -29,7 +29,7 @@ sc_api::knobs! {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobClass, KnobValue, Knobs};
+    use craft_api::knob::{KnobClass, KnobValue, Knobs};
 
     use super::*;
 

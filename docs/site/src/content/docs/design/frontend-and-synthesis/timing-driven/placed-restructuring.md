@@ -63,7 +63,7 @@ flowchart TD
 
 Arrivals and required times are levels: the time past the earliest leaf of the region in gate delays of the cover model (the smallest usable 2-input AND cell at the reference load; `OPT0166` when the model has none). One run of the SOP balancing moves a late input up by the reach of one cut, so it runs again on its result while the lateness of the outputs gets smaller (the most an output is above its required level), at most three times. A late input that passes five selects in series is two gates below the output after two runs.
 
-Against the paper the pass counts one level for each AND gate, takes an XOR as a leaf of every cut, counts area in the gates of a form alone and has its own rule for the required level of a leaf (`crates/sc-logic/src/sop_balance.rs` states each). No form crosses an arithmetic region. The step is serial inside its region and sized by it; the regions of a wave run in parallel.
+Against the paper the pass counts one level for each AND gate, takes an XOR as a leaf of every cut, counts area in the gates of a form alone and has its own rule for the required level of a leaf (`crates/craft-logic/src/sop_balance.rs` states each). No form crosses an arithmetic region. The step is serial inside its region and sized by it; the regions of a wave run in parallel.
 
 The forms are candidates and the cover of their cells is the judge, so a form that loses costs its cover only. The sum-of-products form is taken out by `opt.restructure.sop = false`. It is on by default: measured with no form in the remap of synthesis, the form in the phase alone does not move the worst slack by more than the runs differ among themselves, and it costs no measurable run time or memory (see "Measured, the sum-of-products form" under Evidence). Cuts of more than six leaves, a level model with the delays of the cells, or a form from structural choices would change the decision when a measurement shows late inputs that three runs do not reach.
 
@@ -348,4 +348,4 @@ The known cost is the open item. A round should take clearly fewer passes of the
 | The timer of a round | `sc_timing::RegionTimer` | A routed timer, a timer with a clock tree |
 | The cover model | `sc_synth::MatchDelay` | Liberty tables at the load, a model that prices a family at the drive it can reach |
 | The form of a region before its cover | `sc_synth::Decompose`, `sc_synth::Form` | Structural choices, cuts of more than six leaves |
-| The repair of a round | the passes on `sc-pass` | An area recovery after a kept round |
+| The repair of a round | the passes on `craft-pass` | An area recovery after a kept round |

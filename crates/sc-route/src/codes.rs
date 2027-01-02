@@ -3,7 +3,7 @@
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
 //! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0084` supply nets left to the power grid, `RTE0085` a repair stopped by its stall rule, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes, `RTE0089` a port of a pin that must be joined without access. `RTE0030` is retired and never reused.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The `GCell` grid has more columns or rows than a [`crate::GIdx`] holds.
 pub const GRID_TOO_LARGE: Code = Code::error("RTE0001");
@@ -350,7 +350,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ECO_BAD_WIRING,
         summary: "wiring that ECO routing cannot read",
-        explanation: "A regular wire or via of a net is not metal the detailed router makes: a wire that is not straight along the tracks, one whose width is not the width of its layer, one on a layer outside the routing layers of the global route, or a via that is none of the vias of the technology. `route.eco` keeps the metal of the nets that did not change shape by shape and cannot keep what it cannot read. The message gives the count and the first net. Route the net again with `route.detailed`, or remove its wiring. Severity: error.",
+        explanation: "A regular wire or via of a net is not metal the detailed router makes: a wire that is not straight along the tracks, one whose width is not the width of its layer (also the wider one that a technology has for wires against the direction, which the router does not make), one on a layer outside the routing layers of the global route, or a via that is none of the vias of the technology. `route.eco` keeps the metal of the nets that did not change shape by shape and cannot keep what it cannot read. The message gives the count and the first net. Route the net again with `route.detailed`, or remove its wiring. Severity: error.",
     },
     CodeInfo {
         code: ECO_SUMMARY,
@@ -360,7 +360,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRONG_WAY_RULES,
         summary: "wrong-way wiring off on a layer with rules for wires against its direction",
-        explanation: "`route.detailed.wrong_way_factor` is above 0 and a routing layer has a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with `WRONGDIRECTION`, which set widths and spacings for wires against the direction of the layer. Neither the rule checker nor the marks of the search check them, so a step there could break them unseen. Wires on the layer keep to its direction. The message names the layer. Set `wrong_way_factor` to 0 to silence the note. Severity: note.",
+        explanation: "`route.detailed.wrong_way_factor` is above 0 and a routing layer has a `LEF58_WIDTHTABLE`, a `LEF58_SPACING` or a `LEF58_MINWIDTH` with `WRONGDIRECTION`, which set widths and spacings for wires against the direction of the layer. Neither the rule checker nor the marks of the search check them, so a step there could break them unseen. Wires on the layer keep to its direction. The message names the layer. Set `wrong_way_factor` to 0 to silence the note. Severity: note.",
     },
     CodeInfo {
         code: CLIP_TOO_LARGE,

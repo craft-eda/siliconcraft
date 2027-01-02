@@ -3,14 +3,14 @@ title: LRAT checker
 description: The formally proved checker of the proofs of the SAT solver, its theorems, what stays trusted and what it costs.
 ---
 
-[sc-lrat](/crates/sc-lrat/) checks the proof that a SAT solver gives for the answer `unsatisfiable`, in the format LRAT [@lrat17]. **Its module `proved` is formally proved.** Lean checks this theorem about the Rust code that we compile:
+[craft-lrat](/crates/craft-lrat/) checks the proof that a SAT solver gives for the answer `unsatisfiable`, in the format LRAT [@lrat17]. **Its module `proved` is formally proved.** Lean checks this theorem about the Rust code that we compile:
 
 ```lean
 theorem refuted_sound {F A c} (h : Run F A c) (r : proved.Checker.is_refuted c = ok true) :
     Unsatisfiable F
 ```
 
-In words: when the checker says that the problem is refuted, the clauses that it was given as the problem have no satisfying assignment. The theorem is in `crates/sc-lrat/lean/ScLrat/Theorems.lean`, `Spec.lean` beside it defines each word in it, and `./dev .#proof cargo xtask proof prove sc-lrat` checks both. The proved part ends at the functions of `crates/sc-lrat/src/proved.rs`. The reader of the format (`reader.rs`) is not proved.
+In words: when the checker says that the problem is refuted, the clauses that it was given as the problem have no satisfying assignment. The theorem is in `crates/craft-lrat/lean/ScLrat/Theorems.lean`, `Spec.lean` beside it defines each word in it, and `./dev .#proof cargo xtask proof prove craft-lrat` checks both. The proved part ends at the functions of `crates/craft-lrat/src/proved.rs`. The reader of the format (`reader.rs`) is not proved.
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ The invariant of the proof is short because of this layout: each position in the
 
 Time and peak memory from a pipe to the verdict, the best of 7 runs on an Intel Core i7-14700 with other load:
 
-| Proof | Size | lrat-trim | lrat-trim, forward | sc-lrat |
+| Proof | Size | lrat-trim | lrat-trim, forward | craft-lrat |
 |---|---|---|---|---|
 | `div170` | 52.1 MB | 0.48 s, 107 MB | 0.73 s, 18 MB | 0.39 s, 21 MB |
 | `div60` | 20.4 MB | 0.18 s, 52 MB | 0.27 s, 12 MB | 0.14 s, 13 MB |
@@ -81,7 +81,7 @@ Time and peak memory from a pipe to the verdict, the best of 7 runs on an Intel 
 
 | Checker | Why not |
 |---|---|
-| [ordeal-lrat](https://crates.io/crates/ordeal-lrat) 0.39.3 (Apache-2.0) | The closest one: RUP only, translated by Aeneas, with a soundness theorem in Lean. It takes the whole proof as a list in memory, allocates for each clause and each hint, and refuses a hint that is satisfied already, which CaDiCaL writes: `goal0` is refused, and `div0` takes 1.7 s where sc-lrat takes 0.07 s. The crate has the lowering of an SMT solver in the same file. |
+| [ordeal-lrat](https://crates.io/crates/ordeal-lrat) 0.39.3 (Apache-2.0) | The closest one: RUP only, translated by Aeneas, with a soundness theorem in Lean. It takes the whole proof as a list in memory, allocates for each clause and each hint, and refuses a hint that is satisfied already, which CaDiCaL writes: `goal0` is refused, and `div0` takes 1.7 s where craft-lrat takes 0.07 s. The crate has the lowering of an SMT solver in the same file. |
 | [varisat-checker](https://crates.io/crates/varisat-checker) 0.2.2 (MIT or Apache-2.0) | Its own proof format, no proof of soundness, last release in 2020. `varisat-lrat` only writes LRAT. |
 | [arborstone-check](https://crates.io/crates/arborstone-check) 0.0.1 (MIT or Apache-2.0) | An empty crate that holds the name. |
 | cake_lpr [@cake-lpr21] | Verified down to the machine code, which is more than we have. It is CakeML, a separate process that reads the problem from a file, so the solver cannot call it clause by clause. |
@@ -98,9 +98,9 @@ What would change these decisions: a solver setting that needs RAT steps and sav
 `lean/ScLrat/Proved.lean` is the translation of the source. Two checks tie them together:
 
 - `cargo xtask ci`, also with `--light` and `--quick`, compares the blake3 digests in `lean/proved.b3` with the source, the translation, each file of the proof and the pins. It needs no tool. A change of one of them without a new proof fails.
-- The nightly run translates the source again and compares (`cargo xtask proof extract sc-lrat`), and lets Lean check the theorems (`cargo xtask proof prove sc-lrat`).
+- The nightly run translates the source again and compares (`cargo xtask proof extract craft-lrat`), and lets Lean check the theorems (`cargo xtask proof prove craft-lrat`).
 
-`./dev .#proof cargo xtask proof prove --write sc-lrat` translates, proves, and writes the digests only when the proof holds. The first run builds Aeneas and Charon from source and fetches Mathlib as built by its project; later ones take about a minute.
+`./dev .#proof cargo xtask proof prove --write craft-lrat` translates, proves, and writes the digests only when the proof holds. The first run builds Aeneas and Charon from source and fetches Mathlib as built by its project; later ones take about a minute.
 
 ## Tests
 

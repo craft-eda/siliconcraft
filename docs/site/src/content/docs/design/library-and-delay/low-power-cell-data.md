@@ -4,7 +4,7 @@ title: Low-power cell data
 
 ## Decision
 
-Every compiled cell carries its low-power data, read from Liberty on the one path every library fact takes: Liberty text, the parse model (`sc-liberty`), the checks and mapping (`sc-libbuild`), the compiled library (`sc-db`, the `.sclib`). A consumer asks the master and never the parse model.
+Every compiled cell carries its low-power data, read from Liberty on the one path every library fact takes: Liberty text, the parse model (`craft-liberty`), the checks and mapping (`sc-libbuild`), the compiled library (`craft-db`, the `.sclib`). A consumer asks the master and never the parse model.
 
 - Supply pins: each Liberty `pg_pin` is `supply` on the master pin of the same name, for every cell. It holds the `pg_type` (the ten values of the reference [@liberty-rm, p. 210]), the `voltage_name`, the voltage from the `voltage_map` of the same file [@liberty-rm, p. 39], the `pg_function` and `switch_function` as functions of the pins of the master [@liberty-ug1, p. 469], the related bias pin and `std_cell_main_rail`.
 - Related pins: `related_power_pin`, `related_ground_pin` and `related_bias_pin` [@liberty-rm, p. 209, p. 269, p. 270] are pin indices of supply pins. A supply pin of the wrong kind is an error (`LB0132`); a name that is no `pg_pin` of the cell or no pin of the macro is a warning (`LB0145`), because real I/O files relate pins to names the cell does not have. Either way the pin keeps no related pin and says so.

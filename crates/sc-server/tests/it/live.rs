@@ -4,15 +4,15 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_cmd_base::BuildId;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_app::Registry;
 use sc_app::prepare::RunOptions;
-use sc_cmd_base::BuildId;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
 use sc_server::{LiveOptions, Options};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -54,7 +54,7 @@ impl Command<Ctx> for Move {
             Orient::N,
             PlaceStatus::Placed,
         )
-        .map_err(|e| Diagnostic::new(sc_api::diag::API0001, e.to_string()))?;
+        .map_err(|e| Diagnostic::new(craft_api::diag::API0001, e.to_string()))?;
         let _ = t.commit("move");
         Ok(())
     }
@@ -136,7 +136,7 @@ fn live_options(
             hermetic: false,
             python: false,
             build: build(),
-            workers: sc_worker::Workers::default(),
+            workers: craft_worker::Workers::default(),
         },
         work: work.to_owned(),
         history_commands: 20,

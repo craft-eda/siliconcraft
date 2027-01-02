@@ -7,7 +7,7 @@
 //! pin limits that pin; a clock limits the pins of its clock network (`-clock_path`), the pins
 //! outside the clock network that data launched by the clock reaches (`-data_path`), or both.
 
-use sc_db::constraints::{Constraint, ObjSpec, PathClass, RiseFall};
+use craft_db::constraints::{Constraint, ObjSpec, PathClass, RiseFall};
 
 use super::query::{Obj, Want};
 use super::{Cx, Resolved};

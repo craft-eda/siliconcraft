@@ -7,16 +7,16 @@
 
 use std::collections::HashSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{FootprintId, LayerId, SiteId};
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Orient, Point, Rect};
+use craft_core::id::{FootprintId, LayerId, SiteId};
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{
     ClassSub, Direction, Foreign, Layer, LayerKind, Master, MasterClass, MasterFrame, MasterIo,
     MasterPin, PinDirection, PinUse, Shape, Site, SiteClass, Symmetry,
 };
-use sc_format::Span;
-use sc_lef::{Lef, Macro, Pin, Stmts};
+use craft_format::Span;
+use craft_lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
@@ -31,7 +31,7 @@ fn clean(v: f64) -> f64 {
 }
 
 /// The span of the statement `kw` of a block, or the block when the statement is missing.
-fn at(file: &str, stmts: &Stmts, kw: &str, block: Span) -> sc_api::diag::Location {
+fn at(file: &str, stmts: &Stmts, kw: &str, block: Span) -> craft_api::diag::Location {
     stmts.get(kw).unwrap_or(block).loc(file)
 }
 
@@ -164,7 +164,7 @@ pub(crate) fn tech_with(
     Some((dbu, grid, layers, sites))
 }
 
-fn site(s: &sc_lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site {
+fn site(s: &craft_lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site {
     let size_span = s.stmts.get("SIZE").unwrap_or(s.span);
     let size = pair(dbu, s.size, file, size_span, "site SIZE", ctx);
     let class = match s.class.as_deref().map(str::to_ascii_uppercase).as_deref() {
@@ -196,7 +196,13 @@ fn site(s: &sc_lef::Site, dbu: DbuPerMicron, file: &str, ctx: &mut Ctx) -> Site 
     }
 }
 
-fn layer(l: &sc_lef::Layer, dbu: DbuPerMicron, file: &str, covered: bool, ctx: &mut Ctx) -> Layer {
+fn layer(
+    l: &craft_lef::Layer,
+    dbu: DbuPerMicron,
+    file: &str,
+    covered: bool,
+    ctx: &mut Ctx,
+) -> Layer {
     let what = format!("layer {}", l.name);
     let kind = match l.kind.to_ascii_uppercase().as_str() {
         "ROUTING" => LayerKind::Routing,
@@ -296,7 +302,7 @@ fn layer(l: &sc_lef::Layer, dbu: DbuPerMicron, file: &str, covered: bool, ctx: &
 }
 
 /// The routing layer `OFFSET` when the LEF has none: half the pitch (LEF/DEF 5.7, p103).
-fn default_offset(pitch: Point, at: sc_api::diag::Location, ctx: &mut Ctx) -> Point {
+fn default_offset(pitch: Point, at: craft_api::diag::Location, ctx: &mut Ctx) -> Point {
     ctx.fold(
         LB0020,
         "layer OFFSET",
@@ -319,7 +325,7 @@ fn default_offset(pitch: Point, at: sc_api::diag::Location, ctx: &mut Ctx) -> Po
 
 /// Wire resistance, wire capacitance and via resistance of a layer.
 fn unit_rc(
-    lef: &sc_lef::Layer,
+    lef: &craft_lef::Layer,
     kind: LayerKind,
     file: &str,
     covered: bool,
@@ -469,7 +475,7 @@ impl Geo<'_> {
     /// `LB0088`.
     fn polygon(
         &self,
-        poly: &sc_lef::PolygonShape,
+        poly: &craft_lef::PolygonShape,
         owner: &str,
         obstruction: bool,
         ctx: &mut Ctx,
@@ -555,7 +561,7 @@ impl Geo<'_> {
     fn malformed(
         &self,
         pts: &[Point],
-        poly: &sc_lef::PolygonShape,
+        poly: &craft_lef::PolygonShape,
         owner: &str,
         ctx: &mut Ctx,
     ) -> bool {
@@ -576,7 +582,7 @@ impl Geo<'_> {
 
     /// The antenna data of a pin with layers by ID. An unknown layer is `LB0013` and takes
     /// layer 0 (the library is not built after an error).
-    fn antenna(&self, pin: &Pin, ctx: &mut Ctx) -> sc_db::library::PinAntenna {
+    fn antenna(&self, pin: &Pin, ctx: &mut Ctx) -> craft_db::library::PinAntenna {
         crate::lef_rules::pin_antenna(&pin.antenna, &mut |name: &String| {
             if let Some(i) = self.layers.iter().position(|l| &l.name == name) {
                 LayerId::new(u32::try_from(i).unwrap_or(0))
@@ -595,7 +601,7 @@ impl Geo<'_> {
         .without_negative_zero()
     }
 
-    fn shape(&self, shape: &sc_lef::Shape, owner: &str, ctx: &mut Ctx) -> Option<Shape> {
+    fn shape(&self, shape: &craft_lef::Shape, owner: &str, ctx: &mut Ctx) -> Option<Shape> {
         if self.undefined_overlap(&shape.layer, shape.span, ctx) {
             return None;
         }
@@ -729,14 +735,15 @@ pub(crate) fn cell_sites(
 ///
 /// Electrical fields keep their defaults. Each cell LEF's own `DATABASE MICRONS` must divide
 /// `dbu` (`LB0006`).
-pub(crate) fn masters(
+pub(crate) fn masters_of(
     lefs: &[(&str, &Lef)],
     dbu: DbuPerMicron,
     layers: &[Layer],
     sites: &[Site],
     ctx: &mut Ctx,
-) -> Vec<Master> {
+) -> Masters {
     let mut out: Vec<Master> = Vec::new();
+    let mut router_only = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for &(file, lef) in lefs {
         if let Some(m) = lef
@@ -762,12 +769,56 @@ pub(crate) fn masters(
                 );
                 continue;
             }
-            out.push(master(m, file, dbu, layers, sites, ctx));
+            let (master, none) = master(m, file, dbu, layers, sites, ctx);
+            if !none.is_empty() {
+                router_only.push((master.name.clone(), none));
+            }
+            out.push(master);
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    (out, router_only)
+}
+
+/// The widths of `LEF58_MINWIDTH ... WRONGDIRECTION` that are more than the width of their layer.
+pub(crate) fn wrong_way_widths(
+    tech: &Lef,
+    file: &str,
+    dbu: DbuPerMicron,
+    layers: &[Layer],
+    ctx: &mut Ctx,
+) -> Vec<(LayerId, Dbu)> {
+    let mut out = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        let src = tech.layers.iter().find(|s| s.name == l.name);
+        let Some((src, width)) = src.and_then(|s| Some((s, s.rules.wrong_way_min_width?))) else {
+            continue;
+        };
+        let width = conv(dbu, width, file, src.span, "LEF58_MINWIDTH", ctx);
+        if width > l.width
+            && let Ok(i) = u32::try_from(i)
+        {
+            out.push((LayerId::new(i), width));
+        }
+    }
     out
 }
+
+/// The cells of [`masters_of`] alone.
+#[cfg(test)]
+pub(crate) fn masters(
+    lefs: &[(&str, &Lef)],
+    dbu: DbuPerMicron,
+    layers: &[Layer],
+    sites: &[Site],
+    ctx: &mut Ctx,
+) -> Vec<Master> {
+    masters_of(lefs, dbu, layers, sites, ctx).0
+}
+
+/// The cells by name, and for those that have any the places in their obstructions of the ones with
+/// the spacing 0.
+pub(crate) type Masters = (Vec<Master>, Vec<(String, Vec<u32>)>);
 
 /// The origin and the structure of a macro (LEF/DEF 6.0 p23, Macro): `ORIGIN` shifts the
 /// geometry, which `Geo` already did, and the first `FOREIGN` gives the structure name, the
@@ -846,7 +897,7 @@ fn master(
     layers: &[Layer],
     sites: &[Site],
     ctx: &mut Ctx,
-) -> Master {
+) -> (Master, Vec<u32>) {
     let geo = Geo {
         dbu,
         layers,
@@ -854,7 +905,7 @@ fn master(
         origin: m.origin,
     };
     let (class, sub) = class(m, file, ctx);
-    if let Some(model) = m.property(sc_lef::ABSTRACT_PROPERTY) {
+    if let Some(model) = m.property(craft_lef::ABSTRACT_PROPERTY) {
         ctx.emit(
             LB0060,
             format!("macro {} is an abstract estimated view: {model}", m.name),
@@ -971,16 +1022,16 @@ fn master(
             fanout_load: None,
             function: None,
             three_state: None,
-            thresholds: sc_db::library::PinThresholds::default(),
+            thresholds: craft_db::library::PinThresholds::default(),
             shapes,
             pad: None,
             antenna,
             internal: Vec::new(),
             supply: None,
-            related: sc_db::library::RelatedPins::default(),
+            related: craft_db::library::RelatedPins::default(),
             power_down: None,
-            low_power: sc_db::library::PinLowPower::default(),
-            pulse: sc_db::library::PinPulse::default(),
+            low_power: craft_db::library::PinLowPower::default(),
+            pulse: craft_db::library::PinPulse::default(),
         });
     }
     // A pin that must be joined and has several ports lists its shapes port by port.
@@ -999,15 +1050,26 @@ fn master(
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     let owner = format!("macro {} OBS", m.name);
-    let mut obstructions: Vec<Shape> = m
-        .obs
-        .iter()
-        .filter_map(|s| geo.shape(s, &owner, ctx))
-        .collect();
-    for poly in &m.obs_polygons {
-        obstructions.extend(geo.polygon(poly, &owner, true, ctx));
+    let mut obstructions: Vec<Shape> = Vec::with_capacity(m.obs.len());
+    let mut router_only = Vec::new();
+    let mut add = |shapes: &mut dyn Iterator<Item = Shape>, spacing: Option<f64>| {
+        let from = obstructions.len();
+        obstructions.extend(shapes);
+        // A shape that others may touch is no metal: it keeps the router out.
+        if spacing == Some(0.0) {
+            router_only.extend((from..obstructions.len()).filter_map(|i| u32::try_from(i).ok()));
+        }
+    };
+    for s in &m.obs {
+        add(&mut geo.shape(s, &owner, ctx).into_iter(), s.spacing);
     }
-    Master {
+    for poly in &m.obs_polygons {
+        add(
+            &mut geo.polygon(poly, &owner, true, ctx).into_iter(),
+            poly.spacing,
+        );
+    }
+    let master = Master {
         name: m.name.clone(),
         class,
         size,
@@ -1034,20 +1096,21 @@ fn master(
         frame: frame(m, file, dbu, ctx),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
         fixed_mask: m.fixed_mask,
         mask_shift: mask_shift(m, file, layers, ctx),
-    }
+    };
+    (master, router_only)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use sc_api::diag::{Diagnostic, Location};
-    use sc_core::geom::Point;
+    use craft_api::diag::{Diagnostic, Location};
+    use craft_core::geom::Point;
 
     use super::*;
     use crate::codes::{LB0002, LB0006};
-    use sc_db::library::PinUse::{Analog, Clock, Power, Signal};
+    use craft_db::library::PinUse::{Analog, Clock, Power, Signal};
 
     pub(crate) const TECH: &str = r#"
 VERSION 5.7 ;
@@ -1099,7 +1162,7 @@ END met2
 "#;
 
     pub(crate) fn lef(src: &str) -> Lef {
-        sc_lef::read(src.as_bytes(), "t.lef").unwrap().0
+        craft_lef::read(src.as_bytes(), "t.lef").unwrap().0
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -1180,7 +1243,10 @@ END met2
             panic!("not a span");
         };
         assert_eq!(file, "c.lef");
-        assert!(sc_api::diag::text_index(*start) <= at && at + 6 <= sc_api::diag::text_index(*end));
+        assert!(
+            craft_api::diag::text_index(*start) <= at
+                && at + 6 <= craft_api::diag::text_index(*end)
+        );
     }
 
     #[test]
@@ -1237,13 +1303,13 @@ END met2
         let f = m[0].frame.foreign.as_ref().unwrap();
         assert_eq!(f.name, "abc");
         assert_eq!(f.offset, Point { x: -2, y: 3 });
-        assert_eq!(f.orient, sc_core::geom::Orient::FS);
+        assert_eq!(f.orient, craft_core::geom::Orient::FS);
         assert_eq!(m[0].frame.origin, Point { x: 1, y: 0 });
         let n = m[1].frame.foreign.as_ref().unwrap();
         assert_eq!((n.name.as_str(), n.offset), ("only", Point { x: 0, y: 0 }));
         assert_eq!(
             m[2].frame.foreign.as_ref().unwrap().orient,
-            sc_core::geom::Orient::N
+            craft_core::geom::Orient::N
         );
         assert_eq!(m[3].frame.foreign, None);
     }
@@ -1269,15 +1335,18 @@ END met2
         assert!(d[0].message.contains("WEIRD"));
         let names: Vec<_> = m.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["a", "q", "z"]);
-        assert_eq!(m[0].class, sc_db::library::MasterClass::Block);
-        assert_eq!(m[2].class, sc_db::library::MasterClass::CoreSpacer);
+        assert_eq!(m[0].class, craft_db::library::MasterClass::Block);
+        assert_eq!(m[2].class, craft_db::library::MasterClass::CoreSpacer);
         let pins: Vec<_> = m[0]
             .pins
             .iter()
             .map(|p| (p.name.as_str(), p.use_))
             .collect();
         assert_eq!(pins, [("B", Analog), ("CLK", Clock), ("VPWR", Power)]);
-        assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Output);
+        assert_eq!(
+            m[0].pins[0].direction,
+            craft_db::library::PinDirection::Output
+        );
         assert_eq!(m[0].obstructions.len(), 1);
     }
 
@@ -1322,7 +1391,7 @@ END met2
         let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.5 0.6 ;\n END");
         let (m, d) = build(&src);
         assert_eq!(codes(&d), ["LB0088"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
         assert!(d[0].message.contains("45 degrees"), "{}", d[0].message);
         assert_eq!(m[0].obstructions.len(), 1);
         let r = m[0].obstructions[0].rect;
@@ -1334,7 +1403,7 @@ END met2
         let src = macro_lef(" OBS\n LAYER met1 ;\n POLYGON 0.1 0.2 0.5 0.2 0.3 0.9 ;\n END");
         let (m, d) = build(&src);
         assert_eq!(codes(&d), ["LB0100"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Error);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Error);
         assert!(
             d[0].message.contains("macro m OBS")
                 && d[0].message.contains("met1")
@@ -1515,7 +1584,7 @@ END met2
         let Location::Span { start, end, .. } = &d.locations[0] else {
             panic!("not a span");
         };
-        &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        &src[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
     }
 
     fn tech_diags(src: &str) -> Vec<Diagnostic> {
@@ -1529,9 +1598,9 @@ END met2
         let src = "MACRO m\n SIZE 1 BY 2 ;\nEND m\n";
         let (m, d) = build(src);
         assert_eq!(codes(&d), ["LB0020"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
         assert!(d[0].message.contains("CORE") && d[0].message.contains("p173"));
-        assert_eq!(m[0].class, sc_db::library::MasterClass::Core);
+        assert_eq!(m[0].class, craft_db::library::MasterClass::Core);
     }
 
     #[test]
@@ -1562,14 +1631,14 @@ END met2
         let two = one.replace("RECT 0 0 1 1", "RECT 2 2 3 3");
         let (m, d) = build(&macro_lef(&format!("{one}{two}")));
         assert_eq!(codes(&d), ["LB0089"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
         assert_eq!(m[0].pins.len(), 1);
         assert_eq!(m[0].pins[0].shapes.len(), 2);
     }
 
     #[test]
     fn pin_antenna_layers_become_ids() {
-        use sc_db::library::{LayerArea, LayerRatio};
+        use craft_db::library::{LayerArea, LayerRatio};
         let pin = " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n ANTENNADIFFAREA 0.5 LAYER met1 ;\n \
                    ANTENNAPARTIALMETALAREA 1.5 ;\n ANTENNAMODEL OXIDE2 ;\n ANTENNAGATEAREA 0.25 ;\n \
                    ANTENNAMAXAREACAR 40 LAYER met2 ;\n PORT\n LAYER met1 ;\n RECT 0 0 1 1 ;\n END\n END A";
@@ -1731,9 +1800,12 @@ END met2
         let pin = |extra: &str| macro_lef(&format!(" PIN A\n {extra}\n END A"));
         let (m, d) = build(&pin("USE SIGNAL ;"));
         assert_eq!(codes(&d), ["LB0020"]);
-        assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+        assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
         assert!(d[0].message.contains("INPUT") && d[0].message.contains("p196"));
-        assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Input);
+        assert_eq!(
+            m[0].pins[0].direction,
+            craft_db::library::PinDirection::Input
+        );
         let (m, d) = build(&pin("DIRECTION INPUT ;"));
         assert_eq!(codes(&d), ["LB0020"]);
         assert!(d[0].message.contains("SIGNAL") && d[0].message.contains("p202"));
@@ -1742,7 +1814,7 @@ END met2
 
     #[test]
     fn pin_directions_and_uses_of_the_reference() {
-        use sc_db::library::PinDirection as D;
+        use craft_db::library::PinDirection as D;
         for (dir, want) in [
             ("INPUT", D::Input),
             ("OUTPUT", D::Output),
@@ -1765,7 +1837,7 @@ END met2
             ("ANALOG", Analog),
             ("CLOCK", Clock),
             ("POWER", Power),
-            ("GROUND", sc_db::library::PinUse::Ground),
+            ("GROUND", craft_db::library::PinUse::Ground),
         ] {
             let src = macro_lef(&format!(" PIN A\n DIRECTION INPUT ;\n USE {u} ;\n END A"));
             let (m, d) = build(&src);
@@ -1776,8 +1848,8 @@ END met2
 
     #[test]
     fn every_published_macro_class_is_accepted() {
-        use sc_db::library::ClassSub as S;
-        use sc_db::library::MasterClass as C;
+        use craft_db::library::ClassSub as S;
+        use craft_db::library::MasterClass as C;
         let exact = [
             ("CORE", C::Core),
             ("CORE SPACER", C::CoreSpacer),
@@ -1827,7 +1899,7 @@ END met2
         for (class, want) in mapped {
             let (m, d) = build(&lef(class));
             assert_eq!(codes(&d), ["LB0037"], "{class}");
-            assert_eq!(d[0].severity(), sc_api::diag::Severity::Note);
+            assert_eq!(d[0].severity(), craft_api::diag::Severity::Note);
             assert!(d[0].message.contains(class), "{}", d[0].message);
             assert_eq!(m[0].class, want, "{class}");
         }
@@ -1835,7 +1907,7 @@ END met2
 
     #[test]
     fn diagonal_layer_directions_are_kept() {
-        use sc_db::library::Direction as D;
+        use craft_db::library::Direction as D;
         let mut ctx = Ctx::new();
         let src = TECH
             .replace("DIRECTION HORIZONTAL", "DIRECTION DIAG45")

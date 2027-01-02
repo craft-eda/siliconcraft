@@ -4,8 +4,8 @@
 //! second half; the refinement of the pass applies the whole record to the input again, so the
 //! two sides are made by the same calls.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
 
 use crate::adders::BitSink;
 use crate::prefix::GateSink;
@@ -286,7 +286,7 @@ pub(crate) fn apply_ops(ir: &mut BitIr, ops: &[GateOp]) -> Result<(), Diagnostic
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::DffSpec;
+    use craft_bit::DffSpec;
 
     use super::*;
 

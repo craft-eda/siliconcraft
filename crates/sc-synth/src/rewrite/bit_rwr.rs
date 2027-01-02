@@ -1,12 +1,12 @@
 //! `rewrite` of ABC on the whole stored body, through the rewrite driver.
 //!
 //! [`RewriteGen`] is the generator of [`BitTarget`] that calls the read-only decision of the
-//! port, [`sc_logic::rwr::evaluate_in`], the same function the serial loop of the port calls
+//! port, [`craft_logic::rwr::evaluate_in`], the same function the serial loop of the port calls
 //! for each root. There is no second copy of the cut enumeration, the MFFC walk, the gain rule or
 //! the subgraph choice: `rewrite` here only chooses the node a decision is asked for, in which
 //! wave, and what is applied.
 //!
-//! **View.** A root sees its whole cone. The cut sets are one store ([`sc_logic::rwr::CutBank`],
+//! **View.** A root sees its whole cone. The cut sets are one store ([`craft_logic::rwr::CutBank`],
 //! the cut manager of ABC's `rewrite` shared by its roots), made lazily: before a wave the bank
 //! makes the sets that the sites of the wave lack, down to the sets it holds, in rounds of
 //! independent nodes in parallel,
@@ -43,7 +43,7 @@
 //! the leaves, so two decisions meet only when one frees what the other reads or frees.
 //!
 //! **Cost.** Parallel: the sets of a wave by round of independent nodes (a chain of dependent
-//! nodes is serial, and consecutive ids are often one) and the decisions (`sc_kernel::try_map`).
+//! nodes is serial, and consecutive ids are often one) and the decisions (`craft_kernel::try_map`).
 //! Serial:
 //! the seeds (one scan of the ids), the claims, the splices, the walk that finds the nodes whose
 //! sets are made (one visit for each node made) and the update of the store after each splice,
@@ -53,10 +53,10 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_logic::rwr::{self, RewriteParams};
-use sc_logic::window::{MffcScratch, mffc_cone};
-use sc_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
+use craft_api::diag::Diagnostic;
+use craft_logic::rwr::{self, RewriteParams};
+use craft_logic::window::{MffcScratch, mffc_cone};
+use craft_pass::rewrite::{Fail, Footprint, Gain, Generator, Layout, Priority, Seeding};
 
 use super::bit::{BitRepl, BitTarget, BitWindow};
 

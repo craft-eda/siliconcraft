@@ -8,11 +8,11 @@
     reason = "figures compared exactly against the report they come from"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::live::testing::{Logged, RowLog};
-use sc_api::progress::{Kind, StopClass, check_row, route_detailed_iter, route_global_iter};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::live::testing::{Logged, RowLog};
+use craft_api::progress::{Kind, StopClass, check_row, route_detailed_iter, route_global_iter};
+use craft_kernel::Job;
 use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{route, route_with};
 use sc_route::router::{PatternRouter, RouterParts, WINDOW};
@@ -207,7 +207,7 @@ fn global_route_rows_match_their_kind() {
     );
     assert!(matches!(
         k.detail,
-        sc_api::progress::Detail::Bars { labels: None, .. }
+        craft_api::progress::Detail::Bars { labels: None, .. }
     ));
     let class = |c: &str| k.stops.iter().find(|s| s.code == c).unwrap().class;
     assert_eq!(class("clean"), StopClass::Reached);

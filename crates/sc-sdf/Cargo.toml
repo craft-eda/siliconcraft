@@ -13,7 +13,7 @@ workspace = true
 testing = []
 
 [dependencies]
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 
 [dev-dependencies]
 sc-sdf = { path = ".", features = ["testing"] }

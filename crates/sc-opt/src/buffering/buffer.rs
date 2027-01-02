@@ -23,13 +23,13 @@ use crate::codes::{
 use crate::{
     Hier, HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers,
 };
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Orient;
+use craft_core::id::{LibCellId, ModuleId};
+use craft_db::{LibSet, Snapshot};
+use craft_kernel::{Cx, try_map, try_map_costed};
 use sc_buffer::BuildKnobs;
-use sc_core::geom::Orient;
-use sc_core::id::{LibCellId, ModuleId};
-use sc_db::{LibSet, Snapshot};
-use sc_kernel::{Cx, try_map, try_map_costed};
 use sc_synth::{DontUse, WireTrialKnobs};
 use sc_timing::wire::steiner_knobs;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
@@ -42,19 +42,19 @@ use super::remove::{Commit, RemovalOut, inserted, remove_trees};
 use super::source::{NetJob, Skip, Source};
 use super::trial_def;
 use crate::engine::drv::{Counts, DrvOutcome, RepairDesign};
-use sc_db::PlacementOverlay;
+use craft_db::PlacementOverlay;
 
 /// The writer of the trial placement file of `def_out`: the database, the overlay and the path;
 /// the notes of the writer come back. It is a function the command passes, because the DEF
 /// writer is in a command crate.
 pub type TrialDefWriter<'a> =
-    &'a dyn Fn(&sc_db::Db, &PlacementOverlay, &str) -> Result<Vec<Diagnostic>, Diagnostic>;
+    &'a dyn Fn(&craft_db::Db, &PlacementOverlay, &str) -> Result<Vec<Diagnostic>, Diagnostic>;
 
 /// The trial placement file: its path and the writer.
 pub type DefOut<'a> = Option<(&'a str, TrialDefWriter<'a>)>;
 use crate::buffers::buffer_list;
 use crate::trial::{trial_placement, trial_placement_blocks};
-use sc_kernel::fail_in;
+use craft_kernel::fail_in;
 use sc_synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::drc::DrcNets;
 use sc_timing::stage::StageWire;
@@ -65,12 +65,12 @@ struct TreeState {
     /// The trial placement with the buffers placed, `None` for logical.
     overlay: Option<PlacementOverlay>,
     /// The estimator and the timer of the trees.
-    timers: sc_kernel::Lease<Timing>,
+    timers: craft_kernel::Lease<Timing>,
     /// Whether new buffers are committed `Placed` at their places in the transaction that
     /// makes them, instead of placed on the trial overlay after it.
     place: bool,
     /// The hierarchy index of the command.
-    hier: sc_kernel::Lease<HierState>,
+    hier: craft_kernel::Lease<HierState>,
     /// The rows of the loop (`buffer.iter`).
     rows: Rows,
 }
@@ -82,14 +82,14 @@ struct TreeState {
 /// drops the transaction on `Err`.
 #[allow(clippy::too_many_arguments, reason = "the edit and its marks")]
 pub fn apply_placed(
-    txn: &mut sc_db::Txn<'_>,
+    txn: &mut craft_db::Txn<'_>,
     libs: &LibSet,
     names: &mut Names,
     plans: &[crate::BufferPlan],
     resizes: &[crate::ResizePlan],
     place: bool,
     centre: bool,
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
 ) -> Result<crate::Applied, Diagnostic> {
     let applied = crate::apply(
         txn,
@@ -98,9 +98,9 @@ pub fn apply_placed(
         plans,
         resizes,
         if armed(LogicalFault::BuffersUnmarked) {
-            sc_db::InstOrigin::Netlist
+            craft_db::InstOrigin::Netlist
         } else {
-            sc_db::InstOrigin::Repair
+            craft_db::InstOrigin::Repair
         },
         marks,
     )?;
@@ -109,13 +109,13 @@ pub fn apply_placed(
             let mut at = at;
             if centre
                 && !armed(TreesFault::CornerPlaced)
-                && let sc_db::MasterRef::LibCell(c) = *txn.design().insts.master.get(inst.raw())
+                && let craft_db::MasterRef::LibCell(c) = *txn.design().insts.master.get(inst.raw())
             {
                 let size = libs.master(c).size;
                 at.x -= size.x / 2;
                 at.y -= size.y / 2;
             }
-            txn.place(inst, at, Orient::N, sc_db::PlaceStatus::Placed)?;
+            txn.place(inst, at, Orient::N, craft_db::PlaceStatus::Placed)?;
         }
     }
     Ok(applied)
@@ -306,8 +306,8 @@ pub enum Select {
 }
 
 pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> {
-    use sc_core::names::NameLookup as _;
-    use sc_db::PlacementView as _;
+    use craft_core::names::NameLookup as _;
+    use craft_db::PlacementView as _;
     let d = &snap.design;
     let block = crate::remove::BLOCK;
     let blocks: Vec<u32> = (0..d.insts.len().div_ceil(block)).collect();
@@ -315,8 +315,8 @@ pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> 
         let end = ((b + 1) * block).min(d.insts.len());
         Ok((b * block..end).find(|&i| {
             *d.insts.alive.get(i)
-                && matches!(d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
-                && *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced
+                && matches!(d.insts.master.get(i), craft_db::MasterRef::LibCell(_))
+                && *d.insts.status.get(i) == craft_db::PlaceStatus::Unplaced
         }))
     })?;
     let bad = firsts
@@ -333,12 +333,12 @@ pub fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> 
             ),
         ));
     }
-    let at = sc_db::DesignPlacement::of(db_id, snap);
+    let at = craft_db::DesignPlacement::of(db_id, snap);
     let port = (0..d.ports.len()).find(|&p| {
         *d.ports.alive.get(p)
             && Some(*d.ports.module.get(p)) == d.top
-            && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
-            && at.io_pin(sc_core::id::PortId::new(p)).is_none()
+            && d.ports.net_of(craft_core::id::PortId::new(p)).is_some()
+            && at.io_pin(craft_core::id::PortId::new(p)).is_none()
     });
     let port = port.filter(|_| !armed(crate::hooks::TreesFault::NoPortPlaceCheck));
     match port {
@@ -377,9 +377,9 @@ fn overlay(
     ctx: &mut Cx<'_>,
     snap: &Snapshot,
     placed: bool,
-    frames: Option<&sc_db::BlockFrames>,
+    frames: Option<&craft_db::BlockFrames>,
     role: Option<&UnitRole>,
-) -> Result<Option<sc_db::PlacementOverlay>, Diagnostic> {
+) -> Result<Option<craft_db::PlacementOverlay>, Diagnostic> {
     if !placed {
         return Ok(None);
     }
@@ -427,10 +427,10 @@ pub struct Extra<'a> {
     pub repair: bool,
     /// Where the placement the command ends on goes, with the new buffers placed on it: the
     /// trial overlay, `None` on the committed placement.
-    pub overlay_out: Option<&'a mut Option<sc_db::PlacementOverlay>>,
+    pub overlay_out: Option<&'a mut Option<craft_db::PlacementOverlay>>,
     /// A trial placement made before, used instead of a new one (the command makes the same
     /// one: it is deterministic).
-    pub overlay_in: Option<sc_db::PlacementOverlay>,
+    pub overlay_in: Option<craft_db::PlacementOverlay>,
     /// The entry is `buffer_trees`: only the name in the notes of the command changes.
     pub trees_only: bool,
     /// How the nets that get a tree are chosen (`buffer_trees`, the pass `logical_trees`).
@@ -452,7 +452,7 @@ pub enum UnitRole {
         /// What starts and ends at the cut pins.
         seed: sc_timing::Seeding,
         /// The footprints and pin places of the blocks.
-        frames: sc_db::BlockFrames,
+        frames: craft_db::BlockFrames,
     },
     /// A block, run on a copy of its own as a design, with the module it is the definition of.
     /// The metrics of the stage are recorded once by the caller.
@@ -533,10 +533,10 @@ pub fn run(
 /// Steiner tree there, so the timer of the trees is not reused.
 pub(super) fn repair_pass(
     ctx: &mut Cx<'_>,
-    overlay: Option<sc_db::PlacementOverlay>,
+    overlay: Option<craft_db::PlacementOverlay>,
     unit: Option<(bool, sc_timing::Seeding)>,
-) -> Result<(DrvOutcome, Option<sc_db::PlacementOverlay>), Diagnostic> {
-    use sc_pass::Pass as _;
+) -> Result<(DrvOutcome, Option<craft_db::PlacementOverlay>), Diagnostic> {
+    use craft_pass::Pass as _;
     let mut pass = RepairDesign::from_knobs(ctx.db, &ctx.env.knobs, false)?;
     pass.label = "opt.buffer";
     pass.overlay = overlay;
@@ -553,9 +553,9 @@ pub(super) fn repair_pass(
 /// it inserted on it: the setup repair of `opt.buffer.setup`.
 fn setup_pass(
     ctx: &mut Cx<'_>,
-    overlay: Option<sc_db::PlacementOverlay>,
-) -> Result<(crate::engine::Outcome, Option<sc_db::PlacementOverlay>), Diagnostic> {
-    use sc_pass::Pass as _;
+    overlay: Option<craft_db::PlacementOverlay>,
+) -> Result<(crate::engine::Outcome, Option<craft_db::PlacementOverlay>), Diagnostic> {
+    use craft_pass::Pass as _;
     let mut pass = crate::engine::RepairSetup::from_knobs(ctx, false, "opt.buffer.setup")?;
     pass.overlay = overlay;
     let env = &mut *ctx.env;
@@ -572,15 +572,15 @@ fn run_inner(
     def_out: DefOut<'_>,
     ex: &mut Extra<'_>,
 ) -> Result<BufferOut, Diagnostic> {
-    let mut an = sc_kernel::take(ctx.env);
+    let mut an = craft_kernel::take(ctx.env);
     let r = run_body(ctx, &mut an, per_round, committed, def_out, ex);
-    sc_kernel::put_back(ctx.env, an, r)
+    craft_kernel::put_back(ctx.env, an, r)
 }
 
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
 fn run_body(
     ctx: &mut Cx<'_>,
-    an: &mut sc_kernel::Analyses,
+    an: &mut craft_kernel::Analyses,
     per_round: bool,
     committed: bool,
     def_out: DefOut<'_>,
@@ -767,7 +767,7 @@ fn run_body(
             wk: wk.clone(),
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: per_round,
-            self_check: sc_kernel::self_check_requested(&ctx.env.knobs)?,
+            self_check: craft_kernel::self_check_requested(&ctx.env.knobs)?,
             unit: unit_key.clone(),
         },
     )?;
@@ -977,13 +977,13 @@ fn stale(
     ctx: &mut Cx<'_>,
     snap: &Snapshot,
     hier: &Hier<'_>,
-    marked: &[sc_core::id::InstId],
+    marked: &[craft_core::id::InstId],
     cfg: &Rules,
     rule: &TreeIn<'_>,
     st: &mut TreeState,
 ) -> Result<(RemovalOut, Option<Commit>, DrcCounts), Diagnostic> {
-    let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
-    let at: &dyn sc_db::PlacementView = match &st.overlay {
+    let committed = craft_db::DesignPlacement::of(ctx.db.id(), snap);
+    let at: &dyn craft_db::PlacementView = match &st.overlay {
         Some(o) => o,
         None => &committed,
     };
@@ -1001,7 +1001,7 @@ fn stale(
     let (view, _) = st.timers.placed(ctx.db, at, exact, &ctx.env.job)?;
     let rep = view.design_rules(DrcNets::All)?;
     let tm = view.timer();
-    let viol: BTreeSet<sc_core::id::NetId> = rep
+    let viol: BTreeSet<craft_core::id::NetId> = rep
         .records
         .iter()
         .flat_map(|r| tm.design_nets(r.net))
@@ -1210,9 +1210,9 @@ fn crit_nets(
 ) -> Result<Vec<(u32, f64)>, Diagnostic> {
     // The worst late slack of the design: a minimum, so any order gives the same bits; a fixed
     // tree in parallel.
-    let wns = sc_kernel::tree_reduce(
+    let wns = craft_kernel::tree_reduce(
         late,
-        sc_kernel::reduce::GRAIN,
+        craft_kernel::reduce::GRAIN,
         |c| {
             c.iter()
                 .copied()
@@ -1341,7 +1341,7 @@ fn step_model(
     unit: Option<(bool, sc_timing::Seeding)>,
     nets: Option<u32>,
 ) -> Result<(bool, Vec<f64>), Diagnostic> {
-    use sc_kernel::Analysis as _;
+    use craft_kernel::Analysis as _;
     // A top with cut blocks reads the model with the times of the blocks at their pins.
     let mut key = TimingKey::of(ctx.env)?;
     key.unit = unit;
@@ -1350,7 +1350,7 @@ fn step_model(
     let misses = view.figures()?.wns_fixed.is_some_and(|w| w < 0);
     let slacks = match nets {
         Some(n) if misses => {
-            let ids: Vec<sc_core::id::NetId> = (0..n).map(sc_core::id::NetId::new).collect();
+            let ids: Vec<craft_core::id::NetId> = (0..n).map(craft_core::id::NetId::new).collect();
             view.net_slack(&ids, &ctx.env.job)?
         }
         _ => Vec::new(),
@@ -1450,8 +1450,8 @@ fn trees(
 ) -> Result<bool, Diagnostic> {
     let design = &snap.design;
     let (libs, ids, logical, hk) = (t.libs, t.ids, t.logical, t.hk);
-    let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
-    let at: &dyn sc_db::PlacementView = match &st.overlay {
+    let committed = craft_db::DesignPlacement::of(ctx.db.id(), snap);
+    let at: &dyn craft_db::PlacementView = match &st.overlay {
         Some(o) => o,
         None => &committed,
     };
@@ -1973,14 +1973,14 @@ fn record(ctx: &mut Cx<'_>, o: &BufferOut) {
 /// live handle. Most ticks only add to an atomic: `Live::progress` (a lock) is called about
 /// 100 times, and the count does not touch any result.
 struct Ticks<'a> {
-    live: &'a sc_api::live::Live,
+    live: &'a craft_api::live::Live,
     done: std::sync::atomic::AtomicU64,
     total: u64,
     step: u64,
 }
 
 impl<'a> Ticks<'a> {
-    fn new(live: &'a sc_api::live::Live, total: usize) -> Self {
+    fn new(live: &'a craft_api::live::Live, total: usize) -> Self {
         let total = total as u64;
         Ticks {
             live,

@@ -49,8 +49,8 @@ The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equ
 
 ## How the tools run
 
-`sc-app` implements the `Runner` of `sc-equiv`: `ProcessRunner::from_env` reads the manifest and compares the blake3 digest of every tool binary. A missing variable, an unreadable manifest or a digest that differs is `EQV0008`. The digest is that of the `check` script of certifaiger; the tools beside it are fixed by the read-only store path that the script lives in.
+`sc-app` implements the `Runner` of `fc-equiv`: `ProcessRunner::from_env` reads the manifest and compares the blake3 digest of every tool binary. A missing variable, an unreadable manifest or a digest that differs is `EQV0008`. The digest is that of the `check` script of certifaiger; the tools beside it are fixed by the read-only store path that the script lives in.
 
-The solver of `sc-equiv-cert` (`solver.rs`) starts one CaDiCaL for each question, with a cleared environment plus `LC_ALL=C` and no standard input. CaDiCaL writes its LRAT proof to a pipe and the [LRAT checker](/design/equivalence-check/lrat/) reads it from there in the process of the check, so no proof is in memory or on disk. An answer counts only when CaDiCaL exits with 20 and the checker refuted the clauses of the question. Each question gets the time that is left to the hang guard `equiv.time_s` as the limit of the solver. The number of questions that run at once is `equiv.jobs`.
+The solver of `fc-cert` (`solver.rs`) starts one CaDiCaL for each question, with a cleared environment plus `LC_ALL=C` and no standard input. CaDiCaL writes its LRAT proof to a pipe and the [LRAT checker](/design/equivalence-check/lrat/) reads it from there in the process of the check, so no proof is in memory or on disk. An answer counts only when CaDiCaL exits with 20 and the checker refuted the clauses of the question. Each question gets the time that is left to the hang guard `equiv.time_s` as the limit of the solver. The number of questions that run at once is `equiv.jobs`.
 
 `JobMeter` ends a run when the kernel job is cancelled (`KRN0003`).

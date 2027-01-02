@@ -36,7 +36,7 @@ fn read(
     dir: &std::path::Path,
     text: &str,
     extra: &Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     let f = write(dir, "r.vcd", text);
     let mut p = json!({"path": f, "scope": "top"});
     for (k, v) in extra.as_object().unwrap() {
@@ -238,7 +238,7 @@ fn a_waveform_that_annotates_few_or_no_nets_has_its_own_codes() {
     read(&reg, &mut ctx, dir.path(), &one, &json!({})).unwrap();
     let (d, _) = events(&mut ctx);
     let w = d.iter().find(|d| d.code().as_str() == "PWR0087").unwrap();
-    assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(w.severity(), craft_api::diag::Severity::Warning);
     assert_eq!(
         w.message,
         "2 of 8 nets (25.0 percent) are annotated, and no `min_annotated_share` was given; the \
@@ -455,7 +455,7 @@ fn big_trace(outside: usize, real: usize) -> String {
 }
 
 fn big_run(threads: usize) -> (Value, String, Vec<String>) {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut ctx) = start(dir.path());
         let file = write(dir.path(), "big.vcd", &big_trace(6000, 5000));

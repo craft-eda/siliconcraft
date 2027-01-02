@@ -15,9 +15,9 @@
 
 use std::fmt::Write as _;
 
-use sc_api::knob::KnobValue;
-use sc_bit::BitIr;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_bit::BitIr;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::synth_map::{
@@ -120,11 +120,11 @@ fn netlist(c: &Ctx) -> String {
             continue;
         }
         let master = match *d.insts.master.get(i) {
-            sc_db::MasterRef::LibCell(l) => libs.master(l).name.clone(),
-            sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
+            craft_db::MasterRef::LibCell(l) => libs.master(l).name.clone(),
+            craft_db::MasterRef::Module(m) => format!("module {}", m.raw()),
         };
         let _ = write!(out, "{i} {} {master}", d.inst_name(i));
-        for p in d.pins_of(sc_core::id::InstId::new(i)) {
+        for p in d.pins_of(craft_core::id::InstId::new(i)) {
             let net = d
                 .pins
                 .net
@@ -218,7 +218,7 @@ fn record(d: &Design, period: u32, client: Client, region_cost: Option<i64>) -> 
 }
 
 fn at_threads(n: usize, d: &Design, period: u32, client: Client, rc: Option<i64>) -> Run {
-    sc_kernel::run_at(n, || record(d, period, client, rc)).unwrap()
+    craft_kernel::run_at(n, || record(d, period, client, rc)).unwrap()
 }
 
 /// The digest of each case. The cases of `map` with a scope time in the gain regime of the timer view.

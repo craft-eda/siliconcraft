@@ -51,16 +51,16 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId};
+use craft_db::library::{ArcKind, PinDirection, Sense};
+use craft_db::{DesignPlacement, InstOrigin, LibSet, PlaceStatus, Snapshot};
+use craft_kernel::{Analyses, Cx, Env, Mark, fail_in, map_range};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_buffer::{Sizes, StageDetail, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId};
-use sc_db::library::{ArcKind, PinDirection, Sense};
-use sc_db::{DesignPlacement, InstOrigin, LibSet, PlaceStatus, Snapshot};
-use sc_kernel::{Analyses, Cx, Env, Mark, fail_in, map_range};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::path::TNS_SCALE;
 use sc_timing::stage::StageCalc;
@@ -232,7 +232,7 @@ impl Pass<NetlistSubject> for SizeJoint {
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = JointOut::default();
         let legalize = self.legalize;
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let start = an.mark(subject.db_mut(), &mut []);
         let mut cx = Cx {
             db: subject.db_mut(),
@@ -251,7 +251,7 @@ impl Pass<NetlistSubject> for SizeJoint {
                 Err(e)
             }
         };
-        self.out = sc_kernel::put_back(cx.env, an, r)?;
+        self.out = craft_kernel::put_back(cx.env, an, r)?;
         Ok(())
     }
 }
@@ -956,9 +956,9 @@ fn dir_of(libs: &LibSet, cell: LibCellId, pin: u16) -> Option<PinDirection> {
 /// one per cell.
 fn zone_cells(
     tr: &TimingReady<'_>,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     libs: &LibSet,
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
     z: &[u32],
 ) -> Vec<ZCell> {
     let tm = tr.timer();

@@ -23,10 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use craft_cmd_base::served::{BuildError, ServedModel};
+use craft_db::Snapshot;
+use craft_kernel::Job;
 use sc_app::served::JobKey;
-use sc_cmd_base::served::{BuildError, ServedModel};
-use sc_db::Snapshot;
-use sc_kernel::Job;
 use serde_json::{Value, json};
 
 use crate::hub::{Clock, lock};
@@ -69,7 +69,7 @@ struct Inner {
     /// The view is not the current one any more.
     retired: AtomicBool,
     /// The knobs of the view (the timer is built with them).
-    knobs: Arc<sc_api::knob::KnobValues>,
+    knobs: Arc<craft_api::knob::KnobValues>,
 }
 
 /// One job of one view and its state.
@@ -87,7 +87,7 @@ pub(crate) enum Found {
 }
 
 impl ServedJob {
-    pub(crate) fn new(key: JobKey, version: u64, knobs: Arc<sc_api::knob::KnobValues>) -> Self {
+    pub(crate) fn new(key: JobKey, version: u64, knobs: Arc<craft_api::knob::KnobValues>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 key,
@@ -335,7 +335,7 @@ impl Drop for ServedJob {
 pub(crate) struct Jobs(Vec<(JobKey, ServedJob)>);
 
 impl Jobs {
-    pub(crate) fn new(version: u64, knobs: &Arc<sc_api::knob::KnobValues>) -> Self {
+    pub(crate) fn new(version: u64, knobs: &Arc<craft_api::knob::KnobValues>) -> Self {
         Jobs(
             JobKey::ALL
                 .into_iter()
@@ -430,7 +430,7 @@ pub mod gate {
         }
     }
 
-    pub(super) fn remember(m: &Arc<dyn sc_cmd_base::served::ServedModel>) {
+    pub(super) fn remember(m: &Arc<dyn craft_cmd_base::served::ServedModel>) {
         if let Ok(t) = Arc::clone(m).into_any().downcast::<TimerModel>() {
             *crate::hub::lock(&MODEL) = Some(t);
         }

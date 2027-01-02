@@ -12,9 +12,9 @@ pub mod constructs;
 pub use crate::codes::{GDE0001, GDE0002, GDE0003};
 pub use constructs::CONSTRUCTS;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_format::{ReadResult, Span, check_len};
+use craft_format::{ReadResult, Span, check_len};
 
 /// The inventory of the format: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/guides-inventory.tsv");

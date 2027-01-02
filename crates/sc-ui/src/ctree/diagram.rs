@@ -1048,7 +1048,7 @@ pub fn can_toggle(cut: &Cut, n: u32) -> bool {
 #[must_use]
 pub fn short_name(n: &CutNode) -> String {
     n.instance()
-        .map(|i| sc_core::hier_name::split_leaf(i).1.to_owned())
+        .map(|i| craft_core::hier_name::split_leaf(i).1.to_owned())
         .or_else(|| n.pin.clone())
         .unwrap_or_else(|| format!("node {}", n.node))
 }
@@ -1137,7 +1137,7 @@ fn worst_labels(
     h: &Hist,
     side: Side,
     edge: Edge,
-    tok: &sc_craft_adapter::theme::Tokens,
+    tok: &craft_ui_adapter::theme::Tokens,
 ) {
     let (first, last) = h.ends(side, edge);
     let at = |value: f64, is_max: bool| -> Option<(f32, Option<Rect>)> {
@@ -1294,13 +1294,13 @@ fn pin_candidates(pin: &str) -> Vec<String> {
 /// A path cut to its last `keep` parts with an ellipsis in front.
 #[must_use]
 pub fn trim_path(p: &str, keep: usize) -> String {
-    let parts: Vec<&str> = sc_core::hier_name::split(p).collect();
+    let parts: Vec<&str> = craft_core::hier_name::split(p).collect();
     if parts.len() <= keep {
         p.to_owned()
     } else {
-        sc_core::hier_name::object(
+        craft_core::hier_name::object(
             "…",
-            &sc_core::hier_name::join(parts[parts.len() - keep..].iter().copied()),
+            &craft_core::hier_name::join(parts[parts.len() - keep..].iter().copied()),
         )
     }
 }
@@ -1326,7 +1326,7 @@ fn histogram(
     ct: &ClockTree,
     hist: Option<&Hist>,
     late_c: Color32,
-    tok: &sc_craft_adapter::theme::Tokens,
+    tok: &craft_ui_adapter::theme::Tokens,
 ) {
     let (hx0, hx1) = (f.rect.right() - STRIP, f.rect.right() - 12.0);
     painter.line_segment(

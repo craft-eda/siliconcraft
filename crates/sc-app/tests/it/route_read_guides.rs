@@ -11,18 +11,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
 const SIDE: i64 = 6900;
 
-fn placed() -> sc_kernel::Ctx {
+fn placed() -> craft_kernel::Ctx {
     placed_from(&Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def"))
 }
 
-fn placed_from(def: &Path) -> sc_kernel::Ctx {
+fn placed_from(def: &Path) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -36,7 +36,7 @@ fn placed_from(def: &Path) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &reg,
@@ -62,7 +62,7 @@ fn written(dir: &Path) -> String {
 }
 
 /// The guides of `route.global` on the placed design of `ctx`.
-fn written_of(ctx: &mut sc_kernel::Ctx, dir: &Path) -> String {
+fn written_of(ctx: &mut craft_kernel::Ctx, dir: &Path) -> String {
     let reg = standard();
     run(
         &reg,
@@ -106,9 +106,9 @@ fn cells(text: &str) -> BTreeMap<(String, String), BTreeSet<(i64, i64)>> {
 }
 
 fn read(
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     path: &Path,
-) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
+) -> Result<serde_json::Value, craft_api::diag::Diagnostic> {
     run(
         &standard(),
         "io.read_guides",
@@ -158,7 +158,7 @@ fn the_stored_route_is_the_same_at_one_and_eight_threads() {
     let mut texts = Vec::new();
     for threads in [1, 8] {
         let out = dir.path().join(format!("t{threads}.guide"));
-        let t = sc_kernel::run_at(threads, || {
+        let t = craft_kernel::run_at(threads, || {
             let mut ctx = placed();
             read(&mut ctx, &path).unwrap();
             run(
@@ -286,7 +286,7 @@ fn nets_without_a_guide_and_the_pin_stack_give_their_diagnostics() {
 }
 
 /// The stored route of the database.
-fn stored(ctx: &sc_kernel::Ctx) -> sc_route::groute::Groute {
+fn stored(ctx: &craft_kernel::Ctx) -> sc_route::groute::Groute {
     let snap = ctx.db.snapshot();
     snap.design
         .ext::<sc_route::groute::Groute>(&sc_route::groute::GROUTE)
@@ -301,7 +301,7 @@ fn length(g: &sc_route::groute::Groute, net: u32) -> u32 {
 }
 
 /// The guide file of `route.global` on the DEF, and the context that wrote it.
-fn written_in(dir: &Path) -> (sc_kernel::Ctx, std::path::PathBuf) {
+fn written_in(dir: &Path) -> (craft_kernel::Ctx, std::path::PathBuf) {
     let reg = standard();
     let mut a = placed();
     run(
@@ -348,7 +348,7 @@ fn patches_around_the_pins_add_no_wire() {
     let plain = length(&stored(&b), net.net);
     let name = {
         let snap = a.db.snapshot();
-        sc_io::def::write::net_name(&snap.design, sc_core::id::NetId::new(net.net)).unwrap()
+        sc_io::def::write::net_name(&snap.design, craft_core::id::NetId::new(net.net)).unwrap()
     };
     let mut rects = String::new();
     let mut take = false;

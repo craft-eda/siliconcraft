@@ -1,5 +1,5 @@
 //! One round of a scoped rewrite, as the netlist target of the generic driver
-//! (`sc_pass::rewrite`).
+//! (`craft_pass::rewrite`).
 //!
 //! [`NetTarget`] is the netlist side: the regions of the round, their import and timing
 //! (serial, `prepare`), the splice of a cover into the transaction and the report. [`NetGen`]
@@ -9,15 +9,15 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_check::CheckOpts;
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::Snapshot;
-use sc_kernel::Env;
-use sc_pass::rewrite::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::Snapshot;
+use craft_kernel::Env;
+use craft_pass::rewrite::{
     Fail, Gain, Generator, Layout, Phases, Priority, RoundCfg, Seeding, Target, run_round,
 };
+use sc_check::CheckOpts;
 
 use super::generator::{Covered, RemapGenerator, Rewritten};
 use super::hooks::Hooks;
@@ -48,15 +48,15 @@ pub(super) struct Prepared {
 /// share.
 #[derive(Clone, Copy)]
 struct Wave<'a> {
-    libs: &'a sc_db::LibSet,
+    libs: &'a craft_db::LibSet,
     lib: &'a MatchLib,
     opts: &'a MapOpts,
     rw: &'a RemapGenerator<'a>,
     /// The doublings of the critical band (`Rounds::widened`).
     widened: u32,
     checks: Option<&'a CheckOpts>,
-    live: &'a sc_api::live::Live,
-    before: &'a sc_db::Design,
+    live: &'a craft_api::live::Live,
+    before: &'a craft_db::Design,
     hooks: &'a Hooks,
 }
 
@@ -79,26 +79,30 @@ fn shrinks(
 
 /// The summed area of the cells of the gates `gates` of a region (one row per root, a cell with
 /// two outputs once), in um^2.
-fn region_area(d: &sc_db::Design, libs: &sc_db::LibSet, gates: &[(sc_bit::Lit, InstId)]) -> f64 {
+fn region_area(
+    d: &craft_db::Design,
+    libs: &craft_db::LibSet,
+    gates: &[(craft_bit::Lit, InstId)],
+) -> f64 {
     let ids: BTreeSet<InstId> = gates.iter().map(|g| g.1).collect();
     ids.into_iter()
         .map(|i| match *d.insts.master.get(i.raw()) {
-            sc_db::MasterRef::LibCell(c) => libs.master(c).area_um2.unwrap_or(0.0),
-            sc_db::MasterRef::Module(_) => 0.0,
+            craft_db::MasterRef::LibCell(c) => libs.master(c).area_um2.unwrap_or(0.0),
+            craft_db::MasterRef::Module(_) => 0.0,
         })
         .sum()
 }
 
 /// The cells of the design `d` that have two outputs among `insts`.
-fn two_output_cells(d: &sc_db::Design, insts: impl Iterator<Item = InstId>) -> u32 {
+fn two_output_cells(d: &craft_db::Design, insts: impl Iterator<Item = InstId>) -> u32 {
     let Some(libs) = d.libs.as_deref() else {
         return 0;
     };
     let n = insts
         .filter(|i| {
-            matches!(*d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(c)
+            matches!(*d.insts.master.get(i.raw()), craft_db::MasterRef::LibCell(c)
                 if libs.master(c).pins.iter()
-                    .filter(|p| p.direction == sc_db::library::PinDirection::Output).count() > 1)
+                    .filter(|p| p.direction == craft_db::library::PinDirection::Output).count() > 1)
         })
         .count();
     u32::try_from(n).unwrap_or(u32::MAX)
@@ -116,7 +120,7 @@ pub(super) struct NetTarget<'a, 'b> {
     env: &'a Env,
     prov: &'a mut dyn sc_timing::RegionTimer,
     st: &'a EngineState,
-    t: &'a mut sc_db::Txn<'b>,
+    t: &'a mut craft_db::Txn<'b>,
     names: Names<'a>,
     report: ScopeReport,
     region_cost: u64,
@@ -489,7 +493,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 /// hooks of `st`, undoes it). The critical band of `rw` is doubled `widened` times.
 ///
 /// The timer view is read serially for the times of each region; the covers and the region checks
-/// run in parallel (`sc_kernel::try_map`, results in region order); the splices run serially in
+/// run in parallel (`craft_kernel::try_map`, results in region order); the splices run serially in
 /// region order. So the netlist is the same at any thread count. Regions are handled in waves of
 /// a few times the thread count: a wave holds the scratch Bit IR of its regions only, so the
 /// peak memory is the wave size times the largest region (`region_cost`), never the design.
@@ -505,7 +509,7 @@ pub(super) fn rewrite_round(
     prov: &mut dyn sc_timing::RegionTimer,
     st: &mut EngineState,
     snap: &Snapshot,
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     lib: &MatchLib,
     rw: &RemapGenerator<'_>,
     opts: &MapOpts,

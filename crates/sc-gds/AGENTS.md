@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The GDSII stream parts that need no database: `rec.rs` the records and the 8-byte real, `layermap.rs` and `constructs.rs` the reader of the KLayout technology file (the layer map), `cells.rs` the scanner of the cell streams (`CellFile`, `CellLib`, `stand_in`), `parse.rs` a reader of elements for tests, the inventory `data/gds-layermap-inventory.tsv` and the codes `GDS0001` to `GDS0007` and `GDS0010` (`codes.rs`). The plan and the chunk encoder of the stream of a design (`gds/write.rs`) are in `sc-io`, which reaches this crate through crate-private aliases and imports `GDS0004`, `GDS0007` and `GDS0010`.
 
-- Depends on `sc-api`, `sc-format` (`ReadResult`, the construct table helpers and coverage) and `roxmltree` (the technology file is XML). No other workspace crate. `sc-testdata` is a dev-dependency (the technology files of the two platforms).
+- Depends on `craft-api`, `craft-format` (`ReadResult`, the construct table helpers and coverage) and `roxmltree` (the technology file is XML). No other workspace crate. `craft-testdata` is a dev-dependency (the technology files of the two platforms).
 - Codes use the prefix `GDS`, in `CODES`; the numbers above are here and the others are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it).
 - `sc-cmd-io` (`io.write_gds`) and `xtask-stack` use it. Design page: `design/formats-and-io/gds-stream-out.md`, layering `design/platform/crate-layering.md`.
 
@@ -16,5 +16,5 @@ Layer 1, see `xtask/layers.toml`. The GDSII stream parts that need no database: 
 
 ## Recurring mistakes
 
-- The files of `crates/sc-io/testdata/gds/` stay where the help examples name them; tests take them from `sc-testdata` (`SKY130HD_LYT`, `ASAP7_LYT`).
-- Do not add a dependency on `sc-db` or `sc-io` here.
+- The files of `crates/sc-io/testdata/gds/` stay where the help examples name them; tests take them from `craft-testdata` (`SKY130HD_LYT`, `ASAP7_LYT`).
+- Do not add a dependency on `craft-db` or `sc-io` here.

@@ -21,8 +21,8 @@
 //!
 //! The covers are few (one per block); the test of a slot looks at the covers of its edge.
 
-use sc_core::geom::Rect;
-use sc_core::id::LayerId;
+use craft_core::geom::Rect;
+use craft_core::id::LayerId;
 
 use crate::slots::{Edge, Slot, SlotGrid};
 
@@ -135,7 +135,7 @@ impl Covers {
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     use super::*;
 

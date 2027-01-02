@@ -12,7 +12,7 @@
 //! The same cut test ([`sc_drc::via_in_pin::cut_inside`]) is the one of pin access and of
 //! `route.check`.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use sc_drc::via_in_pin::cut_in_pin;
 
 use super::graph::Kit;

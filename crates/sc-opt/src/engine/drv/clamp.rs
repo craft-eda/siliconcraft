@@ -19,11 +19,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::Design;
-use sc_db::library::PinDirection;
-use sc_kernel::{for_chunks_mut, map_range, try_map_costed};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::Design;
+use craft_db::library::PinDirection;
+use craft_kernel::{for_chunks_mut, map_range, try_map_costed};
 use sc_timing::Scenario;
 use sc_timing::drc::NetKind;
 use sc_timing::graph::{ArcKind, Graph, NONE};
@@ -95,7 +95,7 @@ fn clamp_slew(s: [f64; 2], lim: f64) -> [f64; 2] {
 pub(super) struct CommitDelta<'a> {
     pub edit_nets: &'a [NetId],
     pub left_out: &'a BTreeSet<usize>,
-    pub buffers: &'a [(InstId, sc_core::geom::Point)],
+    pub buffers: &'a [(InstId, craft_core::geom::Point)],
     pub resizes: &'a [ResizePlan],
     /// Cells displaced by legalization in this wave (buffers, resizes, and neighbours).
     pub moved: &'a [InstId],
@@ -1062,14 +1062,14 @@ fn collect_inst_flats(rd: &DrcReader<'_>, design: &Design, inst: InstId, out: &m
 mod tests {
     use super::*;
     use crate::engine::read::DrcBasis;
-    use sc_db::{DesignPlacement, MasterRef, PlaceStatus};
-    use sc_kernel::Job;
+    use craft_db::{DesignPlacement, MasterRef, PlaceStatus};
+    use craft_kernel::Job;
     use sc_libbuild::netlist_text::NetlistText;
     use sc_timing::{Estimator, TimingKnobs, WireKnobs};
 
     fn new_clamp_at(
         tm: &mut sc_timing::Timer,
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
         at: &DesignPlacement,
     ) -> ClampState {
         let guard = tm.drc_ready(Scenario(0)).unwrap();
@@ -1085,7 +1085,7 @@ mod tests {
         ClampState::new(&rd, &calc, 0.0, false, false).unwrap()
     }
 
-    fn insert_test_buffer(db: &mut sc_db::Db, net_name: &str) -> (NetId, InstId) {
+    fn insert_test_buffer(db: &mut craft_db::Db, net_name: &str) -> (NetId, InstId) {
         let snap = db.snapshot();
         let libs = snap.design.libs.as_deref().unwrap().clone();
         let buf_cell = libs.cell("sky130_fd_sc_hd__buf_4").unwrap();
@@ -1097,7 +1097,7 @@ mod tests {
             })
             .unwrap();
         let load_pin = (0..snap.design.pins.len())
-            .map(sc_core::id::PinId::new)
+            .map(craft_core::id::PinId::new)
             .find(|&p| {
                 *snap.design.pins.net.get(p.raw()) == Some(w_net)
                     && snap
@@ -1109,10 +1109,12 @@ mod tests {
             })
             .unwrap();
         let mut txn = db.begin();
-        let new_net = txn.add_net(sc_db::ROOT_SCOPE, "sc_buf_out", top).unwrap();
+        let new_net = txn
+            .add_net(craft_db::ROOT_SCOPE, "sc_buf_out", top)
+            .unwrap();
         let buf = txn
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "sc_buf0",
                 top,
                 MasterRef::LibCell(buf_cell),
@@ -1125,8 +1127,8 @@ mod tests {
         txn.connect(load_pin, Some(new_net)).unwrap();
         txn.place(
             buf,
-            sc_core::geom::Point { x: 200_000, y: 0 },
-            sc_core::geom::Orient::N,
+            craft_core::geom::Point { x: 200_000, y: 0 },
+            craft_core::geom::Orient::N,
             PlaceStatus::Placed,
         )
         .unwrap();
@@ -1135,18 +1137,22 @@ mod tests {
     }
 
     /// A buffer in `top` that takes `load` off its net: `(net, buffer)`.
-    fn buffer_for(db: &mut sc_db::Db, name: &str, load: sc_core::id::PinId) -> (NetId, InstId) {
+    fn buffer_for(
+        db: &mut craft_db::Db,
+        name: &str,
+        load: craft_core::id::PinId,
+    ) -> (NetId, InstId) {
         let snap = db.snapshot();
         let libs = snap.design.libs.as_deref().unwrap().clone();
         let top = snap.design.top.unwrap();
         let net = (*snap.design.pins.net.get(load.raw())).unwrap();
         let mut txn = db.begin();
         let out = txn
-            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_x"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("{name}_x"), top)
             .unwrap();
         let buf = txn
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_4").unwrap()),
@@ -1159,8 +1165,8 @@ mod tests {
         txn.connect(load, Some(out)).unwrap();
         txn.place(
             buf,
-            sc_core::geom::Point { x: 200_000, y: 0 },
-            sc_core::geom::Orient::N,
+            craft_core::geom::Point { x: 200_000, y: 0 },
+            craft_core::geom::Orient::N,
             PlaceStatus::Placed,
         )
         .unwrap();
@@ -1168,10 +1174,10 @@ mod tests {
         (net, buf)
     }
 
-    fn pin_of_inst(snap: &sc_db::Snapshot, inst: &str, port: &str) -> sc_core::id::PinId {
+    fn pin_of_inst(snap: &craft_db::Snapshot, inst: &str, port: &str) -> craft_core::id::PinId {
         let d = &snap.design;
         (0..d.pins.len())
-            .map(sc_core::id::PinId::new)
+            .map(craft_core::id::PinId::new)
             .find(|&p| {
                 d.insts.is_alive(*d.pins.inst.get(p.raw()))
                     && d.inst_name(*d.pins.inst.get(p.raw())).as_ref() == inst
@@ -1297,7 +1303,7 @@ endmodule
                 &CommitDelta {
                     edit_nets: &[net0],
                     left_out: &empty_left,
-                    buffers: &[(buf0, sc_core::geom::Point { x: 200_000, y: 0 })],
+                    buffers: &[(buf0, craft_core::geom::Point { x: 200_000, y: 0 })],
                     resizes: &[],
                     moved: &[],
                 },
@@ -1332,7 +1338,7 @@ endmodule
             &CommitDelta {
                 edit_nets: &[net1],
                 left_out: &empty_left,
-                buffers: &[(buf1, sc_core::geom::Point { x: 200_000, y: 0 })],
+                buffers: &[(buf1, craft_core::geom::Point { x: 200_000, y: 0 })],
                 resizes: &[],
                 moved: &[],
             },
@@ -1393,7 +1399,7 @@ endmodule
             );
             let rd = basis.reader();
             let calc = basis.model().unwrap();
-            let bufs = [(buf, sc_core::geom::Point { x: 200_000, y: 0 })];
+            let bufs = [(buf, craft_core::geom::Point { x: 200_000, y: 0 })];
             let empty_left = BTreeSet::new();
             st.update_after_commit(
                 &rd,
@@ -1488,11 +1494,11 @@ endmodule
         let mut txn = db.begin();
         txn.place(
             moved_inst,
-            sc_core::geom::Point {
+            craft_core::geom::Point {
                 x: 500_000,
                 y: 50_000,
             },
-            sc_core::geom::Orient::N,
+            craft_core::geom::Orient::N,
             PlaceStatus::Placed,
         )
         .unwrap();
