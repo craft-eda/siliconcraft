@@ -121,6 +121,16 @@ The bookkeeping is checked with a model of closed formulas on hand-made wires in
 
 The result is the same at 1 and at 8 threads.
 
+Cost on the routed ibex with a model file of its technology, the whole run with the extraction as its last step (a host with 48 CPUs, load 17 to 18 before the start; one run at 1 thread, two at 8):
+
+| | 1 thread | 8 threads |
+|---|---|---|
+| Wall time | 859 s | 112 and 112 s |
+| CPU time | 855 s | 883 and 886 s |
+| Peak memory of the run | 360 MiB | 668 and 679 MiB |
+
+The same run without the extraction takes 0.6 s and 277 MiB at its peak, so the parallel efficiency of the extraction is 0.96. Each further thread adds about 45 MiB. What a thread keeps has a bound: 512 wires made ready (`KEPT` in `file_model.rs`) of less than 200 kB each. The tables take about 4 s of CPU for the same block, so the model costs about 200 times as much.
+
 ### Known limits
 
 - Only the nearest wire on each side is in the question. What lies beyond the third layer below and above is a plate or nothing, as the model has it.
