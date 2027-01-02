@@ -256,19 +256,34 @@ impl ClauseDB {
         }
         self.add_act(cref, self.act_inc);
         if self.get_act(cref) > 1e20 {
-            for i in 0..self.learnt.len() {
-                let l = self.learnt[i];
-                self.mul_act(l, 1e-20);
-            }
-            self.act_inc *= 1e-20;
+            self.rescale();
         }
+    }
+
+    fn rescale(&mut self) {
+        for i in 0..self.learnt.len() {
+            let l = self.learnt[i];
+            self.mul_act(l, 1e-20);
+        }
+        self.act_inc *= 1e-20;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn learnt_activities(&self) -> Vec<f32> {
+        self.learnt.iter().map(|&l| self.get_act(l)).collect()
     }
 
     const DECAY: f32 = 0.99;
 
+    /// The increment grows with each conflict. A bump keeps it in range, but the conflicts of
+    /// a call whose learnt clauses rest on a temporary clause bump nothing, and there may be
+    /// enough of them to overflow an `f32` (rIC3 has no rescale here).
     #[inline]
     pub(crate) fn decay(&mut self) {
         self.act_inc *= 1.0 / Self::DECAY;
+        if self.act_inc > 1e30 {
+            self.rescale();
+        }
     }
 }
 

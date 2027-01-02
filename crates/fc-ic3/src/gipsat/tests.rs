@@ -946,3 +946,45 @@ fn every_feature_at_once_with_low_thresholds_agrees_and_keeps_only_what_follows(
         "{w:?}"
     );
 }
+
+/// `n + 1` pigeons in `n` holes, over the variables from 1 on.
+fn pigeons(n: usize) -> (usize, Vec<Vec<Lit>>) {
+    let at = |p: usize, h: usize| Var::new(1 + p * n + h).lit();
+    let mut c: Vec<Vec<Lit>> = (0..=n)
+        .map(|p| (0..n).map(|h| at(p, h)).collect())
+        .collect();
+    for h in 0..n {
+        for p in 0..=n {
+            c.extend((0..p).map(|q| vec![!at(p, h), !at(q, h)]));
+        }
+    }
+    ((n + 1) * n + 1, c)
+}
+
+/// A long call whose learnt clauses all rest on a temporary clause bumps no activity. The
+/// increment stays finite over it, so the clauses learnt later keep an order for the reduction
+/// and a bump does not rescale all of them.
+#[test]
+fn the_activity_of_the_clauses_stays_finite_over_a_long_call_with_temporary_clauses() {
+    let (num, clauses) = pigeons(8);
+    let dc = Rc::new(DagCnf::from_gates(num, |_| None));
+    let mut s = DagCnfSolver::new(&dc);
+    assert_eq!(s.solve_with_constraint(&[], clauses), Some(false));
+    let w = *s.statistic();
+    assert!(w.conflicts > 10_000 && s.cdb.learnt.is_empty(), "{w:?}");
+    // The clauses over a few variables, as lemmas: the learnt clauses of the next calls stay.
+    for c in pigeons(6).1 {
+        s.add_clause(&c);
+    }
+    s.set_limit(Some(300), None);
+    assert_eq!(s.solve_with_constraint(&[], Vec::new()), None);
+    let act = s.cdb.learnt_activities();
+    assert!(
+        act.len() > 5 && act.iter().all(|a| a.is_finite()),
+        "{act:?}"
+    );
+    assert!(
+        act.iter().any(|a| a.to_bits() != act[0].to_bits()),
+        "no order: {act:?}"
+    );
+}
