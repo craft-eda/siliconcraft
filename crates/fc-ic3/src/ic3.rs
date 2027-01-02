@@ -265,6 +265,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         h
     }
 
+    /// The variables of the solvers of the frames, and the variables that a variable for every
+    /// node of the cone would make.
+    #[must_use]
+    pub fn frame_variables(&self) -> (usize, usize) {
+        let made = self.solvers.iter().map(|s| s.num_vars() as usize).sum();
+        (made, self.solvers.len() * self.ctx.num_vars as usize)
+    }
+
     pub(crate) fn level(&self) -> usize {
         self.solvers.len() - 1
     }

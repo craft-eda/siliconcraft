@@ -121,6 +121,16 @@ fn early_convergence() {
 }
 
 #[test]
+fn two_nodes_that_share_a_variable() {
+    planted(Fault::NodesShareVariable, true, SEEDS);
+}
+
+#[test]
+fn a_core_read_with_the_numbers_of_another_solver() {
+    planted(Fault::CoreOfAnotherMap, true, SEEDS);
+}
+
+#[test]
 fn a_lift_that_ignores_the_assumptions() {
     // With the self-check of the lift on, the first lift that is wrong panics.
     planted(Fault::LiftIgnoresAssumptions, true, SEEDS);

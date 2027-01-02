@@ -6,6 +6,7 @@
 //! false). The literal of a node is positive when it is true.
 
 use fc_ts::{Cone, Init, NodeKind, Roots, Ts, TsBuilder};
+use sc_sat::gates::Clauses;
 use sc_sat::{Lit, SatSolver, Var, gates};
 
 use crate::domain::Gates;
@@ -291,9 +292,9 @@ impl Ctx {
         }
     }
 
-    pub(crate) fn load_assumptions<S: SatSolver + ?Sized>(&self, sat: &mut S) {
+    pub(crate) fn load_assumptions<C: Clauses + ?Sized>(&self, sat: &mut C) {
         for &a in &self.assumptions {
-            sat.add_clause(&[a]);
+            sat.clause(&[a]);
         }
     }
 
@@ -316,15 +317,15 @@ impl Ctx {
     }
 
     /// The initial values: units for a fixed value, equivalences for a literal.
-    pub(crate) fn load_init<S: SatSolver + ?Sized>(&self, sat: &mut S) {
+    pub(crate) fn load_init<C: Clauses + ?Sized>(&self, sat: &mut C) {
         for (i, &r) in self.regs.iter().enumerate() {
             match self.init[i] {
-                InitVal::Zero => sat.add_clause(&[Lit::neg(r)]),
-                InitVal::One => sat.add_clause(&[Lit::pos(r)]),
+                InitVal::Zero => sat.clause(&[Lit::neg(r)]),
+                InitVal::One => sat.clause(&[Lit::pos(r)]),
                 InitVal::Free => {}
                 InitVal::Lit(l) => {
-                    sat.add_clause(&[Lit::neg(r), l]);
-                    sat.add_clause(&[Lit::pos(r), !l]);
+                    sat.clause(&[Lit::neg(r), l]);
+                    sat.clause(&[Lit::pos(r), !l]);
                 }
             }
         }

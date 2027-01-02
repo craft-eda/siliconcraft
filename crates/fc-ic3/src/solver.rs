@@ -12,6 +12,11 @@
 //! - the unsatisfiable core of the assumptions (`inductive_core`);
 //! - the model of the last satisfiable call.
 //!
+//! The solver has a variable for each node that a query has read (`dense.rs`), not for each node
+//! of the system: a solver of a frame of a large system holds the cones that its queries
+//! used. Everything in this file speaks of nodes; `Dense` is the one place that knows the
+//! numbers of the solver.
+//!
 //! The model of a call is partial: a variable outside the domain of the call (`reads`) has no
 //! value that means anything, and `Model` gives false for it. The engine reads a model for
 //! the variables of the query, and through the lift for the cone of the query.
@@ -23,19 +28,20 @@
 //! lemmas that are over gates, of the assumptions of the system and of the initial literals. This
 //! is what the solvers of PDR do in ABC (`Pdr_ObjSatVar` in `src/proof/pdr/pdrCnf.c`: a node gets
 //! its variable and its clauses when a query first names it, and a solver that is recycled
-//! starts empty again) [@pdr-fmcad11]. A gate that no query has read has no clause, so the
-//! solver may assign its variable freely; a model gives the right value to every variable of
-//! the domain of the call, whose gates are loaded first.
+//! starts empty again) [@pdr-fmcad11]. A gate that no query has read has no clause and no
+//! variable; a model gives the right value to every variable of the domain of the call, whose
+//! gates are loaded first.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
-use sc_sat::{Budget, Lit, Model, SatResult, SatSolver, Var};
+use sc_sat::{Budget, Lit, SatResult, SatSolver, Var};
 
 use crate::config::{Config, Fault, Limits};
 use crate::ctx::Ctx;
+use crate::dense::{Dense, Faults, NodeValues};
 use crate::domain::{Domain, Gates};
 use crate::litvec::dedup_in_order;
 
@@ -66,6 +72,11 @@ pub(crate) struct Shared<S> {
     domain_misses_registers: bool,
     /// The planted mistake `Fault::DomainCoreWithoutAssumptions`.
     core_without_assumptions: bool,
+    /// The planted mistakes of the numbering of the solvers (`Fault::NodesShareVariable`,
+    /// `Fault::CoreOfAnotherMap`).
+    border: Faults,
+    /// The numbering of the solver of the last call, for `Fault::CoreOfAnotherMap`.
+    last_map: std::cell::RefCell<Vec<u32>>,
     pub(crate) queries: Cell<u64>,
     pub(crate) conflicts: Cell<u64>,
     pub(crate) renewed: Cell<u64>,
@@ -96,6 +107,11 @@ impl<S: SatSolver> Shared<S> {
             exhausted_is_unsat: cfg.fault == Some(Fault::ExhaustedIsUnsat),
             domain_misses_registers: cfg.fault == Some(Fault::DomainMissesRegisters),
             core_without_assumptions: cfg.fault == Some(Fault::DomainCoreWithoutAssumptions),
+            border: Faults {
+                share_variables: cfg.fault == Some(Fault::NodesShareVariable),
+                core_of_another_map: cfg.fault == Some(Fault::CoreOfAnotherMap),
+            },
+            last_map: std::cell::RefCell::new(Vec::new()),
             queries: Cell::new(0),
             conflicts: Cell::new(0),
             renewed: Cell::new(0),
@@ -112,6 +128,16 @@ impl<S: SatSolver> Shared<S> {
         } else {
             Err(Stop::Solver)
         }
+    }
+
+    pub(crate) fn border_faults(&self) -> Faults {
+        self.border
+    }
+
+    /// Keeps the numbering of a solver that is about to be called and gives the one of the
+    /// call before.
+    pub(crate) fn swap_last_map(&self, node: &[u32]) -> Vec<u32> {
+        self.last_map.replace(node.to_vec())
     }
 
     /// Checks the limits before a call and counts it.
@@ -177,7 +203,7 @@ pub(crate) enum Base {
 }
 
 pub(crate) struct FrameSolver<S: SatSolver> {
-    sat: S,
+    dense: Dense<S>,
     assume: bool,
     ctx: Rc<Ctx>,
     sh: Rc<Shared<S>>,
@@ -185,7 +211,10 @@ pub(crate) struct FrameSolver<S: SatSolver> {
     /// The clauses of the lemmas, to load again after a renewal.
     clauses: Vec<Vec<Lit>>,
     acts: u32,
-    model: Option<Model>,
+    /// Whether the last call was satisfiable: `dense` has its values.
+    has_model: bool,
+    /// The literals of the last inductive cube's next-state assumptions that are in the core,
+    /// sorted.
     core: Vec<Lit>,
     /// The assumptions of the last call without the activation literal.
     assump: Vec<Lit>,
@@ -195,8 +224,6 @@ pub(crate) struct FrameSolver<S: SatSolver> {
     domain: Domain,
     /// The domain is that of `set_domain` and holds for every call until `unset_domain`.
     domain_set: bool,
-    /// The variables whose cone is in the solver (`Gates::load_cone`).
-    loaded: Vec<bool>,
     /// The gates whose clauses are in the solver.
     gates_loaded: usize,
 }
@@ -221,19 +248,18 @@ impl<S: SatSolver> FrameSolver<S> {
     ) -> R<Self> {
         let mut s = Self {
             assume,
-            sat: sh.solver()?,
+            dense: Dense::new(sh, ctx.num_vars)?,
             ctx: ctx.clone(),
             sh: sh.clone(),
             base,
             clauses,
             acts: 0,
-            model: None,
+            has_model: false,
             core: Vec::new(),
             assump: Vec::new(),
             relind: Vec::new(),
             domain: Domain::new(ctx.num_vars),
             domain_set: false,
-            loaded: vec![false; ctx.num_vars as usize],
             gates_loaded: 0,
         };
         s.load();
@@ -242,7 +268,7 @@ impl<S: SatSolver> FrameSolver<S> {
 
     /// Loads the cones of `vars` that are not in the solver.
     fn ensure(&mut self, vars: impl IntoIterator<Item = Var>) {
-        self.gates_loaded += self.ctx.load_cone(&mut self.sat, &mut self.loaded, vars);
+        self.gates_loaded += self.ctx.load_cone(&mut self.dense, vars);
     }
 
     /// Loads the cones of the variables of a clause and puts them in every domain.
@@ -251,36 +277,42 @@ impl<S: SatSolver> FrameSolver<S> {
         self.domain.fix(&*self.ctx, vars);
     }
 
+    /// The solver is empty: loads the assumptions, the initial values and the clauses of the
+    /// lemmas, and the cones of their variables.
     fn load(&mut self) {
-        self.ctx.load_vars(&mut self.sat);
-        self.loaded.fill(false);
         self.gates_loaded = 0;
         let ctx = self.ctx.clone();
         if self.assume && self.base != Base::InitOnly {
             self.fix(ctx.assumptions.iter().map(|l| l.var()));
-            ctx.load_assumptions(&mut self.sat);
+            ctx.load_assumptions(&mut self.dense);
         }
         if self.base != Base::Plain {
             self.fix(ctx.init_roots().into_iter());
-            ctx.load_init(&mut self.sat);
+            ctx.load_init(&mut self.dense);
         }
         let clauses = std::mem::take(&mut self.clauses);
         for c in &clauses {
             self.fix(c.iter().map(|l| l.var()));
-            self.sat.add_clause(c);
+            self.dense.add_clause(c);
         }
         self.clauses = clauses;
     }
 
     fn renew(&mut self) {
         let domain = self.domain_set.then(|| self.domain.vars().to_vec());
-        self.sat.reset();
+        self.dense.reset();
         self.acts = 0;
         self.load();
         if let Some(d) = domain {
             self.enter(d.into_iter());
         }
         self.sh.renewed.set(self.sh.renewed.get() + 1);
+    }
+
+    /// The variables of the solver: the nodes that its queries have read and the activation
+    /// variables since it was made or renewed.
+    pub(crate) fn num_vars(&self) -> u32 {
+        self.dense.num_vars()
     }
 
     /// The gates whose clauses are in the solver.
@@ -291,33 +323,24 @@ impl<S: SatSolver> FrameSolver<S> {
     /// Drops the parts one after the other and says what each held (`Ic3::into_heap_parts`).
     pub(crate) fn heap_parts(self, live: &dyn Fn() -> isize, h: &mut crate::heap::HeapParts) {
         let Self {
-            sat,
+            dense,
             clauses,
             acts,
-            model,
             core,
             assump,
             relind,
             domain,
-            loaded,
             gates_loaded,
             ..
         } = self;
         h.count("frame solvers", 1);
-        h.count("solver variables", u64::from(sat.num_vars()));
         h.count("variables of loaded gates", gates_loaded as u64);
         h.count("activation variables", u64::from(acts));
-        h.count("nodes of the system", loaded.len() as u64);
         h.count("lemma clauses", clauses.len() as u64);
-        h.drop_part("sat solver", live, sat);
+        dense.heap_parts(live, h);
         h.drop_part("lemma clauses kept for renewal", live, clauses);
-        h.drop_part(
-            "model, core, assumptions",
-            live,
-            (model, core, assump, relind),
-        );
+        h.drop_part("model, core, assumptions", live, (core, assump, relind));
         h.drop_part("domain", live, domain);
-        h.drop_part("loaded marks", live, loaded);
     }
 
     /// Adds the clause of a lemma.
@@ -325,7 +348,7 @@ impl<S: SatSolver> FrameSolver<S> {
         assert!(!self.domain_set, "a clause while the domain is set");
         self.fix(clause.iter().map(|l| l.var()));
         self.clauses.push(clause.to_vec());
-        self.sat.add_clause(clause);
+        self.dense.add_clause(clause);
     }
 
     /// The domain of the next calls: the cones of `roots` and of the clauses.
@@ -336,10 +359,10 @@ impl<S: SatSolver> FrameSolver<S> {
         if self.sh.domain_misses_registers {
             let vars = self.domain.vars().iter().copied();
             let gates: Vec<Var> = vars.filter(|&v| self.ctx.reg_index(v).is_none()).collect();
-            self.sat.restrict_decisions(&gates);
+            self.dense.restrict(&gates);
             return;
         }
-        self.sat.restrict_decisions(self.domain.vars());
+        self.dense.restrict(self.domain.vars());
     }
 
     /// Solves under `assumps` and the temporary clauses `temps`. True when satisfiable.
@@ -354,45 +377,32 @@ impl<S: SatSolver> FrameSolver<S> {
         } else {
             self.enter(roots);
         }
-        let mut full = dedup_in_order(assumps);
-        full.reserve(1);
+        let full = dedup_in_order(assumps);
         self.assump.clone_from(&full);
         let act = if temps.is_empty() {
             None
         } else {
-            let a = Lit::pos(self.sat.new_var());
+            let a = self.dense.activation();
             self.acts += 1;
             for t in temps {
-                let mut c = Vec::with_capacity(t.len() + 1);
-                c.push(!a);
-                c.extend_from_slice(t);
-                self.sat.add_clause(&c);
+                self.dense.add_temporary(a, t);
             }
-            full.push(a);
             Some(a)
         };
-        let res = self.sh.solve(&mut self.sat, &full);
-        if let Some(a) = act {
-            self.sat.add_clause(&[!a]);
-        }
-        match res? {
-            SatResult::Sat(m) => {
-                self.model = Some(m);
+        match self.dense.solve(&self.sh, &full, act)? {
+            None => {
+                self.has_model = true;
                 self.core.clear();
                 Ok(true)
             }
-            SatResult::Unsat(mut core) => {
-                if let Some(a) = act {
-                    core.retain(|&l| l != a);
-                }
+            Some(mut core) => {
                 if self.sh.core_without_assumptions {
                     core.clear();
                 }
                 self.core = core;
-                self.model = None;
+                self.has_model = false;
                 Ok(false)
             }
-            SatResult::Exhausted => Err(Stop::Limit),
         }
     }
 
@@ -407,7 +417,8 @@ impl<S: SatSolver> FrameSolver<S> {
 
     /// Takes the model and the assumptions of the last call of `other`.
     pub(crate) fn swap_model_from(&mut self, other: &FrameSolver<S>) {
-        self.model.clone_from(&other.model);
+        self.dense.assign_values(&other.dense);
+        self.has_model = other.has_model;
         self.assump.clone_from(&other.assump);
     }
 
@@ -417,11 +428,12 @@ impl<S: SatSolver> FrameSolver<S> {
     }
 
     /// The model of the last satisfiable call.
-    pub(crate) fn model(&self) -> &Model {
-        match &self.model {
-            Some(m) => m,
-            None => panic!("the last call of the solver was not satisfiable"),
-        }
+    pub(crate) fn model(&self) -> &NodeValues {
+        assert!(
+            self.has_model,
+            "the last call of the solver was not satisfiable"
+        );
+        self.dense.values()
     }
 
     pub(crate) fn sat_value(&self, l: Lit) -> bool {
@@ -541,13 +553,44 @@ mod tests {
     fn a_renewal_keeps_the_domain_that_is_set() {
         let (mut s, r) = solver(1);
         s.set_domain(&[r[2]]);
-        let size = s.sat.decision_vars();
+        let size = s.dense.decision_vars();
         assert_eq!(size, 3, "the clause and the literal of the domain");
         for _ in 0..3 {
             assert!(s.solve_with(&[r[2]], &[vec![r[2], r[3]]]).unwrap());
-            assert_eq!(s.sat.decision_vars(), size);
+            assert_eq!(s.dense.decision_vars(), size);
             assert!(s.reads(r[2].var()) && !s.reads(r[3].var()));
         }
         assert_eq!(s.sh.renewed.get(), 2);
+    }
+
+    /// A solver has a variable for each node that a query read, not for each node of the
+    /// system: the clause of the solver (2 registers) and the assumption (1), with an activation
+    /// variable for a temporary clause.
+    #[test]
+    fn a_solver_has_the_variables_of_the_nodes_that_queries_read() {
+        let (mut s, r) = solver(1000);
+        assert!(
+            s.ctx.num_vars > 5,
+            "the system has more nodes than the query reads"
+        );
+        assert_eq!(s.num_vars(), 2, "the clause of the solver");
+        assert!(s.solve(&[r[2]]).unwrap());
+        assert_eq!(s.num_vars(), 3);
+        assert!(s.solve_with(&[r[2]], &[vec![r[2], r[3]]]).unwrap());
+        assert_eq!(s.num_vars(), 5, "r3 and the activation variable");
+        assert!(s.solve(&[r[2]]).unwrap());
+        assert_eq!(s.num_vars(), 5);
+    }
+
+    /// A model is in the numbers of the nodes, and the core too, whatever order the variables of
+    /// the solver were made in.
+    #[test]
+    fn a_core_and_a_model_are_over_nodes() {
+        let (mut s, r) = solver(1000);
+        s.add_clause(&[!r[3], !r[2]]);
+        assert!(!s.solve(&[r[3], r[2], r[1]]).unwrap());
+        assert!(s.unsat_has(r[3]) && s.unsat_has(r[2]) && !s.unsat_has(r[1]));
+        assert!(s.solve(&[r[3]]).unwrap());
+        assert!(s.sat_value(r[3]) && !s.sat_value(r[2]));
     }
 }

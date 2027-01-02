@@ -7,6 +7,7 @@
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::expect_used,
+    clippy::many_single_char_names,
     reason = "a tool for hand use"
 )]
 
@@ -25,6 +26,9 @@ pub(crate) fn live() -> isize {
 pub(crate) struct Unit {
     /// A variable with no clause.
     pub(crate) var: f64,
+    /// A solver with three variables and one clause after one call: what a solver costs before
+    /// it has variables.
+    pub(crate) base: f64,
     /// The three clauses of a gate, with the growth of the lists of watchers that they cause.
     pub(crate) gate: f64,
 }
@@ -37,11 +41,22 @@ pub(crate) fn unit() -> Unit {
     };
     let before = live();
     let mut s = BatSolver::new();
+    let v: Vec<_> = (0..3).map(|_| s.new_var()).collect();
+    s.add_clause(&[
+        sc_sat::Lit::pos(v[0]),
+        sc_sat::Lit::neg(v[1]),
+        sc_sat::Lit::pos(v[2]),
+    ]);
+    solve(&mut s);
+    let base = (live() - before) as f64;
+    drop(s);
+    let before = live();
+    let mut s = BatSolver::new();
     for _ in 0..n {
         s.new_var();
     }
     solve(&mut s);
-    let var = (live() - before) as f64 / n as f64;
+    let var = ((live() - before) as f64 - base) / n as f64;
     drop(s);
     // A circuit of `n` gates over `n` leaves, each gate over two random earlier nodes.
     let before = live();
@@ -67,8 +82,9 @@ pub(crate) fn unit() -> Unit {
     let total = (live() - before) as f64;
     drop(s);
     Unit {
+        base,
         var,
-        gate: (total - 2.0 * n as f64 * var) / n as f64,
+        gate: (total - base - 2.0 * n as f64 * var) / n as f64,
     }
 }
 
@@ -94,9 +110,10 @@ pub(crate) fn table(h: &HeapParts, u: &Unit) {
         ),
         ("sat: activation variables".into(), acts * per_var),
         ("sat: clauses of gates".into(), gate_vars * u.gate),
+        ("sat: base of a solver".into(), c("frame solvers") * u.base),
         (
             "sat: clauses of lemmas, learnt clauses, the rest".into(),
-            sat - vars * per_var - gate_vars * u.gate,
+            sat - vars * per_var - gate_vars * u.gate - c("frame solvers") * u.base,
         ),
     ];
     let rest = [
@@ -131,7 +148,8 @@ pub(crate) fn table(h: &HeapParts, u: &Unit) {
         c("lemma clauses"),
     );
     println!(
-        "unit costs: variable {:.1} words, the clauses of a gate {:.1} words",
+        "unit costs: base of a solver {:.0} words, variable {:.1} words, the clauses of a gate {:.1} words",
+        u.base / 8.0,
         per_var / 8.0,
         u.gate / 8.0
     );

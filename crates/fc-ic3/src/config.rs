@@ -111,6 +111,11 @@ pub enum Fault {
     PartialStateIsFull,
     /// The core of a call with a domain is read without the assumptions of the call.
     DomainCoreWithoutAssumptions,
+    /// Two nodes have one variable in a solver: a node whose number is 3 more than a multiple of
+    /// 4 takes the variable of the node before it, when that one has one.
+    NodesShareVariable,
+    /// A core is read with the numbering of the solver of the call before.
+    CoreOfAnotherMap,
     /// The gate of the bad literal is missing from the cone, in the engine and in the replay
     /// of its trace alike: only the last check, over the whole system, can refuse the trace.
     ConeMissesGate,

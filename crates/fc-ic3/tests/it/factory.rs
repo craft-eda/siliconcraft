@@ -308,13 +308,13 @@ fn a_job_that_ends_in_the_final_check_is_a_stop_of_the_job() {
 }
 
 /// A solver that checks the contract of `restrict_decisions`: a model of a restricted search,
-/// read at the registers and at the variables of the set, is part of a model of all clauses.
+/// read at the variables of the set, is part of a model of all clauses. (A register that no
+/// query read has no variable in a solver of the engine: nothing is read there.)
 struct Contract {
     sat: BatSolver,
     /// The same clauses, never restricted.
     twin: BatSolver,
     set: Option<Vec<Var>>,
-    regs: std::ops::Range<u32>,
     checked: Rc<Cell<u32>>,
 }
 
@@ -337,8 +337,7 @@ impl SatSolver for Contract {
         let res = self.sat.solve(a, b, job)?;
         if let (SatResult::Sat(m), Some(set)) = (&res, &self.set) {
             let mut given = a.to_vec();
-            let read = set.iter().copied().chain(self.regs.clone().map(Var));
-            let read = read.filter(|v| v.0 < self.sat.num_vars());
+            let read = set.iter().copied().filter(|v| v.0 < self.sat.num_vars());
             given.extend(read.map(|v| Lit::new(v, m.value(v))));
             let full = self
                 .twin
@@ -465,7 +464,6 @@ fn a_model_of_a_restricted_search_is_a_model() {
             products_of_clauses(seed)
         };
         for k in 0..ts.safety().len() as u32 {
-            let regs = ts.reg_node(0)..ts.reg_node(0) + ts.num_regs();
             let conf = Config {
                 property: k,
                 ..variants[seed as usize / 2 % variants.len()].clone()
@@ -475,7 +473,6 @@ fn a_model_of_a_restricted_search_is_a_model() {
                 sat: BatSolver::new(),
                 twin: BatSolver::new(),
                 set: None,
-                regs: regs.clone(),
                 checked: count.clone(),
             };
             check(&ts, &conf, make, &Job::default()).unwrap();

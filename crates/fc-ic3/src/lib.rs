@@ -23,6 +23,7 @@ mod block;
 mod certify;
 mod config;
 mod ctx;
+mod dense;
 mod domain;
 mod frame;
 mod heap;

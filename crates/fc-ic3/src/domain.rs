@@ -27,37 +27,37 @@
 
 use sc_sat::{Lit, SatSolver, Var, gates};
 
+use crate::dense::Dense;
+
 /// The gates that a cone goes through.
 pub(crate) trait Gates {
     /// The gate with the output `v`: the output and the two operands.
     fn gate(&self, v: Var) -> Option<(Lit, Lit, Lit)>;
 
-    /// Adds the clauses of the gates in the cones of `roots` that `loaded` does not have yet, and
-    /// marks them. A gate is marked only with the gates below it, so a marked variable has its
-    /// whole cone in the solver. Returns how many gates were added. The order is that of a
-    /// depth first walk from the roots in the order given.
-    fn load_cone<S: SatSolver + ?Sized>(
+    /// Adds the clauses of the gates in the cones of `roots` that the solver does not have yet,
+    /// and marks them (`Dense::first_load`). A gate is marked before the gates below it are
+    /// read, and the whole walk is done before the call returns, so a marked gate has its
+    /// whole cone in the solver when the caller goes on. Returns how many gates were added. The
+    /// order is that of a depth first walk from the roots in the order given.
+    fn load_cone<S: SatSolver>(
         &self,
-        sat: &mut S,
-        loaded: &mut [bool],
+        dense: &mut Dense<S>,
         roots: impl IntoIterator<Item = Var>,
     ) -> usize {
         let mut added = 0;
         let mut stack: Vec<Var> = roots.into_iter().collect();
         stack.reverse();
         while let Some(v) = stack.pop() {
-            let Some(done) = loaded.get_mut(v.0 as usize) else {
+            let Some((out, a, b)) = self.gate(v) else {
                 continue;
             };
-            if std::mem::replace(done, true) {
+            if !dense.first_load(v) {
                 continue;
             }
-            if let Some((out, a, b)) = self.gate(v) {
-                gates::add_and(sat, out, a, b);
-                added += 1;
-                stack.push(b.var());
-                stack.push(a.var());
-            }
+            gates::add_and(dense, out, a, b);
+            added += 1;
+            stack.push(b.var());
+            stack.push(a.var());
         }
         added
     }
@@ -67,7 +67,8 @@ pub(crate) trait Gates {
 /// every domain; `reset` takes the others out. All work is in proportion to the variables that
 /// go in or out, never to the system.
 pub(crate) struct Domain {
-    has: Vec<bool>,
+    /// One bit for each variable.
+    has: Vec<u64>,
     vars: Vec<Var>,
     fixed: usize,
 }
@@ -75,7 +76,7 @@ pub(crate) struct Domain {
 impl Domain {
     pub(crate) fn new(num_vars: u32) -> Self {
         Self {
-            has: vec![false; num_vars as usize],
+            has: vec![0; (num_vars as usize).div_ceil(64)],
             vars: Vec::new(),
             fixed: 0,
         }
@@ -84,7 +85,7 @@ impl Domain {
     /// Back to the fixed part.
     pub(crate) fn reset(&mut self) {
         for v in self.vars.drain(self.fixed..) {
-            self.has[v.0 as usize] = false;
+            self.has[v.0 as usize / 64] &= !(1 << (v.0 % 64));
         }
     }
 
@@ -111,13 +112,16 @@ impl Domain {
     }
 
     fn insert(&mut self, v: Var) {
-        if !std::mem::replace(&mut self.has[v.0 as usize], true) {
+        let word = &mut self.has[v.0 as usize / 64];
+        let bit = 1 << (v.0 % 64);
+        if *word & bit == 0 {
+            *word |= bit;
             self.vars.push(v);
         }
     }
 
     pub(crate) fn has(&self, v: Var) -> bool {
-        self.has[v.0 as usize]
+        self.has[v.0 as usize / 64] >> (v.0 % 64) & 1 == 1
     }
 
     pub(crate) fn vars(&self) -> &[Var] {

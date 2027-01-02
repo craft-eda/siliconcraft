@@ -24,22 +24,20 @@
 
 use std::rc::Rc;
 
-use sc_sat::{Lit, Model, SatResult, SatSolver, Var};
+use sc_sat::{Lit, SatSolver, Var};
 
 use crate::ctx::Ctx;
+use crate::dense::{Dense, Values};
 use crate::domain::{Domain, Gates};
-use crate::solver::{R, Shared, Stop};
+use crate::solver::{R, Shared};
 use crate::unroll::Unroll;
 
-/// What a variable of the solver is, when its value comes from the model.
-#[derive(Clone, Copy)]
-enum Leaf {
-    /// A gate, or the constant.
-    None,
-    State,
-    /// An input of the system in a cycle.
-    Input(Var, u32),
-}
+/// What a variable of the solver is, when its value comes from the model: `LEAF_NONE` for a
+/// gate or the constant, `LEAF_STATE` for a register, and `LEAF_INPUT + i` for the input
+/// `inputs[i]` of a cycle.
+const LEAF_NONE: u32 = 0;
+const LEAF_STATE: u32 = 1;
+const LEAF_INPUT: u32 = 2;
 
 /// The gates of the lift: those of one cycle, or of every cycle of an unrolling.
 enum Circuit {
@@ -57,16 +55,16 @@ impl Gates for Circuit {
 }
 
 pub(crate) struct Lifter<S: SatSolver> {
-    sat: S,
+    dense: Dense<S>,
     circuit: Circuit,
     sh: Rc<Shared<S>>,
     acts: u32,
     /// For each variable of the solver.
-    leaf: Vec<Leaf>,
+    leaf: Vec<u32>,
+    /// The input of the system and the cycle, for each input variable of the solver.
+    inputs: Vec<(Var, u32)>,
     /// The cone of the target.
     domain: Domain,
-    /// The variables whose cone is in the solver (`Gates::load_cone`).
-    loaded: Vec<bool>,
 }
 
 impl<S: SatSolver> Lifter<S> {
@@ -81,64 +79,66 @@ impl<S: SatSolver> Lifter<S> {
 
     fn build(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Option<Unroll>) -> R<Self> {
         let num_vars = unroll.as_ref().map_or(ctx.num_vars, |u| u.max_var + 1);
-        let mut leaf = vec![Leaf::None; num_vars as usize];
+        let mut leaf = vec![LEAF_NONE; num_vars as usize];
+        let mut inputs = Vec::new();
         for &r in &ctx.regs {
-            leaf[r.0 as usize] = Leaf::State;
+            leaf[r.0 as usize] = LEAF_STATE;
         }
         for k in 0..=unroll.as_ref().map_or(0, |u| u.num_unroll) {
             for &i in &ctx.inputs {
                 let at = unroll.as_ref().map_or(i, |u| u.var_next(i, k));
-                leaf[at.0 as usize] = Leaf::Input(i, u32::try_from(k).unwrap_or(u32::MAX));
+                leaf[at.0 as usize] = LEAF_INPUT + inputs.len() as u32;
+                inputs.push((i, u32::try_from(k).unwrap_or(u32::MAX)));
             }
         }
-        let mut s = Self {
-            sat: sh.solver()?,
+        Ok(Self {
+            dense: Dense::new(sh, num_vars)?,
             circuit: unroll.map_or_else(|| Circuit::Cycle(ctx.clone()), Circuit::Cycles),
             sh: sh.clone(),
             acts: 0,
             leaf,
+            inputs,
             domain: Domain::new(num_vars),
-            loaded: vec![false; num_vars as usize],
-        };
-        s.load_vars();
-        Ok(s)
+        })
     }
 
     /// Drops the parts one after the other and says what each held (`Ic3::into_heap_parts`).
     pub(crate) fn heap_parts(self, live: &dyn Fn() -> isize, h: &mut crate::heap::HeapParts) {
         let Self {
-            sat,
+            dense,
             leaf,
+            inputs,
             domain,
-            loaded,
             ..
         } = self;
-        h.count("lifter variables", u64::from(sat.num_vars()));
-        h.drop_part("lifter sat solver", live, sat);
-        h.drop_part("lifter tables", live, (leaf, domain, loaded));
-    }
-
-    fn load_vars(&mut self) {
-        while (self.sat.num_vars() as usize) < self.loaded.len() {
-            self.sat.new_var();
-        }
-        self.sat.add_clause(&[Lit::neg(Var(0))]);
-        self.loaded.fill(false);
+        let mut own = crate::heap::HeapParts::default();
+        dense.heap_parts(live, &mut own);
+        h.count(
+            "lifter variables",
+            own.counts.get("solver variables").copied().unwrap_or(0),
+        );
+        h.add(
+            "lifter sat solver",
+            own.bytes.get("sat solver").copied().unwrap_or(0),
+        );
+        h.add(
+            "lifter tables",
+            own.bytes.values().sum::<isize>() - own.bytes.get("sat solver").copied().unwrap_or(0),
+        );
+        h.drop_part("lifter tables", live, (leaf, inputs, domain));
     }
 
     /// The gates of the cone of `target` go to the solver, and the search decides on the cone.
     fn enter(&mut self, target: &[Lit]) {
         let roots = target.iter().map(|l| l.var());
-        self.circuit
-            .load_cone(&mut self.sat, &mut self.loaded, roots.clone());
+        self.circuit.load_cone(&mut self.dense, roots.clone());
         self.domain.reset();
         self.domain.extend(&self.circuit, roots);
-        self.sat.restrict_decisions(self.domain.vars());
+        self.dense.restrict(self.domain.vars());
     }
 
     fn renew(&mut self, target: &[Lit]) {
-        self.sat.reset();
-        self.load_vars();
+        self.dense.reset();
         self.enter(target);
         self.acts = 0;
     }
@@ -148,7 +148,7 @@ impl<S: SatSolver> Lifter<S> {
     /// `i`-th call and says whether to go on.
     pub(crate) fn lift(
         &mut self,
-        model: &Model,
+        model: &impl Values,
         target: &[Lit],
         order: impl FnMut(usize, &mut [Lit]) -> bool,
     ) -> R<(Vec<Lit>, Vec<Lit>)> {
@@ -160,7 +160,7 @@ impl<S: SatSolver> Lifter<S> {
     /// inputs.
     pub(crate) fn lift_cycles(
         &mut self,
-        model: &Model,
+        model: &impl Values,
         target: &[Lit],
         mut order: impl FnMut(usize, &mut [Lit]) -> bool,
     ) -> R<(Vec<Lit>, Vec<Vec<Lit>>)> {
@@ -179,9 +179,10 @@ impl<S: SatSolver> Lifter<S> {
         for &v in self.domain.vars() {
             let value = model.value(v);
             match self.leaf[v.0 as usize] {
-                Leaf::None => {}
-                Leaf::State => state.push(Lit::new(v, value)),
-                Leaf::Input(input, k) => {
+                LEAF_NONE => {}
+                LEAF_STATE => state.push(Lit::new(v, value)),
+                at => {
+                    let (input, k) = self.inputs[(at - LEAF_INPUT) as usize];
                     inputs[k as usize].push(Lit::new(input, value));
                     given.push(Lit::new(v, value));
                 }
@@ -201,26 +202,18 @@ impl<S: SatSolver> Lifter<S> {
             if self.acts >= self.sh.limits.renew_after {
                 self.renew(target);
             }
-            let a = Lit::pos(self.sat.new_var());
+            let a = self.dense.activation();
             self.acts += 1;
-            let mut c = clause.clone();
-            c.push(!a);
-            self.sat.add_clause(&c);
+            self.dense.add_temporary(a, &clause);
             let mut assumps = given.clone();
             assumps.extend_from_slice(&state);
-            assumps.push(a);
-            let res = self.sh.solve(&mut self.sat, &assumps);
-            self.sat.add_clause(&[!a]);
-            match res? {
-                SatResult::Unsat(core) => {
-                    state.retain(|l| core.binary_search(l).is_ok());
-                }
-                SatResult::Sat(_) => {
+            match self.dense.solve(&self.sh, &assumps, Some(a))? {
+                Some(core) => state.retain(|l| core.binary_search(l).is_ok()),
+                None => {
                     // The inputs and the state fix the cycle, so this cannot happen for a
                     // target that the model meets.
                     panic!("the lift of a model is satisfiable: the target does not hold");
                 }
-                SatResult::Exhausted => return Err(Stop::Limit),
             }
             if state.len() == olen {
                 break;

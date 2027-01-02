@@ -15,6 +15,7 @@
 mod aiger;
 mod big;
 mod common;
+mod dense;
 mod factory;
 mod faults;
 mod hand;
