@@ -969,6 +969,13 @@ configuration setup of t is for rtl end for; end configuration;
     ];
     let mut c = with(&sources);
     let message = "no entity or configuration top in the libraries cells, lib";
+    // A package that is declared twice is no top either.
+    let again = ("cells", "again.vhd", "package top is end package;");
+    let twice = [sources[0], again, sources[1], sources[2]];
+    assert_eq!(
+        refused(&mut with(&twice), json!({"top": ["top"]})),
+        [said("RTL0452", message, &[])]
+    );
     assert_eq!(
         refused(&mut c, json!({"top": ["top"]})),
         [said("RTL0452", message, &[])]
@@ -1397,6 +1404,82 @@ end architecture;
         assert_eq!(found, cells, "{names:?}");
         assert_eq!(shown_codes(&mut c), [""; 0], "{names:?}");
     }
+}
+
+/// The dot of an entry of the black boxes is the end of a library. So an extended identifier with
+/// a dot has no entry, also where its text is equal to one, and the run says that the entry is for
+/// nothing.
+#[test]
+fn a_dot_in_an_extended_identifier_is_no_library_of_an_entry() {
+    let text = "library two;
+entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  u : entity two.\\one.delay\\ port map (a, y);
+end architecture;
+";
+    let delay = "entity \\one.delay\\ is
+  port (A : in bit; X : out bit);
+end entity;
+architecture rtl of \\one.delay\\ is
+begin
+  X <= not A;
+end architecture;
+";
+    let mut c = with(&[("two", "two.vhd", delay), ("work", "t.vhd", text)]);
+    add_cells(&mut c);
+    let cell = "sky130_fd_sc_hd__buf_2";
+    let boxes = json!([{"module": "one.delay", "cell": cell}]);
+    let out = run(&mut c, json!({"top": ["t"], "black_boxes": boxes})).unwrap();
+    assert_eq!(out.modules, 2);
+    assert!(!word(&c).contains(cell), "{}", word(&c));
+    let message = format!(
+        "black-box entry `one.delay` (no parameters) for cell `{cell}` matches no module of the \
+         design"
+    );
+    let all = emitted(&mut c);
+    assert_eq!(shown(&c, &all), [said("RTL0268", &message, &[])]);
+}
+
+/// A refused run also names the entries of the black boxes that are for nothing. The unit with the
+/// error can hide whether an entry for an entity of the design fits, so that one is not named.
+#[test]
+fn a_refused_run_names_the_unused_entries() {
+    let text = "entity leaf is
+  generic (n : integer);
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of leaf is begin y <= a; end architecture;
+entity t is
+  port (a, b, d : in bit; q, y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  process (a, b) is
+  begin
+    if a'event and a = '1' then
+      q <= d;
+    end if;
+    if b'event and b = '1' then
+      q <= d;
+    end if;
+  end process;
+  u : entity work.leaf generic map (1) port map (d, y);
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let boxes = json!([
+        {"module": "gone", "cell": "X"},
+        {"module": "leaf", "parameters": ["n=2"], "cell": "X"},
+    ]);
+    let all = refused(&mut c, json!({"top": ["t"], "black_boxes": boxes}));
+    let codes: Vec<&str> = all.iter().map(|d| d.0.as_str()).collect();
+    assert_eq!(codes, ["RTL0266", "RTL0268", "RTL0451"], "{all:?}");
+    let message = "black-box entry `gone` (no parameters) for cell `X` matches no module of the \
+                   design";
+    assert_eq!(all[1], said("RTL0268", message, &[]));
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.

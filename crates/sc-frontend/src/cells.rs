@@ -159,7 +159,15 @@ impl<'a> BlackBoxes<'a> {
     /// One warning `RTL0268` for each entry that matched no module, in the order of the entries.
     #[must_use]
     pub fn unused(&self) -> Vec<Diagnostic> {
-        let unused = self.entries.iter().zip(&self.used).filter(|(_, u)| !**u);
+        self.unused_where(|_| true)
+    }
+
+    /// [`Self::unused`] for the entries for which `is_sure` holds, such as in a design that is
+    /// refused and not read as a whole.
+    #[must_use]
+    pub fn unused_where(&self, is_sure: impl Fn(&BlackBox) -> bool) -> Vec<Diagnostic> {
+        let unused = self.entries.iter().zip(&self.used);
+        let unused = unused.filter(|(b, is_used)| !**is_used && is_sure(b));
         unused
             .map(|(b, _)| {
                 let parameters: Vec<(&str, &str)> = b

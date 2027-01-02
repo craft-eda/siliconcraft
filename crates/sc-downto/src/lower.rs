@@ -63,6 +63,15 @@ pub(crate) struct Lowered {
     pub(crate) pads: Vec<Diagnostic>,
 }
 
+/// Why there is no Word IR, with what else is known.
+pub(crate) struct Left {
+    pub(crate) failure: Failure,
+    /// The errors of the cells beside the refused uses.
+    pub(crate) cells: Vec<Diagnostic>,
+    /// A warning for each entry of the black boxes that surely names nothing of the design.
+    pub(crate) unused: Vec<Diagnostic>,
+}
+
 /// What the units share while they are built.
 struct Build<'a> {
     ir: WordIr,
@@ -222,15 +231,14 @@ fn in_order(all: &mut Vec<Diagnostic>) {
 }
 
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
-/// is its position in `sources`, and `index` has the design units of them. Without a result the
-/// errors of the cells come beside the refused uses.
+/// is its position in `sources`, and `index` has the design units of them.
 pub(crate) fn lower(
     design: &Design,
     units: Vec<WordUnit>,
     index: &[UnitInfo],
     sources: &[Source<'_>],
     library: Library<'_>,
-) -> Result<Lowered, (Failure, Vec<Diagnostic>)> {
+) -> Result<Lowered, Left> {
     let mut boxes = Boxes::new(library);
     let (mut roles, parameter_sets) = roles(design, &boxes);
     boxes.modules(roles.iter().filter_map(|role| match role {
@@ -282,9 +290,20 @@ pub(crate) fn lower(
             (key(a), &a.construct).cmp(&(key(b), &b.construct))
         });
         unsupported.dedup();
-        return Err((Failure::Unsupported(unsupported), build.boxes.errors));
+        return Err(Left {
+            failure: Failure::Unsupported(unsupported),
+            unused: build.boxes.absent(design),
+            cells: build.boxes.errors,
+        });
     }
-    let alone = |failure| Err((failure, Vec::new()));
+    let absent = build.boxes.absent(design);
+    let alone = |failure| {
+        Err(Left {
+            failure,
+            cells: Vec::new(),
+            unused: absent,
+        })
+    };
     if !build.boxes.errors.is_empty() {
         return alone(Failure::Cells(build.boxes.errors));
     }

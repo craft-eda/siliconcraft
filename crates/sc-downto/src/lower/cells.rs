@@ -6,8 +6,8 @@
 //! first looked for as `downto` gives it and then without case.
 
 use downto::design::{
-    BlackBoxGeneric, BlackBoxGenericKind, DesignUnit, GenericKind, Init, Known, Mode, SpanId,
-    TypeId, TypeKind, Value,
+    Binding, BlackBoxGeneric, BlackBoxGenericKind, Design, DesignUnit, GenericKind, Init, Known,
+    Mode, Segment, SpanId, TypeId, TypeKind, Value,
 };
 use downto::word::WordUnit;
 use sc_api::diag::{Diagnostic, Location};
@@ -71,17 +71,32 @@ impl<'a> Boxes<'a> {
 
     /// The name of the entries for the component or entity `name`.
     fn entry(&self, name: &str) -> Option<&'a str> {
+        spelled(name, self.names(false))
+    }
+
+    /// The names of the entries with a library, or of those without one. The dot of an entry is
+    /// always the end of a library, so no extended identifier with a dot has one.
+    fn names(&self, has_library: bool) -> impl Iterator<Item = &'a str> + Clone {
         let all = self.library.black_boxes.iter().map(|b| b.module.as_str());
-        spelled(name, all)
+        all.filter(move |name| name.contains('.') == has_library)
     }
 
     /// The name of the entries for the entity `name` of `library`, and whether it has the library.
     pub(super) fn entry_of(&self, library: &str, name: &str) -> Option<(&'a str, bool)> {
-        let all = self.library.black_boxes.iter().map(|b| b.module.as_str());
         let (name, is_extended) = plain(name);
-        let whole = (format!("{}.{name}", plain(library).0), is_extended);
-        let whole = only(&whole, all.clone()).map(|entry| (entry, true));
-        whole.or_else(|| Some((only(&(name, is_extended), all)?, false)))
+        let library = plain(library).0;
+        let whole = (!library.contains('.'))
+            .then(|| {
+                only(
+                    &(format!("{library}.{name}"), is_extended),
+                    self.names(true),
+                )
+            })
+            .flatten();
+        whole.map_or_else(
+            || Some((only(&(name, is_extended), self.names(false))?, false)),
+            |entry| Some((entry, true)),
+        )
     }
 
     pub(super) fn is_cell(&self, name: &str) -> bool {
@@ -90,6 +105,32 @@ impl<'a> Boxes<'a> {
 
     pub(super) fn unused(&self) -> Vec<Diagnostic> {
         self.entries.unused()
+    }
+
+    /// The entries of [`Self::unused`] that are sure for a design that is refused, where a unit
+    /// with an error can hide what it instantiates: those whose name no unit and no component has.
+    pub(super) fn absent(&self, design: &Design) -> Vec<Diagnostic> {
+        let mut names = BTreeSet::new();
+        for du in &design.units {
+            let unit = &du.unit;
+            let entry = self.entry_of(unit.library.as_str(), unit.entity.as_str());
+            names.extend(entry.map(|(entry, _)| entry));
+            for instance in &unit.instances {
+                match instance.binding {
+                    Binding::Unit { .. } => {}
+                    Binding::BlackBox { component, .. } => {
+                        let path = &unit.declarations[component.index()].path;
+                        if let Some(Segment::Name { name, .. }) = path.last() {
+                            names.extend(self.entry(name.as_str()));
+                        }
+                    }
+                    // Nothing says what it would be.
+                    Binding::Unknown(_) => return Vec::new(),
+                }
+            }
+        }
+        self.entries
+            .unused_where(|b| !names.contains(b.module.as_str()))
     }
 
     /// The library cell of the name `name`.
@@ -101,16 +142,19 @@ impl<'a> Boxes<'a> {
         })
     }
 
-    /// The cell of the entry of `module` that fits the generics of `of`. `names` has them with the
-    /// names of all entries. An entry that fits `names` comes first, and then one that fits with
-    /// names that are its own without case.
+    /// The cell of the entry with the name `entry` that fits the generics of `of`, and none without
+    /// a name. `names` has the generics with the names of all entries. An entry that fits `names`
+    /// comes first, and then one that fits with names that are its own without case.
     fn cell_of(
         &mut self,
         of: &Standin<'_, 'a>,
-        module: &str,
+        entry: Option<&str>,
         names: &[(String, String)],
         at: &Location,
     ) -> Result<Option<&'a str>, Diagnostic> {
+        let Some(module) = entry else {
+            return Ok(None);
+        };
         let pairs = texts(names);
         let mut all = self.library.black_boxes.iter();
         if all.any(|b| b.matches(module, &pairs)) {
@@ -246,8 +290,11 @@ impl<'a> Build<'a> {
         let module = entry.map_or_else(|| plain(of.name).0, str::to_owned);
         let at = location(of.at);
         let entries = self.boxes.library.black_boxes.iter();
-        let generics = renamed(&of.generics, entries.filter(|b| b.module == module));
-        let cell = match self.boxes.cell_of(&of, &module, &generics, &at) {
+        let generics = renamed(
+            &of.generics,
+            entries.filter(|b| Some(b.module.as_str()) == entry),
+        );
+        let cell = match self.boxes.cell_of(&of, entry, &generics, &at) {
             Ok(Some(cell)) => cell.to_owned(),
             Ok(None) if !generics.is_empty() => {
                 let given: Vec<_> = generics.iter().map(|(n, v)| format!("{n}={v}")).collect();

@@ -346,10 +346,11 @@ impl<'a> Places<'a> {
             failure,
             cells,
             findings,
+            unused,
             skipped: _,
         } = refused;
         let mut all: Vec<_> = findings.into_iter().map(|f| self.finding(f)).collect();
-        all.extend(cells.into_iter().map(|d| self.placed(d)));
+        all.extend(cells.into_iter().chain(unused).map(|d| self.placed(d)));
         match failure {
             Failure::Request(why) => all.push(self.placed(Diagnostic::new(DOWNTO_TOP, why))),
             Failure::Size(why) => all.push(self.placed(Diagnostic::new(DOWNTO_SIZE, why))),
