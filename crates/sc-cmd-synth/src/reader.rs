@@ -63,3 +63,36 @@ pub(super) fn span(path: impl Into<String>, bytes: Range<usize>) -> Location {
         end: bytes.end as u64,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use sc_api::knob::Knobs as _;
+    use sc_db::Db;
+    use sc_frontend::lower::Peaks;
+    use sc_word::{WordIr, WordKnobs};
+
+    use super::*;
+
+    /// A cancel that comes while the reader runs is seen after it.
+    #[test]
+    fn a_cancel_during_the_reading_commits_nothing() {
+        let mut c = Ctx::new(Db::new());
+        for d in WordKnobs::defs() {
+            c.env.knobs.insert(d.name, d.default);
+        }
+        let mut ir = WordIr::new();
+        let top = ir.add_module("top").unwrap();
+        let lowered = Lowered {
+            ir,
+            tops: vec![top],
+            parameter_sets: Vec::new(),
+            diags: Vec::new(),
+            peaks: Peaks::default(),
+        };
+        let job = Job::new(None);
+        job.cancel();
+        let error = finish(&mut c, Ok(lowered), b"request", &job).unwrap_err();
+        assert_eq!(error.code().as_str(), "KRN0003");
+        assert!(c.db.undo().is_err(), "the cancelled run has a commit");
+    }
+}

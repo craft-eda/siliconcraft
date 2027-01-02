@@ -189,7 +189,7 @@ fn a_design_is_stored_with_its_request() {
     assert_eq!((out.modules, out.instances), (1, 0));
     assert_eq!(out.tops, ["reg"]);
     assert!(word(&c).contains("reg \"q[2:0]\""), "{}", word(&c));
-    assert_eq!(shown_codes(&mut c), ["RTL0459"]);
+    assert!(shown_codes(&mut c).is_empty());
 
     let design = c.db.snapshot().design;
     let golden = design.ext::<WordIr>(&WORD_GOLDEN);
@@ -553,8 +553,8 @@ end architecture;
     c.env.knobs.insert(knob, KnobValue::Bool(true));
     run(&mut c, top).unwrap();
     let all = emitted(&mut c);
-    assert_eq!(all[1].payload, json!({"downto": "DT0902"}));
-    assert_eq!(shown(&c, &all)[1..], [of("RTL0449")]);
+    assert_eq!(shown(&c, &all), [of("RTL0449")]);
+    assert_eq!(all[0].payload, json!({"downto": "DT0902"}));
 }
 
 /// A cancel commits nothing, before the reading or after it.

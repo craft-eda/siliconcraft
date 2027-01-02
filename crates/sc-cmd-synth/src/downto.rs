@@ -137,8 +137,8 @@ impl Request {
     ///
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
-    /// `RTL0454`, or a code of a component or an entity that stands for a library cell, with the
-    /// warnings and notes of `downto`.
+    /// `RTL0454`, or a code of a component or an entity that stands for a library cell. The warnings
+    /// and notes of `downto` come only with its errors (`RTL0448`).
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -164,7 +164,7 @@ impl Request {
         match sc_downto::word(&sources, of, entity, options) {
             Ok(done) => {
                 let mut diags = Vec::new();
-                if self.options.translate_off {
+                if done.skipped > 0 {
                     let regions = if done.skipped == 1 {
                         "region"
                     } else {
