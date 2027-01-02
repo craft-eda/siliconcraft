@@ -35,6 +35,9 @@
     reason = "the builder follows the names of the page: w width, f tree, v literals, p q gates"
 )]
 
+mod join;
+
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::XLit;
@@ -56,6 +59,11 @@ enum Hook {
     NoLookThrough,
     IgnoresExternal,
     NarrowsTooFar,
+    JoinLowerIgnored,
+    JoinConstOtherExt,
+    JoinBoundTooLarge,
+    JoinConstNarrow,
+    JoinSextFactor,
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -73,6 +81,11 @@ fn on(rules: Rules, h: Hook) -> bool {
             Hook::NoLookThrough => M::FuseNoLookThrough,
             Hook::IgnoresExternal => M::FuseIgnoresExternal,
             Hook::NarrowsTooFar => M::FuseNarrowsTooFar,
+            Hook::JoinLowerIgnored => M::FuseJoinLowerIgnored,
+            Hook::JoinConstOtherExt => M::FuseJoinConstOtherExt,
+            Hook::JoinBoundTooLarge => M::FuseJoinBoundTooLarge,
+            Hook::JoinConstNarrow => M::FuseJoinConstNarrow,
+            Hook::JoinSextFactor => M::FuseJoinSextFactor,
         })
 }
 
@@ -98,6 +111,13 @@ pub(crate) enum Ext {
     Zero,
     Sign,
 }
+
+/// The signed interval of the integer of a tree, by (signal, read as signed); `None` for no bound.
+type Memo = BTreeMap<(SigId, bool), Option<(i128, i128)>>;
+
+/// A value to collect: signal, subtracted, shift, low bits that carry x, and the extension of the
+/// exact join it is inside (`None` outside one).
+type Item = (SigId, bool, usize, usize, Option<Ext>);
 
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum Leaf {
@@ -140,6 +160,8 @@ struct Ctx<'a> {
     /// The live readers of a signal.
     count: Vec<u32>,
     needs: Needs,
+    /// The signed interval of the integer value of a tree read with one extension, by (signal, signed).
+    memo: RefCell<Memo>,
 }
 
 /// How many low bits of each signal have to have their value, 0 for a signal that nothing reads.
@@ -283,13 +305,29 @@ impl Ctx<'_> {
         &self,
         low: usize,
         rules: Rules,
-        start: Vec<(SigId, bool, usize, usize)>,
+        start: Vec<Item>,
         leaves: &mut Vec<SigId>,
         out: &mut Vec<Term>,
         skip: &mut Vec<usize>,
     ) {
         let mut stack = start;
-        while let Some((v, neg, shift, xbits)) = stack.pop() {
+        while let Some((v, neg, shift, xbits, join)) = stack.pop() {
+            if let Some(e) = join {
+                self.collect_join(
+                    v,
+                    e,
+                    (neg, shift, xbits),
+                    low,
+                    rules,
+                    &mut join::Acc {
+                        stack: &mut stack,
+                        leaves: &mut *leaves,
+                        out: &mut *out,
+                        skip: &mut *skip,
+                    },
+                );
+                continue;
+            }
             let mut plain = |s: SigId, ext: Ext| {
                 leaves.push(s);
                 out.push(Term {
@@ -332,17 +370,17 @@ impl Ctx<'_> {
                 Op::Add => {
                     skip.push(node);
                     for &a in n.args.iter().rev() {
-                        stack.push((a, neg, shift, usize::MAX));
+                        stack.push((a, neg, shift, usize::MAX, None));
                     }
                 }
                 Op::Sub if n.args.len() == 2 => {
                     skip.push(node);
-                    stack.push((n.args[1], !neg, shift, usize::MAX));
-                    stack.push((n.args[0], neg, shift, usize::MAX));
+                    stack.push((n.args[1], !neg, shift, usize::MAX, None));
+                    stack.push((n.args[0], neg, shift, usize::MAX, None));
                 }
                 Op::Neg if n.args.len() == 1 => {
                     skip.push(node);
-                    stack.push((n.args[0], !neg, shift, usize::MAX));
+                    stack.push((n.args[0], !neg, shift, usize::MAX, None));
                 }
                 Op::Mul if n.args.len() == 2 => {
                     skip.push(node);
@@ -364,7 +402,7 @@ impl Ctx<'_> {
                         let x = xbits.min(w).saturating_sub(k);
                         if let Some(sh) = shift.checked_add(k).filter(|sh| *sh < low) {
                             skip.push(node);
-                            stack.push((n.args[0], neg, sh, x));
+                            stack.push((n.args[0], neg, sh, x, None));
                         } else if x > 0 {
                             plain(v, Ext::None);
                         }
@@ -374,16 +412,21 @@ impl Ctx<'_> {
                 // The low bits of a wider sum or product depend on the low bits of its operands only.
                 Op::Slice { lo: 0, width: sw } if self.is_cut_arithmetic(n) => {
                     skip.push(node);
-                    stack.push((n.args[0], neg, shift, xbits.min(*sw as usize)));
+                    stack.push((n.args[0], neg, shift, xbits.min(*sw as usize), None));
                 }
                 Op::Ext { signed, .. } if n.args.len() == 1 => {
                     let x = n.args[0];
                     if width(self.m, x) < low {
                         skip.push(node);
-                        plain(x, if *signed { Ext::Sign } else { Ext::Zero });
+                        let ext = if *signed { Ext::Sign } else { Ext::Zero };
+                        if self.joinable(x, *signed, rules) {
+                            stack.push((x, neg, shift, xbits, Some(ext)));
+                        } else {
+                            plain(x, ext);
+                        }
                     } else if width(self.m, x) < w {
                         skip.push(node);
-                        stack.push((x, neg, shift, xbits));
+                        stack.push((x, neg, shift, xbits, None));
                     } else {
                         plain(v, Ext::None);
                     }
@@ -438,6 +481,7 @@ pub(crate) fn plan(m: &Module, external: &[SigId], rules: Rules) -> Plan {
         def,
         count: vec![0; m.sigs.len()],
         needs,
+        memo: RefCell::new(BTreeMap::new()),
     };
     let live = |cx: &Ctx<'_>, n: &Node| cx.needs.of(n.out) > 0;
     let nodes = m.nodes.iter().filter(|n| live(&cx, n)).flat_map(operands);
@@ -481,12 +525,20 @@ pub(crate) fn plan(m: &Module, external: &[SigId], rules: Rules) -> Plan {
         }
         let (mut leaves, mut terms, mut skip) = (Vec::new(), Vec::new(), Vec::new());
         let all = usize::MAX;
-        let start: Vec<(SigId, bool, usize, usize)> = match n.op {
-            Op::Add => n.args.iter().rev().map(|a| (*a, false, 0, all)).collect(),
+        let start: Vec<Item> = match n.op {
+            Op::Add => n
+                .args
+                .iter()
+                .rev()
+                .map(|a| (*a, false, 0, all, None))
+                .collect(),
             Op::Sub if n.args.len() == 2 => {
-                vec![(n.args[1], true, 0, all), (n.args[0], false, 0, all)]
+                vec![
+                    (n.args[1], true, 0, all, None),
+                    (n.args[0], false, 0, all, None),
+                ]
             }
-            Op::Neg if n.args.len() == 1 => vec![(n.args[0], true, 0, all)],
+            Op::Neg if n.args.len() == 1 => vec![(n.args[0], true, 0, all, None)],
             _ => continue,
         };
         cx.collect(low, rules, start, &mut leaves, &mut terms, &mut skip);
@@ -581,6 +633,13 @@ pub(crate) fn blast(
                     _ => None,
                 };
                 if let Some((x, c)) = split {
+                    // A constant inside a join is a narrower value than the columns: its digits are those of
+                    // its value at the width of the columns, not at its own width (the canonical digits of
+                    // a constant with the top bit set carry past it).
+                    let mut c = c;
+                    if c.len() < w && !on(rules, Hook::JoinConstNarrow) {
+                        c.resize(w, false);
+                    }
                     for (d, negative) in mul::csd_digits(&c) {
                         for (i, l) in x.iter().enumerate() {
                             put(&mut mat, i + d + sh, *l, t.neg ^ negative, rules);

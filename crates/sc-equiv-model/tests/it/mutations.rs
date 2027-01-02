@@ -442,6 +442,10 @@ fn all_checks() -> Vec<Check> {
             fuse::check_fused_sums_external_readers_end_a_tree,
         ),
         (
+            "fuse::check_fused_extension_joins",
+            fuse::check_fused_extension_joins,
+        ),
+        (
             "fuse::check_fused_sums_z_operands_are_refused",
             fuse::check_fused_sums_z_operands_are_refused,
         ),
@@ -540,6 +544,11 @@ fn place(m: Mutation) -> Place {
         | Mutation::FuseNoLookThrough
         | Mutation::FuseIgnoresExternal
         | Mutation::FuseNarrowsTooFar
+        | Mutation::FuseJoinLowerIgnored
+        | Mutation::FuseJoinConstOtherExt
+        | Mutation::FuseJoinBoundTooLarge
+        | Mutation::FuseJoinConstNarrow
+        | Mutation::FuseJoinSextFactor
         | Mutation::FoldsAnyArms
         | Mutation::FoldIgnoresLabelX
         | Mutation::LoopIgnoresControl
@@ -628,6 +637,26 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (
         Mutation::FoldIgnoresLabelX,
         "seq::check_label_x_of_a_choice_is_an_unknown_bit",
+    ),
+    (
+        Mutation::FuseJoinLowerIgnored,
+        "fuse::check_fused_extension_joins",
+    ),
+    (
+        Mutation::FuseJoinConstOtherExt,
+        "fuse::check_fused_extension_joins",
+    ),
+    (
+        Mutation::FuseJoinBoundTooLarge,
+        "fuse::check_fused_extension_joins",
+    ),
+    (
+        Mutation::FuseJoinConstNarrow,
+        "fuse::check_fused_extension_joins",
+    ),
+    (
+        Mutation::FuseJoinSextFactor,
+        "fuse::check_fused_extension_joins",
     ),
     (
         Mutation::FuseNarrowsTooFar,
@@ -959,6 +988,11 @@ model_mutation_tests! {
     model_mutation_fuse_no_look_through_is_caught => Mutation::FuseNoLookThrough,
     model_mutation_fuse_ignores_external_is_caught => Mutation::FuseIgnoresExternal,
     model_mutation_fuse_narrows_too_far_is_caught => Mutation::FuseNarrowsTooFar,
+    model_mutation_fuse_join_lower_ignored_is_caught => Mutation::FuseJoinLowerIgnored,
+    model_mutation_fuse_join_const_other_ext_is_caught => Mutation::FuseJoinConstOtherExt,
+    model_mutation_fuse_join_bound_too_large_is_caught => Mutation::FuseJoinBoundTooLarge,
+    model_mutation_fuse_join_const_narrow_is_caught => Mutation::FuseJoinConstNarrow,
+    model_mutation_fuse_join_sext_factor_is_caught => Mutation::FuseJoinSextFactor,
     model_mutation_folds_any_arms_is_caught => Mutation::FoldsAnyArms,
     model_mutation_fold_ignores_label_x_is_caught => Mutation::FoldIgnoresLabelX,
 }
@@ -1039,7 +1073,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .collect();
     let proof: Vec<String> = PROOF_LEVEL.iter().map(|(m, _)| format!("{m:?}")).collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 81, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 86, "the variants read: {declared:?}");
     for v in &declared {
         let all = model.iter().chain(&mapping).chain(&proof);
         let n = all.filter(|x| *x == v).count();

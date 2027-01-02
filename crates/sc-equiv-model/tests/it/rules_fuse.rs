@@ -75,6 +75,11 @@ fn every_input_to_8_bits_for_the_cheap_shapes_and_to_6_for_the_rest() {
 }
 
 #[test]
+fn an_exact_extension_joins_the_outer_sum_and_a_wrapping_one_does_not() {
+    check_fused_extension_joins(&Rules::exact()).unwrap();
+}
+
+#[test]
 fn z_operands_are_refused_as_in_the_chain() {
     check_fused_sums_z_operands_are_refused(&Rules::exact()).unwrap();
 }
