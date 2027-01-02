@@ -36,6 +36,9 @@ const MASK_SHIFT: [&str; 2] = ["LEF58_LAYERMASKSHIFT", "LEF_CDN_LAYERMASKSHIFT"]
 /// The pin property of the Must Join All Ports Rule, by its 5.8 and its 6.0 name.
 const MUST_JOIN: [&str; 2] = ["LEF58_MUSTJOINALLPORTS", "LEF_CDN_MUSTJOINALLPORTS"];
 
+/// The pin property of the Via In Pin Only Rule, by its 5.8 and its 6.0 name.
+const VIA_IN_PIN: [&str; 2] = ["LEF58_VIAINPINONLY", "LEF_CDN_VIAINPINONLY"];
+
 /// Block openers of every context.
 const OPENERS: &[&str] = &[
     "UNITS",
@@ -711,6 +714,7 @@ impl<'a> Reader<'a> {
                     polygons: Vec::new(),
                     ports: Vec::new(),
                     must_join: false,
+                    via_in_pin_only: false,
                     antenna: PinAntenna::default(),
                     antenna_model: None,
                     span,
@@ -1511,32 +1515,37 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// `PROPERTY name value ;` of a pin, or several name and value pairs. The rule of
-    /// `MUSTJOINALLPORTS` is kept; every other property is noted as lost.
+    /// `PROPERTY name value ;` of a pin, or several name and value pairs. The rules of
+    /// `MUSTJOINALLPORTS` and `VIAINPINONLY` are kept; every other property is noted as lost.
     fn pin_property(&mut self, args: &[Tok], span: Span) -> Result<(), Bad> {
         if args.is_empty() || !args.len().is_multiple_of(2) {
             return Err(bad("expected `name value` pairs", span));
         }
         for pair in args.chunks(2) {
             let name = self.text(pair[0])?;
-            if !MUST_JOIN.contains(&name) {
+            let rule = if MUST_JOIN.contains(&name) {
+                "MUSTJOINALLPORTS"
+            } else if VIA_IN_PIN.contains(&name) {
+                "VIAINPINONLY"
+            } else {
                 let note = constructs::find("PIN PROPERTY", "*").map_or("", |c| c.note);
                 self.tally.ignored(LEF0003, "PIN", "PROPERTY", span, note);
                 continue;
-            }
+            };
             let value = self.text(pair[1])?;
             let words = value.split_ascii_whitespace();
-            if !words.eq(["MUSTJOINALLPORTS", ";"]) {
+            if !words.eq([rule, ";"]) {
                 return Err(bad(
-                    format!(
-                        "`{name}` takes `\"MUSTJOINALLPORTS ;\"`, got `{}`",
-                        clip(value)
-                    ),
+                    format!("`{name}` takes `\"{rule} ;\"`, got `{}`", clip(value)),
                     pair[1].span(),
                 ));
             }
             if let Some(Frame::Pin(p)) = self.stack.last_mut() {
-                p.must_join = true;
+                if rule == "MUSTJOINALLPORTS" {
+                    p.must_join = true;
+                } else {
+                    p.via_in_pin_only = true;
+                }
             }
         }
         Ok(())
@@ -2702,6 +2711,31 @@ END m
             "{}",
             d[0].message
         );
+    }
+
+    #[test]
+    fn via_in_pin_only_is_read_by_both_names() {
+        for name in ["LEF58_VIAINPINONLY", "LEF_CDN_VIAINPINONLY"] {
+            let src = format!(
+                "MACRO m\n PIN y\n  PROPERTY {name} \"VIAINPINONLY ;\" ;\n END y\n PIN a\n END a\nEND m\n"
+            );
+            let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+            let [y, a] = lef.macros[0].pins.as_slice() else {
+                panic!("two pins: {:?}", lef.macros[0].pins);
+            };
+            assert!(y.via_in_pin_only && !y.must_join);
+            assert!(!a.via_in_pin_only);
+            assert!(codes(&d).is_empty(), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_of_via_in_pin_only_other_than_the_published_one_is_an_error() {
+        let src =
+            "MACRO m\n PIN y\n  PROPERTY LEF58_VIAINPINONLY \"VIAINPIN ;\" ;\n END y\nEND m\n";
+        let d = read(src.as_bytes(), "t.lef").err().unwrap();
+        assert_eq!(codes(&d), vec!["LEF0005"]);
+        assert!(d[0].message.contains("VIAINPINONLY ;"), "{}", d[0].message);
     }
 
     #[test]

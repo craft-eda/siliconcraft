@@ -196,6 +196,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("PIN", ""; "DIRECTION", "USE", "PORT", "PROPERTY");
     Supported("PIN PROPERTY", "every port of the pin is connected on its own";
         "LEF58_MUSTJOINALLPORTS", "LEF_CDN_MUSTJOINALLPORTS");
+    Supported("PIN PROPERTY", "the pin is reached by a via inside its shapes only";
+        "LEF58_VIAINPINONLY", "LEF_CDN_VIAINPINONLY");
     Ignored("PIN PROPERTY", "pin data lost"; "*");
     Supported("PORT", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
     Supported("OBS", ""; "LAYER", "RECT", "POLYGON", "RECT MASK", "POLYGON MASK");
