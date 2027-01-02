@@ -116,7 +116,7 @@ impl FileModel {
     /// follows the density (`RCM0305`).
     ///
     /// # Errors
-    /// `EXT0004` for a name that the file does not have; the message has all of them.
+    /// `EXT0004` for a name without one layer in the file; the message has all of them.
     pub fn new(
         corner: impl Into<Arc<Corner>>,
         layers: &[&str],
@@ -125,11 +125,7 @@ impl FileModel {
         let (metals, breaks) = metals(corner.rule(), layers).map_err(|lost| {
             Diagnostic::new(
                 EXT0004,
-                format!(
-                    "the model file has no layer {}; its layers of wires are {}",
-                    lost.join(", "),
-                    corner.layer_names()
-                ),
+                format!("the model file {}", lost.text(&corner.layer_names())),
             )
         })?;
         let name = |l| corner.rule().info(l).map_or("", |l| l.name.as_str());

@@ -60,6 +60,7 @@ pub mod probe;
 mod ranges;
 mod strips;
 pub mod terms;
+mod unanswered;
 
 use std::collections::BTreeMap;
 
@@ -81,6 +82,7 @@ pub use model::{
     NoAnswer, Pad, Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 pub use terms::{Group, Terms};
+pub use unanswered::{Unanswered, unanswered};
 
 /// True: the coupling capacitance between wires is added to the capacitance to ground, and
 /// the networks hold no coupling capacitors.

@@ -523,7 +523,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - Metal ahead of a pad or a pin at a cut that is only as wide as what it faces counts like a wire across, which is too much. A cut that is not square was not solved, and neither was a pin that covers a part of the cut with metal ahead of it. How a pin with a corner counts was found on cuts in routed nets of sky130, and nothing else tests it. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
 - Metal ahead of a cut counts in full however little of the cut it faces. For a contact near the end of a long flat pin the value is still too high. This was solved for one contact.
 
-The size of these errors is in the file `ACCURACY.md` of [craft-eda/open-tech](https://github.com/craft-eda/open-tech), beside the model files that they were measured with.
+The size of these errors is in the file [`ACCURACY.md`](https://github.com/craft-eda/open-tech/blob/647adb91ab8c510e443147b09b7947c4a135b892/ACCURACY.md) of craft-eda/open-tech, beside the model files that they were measured with.
 
 ## In the code
 

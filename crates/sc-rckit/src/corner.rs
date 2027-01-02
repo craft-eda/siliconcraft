@@ -2,10 +2,11 @@
 
 use craft_api::diag::Diagnostic;
 use sc_rcmodel::content::{Content, Corner as Sets, ResistanceSet, Role};
-use sc_rcmodel::rule::{Covers, Lack, LayerId, Rule, Wire};
+use sc_rcmodel::rule::{Covers, Lack, LayerId, Wire};
 use sc_rcmodel::{Fault, Kit, Limits};
 
-use crate::codes::{RCM0301, RCM0302, RCM0303, RCM0304, RCM0305, code};
+use crate::Rule;
+use crate::codes::{RCM0301, RCM0302, RCM0303, RCM0305, code};
 use crate::metals::Metal;
 
 /// The faults that one message has at most.
@@ -88,8 +89,8 @@ impl Corner {
     /// layers and kinds of vias `nominal` have the resistance of the nominal temperature at every one.
     ///
     /// # Errors
-    /// What is wrong with the file (`RCM01`), a corner that it does not have (`RCM0301`), an entry of
-    /// `nominal` that cannot be taken so (`RCM0302`), or a scale of the design (`RCM0304`).
+    /// What is wrong with the file (`RCM01`), a corner that it does not have (`RCM0301`), or an entry of
+    /// `nominal` that cannot be taken so (`RCM0302`).
     pub fn read(
         file: &str,
         bytes: &[u8],
@@ -116,12 +117,6 @@ impl Corner {
             }
         };
         let c = kit.content();
-        if c.drawn_scale.to_bits() != 1.0_f64.to_bits() {
-            return Err(Diagnostic::new(
-                RCM0304,
-                format!("`{file}` has the `drawn_scale` {}", c.drawn_scale),
-            ));
-        }
         let Some(sets) = find(&c.corners, name) else {
             let all: Vec<&str> = c.corners.iter().map(|c| c.0.as_str()).collect();
             return Err(Diagnostic::new(
@@ -132,8 +127,8 @@ impl Corner {
                 ),
             ));
         };
-        let rule = Rule::new(&kit, Some(name))
-            .map_err(|f| diagnostic(file, &f, std::slice::from_ref(&f)))?;
+        let rule =
+            Rule::new(&kit, name).map_err(|f| diagnostic(file, &f, std::slice::from_ref(&f)))?;
         let (wires, vias) = taken(file, &known(c, sets), nominal)?;
         let temperature = resistance(c, sets);
         let mut temperature = temperature.iter().filter_map(|s| s.nominal_temperature);
@@ -147,13 +142,13 @@ impl Corner {
         })
     }
 
-    /// The rule that answers for the corner.
+    /// The rule that answers for the corner, in the sizes of the design.
     #[must_use]
     pub fn rule(&self) -> &Rule {
         &self.rule
     }
 
-    /// The content of the file.
+    /// The content of the file, in its own sizes: those of the design times `drawn_scale`.
     #[must_use]
     pub fn content(&self) -> &Content {
         self.kit.content()
@@ -295,6 +290,7 @@ impl Corner {
         if self.nominal_vias.is_empty() {
             return false;
         }
+        let size = self.rule.inside(size);
         let [lower, upper] = layers.map(|l| self.rule.info(l).map(|l| l.name.as_str()));
         let close = |a: f64, b: f64| (a - b).abs() <= 1e-6;
         let fits = |s: &[f64; 2]| {

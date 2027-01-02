@@ -212,7 +212,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EXT0004,
         summary: "layer of the design not in the model file",
-        explanation: "The wire layers of an interconnect model file are matched to the routing layers of the design by name, never by position, and the file has no layer of a name that is needed. The message gives the names that are missing and those that the file has. Give the name in the file for the layer (`layer_map` of `route.extract`), or use the model file of the technology. Severity: error.",
+        explanation: "The wire layers of an interconnect model file are matched to the routing layers of the design by name, never by position: by the name in the file, or else by the one that the file gives for LEF files (`aliases`). For a name that is needed there is no layer, or several have it in LEF files. The message gives the names and the layers of the file. Give the name in the file for the layer (`layer_map` of `route.extract`), or use the model file of the technology. Severity: error.",
     },
     CodeInfo {
         code: EXT0122,

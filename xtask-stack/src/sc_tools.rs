@@ -7,6 +7,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, step_text};
+use crate::pulp::kit::Kit;
 use crate::pulp::kit_table::{CONFIG, Config};
 
 /// The cargo arguments of the release `siliconcraft`.
@@ -91,6 +92,21 @@ pub fn build_sclib(root: &Path, hd: &Path, bin: &Path) -> Result<PathBuf> {
     )
 }
 
+/// [`build_sclib`] with the wire data of the handle `kit`, which is sky130 with or without its model.
+///
+/// # Errors
+/// As [`build_sclib_of`].
+pub(crate) fn build_kit_sclib(root: &Path, hd: &Path, bin: &Path, kit: Kit) -> Result<PathBuf> {
+    let name = format!("{}.sclib", kit.library_name("sky130_fd_sc_hd"));
+    build_with(
+        root,
+        hd,
+        bin,
+        ("sky130_fd_sc_hd__tt_025C_1v80.lib", &name),
+        kit,
+    )
+}
+
 /// [`build_sclib`] for the Liberty file `liberty` of the kit folder `hd`, written to `out_name`
 /// in `out/designs/`. The corner libraries of a multi-corner run are built this way.
 ///
@@ -102,6 +118,16 @@ pub fn build_sclib_of(
     bin: &Path,
     liberty: &str,
     out_name: &str,
+) -> Result<PathBuf> {
+    build_with(root, hd, bin, (liberty, out_name), Kit::SKY130)
+}
+
+fn build_with(
+    root: &Path,
+    hd: &Path,
+    bin: &Path,
+    (liberty, out_name): (&str, &str),
+    kit: Kit,
 ) -> Result<PathBuf> {
     let out = root.join("out/designs").join(out_name);
     std::fs::create_dir_all(root.join("out/designs"))?;
@@ -120,19 +146,10 @@ pub fn build_sclib_of(
         "--cell-lefs".into(),
         cells.display().to_string(),
     ]);
-    args.extend(via_rc_args(&config)?);
+    args.extend(crate::pulp::kit::rc_args(&config, kit)?);
     args.extend(["--out".into(), out.display().to_string()]);
     sc(bin, &args)?;
     Ok(out)
-}
-
-/// The `--via-rc` argument of the sky130 library from the `via_rc` rows of its entry in the
-/// reference config (none: no argument).
-///
-/// # Errors
-/// The config does not parse or has no library `sky130_hd`.
-pub fn via_rc_args(config_text: &str) -> Result<Vec<String>> {
-    crate::pulp::kit::rc_args(config_text, crate::pulp::kit::Kit::SKY130)
 }
 
 /// The technology LEF and the merged cell LEF of the sky130hd platform of the pinned ORFS
@@ -369,7 +386,7 @@ mod tests {
     #[test]
     fn the_sky130_via_resistance_is_the_platform_one() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
-        let args = super::via_rc_args(&text).unwrap();
+        let args = crate::pulp::kit::rc_args(&text, super::Kit::SKY130).unwrap();
         // The via rows, then the extraction tables of the kit (`--rcx-rules PATH`).
         assert_eq!(args.len(), 4, "{args:?}");
         assert_eq!(args[0], "--via-rc");

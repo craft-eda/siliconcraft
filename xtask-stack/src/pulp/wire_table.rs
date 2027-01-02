@@ -22,7 +22,7 @@ pub(crate) const KNOB: &str = "corpus.wire";
 pub(crate) const CLOCK_KNOB: &str = "corpus.wire_clock";
 
 /// The value of the last `NAME=VALUE` of `name`.
-fn value<'a>(sets: &'a [String], name: &str) -> Option<&'a str> {
+pub(super) fn value<'a>(sets: &'a [String], name: &str) -> Option<&'a str> {
     sets.iter()
         .rev()
         .find_map(|s| s.split_once('=').filter(|(n, _)| n.trim() == name))

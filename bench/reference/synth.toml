@@ -240,6 +240,17 @@ track_source = "lef"
 # The extraction rules (OpenRCX patterns) of the platform.
 rcx_rules = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules"
 
+# The interconnect model file of the kit, for a run with `--set corpus.rc=model` only: it is then the
+# one source of wire data. The file is from craft-eda/open-tech
+# (`nix/open-tech.nix`), and `SC_OPEN_TECH` names its folder.
+# The temperature is that of the Liberty file.
+[kit.sky130.rc_model]
+file_env = "SC_OPEN_TECH"
+file = "sky130.fmodel"
+corner = "res_typical__cap_typical"
+temp_c = 25
+track_fill = 0.5
+
 # The sign-off equivalence check (`cargo xtask bench sec`, rIC3). Proposed values, not measured
 # defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a
 # run, not a way to pass. `per_output_s` bounds one rIC3 run for a single output (these runs
@@ -437,6 +448,17 @@ wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.4
 # `sc-timing`; the design page `design/timing/extraction` has the fit. The comparisons with the
 # reference tools keep `wire_signal`.
 flow_wire_signal = { resistance_kohm_per_um = 2.65684E-02 }
+
+# The interconnect model file of the kit, as for sky130. The file has the
+# resistance at 25 degrees only, the temperature of the Liberty files.
+[kit.asap7.rc_model]
+file_env = "SC_OPEN_TECH"
+file = "asap7.fmodel"
+corner = "typical"
+temp_c = 25
+track_fill = 0.5
+# The bond pad layer: the file has no data of it, and no wire is on it.
+layer_map = ["Pad="]
 
 [kit.asap7.orfs.PLACE_DENSITY_LB_ADDON]
 value = 0.20
@@ -807,6 +829,15 @@ tap_endcap_master = "TAPX1_9TSVT"
 # the routing when they are placed after routing (its comment on LVS); the owners place them by
 # a routing aware step of their own (`ICS55_DECAP_CELLS`), which `finish.fillers` is not.
 fill_masters = ["FILL2_9TSVT", "FILL1_9TSVT"]
+
+# The interconnect model file of the kit, as for sky130. The process shrinks the design to 0.9, which the file says, and its
+# layers have the names of the technology LEF as `aliases`.
+[kit.ics55.rc_model]
+file_env = "SC_OPEN_TECH"
+file = "icsprout55.fmodel"
+corner = "TYP"
+temp_c = 25
+track_fill = 0.5
 
 [sec]
 timeout_s = 600

@@ -151,7 +151,7 @@ pub(crate) fn flow_wire(config_text: &str, kit: Kit) -> Result<WireRc> {
 /// is an error; otherwise the kit is held to [`flow_wire`]. None also for a kit with a model of its
 /// wires: the library has every value and refuses the knobs.
 pub(crate) fn flow_wire_or_layers(config_text: &str, kit: Kit) -> Result<Option<WireRc>> {
-    if kit.facts().rc_model.is_some() {
+    if kit.rc_model().is_some() {
         return Ok(None);
     }
     let d = crate::pulp::kit::data(config_text, kit)?;

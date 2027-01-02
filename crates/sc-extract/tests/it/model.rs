@@ -1237,10 +1237,16 @@ fn another_database_unit_gives_the_same_values() {
 }
 
 /// Half the size of a rectangle around the via point, along x and y.
-type Half = (i32, i32);
+pub(crate) type Half = (i32, i32);
 
 /// A via at `at` with a pad on m1 and one on m2, none for a size of 0.
-fn padded(t: &mut craft_db::Txn<'_>, net: NetId, at: craft_core::geom::Point, m1: Half, m2: Half) {
+pub(crate) fn padded(
+    t: &mut craft_db::Txn<'_>,
+    net: NetId,
+    at: craft_core::geom::Point,
+    m1: Half,
+    m2: Half,
+) {
     let shape = |layer, (x, y): Half| {
         let r = craft_core::geom::Rect::new(pt(-x, -y), pt(x, y));
         craft_db::library::Shape::unmasked(layer, r)

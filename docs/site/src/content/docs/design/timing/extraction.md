@@ -105,7 +105,8 @@ The tables look up each side of a wire alone, know only which metal is above and
 
 The adapter of the model file (`file_model.rs`) makes these choices:
 
-- **Layers** are matched by name, never by position. A routing layer without a wire layer of its name in the file stops the command (`EXT0004`); `layer_map` gives other names or leaves a layer out.
+- **Layers** are matched by name, never by position: by the name in the file, or else by the one that the file says a layer has in LEF files. A routing layer without one layer in the file stops the command (`EXT0004`), also when several have its name in LEF files; `layer_map` gives other names or leaves a layer out.
+- **Scale.** Where a process shrinks the design (`drawn_scale`), all sizes of a question are multiplied on the way into the file's rule, and lengths and values for each um come out for the design. This is done once, in `sc-rckit`, for the extraction, the estimate and the build of a library.
 - **Next layer.** What the file knows is for the next routing layer of the file. Where that is not the next metal of the design, a warning says so (`EXT0122`), and pieces with metal on that side have no answer. A layer of the file that the design does not use has no metal.
 - **Second and third layers** are those of the file, which holds how far their wires act. Where that metal of the design is another one, it is a plate (`EXT0130`).
 - **Ahead of an end.** Where the file has no patterns of metal ahead of an end, or none with a result, the end is asked for with nothing ahead of it and keeps the rest of its capacitance (`EXT0133` gives the layer, the reason and the number of ends).
@@ -132,6 +133,8 @@ Cost on the routed ibex with a model file of its technology, the whole run with 
 The same run without the extraction takes 0.6 s and 277 MiB at its peak, so the parallel efficiency of the extraction is 0.96. Each further thread adds about 45 MiB. What a thread keeps has a bound: 512 wires made ready (`KEPT` in `file_model.rs`) of less than 200 kB each. The tables take about 4 s of CPU for the same block, so the model costs about 200 times as much.
 
 ### Known limits
+
+How far the results are from a field solver, for the model files of the open kits, is in [`ACCURACY.md`](https://github.com/craft-eda/open-tech/blob/647adb91ab8c510e443147b09b7947c4a135b892/ACCURACY.md) of craft-eda/open-tech.
 
 - Where a model file lets the thickness of a layer follow the density of the metal around (`thickness_change`), that is not applied: the resistance and the capacitance are for the nominal thickness, and the warning `RCM0305` names the layers.
 - Only the nearest wire on each side is in the question. What lies beyond the third layer below and above is a plate or nothing, as the model has it.

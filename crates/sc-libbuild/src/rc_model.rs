@@ -195,10 +195,9 @@ impl RcModelInput {
                 ctx.emit(
                     LB0180,
                     format!(
-                        "the model file `{}` has no layer {}; its layers of wires are {}",
+                        "the model file `{}` {}",
                         self.name,
-                        lost.join(", "),
-                        rc.corner().layer_names()
+                        lost.text(&rc.corner().layer_names())
                     ),
                     None,
                 );

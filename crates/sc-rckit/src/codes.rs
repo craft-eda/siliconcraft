@@ -33,8 +33,6 @@ pub const RCM0301: Code = Code::error("RCM0301");
 pub const RCM0302: Code = Code::error("RCM0302");
 /// A resistance is that of another temperature.
 pub const RCM0303: Code = Code::warning("RCM0303");
-/// The file scales the sizes of the design.
-pub const RCM0304: Code = Code::error("RCM0304");
 /// A thickness that follows the density is taken as the nominal one.
 pub const RCM0305: Code = Code::warning("RCM0305");
 
@@ -126,11 +124,6 @@ pub const CODES: &[CodeInfo] = &[
         code: RCM0303,
         summary: "resistance at another temperature than asked for",
         explanation: "The wires are for one temperature, and for some layers and vias the model file has a resistance at another one and no temperature coefficients. `nominal_resistance` lists them, so their resistance is taken unchanged. This is not a published value: the metal of wires typically has 0.3 to 0.4 % more resistance per degree, and every delay that uses these layers has the error. The message names the layers and the two temperatures. The build of the library gives it, and every extraction with the library. Severity: warning.",
-    },
-    CodeInfo {
-        code: RCM0304,
-        summary: "interconnect model file scales the sizes of the design",
-        explanation: "`drawn_scale` is the number that all sizes of a design are multiplied by before a question, for a process that shrinks what is drawn. Only 1 is supported. Severity: error.",
     },
     CodeInfo {
         code: RCM0305,

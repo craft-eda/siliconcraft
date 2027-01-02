@@ -13,12 +13,11 @@
 //! one it then has.
 
 use sc_rcmodel::rule::{
-    Around, At, Beside, First, Lack, LayerId, PerUm, Prepared, Rule, Scratch, Second, Stop, Third,
-    Wire,
+    Around, At, Beside, First, Lack, LayerId, PerUm, Prepared, Scratch, Second, Stop, Third, Wire,
 };
 
-use crate::Corner;
 use crate::metals::Metal;
+use crate::{Corner, Rule};
 
 /// The tracks within which a wire is a neighbour.
 pub const TRACKS: usize = 10;
@@ -392,7 +391,7 @@ mod tests {
     #[test]
     fn a_metal_that_is_not_next() {
         let made = corner(&["A", "B", "C"]);
-        assert_eq!(metals(made.rule(), &["A", "X"]).unwrap_err(), ["X"]);
+        assert_eq!(metals(made.rule(), &["A", "X"]).unwrap_err().missing, ["X"]);
         let (found, breaks) = metals(made.rule(), &["A", "C"]).unwrap();
         let [low, middle, top] = ["A", "B", "C"].map(|n| made.rule().layer(n).unwrap());
         let want = |layer, side, design| Break {

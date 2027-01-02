@@ -152,9 +152,12 @@ pub(crate) fn stack_c(
     let dbu = f64::from(lib.dbu_per_micron);
     // The build of the library has asked for the same wires.
     let bad = |what: String| Diagnostic::new(crate::codes::INVARIANT, what);
-    let stack = rc
-        .stack(&lib.layers, dbu)
-        .map_err(|lost| bad(format!("the model has no layer {}", lost.join(", "))))?;
+    let stack = rc.stack(&lib.layers, dbu).map_err(|lost| {
+        bad(format!(
+            "the model {}",
+            lost.text(&rc.corner().layer_names())
+        ))
+    })?;
     let all = stack
         .stacks(rc, &lib.layers, &lib.route.vias, dbu)
         .map_err(|(m, why)| bad(format!("the model has no wire of metal {m}: {why:?}")))?;
