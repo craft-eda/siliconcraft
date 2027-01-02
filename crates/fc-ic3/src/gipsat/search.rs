@@ -126,7 +126,9 @@ impl DagCnfSolver {
                 self.vsids.decay();
                 self.cdb.decay();
                 if self.over_limit() {
-                    self.backtrack(assumption.len(), true);
+                    // The learnt literal is not propagated yet: the next call starts at the
+                    // root, where it is.
+                    self.backtrack(0, self.temporary_domain);
                     self.stopped = true;
                     return None;
                 }

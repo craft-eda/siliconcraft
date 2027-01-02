@@ -310,6 +310,12 @@ pub(crate) fn run(
                         .push((0..n).map(|_| pick(&mut rng)).collect());
                 }
             }
+            if rng.chance(0.3) {
+                // A call that a limit of conflicts may stop: the next one must not feel it.
+                s.set_limit(Some(rng.next_u64() % 3), None);
+                let _ = s.solve_with_constraint(&call.assump, call.constraint.clone());
+                s.set_limit(None, None);
+            }
             let answer = s
                 .solve_with_constraint(&call.assump, call.constraint.clone())
                 .unwrap();
