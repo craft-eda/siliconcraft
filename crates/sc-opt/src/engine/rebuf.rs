@@ -47,6 +47,10 @@ pub struct Sizes {
     pub cells: Vec<LibCellId>,
     /// The output pin of each size.
     pub out_pins: Vec<u16>,
+    /// The length in dbu of the wire from the place of a buffer of each size to its input pin
+    /// (`BufferCell::in_off`): the edit puts the cell at the place the search chose, so its
+    /// input pin is that far from it.
+    pub stubs: Vec<i64>,
     /// The wire in kOhm and fF per dbu.
     pub wire: (f64, f64),
 }
@@ -126,6 +130,7 @@ impl Sizes {
             sizes: Vec::new(),
             cells: Vec::new(),
             out_pins: Vec::new(),
+            stubs: Vec::new(),
             wire,
         };
         for i in order {
@@ -147,9 +152,45 @@ impl Sizes {
             });
             out.cells.push(b.cell);
             out.out_pins.push(op);
+            out.stubs
+                .push(i64::from(b.in_off.x.abs()) + i64::from(b.in_off.y.abs()));
         }
         Ok((!out.sizes.is_empty()).then_some(out))
     }
+}
+
+/// The sizes as the search reads them on a net whose wire has `c` fF per dbu: the capacitance
+/// of a size is that of its input pin and of the wire from the place of the buffer to that pin
+/// (`stubs`, in dbu, by size). The search puts a buffer at a point of the tree and the edit puts
+/// the cell there, so the net in front reaches the pin over that wire. Read without it, a buffer
+/// in front of the input pin of a buffer hides the wire to that pin and shows none of its own:
+/// the search then takes one more buffer at the same place each time it reads the net, until
+/// the slack behind is used up. The order is by that capacitance and then by size; `Size::id`
+/// is the index in `sizes`. `stubs` has one entry for each size (`Sizes::new` fills both in one
+/// loop).
+#[must_use]
+pub fn on_net(sizes: &[Size], stubs: &[i64], c: f64) -> Vec<Size> {
+    debug_assert_eq!(
+        sizes.len(),
+        stubs.len(),
+        "one wire to the pin for each size"
+    );
+    let mut out: Vec<Size> = sizes
+        .iter()
+        .zip(stubs)
+        .enumerate()
+        .map(|(i, (z, &stub))| {
+            #[allow(clippy::cast_precision_loss, reason = "a length in dbu")]
+            let stub = stub.max(0) as f64;
+            Size {
+                id: i,
+                cap: z.cap + stub * c.max(0.0),
+                ..*z
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.cap.total_cmp(&b.cap).then(a.id.cmp(&b.id)));
+    out
 }
 
 /// The inputs of the search for the stage `t`.
@@ -232,6 +273,40 @@ fn whole(t: sc_steiner::Tree, loads: usize) -> Result<sc_steiner::Tree, Diagnost
     ))
 }
 
+/// The stage of the driver of `s` with its sinks as they are, as the timer has it.
+fn real_detail(
+    calc: &StageCalc<'_>,
+    s: &crate::setup::Stage,
+) -> Result<sc_buffer::StageDetail, Diagnostic> {
+    let sinks: Vec<StageSink> = s
+        .sinks
+        .iter()
+        .map(|k| StageSink {
+            at: k.at,
+            cap_ff: k.cap_ff,
+            pin: k.pin,
+        })
+        .collect();
+    calc.driver_arc_detail(
+        s.cell,
+        s.out_pin,
+        s.driver,
+        s.at,
+        &sinks,
+        s.in_pin,
+        [f64::NAN; 2],
+    )
+}
+
+/// The least transition limit of the driver pin of a net, with no limit as infinity.
+fn driver_slew_limit(nl: &sc_timing::drc::NetLimits) -> f64 {
+    nl.driver_transition
+        .iter()
+        .flatten()
+        .map(|l| l.0)
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// The edit of the buffer move at the stage: the buffers of the search over the net of the driver
 /// (`BufferCandidate::apply`), none when the net is out of range, the search finds no option or
 /// no buffer, or a load is not a pin of the module of the net.
@@ -252,25 +327,8 @@ pub fn generate(
         return Ok(None);
     }
     let calc = env.calc;
-    let real_sinks: Vec<StageSink> = s
-        .sinks
-        .iter()
-        .map(|k| StageSink {
-            at: k.at,
-            cap_ff: k.cap_ff,
-            pin: k.pin,
-        })
-        .collect();
     let nan = [f64::NAN; 2];
-    let real = calc.driver_arc_detail(
-        s.cell,
-        s.out_pin,
-        s.driver,
-        s.at,
-        &real_sinks,
-        s.in_pin,
-        nan,
-    )?;
+    let real = real_detail(calc, s)?;
     let loads = loads_of(env, t, &real);
     let tree = tree_of(s.at, &loads)?;
     // The planning rate of the net as it is: the detour factor of its sinks and the table at
@@ -305,24 +363,27 @@ pub fn generate(
             slew,
         }
     };
+    // The sizes on this net, each with the wire to its input pin; `Size::id` is the size.
+    let at_cell = armed(EngineFault::RebufPinAtCell);
+    let on = on_net(
+        &sizes.sizes,
+        &sizes.stubs,
+        if at_cell { 0.0 } else { wire.1 },
+    );
     let buf_delay = |size: usize, rf: usize, load: f64| -> f64 {
+        let k = on[size].id;
         calc.gate_delay_ps(
-            sizes.cells[size],
-            sizes.out_pins[size],
+            sizes.cells[k],
+            sizes.out_pins[k],
             Some(sc_timing::types::Rf::ALL[rf]),
             env.tgt,
             load,
         )
         .unwrap_or(0.0)
     };
-    let slew_limit = nl
-        .driver_transition
-        .iter()
-        .flatten()
-        .map(|l| l.0)
-        .fold(f64::INFINITY, f64::min);
+    let slew_limit = driver_slew_limit(nl);
     let e = Env {
-        sizes: sizes.sizes.clone(),
+        sizes: on.clone(),
         wire,
         shape: shape_factor(env.libs),
         fanout_limit: nl.fanout.map_or(f64::INFINITY, |l| l.0),
@@ -339,6 +400,9 @@ pub fn generate(
     let mut bufs = Vec::new();
     let mut top = Vec::new();
     best.collect(&mut bufs, &mut top);
+    for b in &mut bufs {
+        b.size = on[b.size].id;
+    }
     Ok(insert(env, t, sizes, &bufs))
 }
 
@@ -608,5 +672,110 @@ mod tests {
         assert_eq!(e.code().as_str(), "TIM0001");
         let t = whole(tree(nodes, vec![(0, 1), (1, 2)]), 2);
         assert_eq!(t.ok().map(|t| t.edges), Some(vec![(0, 1), (1, 2)]));
+    }
+
+    /// The sizes on a net are in the order of their capacitance with the wire to the pin, and
+    /// each keeps the index it has in the list it came from: a size with the smaller pin and
+    /// the longer wire to it comes second on a net whose wire outweighs the pins.
+    #[test]
+    fn the_sizes_on_a_net_are_ordered_with_the_wire_and_keep_their_index() {
+        use super::super::buftree::Asym;
+        let size = |id: usize, cap: f64| Size {
+            id,
+            cap,
+            fanout: 1.0,
+            max_slew: f64::INFINITY,
+            area: 1.0,
+            intrinsic: fd(100.0),
+            max_cap: 1000.0,
+            drive_res: 5.0,
+            asym: Asym::default(),
+        };
+        let base = [size(0, 2.0), size(1, 3.0)];
+        let caps = |c: f64| -> Vec<(usize, f64)> {
+            on_net(&base, &[4000, 1000], c)
+                .iter()
+                .map(|z| (z.id, z.cap))
+                .collect()
+        };
+        assert_eq!(caps(0.0), [(0, 2.0), (1, 3.0)]);
+        assert_eq!(caps(0.001), [(1, 4.0), (0, 6.0)]);
+    }
+
+    /// The buffer moves on one net, one after the other, as the setup search makes them: the
+    /// search of the net, the edit (the cell at the place of the buffer, so its input pin is
+    /// `off` away and is the new load in the place of what the buffer drives), and the search
+    /// again. The number of moves that put a buffer in, at most `rounds`.
+    fn moves(stubs: &[i64], off: (i32, i32), rounds: usize) -> usize {
+        use super::super::buftree::{Asym, Drv, Item};
+        const WIRE: (f64, f64) = (0.000_001, 0.0002);
+        let pin = 2.0;
+        let base = [Size {
+            id: 0,
+            cap: pin,
+            fanout: 1.0,
+            max_slew: f64::INFINITY,
+            area: 1.0,
+            intrinsic: fd(100.0),
+            max_cap: 1000.0,
+            drive_res: 5.0,
+            asym: Asym::default(),
+        }];
+        let load = |x: i32, y: i32, cap: f64, slack: f64| LoadIn {
+            at: Point { x, y },
+            cap,
+            fanout: 1.0,
+            max_slew: f64::INFINITY,
+            slack: Some((slack, 0)),
+        };
+        // A weak driver, a critical load and a load with 2000 ps of slack next to it.
+        let mut loads = vec![load(-2000, 0, 5.0, -700.0), load(3000, 0, 2.0, 2000.0)];
+        let bd = |_: usize, _: usize, l: f64| 100.0 + 5.0 * l;
+        let dr = |_: usize, cap: f64| Drv {
+            delay: 50.0 + 9.0 * cap,
+            correction: 150.0 - (50.0 + 9.0 * cap),
+            slew: 0.0,
+        };
+        let mut made = 0;
+        for _ in 0..rounds {
+            let env = Env {
+                sizes: on_net(&base, stubs, WIRE.1),
+                wire: WIRE,
+                shape: 1.5,
+                fanout_limit: f64::INFINITY,
+                drvr_slew_limit: f64::INFINITY,
+                drvr_res: 9.0,
+                rewrite: true,
+                buf_delay: &bd,
+                drvr: &dr,
+            };
+            let tree = tree_of(Point { x: 0, y: 0 }, &loads).unwrap();
+            let root = from_tree(&tree, &loads, WIRE, 1.5).unwrap();
+            let Some(best) = Net::new(&env).rebuffer(&root) else {
+                break;
+            };
+            let (mut bufs, mut top) = (Vec::new(), Vec::new());
+            best.collect(&mut bufs, &mut top);
+            // The case is the buffer that takes the load with slack alone.
+            let Some(b) = bufs.first() else { break };
+            assert_eq!((bufs.len(), &b.items[..]), (1, &[Item::Load(1)][..]));
+            let behind = loads[1].slack.unwrap().0 - bd(0, 0, loads[1].cap);
+            loads[1] = load(b.at.x + off.0, b.at.y + off.1, pin, behind);
+            made += 1;
+        }
+        made
+    }
+
+    /// A buffer that takes a load with slack off a weak driver is one move: the next search of
+    /// the net finds the input pin of that buffer a short wire from its place and puts no
+    /// buffer in front of it, because a buffer there would have the same wire to its own pin.
+    /// Read at the place of the cell (no wire to the pin), each search takes one more buffer in
+    /// front of the last, until the slack behind is used up.
+    #[test]
+    fn a_buffer_is_not_put_in_front_of_a_buffer_for_the_wire_to_its_pin() {
+        let off = (262, 1170);
+        assert_eq!(moves(&[1432], off, 40), 1);
+        // The search that reads the input pin at the place of the cell builds the chain.
+        assert!(moves(&[0], off, 40) >= 10, "{}", moves(&[0], off, 40));
     }
 }

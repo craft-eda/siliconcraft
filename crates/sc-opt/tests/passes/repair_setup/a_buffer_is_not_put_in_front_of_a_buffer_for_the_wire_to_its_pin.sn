@@ -1,0 +1,125 @@
+# RUN: netlist(repair_setup{crit_window_pct=1000000,wire="steiner",delay_calc="correlate"})
+# MUTATE: engine.rebuf_pin_at_cell
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.003 0.2
+sdc create_clock -name clk -period 0.4
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_output_delay 0.006 -clock clk [get_ports y0]
+sdc set_output_delay 0.01 -clock clk [get_ports y1]
+sdc set_output_delay 0.087 -clock clk [get_ports y2]
+sdc set_output_delay 0.088 -clock clk [get_ports y3]
+sdc set_output_delay 0.067 -clock clk [get_ports y4]
+sdc set_output_delay 0.076 -clock clk [get_ports y5]
+sdc set_output_delay 0.09 -clock clk [get_ports y6]
+sdc set_output_delay 0.009 -clock clk [get_ports y7]
+sdc set_output_delay 0.079 -clock clk [get_ports y8]
+sdc set_output_delay 0.056 -clock clk [get_ports y9]
+sdc set_dont_touch [get_nets {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9}]
+die 0 0 300000 300000
+pin a 0 150000
+pin y0 13000 191474
+pin y1 43892 174450
+pin y2 28766 175114
+pin y3 13000 106106
+pin y4 144702 105660
+pin y5 175367 79703
+pin y6 70747 134663
+pin y7 164348 168796
+pin y8 108372 180125
+pin y9 120444 146051
+place g0 18000 150000
+place g1 35620 126840
+place g2 48435 138692
+place g3 66548 115833
+place g4 76984 106081
+place g5 87474 107509
+place g6 105730 116107
+place g7 126068 110924
+place g8 139468 127630
+place g9 150734 146750
+place g10 161887 132848
+place s0 5000 191474
+place s1 35892 174450
+place s2 20766 175114
+place s3 5000 106106
+place s4 136702 105660
+place s5 167367 79703
+place s6 62747 134663
+place s7 156348 168796
+place s8 100372 180125
+place s9 112444 146051
+module top (a, y0, y1, y2, y3, y4, y5, y6, y7, y8, y9);
+  input a;
+  output y0;
+  output y1;
+  output y2;
+  output y3;
+  output y4;
+  output y5;
+  output y6;
+  output y7;
+  output y8;
+  output y9;
+  wire n0;
+  wire n1;
+  wire n2;
+  wire n3;
+  wire n4;
+  wire n5;
+  wire n6;
+  wire n7;
+  wire n8;
+  wire n9;
+  wire n10;
+  sky130_fd_sc_hd__inv_4 g0 (.A(a), .Y(n0));
+  sky130_fd_sc_hd__inv_2 g1 (.A(n0), .Y(n1));
+  sky130_fd_sc_hd__buf_1 g2 (.A(n1), .X(n2));
+  sky130_fd_sc_hd__buf_8 g3 (.A(n2), .X(n3));
+  sky130_fd_sc_hd__buf_8 g4 (.A(n3), .X(n4));
+  sky130_fd_sc_hd__buf_1 g5 (.A(n4), .X(n5));
+  sky130_fd_sc_hd__inv_4 g6 (.A(n5), .Y(n6));
+  sky130_fd_sc_hd__nand2_2 g7 (.A(n6), .B(n3), .Y(n7));
+  sky130_fd_sc_hd__nand2_1 g8 (.A(n7), .B(n4), .Y(n8));
+  sky130_fd_sc_hd__buf_4 g9 (.A(n8), .X(n9));
+  sky130_fd_sc_hd__nand2_4 g10 (.A(n9), .B(n6), .Y(n10));
+  sky130_fd_sc_hd__inv_2 s0 (.A(n0), .Y(y0));
+  sky130_fd_sc_hd__inv_1 s1 (.A(n1), .Y(y1));
+  sky130_fd_sc_hd__inv_4 s2 (.A(n1), .Y(y2));
+  sky130_fd_sc_hd__inv_4 s3 (.A(n1), .Y(y3));
+  sky130_fd_sc_hd__inv_4 s4 (.A(n2), .Y(y4));
+  sky130_fd_sc_hd__buf_1 s5 (.A(n6), .X(y5));
+  sky130_fd_sc_hd__inv_1 s6 (.A(n8), .Y(y6));
+  sky130_fd_sc_hd__inv_1 s7 (.A(n9), .Y(y7));
+  sky130_fd_sc_hd__buf_1 s8 (.A(n9), .X(y8));
+  sky130_fd_sc_hd__buf_1 s9 (.A(n10), .X(y9));
+endmodule
+# CHECK: place g13 20070 151360
+# CHECK: place g18 153934 169996
+# CHECK-NEXT: place g19 129403 113299
+# CHECK-NEXT: module top (
+# CHECK:   sky130_fd_sc_hd__inv_2 s0 (
+# CHECK-NEXT:     .A(sc_hfn2),
+# CHECK:   sky130_fd_sc_hd__buf_1 g13 (
+# CHECK-NEXT:     .A(n0),
+# CHECK-NEXT:     .X(sc_hfn2)
+# CHECK: // diag OPT0126: 6 endpoints have no move at any driver of their worst path, the first is endpoint 1
