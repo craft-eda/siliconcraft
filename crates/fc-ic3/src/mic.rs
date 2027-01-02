@@ -270,7 +270,16 @@ impl<S: SatSolver + 'static> Ic3<S> {
         if parameter.level == 0 {
             self.solvers[frame - 1].unset_domain();
         }
-        res?;
+        if let Err(stop) = res {
+            // The lemmas that blocked the counterexamples to generalisation were found with the
+            // clause of a cube that is at least this one (`ctg_down`). They are inductive to the
+            // frame below only with a lemma that has this clause, and a later call of `check`
+            // goes on with them: the cube as it is becomes that lemma.
+            if parameter.level > 0 {
+                self.add_lemma(frame, cube, false, None);
+            }
+            return Err(stop);
+        }
         self.activity.bump_cube_activity(&self.ctx, &cube);
         Ok(cube)
     }

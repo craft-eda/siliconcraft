@@ -316,3 +316,129 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed expectation is the failure")]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use fc_ts::{Outcome, Ts};
+    use sc_api::diag::Diagnostic;
+    use sc_kernel::Job;
+    use sc_sat::{BatSolver, Budget, SatResult, SatSolver, SatStats, Var};
+
+    use super::*;
+    use crate::Config;
+
+    /// A solver of which one call, counted over all solvers of a run, ends without an answer.
+    struct StopsOnce {
+        inner: BatSolver,
+        /// The calls left before that one.
+        left: Rc<Cell<Option<u32>>>,
+    }
+
+    impl SatSolver for StopsOnce {
+        fn name(&self) -> &'static str {
+            "stops once"
+        }
+        fn new_var(&mut self) -> Var {
+            self.inner.new_var()
+        }
+        fn num_vars(&self) -> u32 {
+            self.inner.num_vars()
+        }
+        fn add_clause(&mut self, lits: &[Lit]) {
+            self.inner.add_clause(lits);
+        }
+        fn solve(&mut self, a: &[Lit], b: Budget, job: &Job) -> Result<SatResult, Diagnostic> {
+            match self.left.get() {
+                Some(0) => {
+                    self.left.set(None);
+                    return Ok(SatResult::Exhausted);
+                }
+                left => self.left.set(left.map(|n| n - 1)),
+            }
+            self.inner.solve(a, b, job)
+        }
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+        fn restrict_decisions(&mut self, vars: &[Var]) {
+            self.inner.restrict_decisions(vars);
+        }
+        fn lift_decisions(&mut self) {
+            self.inner.lift_decisions();
+        }
+        fn stats(&self) -> SatStats {
+            self.inner.stats()
+        }
+    }
+
+    /// Stops the run of `ts` at each of its calls in turn. Each lemma of a frame above 1 must then
+    /// still be inductive to the frame below. Gives the stops tried and the lemmas that are not.
+    fn stop_everywhere(ts: &Ts, cfg: &Config) -> (u32, u32) {
+        let (mut stops, mut broken) = (0, 0);
+        for at in 0.. {
+            let left = Rc::new(Cell::new(Some(at)));
+            let shared = left.clone();
+            let make = move || StopsOnce {
+                inner: BatSolver::new(),
+                left: shared.clone(),
+            };
+            let mut ic3 = Ic3::new(ts, cfg, make, &Job::default()).unwrap();
+            let out = ic3.check().unwrap();
+            if left.get().is_some() {
+                break;
+            }
+            assert!(matches!(out, Outcome::Unknown { .. }), "{out:?}");
+            stops += 1;
+            for i in 2..ic3.frame.len() {
+                for l in ic3.frame.frames[i].clone() {
+                    if !ic3.solvers[i - 1]
+                        .inductive(l.lemma.as_lits(), false)
+                        .unwrap()
+                    {
+                        broken += 1;
+                    }
+                }
+            }
+        }
+        (stops, broken)
+    }
+
+    /// A chain of nine registers with one that the last of it clears, and an assumption.
+    const CHAIN: &str = "aag 23 2 9 0 12 1 1\n2\n4\n6 21\n8 6\n10 8\n12 10\n14 12\n16 14\n\
+        18 16\n20 18\n22 20\n46\n25\n24 22 17\n26 16 16\n28 26 19\n30 27 18\n32 31 29\n\
+        34 20 6\n36 21 13\n38 37 35\n40 17 6\n42 20 16\n44 42 23\n46 44 15\n";
+
+    /// A register with logic and the five registers after it. A stop while the finished cube is
+    /// pushed shows here (property 1).
+    const LOGIC: &str = "aag 41 3 6 0 32 2\n2\n4\n6\n8 70 1\n10 8\n12 10\n14 12\n16 14\n18 16\n76\n82\n\
+        20 16 9\n22 17 8\n24 23 21\n26 25 9\n28 24 8\n30 29 27\n32 24 14\n34 25 15\n\
+        36 35 33\n38 37 12\n40 36 30\n42 37 31\n44 43 41\n46 24 14\n48 25 4\n50 44 9\n\
+        52 47 14\n54 15 13\n56 55 53\n58 45 7\n60 44 6\n62 61 59\n64 63 7\n66 19 15\n\
+        68 18 14\n70 69 67\n72 31 15\n74 72 8\n76 74 18\n78 49 31\n80 78 10\n82 80 25\n";
+
+    #[test]
+    fn a_stop_at_any_call_leaves_every_frame_inductive_to_the_one_below() {
+        let chain = Config {
+            seed: 1,
+            ctg_max: 8,
+            ctg_limit: 3,
+            ..Config::default()
+        };
+        let logic = Config {
+            property: 1,
+            ctg_max: 8,
+            ..Config::default()
+        };
+        for (name, text, cfg) in [("chain", CHAIN, chain), ("logic", LOGIC, logic)] {
+            let aig = sc_aiger::read(text.as_bytes(), name).unwrap();
+            let ts = Ts::from_aig(&aig).unwrap().0;
+            let (stops, broken) = stop_everywhere(&ts, &cfg);
+            assert!(stops > 80, "{name}: {stops}");
+            assert_eq!(broken, 0, "{name}: of the lemmas after {stops} stops");
+        }
+    }
+}

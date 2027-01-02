@@ -176,7 +176,14 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let frame = self.pos.get(id).frame;
         let mut mic = self.solvers[frame - 1].inductive_core();
         mic = self.mic(frame, mic, &[], mic_type)?;
-        let (frame, mic) = self.push_lemma(frame, mic)?;
+        let (frame, mic) = match self.push_lemma(frame, mic.clone()) {
+            Ok(pushed) => pushed,
+            Err(stop) => {
+                // Lemmas of the generalisation stand on this one (`mic_by_drop_var`).
+                self.add_lemma(frame, mic, false, None);
+                return Err(stop);
+            }
+        };
         self.pos.get_mut(id).push_to(frame);
         self.add_obligation(id);
         Ok(self.add_lemma(frame - 1, mic, false, Some(id)))
