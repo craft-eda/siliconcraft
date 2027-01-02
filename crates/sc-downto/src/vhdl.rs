@@ -1,5 +1,5 @@
-//! Facts of VHDL that do not depend on the form that the design is mapped to: the values of the
-//! logic type, the classes and index ranges of types, and the operators by name.
+//! Facts of VHDL that need no Word IR: the values of the logic type, the classes and index ranges
+//! of types, the names of blocks, and the operators by name.
 
 use downto::design::{
     BaseType, Bounds, DesignUnit, Elements, Range, Region, RegionId, RegionKind, TypeId, TypeKind,

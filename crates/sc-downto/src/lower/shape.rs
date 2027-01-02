@@ -2,7 +2,7 @@
 //!
 //! Every value is one flat word. An array of single bits has its left element in the most
 //! significant bit. Any other array has the element at its left bound in the lowest bits, and a
-//! record has its first element there, as in the Word IR of the exchange.
+//! record has its first element there.
 
 use downto::design::{
     ArrayValue, BaseType, Bounds, DesignUnit, Direction, Elements, IndexRange, Selector, Type,
