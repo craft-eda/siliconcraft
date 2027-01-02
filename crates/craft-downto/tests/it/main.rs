@@ -13,6 +13,7 @@ mod generated;
 mod generics;
 mod hierarchy;
 mod instances;
+mod latches;
 #[path = "../../../craft-astli/tests/it/libs.rs"]
 mod libs;
 mod link;
@@ -23,6 +24,7 @@ mod options;
 mod pads;
 mod scaling;
 mod sequential;
+mod settled;
 #[path = "../../../craft-astli/tests/it/sim.rs"]
 mod sim;
 mod slice;

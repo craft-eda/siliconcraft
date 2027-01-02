@@ -98,6 +98,49 @@ fn a_write_to_a_slice_has_as_many_ops_for_each_width() {
     assert_eq!(all(8, 1024, 512), one);
 }
 
+/// The ops of a memory of latches grow with its rows, and those of one bit in each alternative of
+/// a `case` with the alternatives, whatever the order of the bits is.
+#[test]
+fn a_latch_has_ops_for_its_bits_and_its_writes() {
+    let rows = |rows: usize| {
+        let writes: Vec<String> = (0..4)
+            .map(|i| format!("if b({i}) = '1' then m(a).b{i} <= d; end if; "))
+            .collect();
+        format!(
+            "{HEAD}entity top is port (e : in std_ulogic; b : in std_ulogic_vector(3 downto 0);
+               a, r : in natural range 0 to {last}; d : in std_ulogic_vector(7 downto 0);
+               q : out std_ulogic_vector(31 downto 0)); end;
+             architecture rtl of top is
+               type row is record b0, b1, b2, b3 : std_ulogic_vector(7 downto 0); end record;
+               type rows is array (0 to {last}) of row; signal m : rows;
+             begin process (all) begin if e = '1' then {} end if; end process;
+               q <= m(r).b3 & m(r).b2 & m(r).b1 & m(r).b0; end;",
+            writes.concat(),
+            last = rows - 1
+        )
+    };
+    let bits = |bits: usize| {
+        let arms: Vec<String> = (1..bits)
+            .map(|i| format!("when {i} => m({}) <= d;\n", i * 37 % bits))
+            .collect();
+        format!(
+            "{HEAD}entity top is port (e, d : in std_ulogic; a, r : in natural range 0 to {bits};
+               q : out std_ulogic); end;
+             architecture rtl of top is signal m : std_ulogic_vector({last} downto 0);
+             begin process (all) begin if e = '1' then case a is when 0 => m(r) <= d;
+               {} when others => null; end case; end if; end process; q <= m(r); end;",
+            arms.concat(),
+            last = bits - 1
+        )
+    };
+    let count = |text: &str| ops(&run("top", text).ir).len();
+    for (of, one) in [(&rows as &dyn Fn(usize) -> String, 32), (&bits, 64)] {
+        let [one, two, four] = [1, 2, 4].map(|n| count(&of(n * one)));
+        let (first, second) = (two - one, four - two);
+        assert!(second <= 2 * first + first / 4, "{one}, {two}, {four}");
+    }
+}
+
 /// No constant has the width of the whole array, or each write to a large one would have as much
 /// text and take as much time as the array is large.
 #[test]

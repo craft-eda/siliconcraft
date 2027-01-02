@@ -70,8 +70,9 @@ No command uses the crate. VHDL designs are read through `craft-ghdl` and `craft
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
 | Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
-| Level without an assignment on every path | `latch`. Where the data keeps bits, as after an assignment at an index that is not static, one latch for each group of bits that the assignments write together, open only when they are written |
-| Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
+| Level without an assignment on every path | `latch`. Where the data keeps bits, as after an assignment at an index that is not static, one latch for each group of bits that the assignments write together, open only when they are written. A slice whose start is not static has a latch for each of its elements, so one for each bit of a vector and not for each byte, also with a start such as `8 * a` |
+| Variable of a process without a clock that is read first and then assigned on every path | No op: its value once the process has run again for the same signals until nothing changes (below) |
+| Variable that is read before it is assigned, and keeps its value on a path or behind a clock | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
@@ -90,6 +91,10 @@ No command uses the crate. VHDL designs are read through `craft-ghdl` and `craft
 The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined. The slice of an assignment has as many elements as its value (10.5.2.2, 10.6.2.2), so its bounds can be any expressions. One that leaves the array writes nothing outside it: no other word of a memory and no other field of a record.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
+
+In `if e = '1' then q(a) <= d; end if;` the index `a` opens the latch of an element and does not choose its data: each element has `d`, so the data does not change at the moment when `a` closes the latch. The same is true of a slice whose start is the same number of elements past a multiple of its length for every value, such as `q(8 * a + 7 downto 8 * a)`. With any other start, as in `q(a + 7 downto a)`, the start that closes the latch also says which bit of the value a bit gets, and so does a condition that chooses between two values for one bit. There the data changes with the enable, as the source says, and the latch is right only if the enable closes first.
+
+In `process (all)`, `q <= v; v := a;` gives `q` the value that `a` had in the run before. The logic has the value that the process settles to, here `a`, so a simulation of the source can differ until the process runs again, and a register that stores `q` can keep the difference. Each such variable has one warning of `downto` (`DT0922`) at its first read, with the place of its first assignment. It is an error when `relaxed` is off. A process that does not settle, such as one that counts in a variable, is refused (`DT0714`).
 
 A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 

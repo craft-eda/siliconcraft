@@ -133,7 +133,7 @@ molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "9875d
 
 # The VHDL frontend library of `craft-downto` (Apache-2.0), pinned to a rev; it has no release. See
 # design/frontend-and-synthesis/rtl-frontend.
-downto = { git = "https://github.com/craft-eda/downto", rev = "9a9c95d016573efbe06ca89b1323ef864e873a2b" }
+downto = { git = "https://github.com/craft-eda/downto", rev = "43e2c5f4af2ec88698750a66077ca99e534a4b61" }
 
 # The SystemVerilog frontend library of `craft-astli` (MIT or Apache-2.0), pinned to a rev. See
 # design/frontend-and-synthesis/rtl-frontend.

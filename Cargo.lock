@@ -1817,7 +1817,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "downto"
 version = "0.0.0"
-source = "git+https://github.com/craft-eda/downto?rev=9a9c95d016573efbe06ca89b1323ef864e873a2b#9a9c95d016573efbe06ca89b1323ef864e873a2b"
+source = "git+https://github.com/craft-eda/downto?rev=43e2c5f4af2ec88698750a66077ca99e534a4b61#43e2c5f4af2ec88698750a66077ca99e534a4b61"
 dependencies = [
  "downto-stdlib",
  "salsa",
@@ -1827,7 +1827,7 @@ dependencies = [
 [[package]]
 name = "downto-stdlib"
 version = "0.0.0"
-source = "git+https://github.com/craft-eda/downto?rev=9a9c95d016573efbe06ca89b1323ef864e873a2b#9a9c95d016573efbe06ca89b1323ef864e873a2b"
+source = "git+https://github.com/craft-eda/downto?rev=43e2c5f4af2ec88698750a66077ca99e534a4b61#43e2c5f4af2ec88698750a66077ca99e534a4b61"
 
 [[package]]
 name = "dpi"

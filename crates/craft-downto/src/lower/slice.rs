@@ -38,6 +38,14 @@ pub(super) enum Window {
     From(Option<ValueId>, Rc<Shape>),
 }
 
+/// The bound of a slice of a value with this shape that is in its lowest bits.
+fn lowest(shape: &Shape, [left, right]: [ExprId; 2]) -> ExprId {
+    match shape {
+        Shape::Vector { .. } => right,
+        _ => left,
+    }
+}
+
 impl Body<'_, '_> {
     /// The elements of `val` in `range`. A bound outside the array is an error (IEEE 1076-2008
     /// 8.5), and the bits are undefined then.
@@ -141,14 +149,47 @@ impl Body<'_, '_> {
         if len == dim.len || shape.width() == 0 {
             return Ok(Window::From(None, shape));
         }
-        let lowest = match &*val.shape {
-            Shape::Vector { .. } => right,
-            _ => left,
-        };
-        let lowest = self.get(lowest)?;
+        let lowest = self.get(lowest(&val.shape, [left, right]))?;
         let place = self.place_in(&val.shape, dim, &lowest, at)?;
         let start = self.ops.times(place, element.width(), at)?;
         Ok(Window::From(Some(start), shape))
+    }
+
+    /// How many elements the slice `range` of `val` starts past a multiple of `len`, if that does
+    /// not depend on values.
+    pub(super) fn turn(
+        &mut self,
+        val: &Val,
+        range: &DynamicRange,
+        len: u32,
+        at: Place<'_>,
+    ) -> R<Option<u32>> {
+        let (left, _, right) = self.bounds(range, at)?;
+        let Some(dim) = val.shape.dim() else {
+            return Ok(None);
+        };
+        let (by, lowest) = (i64::from(len), lowest(&val.shape, [left, right]));
+        let mut sum = Sum::default();
+        let mut added = self.add(&mut sum, [Some((lowest, 1)), None], 1, at);
+        for _ in 0..LOOK {
+            if added.is_none() {
+                break;
+            }
+            let Some((id, times)) = sum.times.pop_last() else {
+                let (base, is_up) = val.shape.origin(dim);
+                let past = sum.constant.rem_euclid(by) - base.rem_euclid(by);
+                let past = if is_up { past } else { -past };
+                return Ok(u32::try_from(past.rem_euclid(by)).ok());
+            };
+            if times % by == 0 {
+                continue;
+            }
+            let Some(terms) = self.terms(id, at) else {
+                break;
+            };
+            added = self.add(&mut sum, terms, times, at);
+        }
+        Ok(None)
     }
 
     /// `high - low`, when it does not depend on values. An integer never wraps

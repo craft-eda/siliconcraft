@@ -8,6 +8,7 @@ use std::rc::Rc;
 use super::R;
 use super::emit::{Place, Put};
 use super::expr::{Node, Val};
+use super::free::Side;
 use super::shape::Shape;
 use super::slice::Window;
 use super::unit::Body;
@@ -24,8 +25,13 @@ enum Next {
     Low(u32),
     /// The element at this place, counted from the lowest bits, of elements with this width.
     Element { place: ValueId, width: u32 },
-    /// The elements from this bit up, of elements with this width.
-    Elements { start: ValueId, width: u32 },
+    /// The elements from this bit up, of elements with this width. The start is `turn` of them
+    /// past a multiple of their number, if that is known.
+    Elements {
+        start: ValueId,
+        width: u32,
+        turn: Option<u32>,
+    },
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -89,27 +95,63 @@ impl Body<'_, '_> {
             });
             *unit = widths.fold(gcd(*unit, inner.shape.width()), gcd);
         }
-        for Level { outer, next } in levels.into_iter().rev() {
-            let outer = self.sized(&outer, &outer.shape, at)?;
-            word = match next {
-                Next::Low(low) => self.ops.replace(outer, low, word, at)?,
-                Next::Element { place, width } => {
-                    self.ops.inject(outer, width, (place, word), at)?
-                }
-                Next::Elements { start, width } => {
-                    let put = Put {
-                        base: outer,
-                        start,
-                        new: word,
-                        elem: width,
-                    };
-                    self.ops.put(put, at)?
-                }
-            };
+        let over = match base.node {
+            Node::Word(v) if !self.ops.free_in(v).is_empty() => {
+                let over = self.over(word, &levels, at)?;
+                self.ops.sides([over, v]).map(|sides| (sides, [over, v]))
+            }
+            _ => None,
+        };
+        // Only a bit that the base has written and that this can write needs both.
+        let is_in = |(sides, _): &(Vec<_>, _)| sides.iter().any(|(_, side)| *side == Side::Both);
+        if over.as_ref().is_none_or(is_in) {
+            for Level { outer, next } in levels.into_iter().rev() {
+                let outer = self.sized(&outer, &outer.shape, at)?;
+                word = match next {
+                    Next::Low(low) => self.ops.replace(outer, low, word, at)?,
+                    Next::Element { place, width } => {
+                        self.ops.inject(outer, width, (place, word), at)?
+                    }
+                    Next::Elements { start, width, .. } => {
+                        let put = Put {
+                            base: outer,
+                            start,
+                            new: word,
+                            elem: width,
+                        };
+                        self.ops.put(put, at)?
+                    }
+                };
+            }
+        }
+        if let Some((sides, [over, under])) = over {
+            word = self.ops.joined(&sides, [over, under, word], at)?;
         }
         let new = Val::new(Node::Word(word), base.shape);
         let new = self.fit_to(&new, &shape, at)?;
         Ok(Val { loose, ..new })
+    }
+
+    /// The value that a latch gets for a write of `word` to a part of it, if it keeps nothing else:
+    /// each bit has that of `word` that it gets when it is written. A place that depends on values
+    /// does not choose it, but for a slice whose start is not known to be so many elements past a
+    /// multiple of its length. There the start opens the latch of a bit and chooses its data too.
+    fn over(&mut self, mut word: ValueId, levels: &[Level], at: Place<'_>) -> R<ValueId> {
+        for Level { outer, next } in levels.iter().rev() {
+            let all = outer.shape.width();
+            word = match *next {
+                Next::Low(low) => self.ops.beside(word, low, all, at)?,
+                Next::Element { .. } => self.ops.spread(word, all, at)?,
+                Next::Elements { start, width, turn } => {
+                    let turned = match turn {
+                        Some(turn) => self.ops.turn(word, turn * width, at)?,
+                        None => self.ops.turned(word, start, all, at)?,
+                    };
+                    self.ops.spread(turned, all, at)?
+                }
+            };
+        }
+        Ok(word)
     }
 
     /// The elements of `outer` with the index values `dim`, with their level in `levels`.
@@ -153,7 +195,12 @@ impl Body<'_, '_> {
             Window::From(Some(start), shape) => {
                 let inner = Val::new(Node::Null, shape);
                 let width = outer.shape.element().map_or(1, |e| e.width());
-                let next = Next::Elements { start, width };
+                let turn = if self.ops.has_free() {
+                    self.turn(&outer, range, len, at)?
+                } else {
+                    None
+                };
+                let next = Next::Elements { start, width, turn };
                 levels.push(Level { outer, next });
                 Ok(inner)
             }

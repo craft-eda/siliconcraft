@@ -887,6 +887,42 @@ end architecture;
     assert_eq!(all[1].payload, json!({"downto": "DT0902"}));
 }
 
+/// A variable that a process reads before it assigns it has one warning, however many instances
+/// have the process, and an error without the relaxed rules.
+#[test]
+fn a_variable_that_is_read_early_has_one_warning() {
+    let text = "entity leaf is port (a : in bit; q : out bit); end entity;
+architecture rtl of leaf is begin
+  process (all) variable v : bit; begin q <= v; v := a; end process;
+end architecture;
+entity t is port (a, b : in bit; x, y : out bit); end entity;
+architecture rtl of t is begin
+  one : entity work.leaf port map (a, x);
+  two : entity work.leaf port map (b, y);
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let top = json!({"top": ["t"]});
+    let early = |all: &[(String, String, Vec<String>)], code: &str| {
+        assert_eq!(all.len(), 1, "{all:#?}");
+        let (found, message, places) = &all[0];
+        assert_eq!(found, code);
+        assert!(
+            message.starts_with("variable v is read before"),
+            "{message}"
+        );
+        assert_eq!(places, &["t.vhd: v", "t.vhd: v := a;"]);
+    };
+    early(&refused(&mut c, top.clone()), "RTL0448");
+    let knob = "frontend.vhdl_relaxed".to_owned();
+    c.env.knobs.insert(knob, KnobValue::Bool(true));
+    run(&mut c, top).unwrap();
+    let all = emitted(&mut c);
+    let all = shown(&c, &all);
+    assert_eq!(all[0], said("RTL0450", RELAXED, &[]));
+    early(&all[1..], "RTL0449");
+}
+
 /// A cancel commits nothing, before the reading or after it.
 #[test]
 fn a_cancelled_run_changes_nothing() {

@@ -10,6 +10,7 @@ use craft_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, Ty, ValueId, WModule
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::free::{Free, Side};
 use super::meta::Metas;
 use super::trace::{OFF, WEAK};
 use super::{R, Stop};
@@ -103,6 +104,7 @@ pub(super) struct Ops<'b> {
     offsets: BTreeMap<ValueId, Rc<[u32]>>,
     /// The results of [`Ops::put`]. Their ops do not say that they move bits.
     puts: BTreeMap<ValueId, Put>,
+    pub(super) free: Free,
     pub(super) metas: Metas,
 }
 
@@ -129,6 +131,7 @@ impl<'b> Ops<'b> {
             strips: BTreeMap::new(),
             offsets: BTreeMap::new(),
             puts: BTreeMap::new(),
+            free: Free::default(),
             metas: Metas::default(),
         }
     }
@@ -230,6 +233,15 @@ impl<'b> Ops<'b> {
         // `'H'` and `'1'` are the same there.
         if t == f {
             return self.of_hardware(t, at);
+        }
+        if let Some(sides) = self.sides([t, f]) {
+            // The value reads only the bits that both arms have.
+            let chosen = if sides.iter().any(|(_, side)| *side == Side::Both) {
+                self.value(OpSpec::Mux { sel, t, f }, at)?
+            } else {
+                f
+            };
+            return self.joined(&sides, [t, f, chosen], at);
         }
         if let Some(elem) = self.view(t).or_else(|| self.view(f)) {
             // The choice of arrays stays one, so that a store of the array is one too.

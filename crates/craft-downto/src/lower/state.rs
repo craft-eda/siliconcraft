@@ -357,9 +357,9 @@ impl<'a> Body<'_, 'a> {
             return self.one_latch(item, (0, whole), (en, d), at);
         }
         let (kept, unit) = self.kept_bits(data, shape, at)?;
-        // What a latch gets while it is closed has no effect.
-        let free = self.ops.undef(whole, at)?;
+        let free = self.ops.free(whole, at)?;
         let d = self.data(data, free, shape, at)?;
+        self.ops.end_free();
         let mut latches = Vec::with_capacity((whole / unit) as usize);
         for low in (0..whole).step_by(unit as usize) {
             let kept = self.ops.extract(kept, low, 1, at)?;
