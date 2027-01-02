@@ -12,8 +12,8 @@ use sc_downto::{
 };
 use sc_frontend::codes::{
     DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_TOP, DOWNTO_UNSUPPORTED, DOWNTO_WARNING,
-    RTL0301, VHDL_DIVISION, VHDL_DRIVERS_MERGED, VHDL_ENUM_BINARY, VHDL_METAVALUE,
-    VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
+    RTL0301, VHDL_ARCHITECTURE, VHDL_DIVISION, VHDL_DRIVERS_MERGED, VHDL_ENUM_BINARY,
+    VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
 };
 use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{Lowered, Peaks};
@@ -322,6 +322,7 @@ impl<'a> Places<'a> {
 
     fn note(&self, note: Note) -> (Order, Diagnostic) {
         let code = match note.kind {
+            NoteKind::Architecture => VHDL_ARCHITECTURE,
             NoteKind::Encoding => VHDL_ENUM_BINARY,
             NoteKind::Ignored => RTL0301,
             NoteKind::Undriven => VHDL_UNDRIVEN,

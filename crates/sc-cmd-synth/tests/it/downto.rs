@@ -796,6 +796,175 @@ configuration setup of t is for rtl end for; end configuration;
     }
 }
 
+/// An entity with two architectures, each in a file of its own.
+const CHOICE: [(&str, &str, &str); 3] = [
+    (
+        "work",
+        "leaf.vhd",
+        "entity leaf is
+  port (a : in bit; y : out bit);
+end entity;
+",
+    ),
+    (
+        "work",
+        "plain.vhd",
+        "architecture plain of leaf is
+begin
+  y <= a;
+end architecture;
+",
+    ),
+    (
+        "WORK",
+        "inverted.vhd",
+        "architecture inverted of leaf is
+begin
+  y <= not a;
+end architecture;
+",
+    ),
+];
+
+/// A top with two instances of the entity of [`CHOICE`].
+fn two_leaves(declarations: &str, instance: &str) -> String {
+    format!(
+        "entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+  component leaf is port (a : in bit; y : out bit); end component;
+  {declarations}
+begin
+  u : {instance} port map (a, y);
+  v : {instance} port map (a, z);
+end architecture;
+"
+    )
+}
+
+/// Where nothing names an architecture it is the one analysed last (IEEE 1076-2008 7.3.3), which
+/// the order of the files says, also when another library is between them. A note says so once.
+#[test]
+fn the_last_of_several_architectures_is_used() {
+    let [leaf, plain, inverted] = CHOICE;
+    let other = ("other", "p.vhd", "package p is end package;");
+    let direct = two_leaves("", "entity work.leaf");
+    let bound = two_leaves("", "leaf");
+    for (files, last, names) in [
+        (
+            [leaf, plain, other, inverted],
+            "inverted",
+            "plain, inverted",
+        ),
+        ([leaf, inverted, other, plain], "plain", "inverted, plain"),
+    ] {
+        let message = format!(
+            "entity work.leaf has the architectures {names}, and nothing names one: {last} is used, \
+             the last one in the order of the sources"
+        );
+        let note = said("RTL0466", &message, &[&format!("{last}.vhd: {last}")]);
+        for (top, text) in [("work.leaf", ""), ("work.t", &direct), ("work.t", &bound)] {
+            let mut sources = files.to_vec();
+            if !text.is_empty() {
+                // The order of the file with the instances does not count.
+                sources.insert(1, ("work", "t.vhd", text));
+            }
+            let mut c = with(&sources);
+            run(&mut c, json!({"top": [top]})).unwrap();
+            let all = emitted(&mut c);
+            assert_eq!(shown(&c, &all), [note.clone()], "{top} {text}");
+            let found = word(&c);
+            assert_eq!(found.contains(" not %"), last == "inverted", "{found}");
+
+            // The recorded request has the files in this order.
+            let design = c.db.snapshot().design;
+            let bytes = design.ext::<ElabBundle>(&ELAB_BUNDLE).unwrap().bytes();
+            let again = Request::parse(&bytes).unwrap().read(Library::default());
+            let golden = design.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+            let print = |ir| sc_word::print(ir, &design);
+            assert_eq!(print(&again.unwrap().ir), print(golden));
+        }
+    }
+}
+
+/// An entity has one note, also where its instances have different generics.
+#[test]
+fn the_choice_of_an_architecture_is_said_once() {
+    let text = "entity leaf is
+  generic (n : integer);
+  port (a : in bit_vector(n downto 0); y : out bit_vector(n downto 0));
+end entity;
+architecture plain of leaf is begin y <= a; end architecture;
+architecture inverted of leaf is begin y <= not a; end architecture;
+entity t is
+  port (a : in bit_vector(1 downto 0); y, z : out bit_vector(1 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  z(1) <= a(1);
+  u : entity work.leaf generic map (1) port map (a, y);
+  v : entity work.leaf generic map (0) port map (a(0 downto 0), z(0 downto 0));
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    assert_eq!(shown_codes(&mut c), ["RTL0466"]);
+    assert_eq!(word(&c).matches(" not %").count(), 2);
+}
+
+/// An architecture that an instance or a configuration names is the one, without a note.
+#[test]
+fn a_named_architecture_is_used_whatever_the_order_is() {
+    let all_plain = "for all : leaf use entity work.leaf(plain);";
+    let through = "for all : leaf use configuration work.of_leaf;";
+    let of_leaf = "configuration of_leaf of leaf is for plain end for; end configuration;\n";
+    let of_t = "configuration of_t of t is for rtl
+  for all : leaf use entity work.leaf(plain); end for;
+end for; end configuration;\n";
+    let bound = two_leaves("", "leaf");
+    for (top, text) in [
+        ("t", two_leaves("", "entity work.leaf(plain)")),
+        ("t", two_leaves("", "configuration work.of_leaf") + of_leaf),
+        ("t", two_leaves(all_plain, "leaf")),
+        ("t", two_leaves(through, "leaf") + of_leaf),
+        ("of_t", bound.clone() + of_t),
+        ("of_leaf", of_leaf.to_owned()),
+    ] {
+        for order in [[0, 1, 2], [0, 2, 1]] {
+            let mut sources = order.map(|i| CHOICE[i]).to_vec();
+            sources.push(("work", "t.vhd", &text));
+            let mut c = with(&sources);
+            run(&mut c, json!({"top": [top]})).unwrap();
+            assert_eq!(shown_codes(&mut c), [""; 0], "{text}");
+            assert!(!word(&c).contains(" not %"), "{text}");
+        }
+    }
+    // A configuration that the design does not use names nothing for it.
+    let mut sources = CHOICE.to_vec();
+    let text = bound + &of_t.replace("plain", "inverted");
+    sources.push(("work", "t.vhd", &text));
+    let mut c = with(&sources);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    assert_eq!(shown_codes(&mut c), ["RTL0466"]);
+    // What stands for a cell needs no architecture.
+    let boxed = json!({"module": "leaf", "cell": "sky130_fd_sc_hd__buf_2"});
+    let [leaf, plain, inverted] = CHOICE.map(|(.., text)| {
+        let text = text.replace("y : out", "X : out");
+        text.replace("y <=", "X <=")
+    });
+    let text = two_leaves("", "entity work.leaf");
+    let mut c = with(&[
+        ("work", "leaf.vhd", &leaf),
+        ("work", "plain.vhd", &plain),
+        ("work", "inverted.vhd", &inverted),
+        ("work", "t.vhd", &text),
+    ]);
+    add_cells(&mut c);
+    run(&mut c, json!({"top": ["t"], "black_boxes": [boxed]})).unwrap();
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+}
+
 /// What is wrong with the sources of the top is their error, at its place.
 #[test]
 fn a_top_without_one_architecture_is_an_error_of_the_sources() {
@@ -803,10 +972,7 @@ fn a_top_without_one_architecture_is_an_error_of_the_sources() {
 entity \\bare\\ is end entity;
 configuration setup of \\bare\\ is for rtl end for; end configuration;
 ";
-    let several = "entity two is end entity;
-architecture a of two is begin end architecture;
-architecture b of two is begin end architecture;
-entity same is end entity;
+    let same = "entity same is end entity;
 architecture a of same is begin end architecture;
 architecture a of same is begin end architecture;
 ";
@@ -815,8 +981,6 @@ architecture a of t is begin end architecture;
 ";
     let code = "RTL0448";
     let none = "entity work.\\bare\\ has no architecture body (LRM 7.3.3, 14.5.4)";
-    let two = "entity work.two has architectures a, b; name one, since the most recently analysed \
-               one is not known here (LRM 7.3.3)";
     let gone = "no architecture work.\\bare\\(rtl)";
     let again = "duplicate design unit work.same(a); also declared here";
     let with_error = |text: &str, top: &str, rule: &str, want: &[(&str, &[&str])]| {
@@ -831,9 +995,7 @@ architecture a of t is begin end architecture;
     with_error(bare, "\\bare\\", "DT0430", &all);
     with_error(bare, "setup", "DT0202", &[missing]);
     let copies = &["a.vhd: a", "a.vhd: a"][..];
-    let all = [(two, &["a.vhd: two"][..]), (again, copies), (again, copies)];
-    with_error(several, "two", "DT0431", &all);
-    with_error(several, "same", "DT0201", &all[1..]);
+    with_error(same, "same", "DT0201", &[(again, copies), (again, copies)]);
 
     let mut c = with(&[("work", "z.vhd", twice), ("work", "b.vhd", twice)]);
     let all = refused(&mut c, json!({"top": ["t"]}));

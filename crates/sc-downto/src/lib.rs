@@ -12,8 +12,8 @@ mod top;
 mod vhdl;
 
 use downto::SourceId;
+use downto::api::{ArchDefault, ElabRequest, FIRST_BUNDLED_FILE, Session};
 pub use downto::api::{Diagnostic, Severity};
-use downto::api::{ElabRequest, FIRST_BUNDLED_FILE, Session};
 pub use downto::design::Mode;
 use downto::word::WordLimits;
 use sc_api::diag::Diagnostic as WordFault;
@@ -144,6 +144,9 @@ pub struct Note {
 /// What a [`Note`] is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoteKind {
+    /// An entity has several architectures, and the last one is used because nothing names one
+    /// (IEEE 1076-2008 7.3.3).
+    Architecture,
     /// The encoding of an enumeration type.
     Encoding,
     /// A construct that is not hardware and is left out: a delay, an assertion, an attribute, the
@@ -236,7 +239,7 @@ const REFUSAL: &str = "DT07";
 ///
 /// [`Failure::Request`] when the top is not in the sources, when several libraries have it and none
 /// is given, or when `downto` does not read the standard of the options, [`Failure::Sources`] when
-/// `downto` reports an error or gives no top unit, or when the top has no architecture or several,
+/// `downto` reports an error or gives no top unit, or when the top has no architecture,
 /// [`Failure::Unsupported`] when the top unit has a port of mode `linkage` or a directive has no
 /// other half, and [`Failure::Internal`] when the frontend panics.
 pub fn elaborate<'a>(
@@ -325,7 +328,14 @@ pub fn word<'a>(
         if report.design.top.is_none() {
             return Err(Failure::Sources(findings));
         }
-        let lowered = lower::lower(&report.design, report.units, sources, options.library);
+        let index = session.units();
+        let lowered = lower::lower(
+            &report.design,
+            report.units,
+            &index.units,
+            sources,
+            options.library,
+        );
         Ok((lowered, findings, skipped))
     })?;
     match lowered {
@@ -440,6 +450,8 @@ fn request(library: &str, entity: &str, options: Options<'_>) -> Result<ElabRequ
     }
     Ok(ElabRequest {
         generics: options.generics.to_vec(),
+        // The most recently analysed one (IEEE 1076-2008 7.3.3): the sources are in their order.
+        arch_default: ArchDefault::LastInFileOrder,
         ..ElabRequest::new(library, entity)
     })
 }

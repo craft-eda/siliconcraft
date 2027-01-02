@@ -34,7 +34,7 @@ Both return a `Failure` when there is no result:
 | `Failure` | Meaning |
 | --- | --- |
 | `Request` | The top or a source does not fit the request, or the language standard is not VHDL-2008. No library has the top, or several have it and none is given; the message lists them. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
-| `Sources` | The sources have errors; every diagnostic of `downto` is in it. So it is when the top is declared twice, and when its entity has no architecture or several; the place is then the name of the entity. |
+| `Sources` | The sources have errors; every diagnostic of `downto` is in it. So it is when the top is declared twice, and when its entity has no architecture; the place is then the name of the entity. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
 | `Pads` | Logic is on a pad wire, a port is on one in a part, or an assignment joins two pads; the diagnostics of `sc_frontend::pads` are in it. Only `word` gives it. |
@@ -54,6 +54,7 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | VHDL | Word IR |
 | --- | --- |
 | Design entity with its generics | One module with the name of the entity, after those it instantiates. An entity with several generic values has one module for each: the first in the order of elaboration has its name, and the others are copies of it, named by `sc_core::copy_name`. `Elaborated::parameter_sets` has the pairs of these names and the first one |
+| Entity with several architectures, where neither the instance nor a configuration names one | The last one in the order of the sources, which is the order of analysis (IEEE 1076-2008, 7.3.3). A note names it, once for each entity. `elaborate` has no notes; `Top::architecture` is the one of the top |
 | Instance of a design entity | `inst` of its module. Blocks and generate statements put a prefix on its name (below) |
 | Instance of a component without a design entity | `inst` of a library cell (below) |
 | Port map | Each association drives the port or the actual, in parts and through conversions of types and of `std_logic_1164` and `numeric_std`. An open input has the default value of its port. An expression as an actual is a signal without a name |

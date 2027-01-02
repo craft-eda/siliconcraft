@@ -398,6 +398,8 @@ pub const VHDL_DIVISION: Code = Code::note("RTL0458");
 pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
 /// An entry of the black boxes names an entity that several VHDL libraries have.
 pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
+/// The last of several architectures of an entity is used.
+pub const VHDL_ARCHITECTURE: Code = Code::note("RTL0466");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1490,6 +1492,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "black-box entry names entities of several VHDL libraries",
         explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
     },
+    CodeInfo {
+        code: VHDL_ARCHITECTURE,
+        summary: "the last of several architectures is used",
+        explanation: "An entity of VHDL has several architectures, and neither the instance nor a configuration names one. IEEE Std 1076-2008 then takes the most recently analysed architecture (7.3.3), which is the last one in the order of the sources. The place is that architecture, and the message lists all of them in this order. There is one note for an entity. Name the architecture, as in `entity work.e(rtl)`, or use a configuration to choose another one. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1707,6 +1714,7 @@ mod tests {
             (VHDL_DIVISION, "note"),
             (VHDL_REGIONS_SKIPPED, "note"),
             (VHDL_BLACK_BOX_LIBRARY, "error"),
+            (VHDL_ARCHITECTURE, "note"),
         ];
         for (code, sev) in want {
             let info = CODES

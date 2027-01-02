@@ -12,6 +12,7 @@
 
 mod cases;
 mod cells;
+mod choice;
 mod drivers;
 mod emit;
 mod expr;
@@ -31,6 +32,7 @@ mod unit;
 mod update;
 mod wires;
 
+use downto::api::UnitInfo;
 use downto::design::{Design, SourceSpan};
 use downto::word::WordUnit;
 use sc_api::diag::{Diagnostic, Location};
@@ -210,11 +212,12 @@ fn in_order(all: &mut Vec<Diagnostic>) {
 }
 
 /// The Word IR of `design`, which has no error, with the words of its units. The id of a source
-/// is its position in `sources`. Without a result the errors of the cells come beside the refused
-/// uses.
+/// is its position in `sources`, and `index` has the design units of them. Without a result the
+/// errors of the cells come beside the refused uses.
 pub(crate) fn lower(
     design: &Design,
     units: Vec<WordUnit>,
+    index: &[UnitInfo],
     sources: &[Source<'_>],
     library: Library<'_>,
 ) -> Result<Lowered, (Failure, Vec<Diagnostic>)> {
@@ -242,6 +245,7 @@ pub(crate) fn lower(
         enables: BTreeMap::new(),
     };
     check_libraries(&mut build, design, &mut roles);
+    build.log.note_choices(index, &roles);
     for (i, ((du, word), role)) in design.units.iter().zip(units).zip(&roles).enumerate() {
         let is_top = design.top.is_some_and(|top| top.index() == i);
         let made = match role {

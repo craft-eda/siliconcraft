@@ -7,9 +7,9 @@ use downto::{Kind, SourceId, Span};
 
 use crate::{Failure, Finding, Source, folded, listed};
 
-/// How the errors of `downto` begin that are about the architecture of the top: there is none, or
-/// there are several. A configuration without its architecture is an error of the report.
-const ARCHITECTURE: [&str; 2] = ["DT0430", "DT0431"];
+/// The error of `downto` for a top without an architecture. A configuration without its
+/// architecture is an error of the report.
+const ARCHITECTURE: &str = "DT0430";
 
 /// The library of the top `entity`: the one that is given, or the only one of the sources that has
 /// an entity or a configuration of this name.
@@ -65,10 +65,8 @@ pub(crate) fn failure(
         Lookup::Ambiguous(_) => return Failure::Sources(said(session)),
         Lookup::Missing | Lookup::WrongKind(_) => return Failure::Request(why),
     };
-    let Some((code, message)) = ARCHITECTURE.iter().find_map(|code| {
-        let message = why.strip_prefix(code)?.strip_prefix(": ")?;
-        Some((*code, message))
-    }) else {
+    let message = why.strip_prefix(ARCHITECTURE);
+    let Some(message) = message.and_then(|m| m.strip_prefix(": ")) else {
         return Failure::Request(why);
     };
     let units = session.units();
@@ -79,7 +77,7 @@ pub(crate) fn failure(
     // An architecture that is declared twice counts as none, and each copy has an error.
     let secondaries = session.secondaries(&unit);
     let has_architecture = (secondaries.iter()).any(|s| s.kind == UnitKind::Architecture);
-    if code == ARCHITECTURE[0] && has_architecture {
+    if has_architecture {
         return Failure::Sources(findings);
     }
     let id = SourceId(entity.file.0);
@@ -91,7 +89,7 @@ pub(crate) fn failure(
         });
     findings.push(Finding {
         path: entity.path.clone(),
-        diagnostic: Diagnostic::error(code, Span { source: id, range }, message),
+        diagnostic: Diagnostic::error(ARCHITECTURE, Span { source: id, range }, message),
     });
     Failure::Sources(findings)
 }
