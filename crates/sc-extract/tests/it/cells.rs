@@ -244,6 +244,81 @@ fn a_shape_too_close_is_taken_at_the_least_spacing() {
     assert_eq!(codes(&e), ["EXT0126", "EXT0128"]);
 }
 
+/// Breaks when the question about a cut has not the gaps on both sides of the wires of each layer, the part of it that stands
+/// on a pin and how far the pin goes on, or when what the cut has is not in the net.
+#[test]
+fn a_cut_is_asked_for_with_what_is_around_it() {
+    let at = pt(20_000, 30_000);
+    // The middle of the pin, 0.5 um from its end, and 0.07 um up from there.
+    for (up, on_pin, high) in [(0, 1.0, 0.14), (70, 0.5, 0.1)] {
+        let all = |cut: Option<f64>| {
+            let mut w = World::with_library(add_cell);
+            let top = w.top;
+            let [a, _] = w.route(["a", "b"], |t, [a, b]| {
+                let inst = t
+                    .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(MAC))
+                    .unwrap();
+                t.place(inst, at, Orient::N, PlaceStatus::Placed).unwrap();
+                let p = t.add_pin(inst, "a").unwrap();
+                t.connect(p, Some(a)).unwrap();
+                let shape = |layer, half: i32| {
+                    let r = Rect {
+                        lo: pt(-half, -half),
+                        hi: pt(half, half),
+                    };
+                    Shape::unmasked(layer, r)
+                };
+                let shapes = vec![shape(V1, 50), shape(M1, 70), shape(M2, 70)];
+                let def = t.add_via_def("v", M1, V1, M2, shapes, None).unwrap();
+                let here = pt(at.x + 500, at.y + 570 + up);
+                let mut v = via_at(a, here);
+                v.via = sc_db::ViaRef::Design(def);
+                t.add_via(v).unwrap();
+                t.add_seg(wire(a, M2, here, pt(here.x, at.y + 5_000), 140))
+                    .unwrap();
+                // Another net ends below it, at 0.1 um.
+                let (from, to) = (pt(here.x, at.y - 3_000), pt(here.x, at.y + 30));
+                t.add_seg(wire(b, M2, from, to, 140)).unwrap();
+            });
+            let m = Closed {
+                cut,
+                ..Closed::default()
+            };
+            let e = go(&w, &m);
+            let couplings = e.nets[0].couplings.by_net();
+            let sum: f64 = couplings.iter().map(|c| c.1).sum();
+            let asked = m.cuts.lock().unwrap().clone();
+            (ground(&e, a) + sum, asked)
+        };
+        let ((without, _), (with, asked)) = (all(None), all(Some(0.25)));
+        close(with - without, 0.25);
+        let [[below, above]] = asked[..] else {
+            panic!("{asked:?}");
+        };
+        let near = |x: f64, y: f64| assert!((x - y).abs() < 1e-9, "{x} {y}: {below:?} {above:?}");
+        // The wires of m1 run along x. The obstruction begins at 1.5 um, and the pad ends at 0.64 um and what it is up.
+        assert_eq!(below.gaps_um[0], None);
+        near(below.gaps_um[1].unwrap(), 0.86 - f64::from(up) / 1_000.0);
+        near(below.on_pin, on_pin);
+        near(below.past_um[0], 0.45);
+        near(below.past_um[1], 3.45);
+        near(below.pin_width_um, 0.14);
+        // It covers `high` of the 0.2 um around the middle of the cut, up and down; the cut is a quarter of that.
+        near(below.pin_frame, (high / 0.2 - 0.25 * on_pin) / 0.75);
+        // The pin goes on, so nothing is ahead of it.
+        assert_eq!(below.ahead_um, [None; 2]);
+        // On m2 there is one from 1.0 um on, to the right.
+        assert_eq!(above.gaps_um[0], None);
+        near(above.gaps_um[1].unwrap(), 0.43);
+        near(above.on_pin, 0.0);
+        near(above.past_um[0] + above.past_um[1], 0.0);
+        near(above.pin_width_um, 0.0);
+        // The m2 wire goes up. Below the pad, which ends at 0.5 um and what it is up, is the other net.
+        near(above.ahead_um[0].unwrap(), 0.4 + f64::from(up) / 1_000.0);
+        assert_eq!(above.ahead_um[1], None);
+    }
+}
+
 /// Breaks when a wire that stops at the edge of a pin of its net has an end there: the pin goes on from it.
 #[test]
 fn a_pin_goes_on_from_the_end_of_its_wire() {

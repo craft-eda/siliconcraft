@@ -51,6 +51,7 @@ mod cap;
 mod cells;
 pub mod codes;
 mod coupled;
+mod cut_site;
 mod diag;
 mod file_model;
 pub mod model;
@@ -75,8 +76,8 @@ pub use coupled::{
 };
 pub use file_model::FileModel;
 pub use model::{
-    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer, Pad,
-    Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
+    Ahead, Around, AtCut, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer,
+    Pad, Past, Scratch, Shape, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 pub use terms::{Group, Terms};
 

@@ -91,7 +91,15 @@ impl<'a> Numbers<'a> {
     }
 
     /// The shapes at a point, as the record has them. `None` when one is of a kind that no rule reads.
+    /// The shapes of a record at a point. `None` when one is not metal as the rule knows it, also for metal of the own net
+    /// that does not count.
     pub(crate) fn solids(&self, r: &'a Record, point: usize) -> Option<Vec<Solid<'a>>> {
+        let all = self.with_rest(r, point)?;
+        all.iter().all(|s| s.group != "own_rest").then_some(all)
+    }
+
+    /// The same with that metal.
+    pub(crate) fn with_rest(&self, r: &'a Record, point: usize) -> Option<Vec<Solid<'a>>> {
         let set = Self::parameters(r, point);
         r.shapes.iter().map(|s| self.solid(&set, s)).collect()
     }
@@ -125,7 +133,7 @@ impl<'a> Numbers<'a> {
             }
             What::Dielectric { .. } => return None,
         };
-        if s.floating || group == "own_rest" {
+        if s.floating {
             return None;
         }
         let nominal = metal.map_or([0.0; 2], |m| [m.bottom, m.bottom + m.thickness]);

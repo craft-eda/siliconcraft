@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::solid::{Numbers, Of, Solid, align, extent, same};
+use super::solid::{Numbers, Of, Solid, align, extent, same, via_layers};
+use super::walls::{Counts, Place};
 use crate::content::{Content, Record};
 use crate::write::Geometry;
 
@@ -88,14 +89,20 @@ pub(crate) enum Role {
         count: u8,
     },
     /// Two wires that end in a cut, with it, or the same without it. All that is beside the cut has one number.
-    Cut { via: Option<usize>, rest: usize },
+    Cut {
+        via: Option<usize>,
+        rest: usize,
+        /// What counts; all without the cut.
+        counts: Counts,
+    },
 }
 
 /// A point of a record: its sizes, and its charges when there is a result.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Entry {
     /// Wires: width, gap, factor. Crossed: width, gap, and width and spacing of the crossing wires. Row: the same,
-    /// pitch, and shift. End: width, gap, and the length to the end. Cut: its two sides.
+    /// pitch, and shift. End: width, gap, and the length to the end. Cut: its two sides,
+    /// the gaps beside the metal below and above, how far a pin goes past it, and how wide that is.
     pub(crate) at: [f64; 6],
     /// Wires and ends: below, above, neighbour. Crossed: to the crossing wires, behind, opposite, neighbour. Row: to
     /// the wires on the second layer. Others: all of it.
@@ -161,8 +168,8 @@ pub(crate) struct Sorter<'a> {
     around: RefCell<Vec<Vec<Beside>>>,
 }
 
-/// A shape beside a cut: what it is, whether it is of the own net, and its sizes.
-type Beside = ((Of, bool), [[f64; 2]; 5]);
+/// A shape beside a cut: what it is, its group if it is of the own net, and its sizes.
+type Beside = ((Of, Option<bool>), [[f64; 2]; 5]);
 
 /// Whether two lists have the same shapes, in any order.
 fn alike(a: &[Beside], b: &[Beside]) -> bool {
@@ -538,7 +545,12 @@ impl<'a> Sorter<'a> {
                 .again
                 .map_or([0.0; 2], |a| [a.step, f64::from(u8::from(a.across))]);
             let sizes = [s.across, s.along, s.z, s.damage, step];
-            ((s.of, s.group == "own"), sizes)
+            let of_net = match s.group {
+                "own" => Some(true),
+                "own_rest" => Some(false),
+                _ => None,
+            };
+            ((s.of, of_net), sizes)
         };
         let all: Vec<Beside> = all.map(one).collect();
         let mut known = self.around.borrow_mut();
@@ -556,7 +568,7 @@ impl<'a> Sorter<'a> {
         if r.points() != 1 || !r.per_box {
             return None;
         }
-        let all = self.numbers.solids(r, 0)?;
+        let all = self.numbers.with_rest(r, 0)?;
         let mut cuts = all.iter().filter_map(|s| match s.of {
             Of::Cut(v) => Some((v, s)),
             _ => None,
@@ -570,11 +582,20 @@ impl<'a> Sorter<'a> {
         let size = found.map_or([0.0; 2], |(_, s)| {
             [s.across[1] - s.across[0], s.along[1] - s.along[0]]
         });
+        let mut counts = Counts::All;
+        let mut at = [size[0], size[1], 0.0, 0.0, 0.0, 0.0];
+        if let Some((via, _)) = found {
+            let [lower, upper] = via_layers(self.numbers.content, via)?;
+            let place = Place::new(&all, [lower?, upper?], size)?;
+            let [lower, upper] = place.gaps;
+            at = [size[0], size[1], lower, upper, place.past, place.width];
+            counts = place.counts;
+        }
         let role = Role::Cut {
             via: found.map(|(v, _)| v),
+            counts,
             rest: self.beside(all.iter().filter(|s| !matches!(s.of, Of::Cut(_)))),
         };
-        let at = [size[0], size[1], 0.0, 0.0, 0.0, 0.0];
         let charge = total.map(|t| [t, 0.0, 0.0, 0.0]);
         let asked = r.asked;
         Some((role, vec![Entry { at, charge, asked }]))
@@ -639,7 +660,7 @@ fn end(
 
 /// Whether two metals of the own net are in a record.
 fn is_pair(r: &Record) -> bool {
-    let own = |s: &&crate::content::Shape| matches!(&s.what, crate::content::What::Metal { group, .. } if group == "own");
+    let own = |s: &&crate::content::Shape| matches!(&s.what, crate::content::What::Metal { group, .. } if group == "own" || group == "own_rest");
     r.shapes.iter().filter(own).count() > 1
 }
 

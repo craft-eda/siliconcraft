@@ -171,8 +171,20 @@ pub(crate) struct Graph {
     pub points: BTreeMap<usize, u32>,
     /// The metal of the vias.
     pub pads: Vec<ViaPad>,
-    /// The capacitance to ground in fF that the cuts of the vias add to a node.
-    pub cuts: Vec<(u32, f64)>,
+    /// The cuts of the vias, for a wire model.
+    pub cuts: Vec<CutUse>,
+}
+
+/// The first cut of a via as it is used.
+pub(crate) struct CutUse {
+    /// The node on the metal below and above.
+    pub nodes: [u32; 2],
+    pub layers: [LayerId; 2],
+    /// Where it is; `None` when the definition has no cut shape.
+    pub rect: Option<Rect>,
+    pub cut: ViaCut,
+    /// The name of the via.
+    pub via: String,
 }
 
 /// A rectangle of a via on one of its metal layers, with the node of the via there.
@@ -293,8 +305,8 @@ struct ViaUse {
     top: LayerId,
     at: Point,
     r: f64,
-    /// The capacitance of its cuts in fF, from a wire model.
-    cut_ff: f64,
+    /// Its name and its first cut, for a wire model.
+    cut: Option<(String, ViaCut, Option<Rect>)>,
     /// The pad on the bottom and on the top layer.
     pads: [Rect; 2],
     /// The metal on both layers; empty for the tables.
@@ -470,20 +482,6 @@ fn model_via(run: ModelRun<'_>, cut: &ViaCut, cuts: usize) -> Result<f64, &'stat
     }
 }
 
-/// The capacitance of the cuts of the via `name` from the model: 0 for one that says nothing about cuts, and
-/// with an issue where it has no answer.
-fn cut_walls(run: ModelRun<'_>, cut: &ViaCut, name: &str, issues: &mut Vec<Issue>) -> f64 {
-    let why = match run.model.cut_cap(cut) {
-        Ok(None) => return 0.0,
-        Ok(Some(c)) if usable(c) => return c,
-        Ok(Some(_)) => BAD_VALUE,
-        Err(e) => e.reason,
-    };
-    let what = format!("via {name}: {why}");
-    issues.push(Issue::new(IssueKind::ModelNoCut, what));
-    0.0
-}
-
 /// The definition of a via: its layers, its resistance from the library, its
 /// name and its shapes.
 struct ViaParts<'a> {
@@ -592,9 +590,9 @@ fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option
         let cut = via_cut(tech, below.unwrap_or(0), v.at, &cuts, pads);
         let r = below.ok_or("the layer below has no metal number");
         let r = r.and_then(|_| model_via(m.run, &cut, cuts.len()));
-        (r, cut_walls(m.run, &cut, &name, issues))
+        (r, cut)
     });
-    let (of_model, cut_ff) = of_model.map_or((None, 0.0), |(r, c)| (Some(r), c));
+    let (of_model, cut) = of_model.map_or((None, None), |(r, c)| (Some(r), Some(c)));
     let own_r = match of_model {
         None => own_r,
         Some(Ok(r)) => Some(r),
@@ -613,7 +611,7 @@ fn via_use(input: &NetShapes<'_>, via: ViaId, issues: &mut Vec<Issue>) -> Option
         top,
         at: v.at,
         r,
-        cut_ff,
+        cut: cut.map(|c| (name, c, cuts.first().copied())),
         pads,
         metal: input
             .model
@@ -820,7 +818,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
     let Collected {
         wires: seg_wires,
         links,
-        via_uses,
+        mut via_uses,
     } = collect(input, issues);
     let design = input.design;
     let tech = input.tech;
@@ -1124,7 +1122,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         }
     }
     let mut cuts = Vec::new();
-    for u in &via_uses {
+    for u in &mut via_uses {
         let (Some(a), Some(b)) = (
             index_of(at_layer(u.bottom, u.at)),
             index_of(at_layer(u.top, u.at)),
@@ -1134,9 +1132,13 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         if a != b {
             res.push((a, b, u.r));
         }
-        if u.cut_ff > 0.0 {
-            cuts.extend([a, b].map(|n| (n, u.cut_ff / 2.0)));
-        }
+        cuts.extend(u.cut.take().map(|(via, cut, rect)| CutUse {
+            nodes: [a, b],
+            layers: [u.bottom, u.top],
+            rect,
+            cut,
+            via,
+        }));
     }
     let link_keys = links
         .iter()

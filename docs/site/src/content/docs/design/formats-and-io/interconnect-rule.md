@@ -50,11 +50,11 @@ When several are true, any of them is right. A mask that the layer does not have
 |---|---|
 | `beyond` | At the side of crossing wires: `W` or `c` is outside the points of `crossed` or `deep` that are read, a gap is below the first one (a gap above the last one, or none at all, is not outside), or `s` is below the first or above the last `cs`. With `metal` this is asked for each end of a piece that is read (section 6), with its `c` and its `s'`, which is never above the last one; when none is read, nothing is outside. At `ends`: the width of an end is outside its two widths. At `wire`: a spacing below the smallest of the layer, for the resistance |
 | `scaled` | Crossing wires are a mean and may be smaller than any drawn ones. Width and spacing are then multiplied by the same number until neither is below the limit of the layer |
-| `replaced` | A layer counts as the one that it stands for; a change is known for one extreme pair of planes only; a pair of planes with a weight of at most 0.01 has no value and is left out |
+| `replaced` | A wire that ends stands for the pin at a cut; a layer counts as the one that it stands for; a change is known for one extreme pair of planes only; a pair of planes with a weight of at most 0.01 has no value and is left out |
 | `wide` | The drawn `width` of the piece is above the largest one of its layer. Crossing wires, rectangles and stops are not looked at |
 | `nominal` | There is a density, and the capacitance is for the nominal thickness |
 
-`where` is the side for crossing wires and for a layer there, `ends` for a stop, and `wire` for all others: `wide`, `nominal`, a change that is known for one extreme pair only, a pair of planes that is left out, and the resistance.
+`where` is the side for crossing wires, for a layer there and for a pin, `ends` for a stop, and `wire` for all others: `wide`, `nominal`, a change that is known for one extreme pair only, a pair of planes that is left out, and the resistance.
 
 ```json
 {"per_um": {"left": 0.0421, "right": 0, "below": {"m2": 0.0312, "m1": 0.0187, "ground": 0}, "above": {"m4": 0, "m5": 0.0371}},
@@ -62,7 +62,7 @@ When several are true, any of them is right. A mask that the layer does not have
  "marks": [{"word": "scaled", "where": "below", "text": "crossing wires smaller than drawn ones"}]}
 ```
 
-Asked by themselves: the capacitance of a cut and of a capacitor, `{"fF": ...}`; the resistance of a wire or a via, `{"ohm": ...}`; how far a neighbour acts past its end, `{"um": ...}`. The question for the last one is a piece of our wire with `side`, `left` or `right`, `at`, where the neighbour ends along it in silicon, and `half`, which is `h` of section 7 or `null`; it says nothing about second and third layers. They have no marks, and the value can be a lack. For a corner that the file does not have, this value is a lack; for a piece `per_um`, `ohm` and each entry of `longer` and `ends` are, and there are no marks.
+Asked by themselves: the capacitance of a cut and of a capacitor, `{"fF": ...}`; the resistance of a wire or a via, `{"ohm": ...}`; how far a neighbour acts past its end, `{"um": ...}`. The question for the last one is a piece of our wire with `side`, `left` or `right`, `at`, where the neighbour ends along it in silicon, and `half`, which is `h` of section 7 or `null`; it says nothing about second and third layers. A cut has `marks` too, the others have none, and the value can be a lack. For a corner that the file does not have, this value is a lack; for a piece `per_um`, `ohm` and each entry of `longer` and `ends` are, and there are no marks.
 
 At load a reader reports the records that no corner of the file needs, the records with points without a result, and for each pattern for `check` the error of its total, when the corner has the geometry of the set: the pattern is what that process makes of the drawn wire. A pattern for `check` does not count as one that no corner needs. The form of this report is free, and it is no part of an answer.
 
@@ -127,7 +127,7 @@ For a wire along `y`, in silicon, with what the format says of a layer unless th
 | `full`, `gone` again: alone, two | The same at `w0`, in a box with its own `a`, between `L` on each side that has a next layer and, where there is none, the plane from before; only when these are not the same two planes. `gone` with neighbours only | `g` | For neighbours that end |
 | `near(i)`: alone | `own`, narrowest, from 0 to its end; wires of `L`, each where it is, endless across; planes `P`, `O`; in a box from 0 to beyond the end. A wire of `L` near the end is a group of its own, and the others are one | | For ends near crossing wires, for every side with a layer |
 | `ahead(kind, beside)` | `own`, narrowest, from 0 to its end, in a box from 0 to beyond it. `kind`, all of `m` and beyond the end: `nothing`; a `pad` in line, as wide and about twice as long; the same `aside`, two widths to the side; `across`, a wire as wide that is endless across; a `wire` in line that goes on. `beside`: nothing; two neighbours that `pass` the end; two that `stop` at it, and with a `wire` ahead go on beyond where that begins. The planes are those of `stop`; `nothing` with nothing and with `pass` can have the shapes of `stop`, and is told from it by its box, which does not end at twice the length of `own` | The distance to the metal ahead | For ends: `nothing` and `pad` with nothing and `pass`, `nothing`, `across` and `wire` with nothing and `stop`, `nothing` also with both, `aside` at one distance with nothing |
-| `joined`, `apart` | Two wires that end in one cut of a kind and size, with their pads, between neighbours: with the cut, and the same without it | | For each size of a cut |
+| `joined(pin)`, `apart(pin)` | The metal of a net on two layers that ends in one cut of a kind and size, with its pads; wires of others along on both layers, the nearest ones on both sides at one gap; with the cut, and the same without it. `pin`: none; `below` or `above`, where that metal is `own_rest`. A pin goes as far past the cut on both sides along the way that the wires of its layer run, or is endless there; it can be there in two widths across | | For each size of a cut and each `pin`, twice: with others close on both layers, and far on both |
 
 Roles of the planes, for crossing wires on one side:
 
@@ -287,7 +287,16 @@ Each rectangle ahead, in silicon, from the end at its `longer`: metal more than 
 3. `R = far + f (near - far)`.
 4. Other metal of the layer in line with the neighbour, of any net, acts from its side. With `h` half of the distance to it, from one end in silicon to the other, `R` becomes `(R^-1.7 + h^-1.7)^(-1/1.7)`, and the smaller one of the two when either is not above 0. In line is metal that lies over more than a corner of the range that the neighbour has across our wire, the next one along it.
 
-**Cut**: the total of `joined` less that of `apart`, once for two pads, whatever the number of cuts. The question has the drawn size. With a `bias` for the via kind, `shorter` and `longer` at the drawn size are added twice each to the two sides, and the pattern is the one whose cut has this size, also with `x` and `y` exchanged.
+**Cut.** What it adds is the total of `joined` less that of `apart`, once for two pads, whatever the number of cuts. That is less than what is on the cut, because it takes from the metal that it joins. The question has the drawn size. With a `bias` for the via kind, `shorter` and `longer` at the drawn size are added twice each to the two sides, and the patterns are those whose cut has this size, also with `x` and `y` exchanged. Two with the same `pin`, gaps and length, but other metal around, count as one: the first.
+
+1. *Others beside it.* `gaps` has for the metal below and above two drawn gaps to the nearest metal of other nets on that layer, left and right of the way that its wires run, each from the widest place of our metal at the cut; `null` where there is none. Metal of our own net does not count. For each layer, with `s` its smallest drawn spacing, and `g1` and `g2` the gaps in the two patterns, in silicon and from the widest place to the nearest one, as a wire of others can have steps there, `G = s + g2 - g1` is what the second one is as drawn. Each gap `g` has `t = (1/g - 1/G)/(1/s - 1/G)`, within 0 and 1, and 0 for none. With `t` the mean of all four it is `far + t (close - far)`.
+2. *On a pin.* `pin` has its `side`, the part of the drawn cut that it `covers`, its `width` through the middle of the cut, across the way that the wires of its layer run, drawn, its part of the `frame`, and how far it goes `past` the cut, drawn, to both sides along the way that the wires of its layer run. Step 1 gives one value from the patterns where it ends, `l1` past the cut, and one where it goes on, `l2` past it, but no more than two of the shorter side of the cut. Each side has `ln(l/l1)/ln(l2/l1)`, within 0 and 1, and the mean of both is the part that the second value has. With patterns for one length only, which a builder takes from a wire that ends, their value counts for every length, with the mark `replaced` at the side of the pin. All this is done for the narrowest pin of the patterns, `w1` wide in silicon, and for the widest, `w2`. With `b` the width that it counts as, the second one has the part `(1/w1 - 1/b)/(1/w1 - 1/w2)`, within 0 and 1, and the first one alone when there is one width.
+
+   A pin counts as wide as a straight one that covers as much around the cut, because at a corner or at the end of a bar it covers less than it is wide. `frame`, from 0 to 1, is the part that it covers of a frame which reaches half of the size of the cut beyond it on all four sides, without the cut. With `c` the shorter side of the cut, as drawn, `v = c (1 + 3 frame)/2`, held between `c` and `2c`, and no more than `width`. For a `width` of at most `2c` the pin counts as `v` wide, else `1/(1/v + frame (1/width - 1/(2c)))`.
+3. `ahead` has for the metal below and above two drawn gaps along the way that its wires run, from each end that the metal has at the cut to the next metal; `null` where it goes on or nothing is there. The rule has no use for it yet.
+4. `covers`, held within 0 and 1, is the part that this has, and the rest is the value without a pin. What has no part is not needed.
+
+No pattern of the size and `pin`, or only one gap, is `absent`; one without a result `unsolved`.
 The walls are this one number, and nothing says to whom it goes. A caller gives half of it to each of the two nodes that the cut joins, and there to the metal around in the parts in which the wires and pads of that node have theirs, the ground included; a node with nothing else gives it to the ground.
 
 **Capacitor**: `per_area` times the area of the overlap, and `per_edge` times its whole edge. It counts in place of any capacitance between the two plates.
@@ -300,7 +309,7 @@ A via: the `ohm` of its size, or `per_area` over its drawn area, times `F` at th
 
 ## 9. Check
 
-`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 167 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
+`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 216 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
 
 ## 10. One question with its numbers
 
@@ -455,6 +464,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - **The third layer.** The powers, 1 below and 1/2 above, are rounded from solved rows.
 - **Ends.** `3 c0`, `4 c0` and `4.5 c0` are from solved ends near crossing wires. The line in `sqrt(d)` for metal ahead is the best of four forms. That metal more than `8 w` wide is a wire across, and that the charge ends at twice the last distance, are choices that were not varied.
 - **Neighbours that end.** The form for metal in line, its power 1.7 and the stretch of `2 c0` are from solved ends on made-up stacks and on sky130. Only ends that face each other in one line and with one width were solved, so metal that is aside or has another width counts by assumption.
+- **Cuts.** The line in `1/gap`, the mean of the four sides, that each side of a pin counts for itself and how its length does are from solved cuts of sky130. That a cut on a pin in part has that part of both values is a choice.
 - **Choices without data.** A term that is less than 2 % of the total (the `0.02` of section 5), or a change that is within the tolerance of the solver (`asked` in section 6), gets no correction of its own, and between once and twice that it comes in bit by bit: so the noise of a solver is not taken for an effect. A pair of planes with a weight of at most 0.01 can change a sum by about 1 % at most, and may be missing. The floors `0.001 cs` and 0.0001 fF keep a logarithm from a zero.
 
 ## Known limits
@@ -475,7 +485,7 @@ Patterns and geometry are of each kit. The numbers that stand on this page are t
 - Metal of the next layer that runs along right under or over a wire, for long and with nothing else there, makes the total too low.
 - Capacitance does not follow the density.
 - With one layer above, the mix of two sets of records is between a share of 0 and of 1 on the second layer below, and was not measured between. With one layer below there is no such mix.
-- A cut has the same walls whatever is around it, and one cut or many count the same.
+- A cut has more than the rule says where the pad or the pin ends close to other metal ahead, which does not count yet. How a pin with a corner counts was found on cuts in routed nets of sky130. Nothing is known of a neighbour that lies beside the pad and ends before the cut, of several cuts side by side, or of other metal of the net beside the cut, which counts as none.
 
 ## In the code
 

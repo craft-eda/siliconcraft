@@ -1,6 +1,6 @@
 //! Files that are accepted or refused for what they say, and questions with sizes that mean nothing.
 
-use sc_rcmodel::rule::{Ahead, At, Covers, Lack, Prepared, Rule, Side, Stop, Wire};
+use sc_rcmodel::rule::{Ahead, AroundCut, At, Covers, Lack, Prepared, Rule, Side, Stop, Wire};
 use sc_rcmodel::{Code, Kit, Limits, RCM0106, RCM0107, RCM0108, RCM0201};
 use serde_json::{Value, json};
 
@@ -172,18 +172,20 @@ fn one_cut_has_one_pattern() {
     let mut v = file();
     let plain = Rule::new(&read(&v).unwrap(), Some("typical")).unwrap();
     let via = plain.via(plain.layer("m3"), plain.layer("m4").unwrap(), [0.06, 0.08]);
-    let want = plain.cut(via.unwrap(), [0.06, 0.08]).unwrap();
-    // The same cut between wires that are further away, with another charge.
+    let close = AroundCut {
+        gaps: [[0.1; 2]; 2],
+        ..AroundCut::NOTHING
+    };
+    let want = plain.cut(via.unwrap(), [0.06, 0.08], &close).unwrap().0;
+    // The same cut between wires with crossing ones further apart, with another charge.
     let mut more = Vec::new();
     for name in ["ends of m3 and m4 with v3", "ends of m3 and m4 without v3"] {
         let all = patterns(&mut v);
         let mut r = all.iter().find(|r| r["pattern"] == name).unwrap().clone();
         r["pattern"] = json!(format!("{name}, again"));
         for s in r["shapes"].as_array_mut().unwrap() {
-            if s["group"] != "own" && s["x"][0]["um"].is_number() {
-                for side in s["x"].as_array_mut().unwrap() {
-                    side["um"] = json!(side["um"].as_f64().unwrap() * 1.5);
-                }
+            if s["repeat"].is_object() {
+                s["repeat"]["step"]["um"] = json!(0.3);
             }
         }
         if name.contains("with v3") {
@@ -204,7 +206,7 @@ fn one_cut_has_one_pattern() {
         }
         let rule = Rule::new(&read(&v).unwrap(), Some("typical")).unwrap();
         let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.06, 0.08]);
-        let got = rule.cut(via.unwrap(), [0.06, 0.08]).unwrap();
+        let got = rule.cut(via.unwrap(), [0.06, 0.08], &close).unwrap().0;
         assert_eq!((got - want).abs() < 1e-12, !first, "{got} {want}");
         let told = rule
             .unused()
@@ -339,7 +341,10 @@ fn a_cut_has_a_size() {
     let rule = Rule::new(&kit, Some("typical")).unwrap();
     let via = rule.via(rule.layer("m3"), rule.layer("m4").unwrap(), [0.1, 0.1]);
     for size in NONE {
-        has_no_size(rule.cut(via.unwrap(), size));
+        has_no_size(
+            rule.cut(via.unwrap(), size, &AroundCut::NOTHING)
+                .map(|c| c.0),
+        );
     }
 }
 

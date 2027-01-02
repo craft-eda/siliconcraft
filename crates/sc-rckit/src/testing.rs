@@ -40,8 +40,13 @@ pub const END_REACH: f64 = 0.06;
 pub const VIA: f64 = 10.0;
 /// The capacitance between two neighbouring layers in fF/um2: 0.8 um of a dielectric of permittivity 4.
 pub const PLATES: f64 = 0.008_854_187_812_8 * 4.0 / 0.8;
-/// The capacitance of the cuts of a via in fF, for cuts of [`CUTS`].
+/// The capacitance of the cuts of a via in fF, for cuts of [`CUTS`]: with neighbours at the smallest gap on all four sides,
+/// and without any.
 pub const CUT: f64 = 0.002;
+pub const CUT_ALONE: f64 = 0.0016;
+/// The same with a pin below or above.
+pub const CUT_ON_PIN: f64 = 0.003;
+pub const CUT_ON_PIN_ALONE: f64 = 0.0024;
 /// The drawn sizes of the cuts with a capacitance in um.
 pub const CUTS: [[f64; 2]; 2] = [[0.1, 0.1], [0.1, 0.2]];
 /// Half the length of the patterns for ends in um.
@@ -544,37 +549,84 @@ impl Patterns<'_> {
     }
 }
 
-/// A via with its two pads and nothing beside it, and the pads without the cut.
+/// A via between two metals of the net, each between two wires of others, and the same without the cut: close and far
+/// from these, and with a pin below or above.
 fn cuts(names: &[&str], k: usize) -> Vec<Record> {
-    let of = |(size, with): ([f64; 2], bool)| {
-        let [x, y] = size.map(|s| [um(-0.5 * s), um(0.5 * s)]);
-        let mut shapes: Vec<Shape> = [k - 1, k]
-            .map(|l| shape("own", names[l], x.clone(), y.clone()))
-            .into();
-        if with {
-            let what = What::Cut {
-                group: "own".to_owned(),
-                via: via(names, k),
-            };
-            let cut = Shape {
-                what,
-                ..shape("own", names[k], x, y)
-            };
-            shapes.push(cut);
+    let mut out = Vec::new();
+    for size in CUTS {
+        for pin in [None, Some(0), Some(1)] {
+            for (gap, adds) in [
+                (LEAST, [CUT, CUT_ON_PIN]),
+                (FAR, [CUT_ALONE, CUT_ON_PIN_ALONE]),
+            ] {
+                let adds = adds[usize::from(pin.is_some())];
+                out.extend([true, false].map(|with| cut(names, k, size, (pin, gap, adds), with)));
+            }
         }
-        let pattern = format!("{} of {size:?}, with the cut: {with}", via(names, k));
-        let total = 0.1 + if with { CUT } else { 0.0 };
-        let mut r = record(pattern, shapes, vec![], &|_| vec![("ground", total)]);
-        r.per_box = true;
-        let side = || Some([sum(&[("um", -9.0)]), sum(&[("um", 9.0)])]);
-        r.frame.ranges[0] = side();
-        r.frame.ranges[1] = side();
-        r.frame.walls[0] = Some(Wall::Mirror);
-        r.frame.walls[1] = Some(Wall::Mirror);
-        r
-    };
-    let all = CUTS.into_iter().flat_map(|s| [(s, true), (s, false)]);
-    all.map(of).collect()
+    }
+    out
+}
+
+/// One pattern of [`cuts`]: with a pin, a gap and what the cut adds there.
+fn cut(
+    names: &[&str],
+    k: usize,
+    size: [f64; 2],
+    (pin, gap, adds): (Option<usize>, f64, f64),
+    with: bool,
+) -> Record {
+    let span = |half: f64| [um(-half), um(half)];
+    let mut shapes = Vec::new();
+    for (i, layer) in [names[k - 1], names[k]].into_iter().enumerate() {
+        // The wires of the lower layer run along y, and those of the upper one along x.
+        let (own, past) = if pin == Some(i) {
+            ("own_rest", 0.25 * LEAST)
+        } else {
+            ("own", 0.0)
+        };
+        let across = 0.5 * size[i];
+        let along = 0.5 * size[1 - i] + past;
+        let turned = |across: [Edge; 2], along: [Edge; 2]| {
+            if i == 0 {
+                (across, along)
+            } else {
+                (along, across)
+            }
+        };
+        let (x, y) = turned(span(across), span(along));
+        shapes.push(shape(own, layer, x, y));
+        let (near, far) = (across + gap, across + gap + LEAST);
+        for side in [[um(-far), um(-near)], [um(near), um(far)]] {
+            let (x, y) = turned(side, ENDLESS);
+            shapes.push(shape("side", layer, x, y));
+        }
+    }
+    if with {
+        let [x, y] = size.map(|s| span(0.5 * s));
+        let what = What::Cut {
+            group: "own".to_owned(),
+            via: via(names, k),
+        };
+        shapes.push(Shape {
+            what,
+            ..shape("own", names[k], x, y)
+        });
+    }
+    let pattern = format!(
+        "{} of {size:?}, {gap} from others, pin {pin:?}, with the cut: {with}",
+        via(names, k)
+    );
+    let charge = 0.1 + if with { adds } else { 0.0 };
+    let mut r = record(pattern, shapes, vec![], &|_| {
+        vec![("side", charge), ("ground", 0.01)]
+    });
+    r.per_box = true;
+    let range = || Some([sum(&[("um", -20.0)]), sum(&[("um", 20.0)])]);
+    r.frame.ranges[0] = range();
+    r.frame.ranges[1] = range();
+    r.frame.walls[0] = Some(Wall::Mirror);
+    r.frame.walls[1] = Some(Wall::Mirror);
+    r
 }
 
 /// The change of the resistances with the temperature.

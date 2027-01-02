@@ -222,6 +222,25 @@ pub struct ViaCut {
     pub pads: [Pad; 2],
 }
 
+/// What is around a cut on one of the two metals that it joins.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AtCut {
+    /// The gaps in um to the nearest metal of other nets on both sides, across the way that the wires of the layer run, from
+    /// the edge of the metal of the net at the cut. `None` without any within [`WireModel::cut_reach`].
+    pub gaps_um: [Option<f64>; 2],
+    /// The distance in um to the next metal of other nets along that way, from each end of the metal of the net there, over
+    /// its width. `None` without any within that reach, and where the metal goes on.
+    pub ahead_um: [Option<f64>; 2],
+    /// The part of the cut that pins of the net cover, from 0 to 1. Their charge is that of the cell.
+    pub on_pin: f64,
+    /// The part that they cover of a frame around the cut, half of the cut wide on each side, from 0 to 1.
+    pub pin_frame: f64,
+    /// How wide these pins are in um across the way that the wires run, through the middle of the cut.
+    pub pin_width_um: f64,
+    /// How far these pins go past the cut in um, to both sides along the way that the wires run.
+    pub past_um: [f64; 2],
+}
+
 /// How a wire acts on the ones beside it past its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Past {
@@ -348,12 +367,18 @@ pub trait WireModel: Sync {
         [None; 2]
     }
 
+    /// How far in um from the metal of the net at a cut, below and above, other metal has a say for [`Self::cut_cap`].
+    fn cut_reach(&self, _cut: &ViaCut) -> [f64; 2] {
+        [0.0; 2]
+    }
+
     /// The capacitance in fF that the cuts of a via have in addition to its pads, once for both pads
-    /// whatever the number of cuts. `None` for a model that says nothing about cuts, the default.
+    /// whatever the number of cuts, with what is around the first cut on the metal below and above. `None` for a model that
+    /// says nothing about cuts, the default.
     ///
     /// # Errors
     /// [`NoAnswer`] when the model has numbers for cuts, and none for this one.
-    fn cut_cap(&self, _cut: &ViaCut) -> Result<Option<f64>, NoAnswer> {
+    fn cut_cap(&self, _cut: &ViaCut, _around: &[AtCut; 2]) -> Result<Option<f64>, NoAnswer> {
         Ok(None)
     }
 

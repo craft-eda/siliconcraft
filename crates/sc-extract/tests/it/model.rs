@@ -45,6 +45,9 @@ pub(crate) struct Closed {
     pub(crate) takes: f64,
     /// What faces the end of a neighbour counts.
     pub(crate) faces: bool,
+    /// What the cuts of a via have, and what it was asked with.
+    pub(crate) cut: Option<f64>,
+    pub(crate) cuts: Mutex<Vec<[sc_extract::AtCut; 2]>>,
     /// No answer for the end of a neighbour.
     pub(crate) no_past: bool,
     /// What an end has to a neighbour on the left and on the right.
@@ -257,6 +260,19 @@ impl WireModel for Closed {
         let all = self.past(line.metal)?.reach_um;
         let ahead = end.ahead_um.filter(|_| self.faces);
         Ok(ahead.map_or(all, |d| 0.1 * d))
+    }
+
+    fn cut_reach(&self, _: &ViaCut) -> [f64; 2] {
+        [1.0; 2]
+    }
+
+    fn cut_cap(
+        &self,
+        _: &ViaCut,
+        around: &[sc_extract::AtCut; 2],
+    ) -> Result<Option<f64>, NoAnswer> {
+        self.cuts.lock().unwrap().push(*around);
+        Ok(self.cut)
     }
 
     fn via_res(&self, cut: &ViaCut, temp_c: f64) -> Result<f64, NoAnswer> {

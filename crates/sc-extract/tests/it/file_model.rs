@@ -5,13 +5,13 @@
 
 use sc_core::geom::Rect;
 use sc_core::id::{LayerId, NetId};
-use sc_extract::{Extraction, FileModel, extract_model};
+use sc_extract::{AtCut, Extraction, FileModel, WireModel as _, extract_model};
 use sc_kernel::Job;
 use sc_rckit::Corner;
 use sc_rckit::expected::planes;
 use sc_rckit::testing::{
-    self, ABOVE, BULK, CUT, END, END_REACH, GROUND, REACH, SIDE, Second, THICKNESS, VIA, corner,
-    ready,
+    self, ABOVE, BULK, CUT, CUT_ALONE, CUT_ON_PIN_ALONE, END, END_REACH, GROUND, LEAST, REACH,
+    SIDE, Second, THICKNESS, VIA, corner, ready,
 };
 use sc_rcmodel::rule::{Around, At, First, Prepared, Rect as Shape, Scratch, Stop, Third, Wire};
 
@@ -217,8 +217,49 @@ fn a_via_has_the_resistance_of_the_file() {
     let other = &without.nets[0].rc;
     for (m, layer) in [(0, M1), (1, M2)] {
         let n = other.nodes.iter().position(|n| n.layer == Some(layer));
-        close(pads(m) - other.gnd[n.unwrap()], CUT / 2.0);
+        close(pads(m) - other.gnd[n.unwrap()], CUT_ALONE / 2.0);
     }
+}
+
+/// Breaks when a gap or a pin on one of the two metals is taken for the other one, or the part of the cut on a pin is lost.
+#[test]
+fn a_cut_has_the_value_of_what_is_around_it() {
+    let (m, _) = FileModel::new(corner(&LAYERS), &["m1", "m2", "m3"]).unwrap();
+    let pad = sc_extract::Pad {
+        x: [-0.05, 0.05],
+        y: [-0.05, 0.05],
+    };
+    let cut = sc_extract::ViaCut {
+        below: 1,
+        size_um: Some([0.1, 0.1]),
+        pads: [pad; 2],
+    };
+    let reach = m.cut_reach(&cut);
+    assert!(reach.iter().all(|r| *r > LEAST), "{reach:?}");
+    let value = |around: [AtCut; 2]| m.cut_cap(&cut, &around).unwrap().unwrap();
+    let beside = |gaps_um| AtCut {
+        gaps_um,
+        ..AtCut::default()
+    };
+    let none = AtCut::default();
+    let near = Some(LEAST);
+    close(value([none; 2]), CUT_ALONE);
+    close(value([beside([near; 2]); 2]), CUT);
+    // Each of the four gaps counts the same.
+    let quarter = CUT_ALONE + 0.25 * (CUT - CUT_ALONE);
+    close(value([beside([near, None]), none]), quarter);
+    close(value([none, beside([None, near])]), quarter);
+    // Half of the cut on a pin, below or above, and then the one that has more of it.
+    let pin = |on_pin| AtCut {
+        on_pin,
+        pin_frame: 0.5,
+        pin_width_um: LEAST,
+        ..none
+    };
+    let half = f64::midpoint(CUT_ALONE, CUT_ON_PIN_ALONE);
+    close(value([pin(0.5), none]), half);
+    close(value([none, pin(0.5)]), half);
+    close(value([pin(0.25), pin(1.0)]), CUT_ON_PIN_ALONE);
 }
 
 /// Breaks when the extraction and the lookup of a stretch with ends give a wire other values, or

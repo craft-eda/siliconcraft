@@ -75,11 +75,12 @@ use sc_kernel::try_map;
 use crate::cap::{Sweep, side_of, window};
 use crate::cells::{Cells, EITHER, GROUND};
 use crate::coupled::{Coupling, LEAST};
+use crate::cut_site::around_cut;
 use crate::model::{
-    Around, BAD_VALUE, Beyond, LayerCap, Line, MASKS, Mean, ModelRun, Near, Neighbour,
+    Around, AtCut, BAD_VALUE, Beyond, LayerCap, Line, MASKS, Mean, ModelRun, Near, Neighbour,
     NeighbourEnd, Scratch, Shape, Tip, WireCap, WireEnd, usable,
 };
-use crate::network::{Graph, Piece, Wire};
+use crate::network::{CutUse, Graph, Piece, Wire};
 use crate::strips::{Own, Strip, Strips, ahead, other_mask, own};
 use crate::{Issue, IssueKind, LayerEnd, Tech};
 
@@ -830,7 +831,8 @@ pub(crate) fn net_caps(
         );
     }
     let below = settle(&mut gnd, &mut couple);
-    share_cuts(&graph.cuts, &mut gnd, &mut couple);
+    let walls = cut_walls(run, &graph.cuts, (net, tech), (strips, cells), issues);
+    share_cuts(&walls, &mut gnd, &mut couple);
     let mut couplings = Vec::with_capacity(couple.len());
     for ((node, net), ff) in couple {
         if ff < LEAST {
@@ -1727,6 +1729,64 @@ fn not_going_on(mut list: Vec<InFront>, least: i64) -> Vec<(InFront, [i64; 2])> 
         let goes_on = rest != [m.across];
         rest.retain(|r| !goes_on || r[1] - r[0] >= least);
         out.extend(rest.into_iter().map(|r| (m, r)));
+    }
+    out
+}
+
+/// What is around the cut of a via of `net` on the metal below and above.
+fn at_cut(
+    run: &ModelRun<'_>,
+    of: &CutUse,
+    (net, tech): (NetId, &Tech),
+    metal: (&Strips, &Cells),
+) -> Result<[AtCut; 2], &'static str> {
+    let mut out = [AtCut::default(); 2];
+    let Some(rect) = of.rect else {
+        // The model is asked without a size, and says why it has no answer.
+        return Ok(out);
+    };
+    let reach = run.model.cut_reach(&of.cut);
+    for ((out, layer), reach) in out.iter_mut().zip(of.layers).zip(reach) {
+        let slot = layer.index();
+        let along_x = tech.layers[slot].along_x;
+        let along_x = along_x.ok_or("a layer of the via has no direction")?;
+        let site = around_cut(rect, (net, slot, along_x), metal, units(tech, reach));
+        *out = AtCut {
+            gaps_um: site.gaps.map(|gap| gap.map(|gap| tech.um(gap))),
+            ahead_um: site.ahead.map(|gap| gap.map(|gap| tech.um(gap))),
+            on_pin: site.on_pin,
+            pin_frame: site.frame,
+            pin_width_um: tech.um(site.width),
+            past_um: site.past.map(|past| tech.um(past)),
+        };
+    }
+    Ok(out)
+}
+
+/// The capacitance of the cuts of the vias of a net from the model, half for each of the two nodes: 0 for a model that says
+/// nothing about cuts, and with an issue where it has no answer.
+fn cut_walls(
+    run: &ModelRun<'_>,
+    cuts: &[CutUse],
+    of: (NetId, &Tech),
+    metal: (&Strips, &Cells),
+    issues: &mut Vec<Issue>,
+) -> Vec<(u32, f64)> {
+    let mut out = Vec::with_capacity(2 * cuts.len());
+    for c in cuts {
+        let answer = at_cut(run, c, of, metal)
+            .and_then(|around| run.model.cut_cap(&c.cut, &around).map_err(|e| e.reason));
+        let why = match answer {
+            Ok(None) => continue,
+            Ok(Some(ff)) if usable(ff) => {
+                out.extend(c.nodes.map(|n| (n, ff / 2.0)));
+                continue;
+            }
+            Ok(Some(_)) => BAD_VALUE,
+            Err(why) => why,
+        };
+        let what = format!("via {}: {why}", c.via);
+        issues.push(Issue::new(IssueKind::ModelNoCut, what));
     }
     out
 }

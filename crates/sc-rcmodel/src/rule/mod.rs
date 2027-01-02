@@ -19,6 +19,7 @@ mod solid;
 mod sort;
 mod strips;
 mod tip;
+mod walls;
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,7 @@ pub use self::next::Shape;
 pub use self::past::NeighbourEnd;
 pub use self::prepared::Prepared;
 pub use self::silicon::Mask;
+pub use self::walls::{AroundCut, Pin};
 
 use self::ahead::Front;
 use self::lack::{absent, range, size, unsolved};
@@ -39,6 +41,7 @@ use self::silicon::{Both, by_masks, cut, rows, table, thickness, wire};
 use self::solid::{same, via_layers};
 use self::sort::{Role as Use, Sorted, Sorter, Span, Tip};
 use self::tip::Targets;
+use self::walls::{AskedCut, Counts, Place, Walls};
 use crate::Kit;
 use crate::content::{
     self, Capacitor, Coefficients, Cover, CutBias, Direction, Metal, Quantity, Role, Table,
@@ -308,8 +311,8 @@ struct Via {
     resistance: Option<ViaResistance>,
     /// How its cuts move in silicon.
     bias: Option<CutBias>,
-    /// The charge of the walls of a cut by its size in silicon.
-    cuts: Vec<([f64; 2], Result<f64, Lack>)>,
+    /// What its cuts add, by pattern.
+    cuts: Vec<Walls>,
 }
 
 /// A corner of a file, ready for questions. It can be shared between threads.
@@ -1399,12 +1402,17 @@ impl Rule {
         u16::try_from(found).ok().map(ViaId)
     }
 
-    /// The charge of the walls of a cut in fF by its drawn size, once for two pads, whatever the number of cuts.
+    /// What a cut adds to the metal that it joins, in fF, by its drawn size: once for two pads, whatever the number of cuts.
     ///
     /// # Errors
     ///
     /// Why the file has no number for it.
-    pub fn cut(&self, via: ViaId, size: [f64; 2]) -> Result<f64, Lack> {
+    pub fn cut(
+        &self,
+        via: ViaId,
+        size: [f64; 2],
+        around: &AroundCut,
+    ) -> Result<(f64, Marks), Lack> {
         sizes(&size)?;
         let none = absent("no patterns for this cut");
         let v = self.vias.get(usize::from(via.0)).ok_or(none)?;
@@ -1412,8 +1420,46 @@ impl Rule {
             Some(b) => cut(b, size)?,
             None => size,
         };
-        let found = v.cuts.iter().find(|(s, _)| is_cut(*s, made));
-        found.ok_or(none)?.1
+        AskedCut {
+            all: v.cuts.iter().filter(|w| is_cut(w.size, made)).collect(),
+            least: self.least_gaps(v)?,
+            around,
+            side: size[0].min(size[1]),
+        }
+        .adds()
+    }
+
+    /// The smallest drawn gaps of the two layers of a via.
+    fn least_gaps(&self, v: &Via) -> Result<[f64; 2], Lack> {
+        let [Some(lower), Some(upper)] = v.layers else {
+            return Err(absent("no patterns for this cut"));
+        };
+        let gap = |l: usize| Ok(self.the(id(l))?.spacing);
+        Ok([gap(lower)?, gap(upper)?])
+    }
+
+    /// How far to both sides of the metal at a cut other metal changes what the cut adds, in um drawn, on the layer below and
+    /// above.
+    ///
+    /// # Errors
+    ///
+    /// Why the file does not know it.
+    pub fn cut_reach(&self, via: ViaId) -> Result<[f64; 2], Lack> {
+        let none = absent("no patterns for this cut");
+        let v = self.vias.get(usize::from(via.0)).ok_or(none)?;
+        let least = self.least_gaps(v)?;
+        let gaps = |i: usize| {
+            let all = v.cuts.iter().map(move |w| w.place.gaps[i]);
+            let near = all.clone().fold(f64::INFINITY, f64::min);
+            (all.fold(0.0, f64::max), near)
+        };
+        if v.cuts.is_empty() {
+            return Err(none);
+        }
+        Ok([0, 1].map(|i| {
+            let (far, near) = gaps(i);
+            least[i] + far - near
+        }))
     }
 
     /// The capacitance of a capacitor in fF, by the two sides of the overlap of its plates.
@@ -1964,12 +2010,23 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
 
 /// Whether two patterns have the same cut, with other metal around it.
 fn is_same_cut((a, here): (Use, &[sort::Entry]), (b, there): (Use, &[sort::Entry])) -> bool {
-    let (Use::Cut { via: Some(v), .. }, Use::Cut { via: Some(o), .. }) = (a, b) else {
-        return false;
+    let by = |role: Use| match role {
+        Use::Cut {
+            via: Some(v),
+            counts,
+            ..
+        } => Some((v, counts)),
+        _ => None,
     };
+    if by(a).is_none() || by(a) != by(b) {
+        return false;
+    }
     let size = |e: &sort::Entry| [e.at[0], e.at[1]];
-    let same = |e: &sort::Entry| there.iter().any(|o| is_cut(size(e), size(o)));
-    v == o && a != b && here.iter().any(same)
+    let same = |e: &sort::Entry| {
+        let here = |o: &sort::Entry| is_cut(size(e), size(o)) && e.at[2..] == o.at[2..];
+        there.iter().any(here)
+    };
+    a != b && here.iter().any(same)
 }
 
 /// Whether two records have the same shapes at a point.
@@ -2004,12 +2061,17 @@ fn twice<'a>(
     Fault::new(RCM0108, &place, text)
 }
 
-/// The charge of the walls of each cut of a via: with the cut, less the same without it.
-fn cuts(sorted: &Sorted, via: usize) -> Vec<([f64; 2], Result<f64, Lack>)> {
+/// What each cut of a via adds: the charge with the cut, less the same without it.
+fn cuts(sorted: &Sorted, via: usize) -> Vec<Walls> {
     let hole = unsolved("points without a result");
     let mut all = Vec::new();
     for (role, entries) in sorted {
-        let Use::Cut { via: Some(v), rest } = role else {
+        let Use::Cut {
+            via: Some(v),
+            rest,
+            counts,
+        } = role
+        else {
             continue;
         };
         if *v != via {
@@ -2018,15 +2080,27 @@ fn cuts(sorted: &Sorted, via: usize) -> Vec<([f64; 2], Result<f64, Lack>)> {
         let without = sorted.get(&Use::Cut {
             via: None,
             rest: *rest,
+            counts: Counts::All,
         });
         let without = without.and_then(|e| e.first());
         for e in entries {
-            let found = match (without, e.charge) {
+            let adds = match (without, e.charge) {
                 (None, _) => Err(absent("a pattern with a cut has none without it")),
                 (Some(w), Some(a)) => w.charge.map(|b| a[0] - b[0]).ok_or(hole),
                 (Some(_), None) => Err(hole),
             };
-            all.push(([e.at[0], e.at[1]], found));
+            let [x, y, lower, upper, past, width] = e.at;
+            let place = Place {
+                counts: *counts,
+                gaps: [lower, upper],
+                past,
+                width,
+            };
+            all.push(Walls {
+                size: [x, y],
+                place,
+                adds,
+            });
         }
     }
     all

@@ -2,12 +2,13 @@
 
 use sc_rckit::expected::planes;
 use sc_rckit::testing::{
-    ABOVE, BELOW, CUT, CUTS, END, END_REACH, FAR_REACH, GROUND, LEAST, REACH, SIDE, Second, bytes,
-    content, corner, ready,
+    ABOVE, BELOW, CUT, CUT_ALONE, CUTS, END, END_REACH, FAR_REACH, GROUND, LEAST, REACH, SIDE,
+    Second, bytes, content, corner, ready,
 };
 use sc_rckit::{CODES, Corner};
 use sc_rcmodel::rule::{
-    Around, At, Beside, First, LayerId, NeighbourEnd, Prepared, Rect, Scratch, Side, Stop, Wire,
+    Around, AroundCut, At, Beside, First, LayerId, NeighbourEnd, Prepared, Rect, Scratch, Side,
+    Stop, Wire,
 };
 
 fn close(a: f64, b: f64) {
@@ -122,17 +123,25 @@ fn the_made_up_file_answers_by_its_formulas() {
     }
 }
 
-/// Breaks when the cuts of a via have the capacitance of their pads, or one of another size has any.
+/// Breaks when the cuts of a via have the capacitance of their pads, one of another size has any, or what is around them
+/// does not count.
 #[test]
 fn the_cuts_of_a_via_have_their_walls() {
     let c = corner(&["a", "b"]);
     let [a, b] = ["a", "b"].map(|n| layer_of(&c, n));
     for size in CUTS.into_iter().chain([[0.2, 0.1]]) {
         let via = c.rule().via(Some(a), b, size).unwrap();
-        close(c.rule().cut(via, size).unwrap(), CUT);
+        let value = |around: &AroundCut| c.rule().cut(via, size, around).unwrap().0;
+        let close_by = AroundCut {
+            gaps: [[LEAST; 2]; 2],
+            ..AroundCut::NOTHING
+        };
+        close(value(&AroundCut::NOTHING), CUT_ALONE);
+        close(value(&close_by), CUT);
     }
     let via = c.rule().via(Some(a), b, [0.3, 0.3]).unwrap();
-    assert!(c.rule().cut(via, [0.3, 0.3]).is_err());
+    let none = c.rule().cut(via, [0.3, 0.3], &AroundCut::NOTHING);
+    assert!(none.is_err());
 }
 
 /// Breaks when a file that knows the second layers as planes only has a number for the wires there.

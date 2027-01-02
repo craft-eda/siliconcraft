@@ -1,8 +1,8 @@
 //! The rule against the answers of a program that was written beside its page.
 
 use sc_rcmodel::rule::{
-    Ahead, Around, At, Beside, Covers, First, Lack, LayerId, Marks, NeighbourEnd, PerUm, Plane,
-    Prepared, Rect, Rule, Scratch, Second, Shape, Side, Stop, Third, Where, Wire, Word,
+    Ahead, Around, AroundCut, At, Beside, Covers, First, Lack, LayerId, Marks, NeighbourEnd, PerUm,
+    Pin, Plane, Prepared, Rect, Rule, Scratch, Second, Shape, Side, Stop, Third, Where, Wire, Word,
 };
 use sc_rcmodel::{Kit, Limits};
 use serde_json::Value;
@@ -353,7 +353,24 @@ fn ask(rule: &Rule, q: &Value, a: &Value, what: &str) {
         }
         "cut capacitance" => {
             let (via, size) = via();
-            compare(rule.cut(via.unwrap(), size), &a["fF"], 0.1, what);
+            let gap = |v: &Value| v.as_f64().unwrap_or(f64::INFINITY);
+            let gaps =
+                |what: &str| ["below", "above"].map(|k| [0, 1].map(|i: usize| gap(&q[what][k][i])));
+            let pin = &q["pin"];
+            let around = AroundCut {
+                gaps: gaps("gaps"),
+                ahead: gaps("ahead"),
+                pin: (!pin.is_null()).then(|| Pin {
+                    above: pin["side"] == "above",
+                    covers: number(&pin["covers"]),
+                    frame: number(&pin["frame"]),
+                    width: number(&pin["width"]),
+                    past: two(&pin["past"]),
+                }),
+            };
+            let found = rule.cut(via.unwrap(), size, &around);
+            compare(found.map(|f| f.0), &a["fF"], 0.01, what);
+            compare_marks(found.map(|f| f.1).unwrap_or_default(), a, false, what);
         }
         "capacitor" => {
             let found = rule.capacitor(q["name"].as_str().unwrap(), two(&q["overlap"]));

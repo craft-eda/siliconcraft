@@ -32,8 +32,8 @@ use crate::CC_MODEL;
 use crate::cells::EITHER;
 use crate::codes::{EXT0004, EXT0122, EXT0130};
 use crate::model::{
-    Ahead, Around, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer, Past,
-    Tip, ViaCut, WireCap, WireEnd, WireModel,
+    Ahead, Around, AtCut, Beyond, LayerCap, Line, Mean, Near, Neighbour, NeighbourEnd, NoAnswer,
+    Past, Tip, ViaCut, WireCap, WireEnd, WireModel,
 };
 
 /// Drawn sizes in um that differ by less are the same.
@@ -337,6 +337,20 @@ fn metal_of(near: &[Near], out: &mut Vec<rule::Shape>) {
 }
 
 impl FileModel {
+    /// The kind of via of a cut in the file, and its size.
+    fn cut(&self, cut: &ViaCut) -> Result<(rule::ViaId, [f64; 2]), NoAnswer> {
+        let lower = self.metal(cut.below)?.layer;
+        let upper = self.metal(cut.below.saturating_add(1))?.layer;
+        let size = cut.size_um.ok_or(NoAnswer {
+            reason: "the via definition has no cut shape",
+        })?;
+        let via = self.corner.rule().via(Some(lower), upper, size);
+        let via = via.ok_or(NoAnswer {
+            reason: "the file has no via of this size between the two layers",
+        })?;
+        Ok((via, size))
+    }
+
     /// The wire of a question, made ready once for all that is around it.
     fn ready<'s>(
         &self,
@@ -649,17 +663,32 @@ impl WireModel for FileModel {
         found.map_err(|reason| NoAnswer { reason })
     }
 
-    fn cut_cap(&self, cut: &ViaCut) -> Result<Option<f64>, NoAnswer> {
-        let lower = self.metal(cut.below)?.layer;
-        let upper = self.metal(cut.below.saturating_add(1))?.layer;
-        let size = cut.size_um.ok_or(NoAnswer {
-            reason: "the via definition has no cut shape",
-        })?;
-        let rule = self.corner.rule();
-        let via = rule.via(Some(lower), upper, size).ok_or(NoAnswer {
-            reason: "the file has no via of this size between the two layers",
-        })?;
-        rule.cut(via, size).map(Some).map_err(no)
+    fn cut_reach(&self, cut: &ViaCut) -> [f64; 2] {
+        let found = self.cut(cut).ok();
+        let reach = found.and_then(|(via, _)| self.corner.rule().cut_reach(via).ok());
+        reach.unwrap_or_default()
+    }
+
+    fn cut_cap(&self, cut: &ViaCut, around: &[AtCut; 2]) -> Result<Option<f64>, NoAnswer> {
+        let (via, size) = self.cut(cut)?;
+        // The rule has a pin on one side only: the one that has more of the cut.
+        let [below, above] = around;
+        let up = above.on_pin > below.on_pin;
+        let on = if up { above } else { below };
+        let none = |list: [Option<f64>; 2]| list.map(|um| um.unwrap_or(f64::INFINITY));
+        let around = rule::AroundCut {
+            gaps: around.map(|a| none(a.gaps_um)),
+            ahead: around.map(|a| none(a.ahead_um)),
+            pin: (on.on_pin > 0.0).then_some(rule::Pin {
+                above: up,
+                covers: on.on_pin,
+                frame: on.pin_frame,
+                width: on.pin_width_um,
+                past: on.past_um,
+            }),
+        };
+        let found = self.corner.rule().cut(via, size, &around);
+        found.map(|(ff, _)| Some(ff)).map_err(no)
     }
 
     fn via_res(&self, cut: &ViaCut, temp_c: f64) -> Result<f64, NoAnswer> {
