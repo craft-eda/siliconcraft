@@ -3198,13 +3198,11 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
     fp.trial_density = Some(env.buffering_kit.place_density);
     fp.pdn = env.pdn.cloned();
     let facts = env.o.kit.facts();
-    fp.rcx_rules = facts
-        .rc_model
-        .as_ref()
-        .map(|m| &m.file)
-        .or(facts.rcx_rules.as_ref())
-        .filter(|_| env.route.is_some())
-        .map(|r| env.root.join(r));
+    fp.rcx_rules = match (env.o.kit.rc_model(), &facts.rcx_rules) {
+        _ if env.route.is_none() => None,
+        (Some(m), _) => Some(m.path(env.root)?),
+        (None, rules) => rules.as_ref().map(|r| env.root.join(r)),
+    };
     fp.front = env.o.front.measures();
     fp.buffer_order = env.o.buffer_order;
     if fp.scan {
@@ -3485,7 +3483,10 @@ fn run_set_args(o: &Options, period_ps: Option<u64>) -> Vec<String> {
         v.extend(["--set".to_owned(), format!("equiv.time_s={t}")]);
     }
     for x in o.extra_sets.iter().filter(|x| {
-        !is_timing_set(x) && !super::scan::is_switch(x) && !super::wire_table::is_switch(x)
+        !is_timing_set(x)
+            && !super::scan::is_switch(x)
+            && !super::wire_table::is_switch(x)
+            && !super::rc_source::is_switch(x)
     }) {
         v.extend(["--set".to_owned(), x.clone()]);
     }
@@ -4590,13 +4591,15 @@ fn flow_cts_and_wire(
     kit: Kit,
 ) -> Result<(Option<CtsKit>, Option<crate::pulp::kit_wire::WireRc>)> {
     let wire = crate::pulp::kit_wire::flow_wire_or_layers(config, kit)?;
-    // The clock tree steps need the rows; a kit with clock tree data and none is an error.
-    let cts = match (super::kit::cts_kit(config, kit)?, wire) {
-        (Some(mut c), Some(w)) => {
-            c.wire = w;
+    // The clock tree steps need the rows or a model; a kit with clock tree data and neither is an error.
+    let cts = match (super::kit::cts_kit(config, kit)?, &wire) {
+        (Some(_), None) if kit.rc_model().is_none() => {
+            bail!("kit {} has clock tree data but no wire rows", kit.id())
+        }
+        (Some(mut c), _) => {
+            c.wire.clone_from(&wire);
             Some(c)
         }
-        (Some(_), None) => bail!("kit {} has clock tree data but no wire rows", kit.id()),
         (None, _) => None,
     };
     Ok((cts, wire))
@@ -4691,6 +4694,10 @@ pub(crate) fn assemble(
     reason = "the sweep set-up and the result file in one place, as `synth.rs`'s `run`"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
+    let o = &Options {
+        kit: super::rc_source::of(o.kit, &o.extra_sets)?,
+        ..o.clone()
+    };
     if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
         bail!("--set run.threads is refused: the thread count is the option --threads");
     }
@@ -5430,9 +5437,9 @@ mod tests {
         let (cts, wire) = flow_cts_and_wire(&config_text(), Kit::SKY130).unwrap();
         let wire = wire.unwrap();
         assert!(wire.signal_c_by_table);
-        assert_eq!(cts.unwrap().wire, wire);
+        assert_eq!(cts.unwrap().wire.as_ref(), Some(&wire));
         assert_eq!(
-            cts_data().wire.signal.capacitance_ff_per_um,
+            cts_data().wire.unwrap().signal.capacitance_ff_per_um,
             0.172_375,
             "the clock tree data of the comparisons keeps the platform estimate"
         );
@@ -5442,6 +5449,19 @@ mod tests {
             knobs.contains("\"wire.signal_r_kohm_per_um\" = 0.00120565"),
             "{knobs}"
         );
+    }
+
+    /// Breaks when the clock tree steps of a kit with a model of its wires set a wire knob, which the library refuses,
+    /// or are left out.
+    #[test]
+    fn the_clock_tree_takes_no_wire_rows_beside_a_model() {
+        let kit = Kit::SKY130.with_model().unwrap();
+        let (cts, wire) = flow_cts_and_wire(&config_text(), kit).unwrap();
+        assert!(wire.is_none());
+        let knobs = cts.unwrap().knobs();
+        let names: Vec<&String> = knobs.as_object().unwrap().keys().collect();
+        assert!(names.iter().any(|n| *n == "cts.cells"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("wire.")), "{names:?}");
     }
 
     fn cts_data() -> CtsKit {

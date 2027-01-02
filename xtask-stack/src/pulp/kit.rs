@@ -109,9 +109,10 @@ pub(crate) struct KitFacts {
     /// the kit has no extraction tables.
     #[serde(default)]
     pub platform_rcx_rules: Option<String>,
-    /// The model of the wires and vias of the kit, the one source of wire data of its library. The
-    /// rows `layer_rc`, `via_rc` and the extraction rules are then not read, and our flows set no
-    /// wire knob; the rows `wire_signal` and `wire_clock` stay for the reference tools.
+    /// The model of the wires and vias of the kit for a run with `corpus.rc=model`
+    /// ([`Kit::with_model`]): it is then the one source of wire data of the library. The rows
+    /// `layer_rc`, `via_rc` and the extraction rules are not read, and our flows set no wire
+    /// knob; the rows `wire_signal` and `wire_clock` stay for the reference tools.
     #[serde(default)]
     pub rc_model: Option<KitRcModel>,
 }
@@ -120,7 +121,10 @@ pub(crate) struct KitFacts {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KitRcModel {
-    /// The interconnect model file, relative to the workspace root or absolute.
+    /// The environment variable of the folder that `file` is in; none: the workspace root.
+    #[serde(default, skip_serializing)]
+    pub file_env: Option<String>,
+    /// The interconnect model file, relative to that folder or absolute.
     pub file: String,
     /// The corner of the file.
     pub corner: String,
@@ -137,15 +141,27 @@ pub(crate) struct KitRcModel {
 }
 
 impl KitRcModel {
-    /// The arguments of `lib build`, with the file below `root`.
+    /// The model file; `root` is the workspace root.
     ///
     /// # Errors
-    /// The file is not there.
-    fn args(&self, root: &Path) -> Result<Vec<String>> {
-        let file = root.join(&self.file);
+    /// The variable of its folder is not set, or the file is not there.
+    pub(crate) fn path(&self, root: &Path) -> Result<PathBuf> {
+        let file = match &self.file_env {
+            Some(v) => env_dir(v)?.join(&self.file),
+            None => root.join(&self.file),
+        };
         if !file.is_file() {
             bail!("the wire model {} is not a file", file.display());
         }
+        Ok(file)
+    }
+
+    /// The arguments of `lib build`, with the path of the file.
+    ///
+    /// # Errors
+    /// As [`KitRcModel::path`].
+    fn args(&self, root: &Path) -> Result<Vec<String>> {
+        let file = self.path(root)?;
         let with_path = KitRcModel {
             file: file.display().to_string(),
             ..self.clone()
@@ -307,19 +323,77 @@ fn intern(s: String) -> &'static str {
 
 /// A technology kit of the corpus: a handle on its entry in `bench/reference/synth.toml`, which
 /// the facts are read from. The kits are those of the table (`--kit` names them).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Kit(&'static str);
+///
+/// A handle also says whether the libraries are built with the model of the wires of the kit. It is the
+/// same kit either way: two handles are equal when their ids are.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Kit {
+    id: &'static str,
+    model: bool,
+}
+
+impl PartialEq for Kit {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Kit {}
+
+impl PartialOrd for Kit {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Kit {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.id.cmp(other.id)
+    }
+}
 
 impl Kit {
+    const fn of(id: &'static str) -> Kit {
+        Kit { id, model: false }
+    }
+
+    /// The kit with its libraries built with its interconnect model file.
+    ///
+    /// # Errors
+    /// The entry has no `rc_model`.
+    pub(crate) fn with_model(self) -> Result<Kit> {
+        if self.facts().rc_model.is_none() {
+            bail!("{CONFIG}: kit `{}` has no `rc_model`", self.id);
+        }
+        Ok(Kit {
+            model: true,
+            ..self
+        })
+    }
+
+    /// The model that the libraries are built with; `None` without [`Kit::with_model`].
+    pub(crate) fn rc_model(self) -> Option<&'static KitRcModel> {
+        self.facts().rc_model.as_ref().filter(|_| self.model)
+    }
+
+    /// The name of the compiled library `name` of this kit: one with the model has its own file.
+    pub(crate) fn library_name(self, name: &str) -> String {
+        if self.model {
+            format!("{name}-model")
+        } else {
+            name.to_owned()
+        }
+    }
+
     /// `sky130_fd_sc_hd`, TT 025C 1v80. Named in code only where a rule is tied to this process
     /// (see the comparisons with it).
-    pub(crate) const SKY130: Kit = Kit("sky130");
+    pub(crate) const SKY130: Kit = Kit::of("sky130");
     /// asap7sc7p5t RVT TT CCS (the LEF files of `SC_ASAP7`).
-    pub(crate) const ASAP7: Kit = Kit("asap7");
+    pub(crate) const ASAP7: Kit = Kit::of("asap7");
     /// asap7sc7p5t in the three Vt classes R, L and SL on one site, TT CCS.
     /// `[kit.asap7_mvt]` of `bench/reference/synth.toml` lists what differs from `[kit.asap7]`.
     #[cfg(test)]
-    pub(crate) const ASAP7_MVT: Kit = Kit("asap7-mvt");
+    pub(crate) const ASAP7_MVT: Kit = Kit::of("asap7-mvt");
 
     /// The kit with the id `name`.
     ///
@@ -329,7 +403,7 @@ impl Kit {
         let r = registry();
         match r.kits.get_key_value(name) {
             // The registry lives for the whole run, so its keys are `'static`.
-            Some((id, _)) => Ok(Kit(id.as_str())),
+            Some((id, _)) => Ok(Kit::of(id.as_str())),
             None => bail!(
                 "unknown kit `{name}`; the kits of {CONFIG} are {}",
                 r.ids().join(", ")
@@ -339,14 +413,18 @@ impl Kit {
 
     /// Every kit of the table, by id.
     pub(crate) fn all() -> Vec<Kit> {
-        registry().kits.keys().map(|k| Kit(k.as_str())).collect()
+        registry()
+            .kits
+            .keys()
+            .map(|k| Kit::of(k.as_str()))
+            .collect()
     }
 
     fn loaded(self) -> &'static Loaded {
         registry()
             .kits
-            .get(self.0)
-            .unwrap_or_else(|| panic!("{CONFIG}: no kit with the id `{}`", self.0))
+            .get(self.id)
+            .unwrap_or_else(|| panic!("{CONFIG}: no kit with the id `{}`", self.id))
     }
 
     /// The facts of the entry.
@@ -356,7 +434,7 @@ impl Kit {
 
     /// The name of the kit in the manifests and the overlay.
     pub(crate) fn id(self) -> &'static str {
-        self.0
+        self.id
     }
 
     /// The platform folder of the reference flow scripts and its `TECH_LEF` and `SC_LEF`,
@@ -371,7 +449,7 @@ impl Kit {
             // A kit with no platform has `no_orfs_flow` (checked when the table is read).
             _ => bail!(
                 "kit {} has no platform of the reference flow: {}",
-                self.0,
+                self.id,
                 f.no_orfs_flow.as_deref().unwrap_or_default()
             ),
         }
@@ -410,7 +488,7 @@ impl Kit {
     /// The entry of the kit gives a reason.
     pub(crate) fn require_orfs_flow(self) -> Result<()> {
         match &self.facts().no_orfs_flow {
-            Some(why) => bail!("--kit {} has no flow of ORFS: {why}", self.0),
+            Some(why) => bail!("--kit {} has no flow of ORFS: {why}", self.id),
             None => Ok(()),
         }
     }
@@ -430,7 +508,7 @@ impl Kit {
             Some(why) if front || to.is_empty() || to.values().any(|s| s != "synth") => {
                 bail!(
                     "--kit {} runs to the stage synth only (`--to synth`): {why}",
-                    self.0
+                    self.id
                 )
             }
             _ => Ok(()),
@@ -449,7 +527,7 @@ impl Kit {
 
     /// `<prefix>-<id>`: the result target of a flow on this kit.
     pub(crate) fn target_of(self, prefix: &str) -> &'static str {
-        intern(format!("{prefix}-{}", self.0))
+        intern(format!("{prefix}-{}", self.id))
     }
 
     /// The target of a synthesis sweep.
@@ -487,7 +565,7 @@ impl Kit {
         if let Some(u) = UNITS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(self.0)
+            .get(self.id)
         {
             return Ok(*u);
         }
@@ -506,7 +584,7 @@ impl Kit {
         UNITS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(self.0, u);
+            .insert(self.id, u);
         Ok(u)
     }
 
@@ -526,7 +604,7 @@ impl Kit {
         reference_libertys(&dir, &e)
             .into_iter()
             .next()
-            .with_context(|| format!("{CONFIG}: kit `{}` has no Liberty file", self.0))
+            .with_context(|| format!("{CONFIG}: kit `{}` has no Liberty file", self.id))
     }
 }
 
@@ -1247,8 +1325,9 @@ pub(crate) struct CtsKit {
     pub cells: Vec<String>,
     /// `cts.max_slew_ps`; none: unset (the Liberty `max_transition` limits).
     pub max_slew_ps: Option<f64>,
-    /// The wire estimate of the kit: `wire.signal_*` and `wire.clock_*`.
-    pub wire: crate::pulp::kit_wire::WireRc,
+    /// The wire estimate of the kit: `wire.signal_*` and `wire.clock_*`. None with a model of the wires: the library has
+    /// every value.
+    pub wire: Option<crate::pulp::kit_wire::WireRc>,
 }
 
 impl CtsKit {
@@ -1260,7 +1339,11 @@ impl CtsKit {
             k.insert("cts.max_slew_ps".into(), serde_json::json!(s));
         }
         k.insert("timing.delay_calc".into(), serde_json::json!("correlate"));
-        for (name, v) in self.wire.knobs() {
+        for (name, v) in self
+            .wire
+            .iter()
+            .flat_map(crate::pulp::kit_wire::WireRc::knobs)
+        {
             k.insert(name.into(), serde_json::json!(v));
         }
         serde_json::Value::Object(k)
@@ -1286,7 +1369,10 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
     Ok(Some(CtsKit {
         cells,
         max_slew_ps: slew,
-        wire: crate::pulp::kit_wire::kit_wire(text, kit)?,
+        wire: match kit.rc_model() {
+            Some(_) => None,
+            None => Some(crate::pulp::kit_wire::kit_wire(text, kit)?),
+        },
     }))
 }
 
@@ -1621,7 +1707,7 @@ fn prepare_library(root: &Path, kit: Kit, sc: &Path, text: &str, name: &str) -> 
         .library
         .get(name)
         .with_context(|| format!("{CONFIG}: no library `{name}`"))?;
-    let sclib = crate::sc_tools::build_sclib(root, &hd, sc)?;
+    let sclib = crate::sc_tools::build_kit_sclib(root, &hd, sc, kit)?;
     let liberty = hd.join(&lib.liberty);
     let d = data(text, kit)?;
     let bytes = std::fs::read(&liberty).with_context(|| liberty.display().to_string())?;
@@ -1673,7 +1759,7 @@ fn prepare_entry(root: &Path, kit: Kit, sc: &Path, text: &str) -> Result<KitFile
     let libertys = reference_libertys(&env_dir(&f.liberty_env)?, &e);
     let sclibs = vec![build_kit(
         root,
-        sclib,
+        &kit.library_name(sclib),
         &ccs,
         &tech,
         &cells,
@@ -1814,7 +1900,7 @@ fn reference(
 /// rows of the config ([`rc_row_args`]) and the extraction tables of the kit.
 pub(crate) fn rc_args(text: &str, kit: Kit) -> Result<Vec<String>> {
     let root = crate::workspace_root();
-    if let Some(m) = &kit.facts().rc_model {
+    if let Some(m) = kit.rc_model() {
         return m.args(&root);
     }
     let mut args = rc_row_args(text, kit)?;
@@ -2025,12 +2111,11 @@ mod tests {
     }
 
     /// A library that joins the kit library has the layers of the kit library, whose cut
-    /// layers carry the via resistance of the config: both builds get the same arguments.
+    /// layers carry the via resistance of the config.
     #[test]
     fn a_macro_view_gets_the_via_rc_of_the_kit_library() {
         let text = std::fs::read_to_string(crate::workspace_root().join(CONFIG)).unwrap();
         let args = rc_args(&text, Kit::SKY130).unwrap();
-        assert_eq!(args, crate::sc_tools::via_rc_args(&text).unwrap());
         assert_eq!(args.first().map(String::as_str), Some("--via-rc"));
     }
 

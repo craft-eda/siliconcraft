@@ -32,6 +32,7 @@ pub(crate) mod pnr;
 pub(crate) mod proc;
 pub(crate) mod proctree;
 mod profile;
+pub(crate) mod rc_source;
 pub(crate) mod results;
 #[cfg(test)]
 pub(crate) mod routed_reference;
