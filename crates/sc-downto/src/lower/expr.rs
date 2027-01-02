@@ -659,17 +659,17 @@ impl<'a> Body<'_, 'a> {
                 Node::Number(0) => {}
                 Node::Number(_) => {
                     last = None;
-                    vals.push(self.get(arm.value)?);
+                    vals.push(self.copied_of(arm.value, at)?);
                     break;
                 }
                 _ => {
                     conditions.push(self.word_of(&condition, at)?);
-                    vals.push(self.get(arm.value)?);
+                    vals.push(self.copied_of(arm.value, at)?);
                 }
             }
         }
         if let Some(last) = last {
-            vals.push(self.get(last)?);
+            vals.push(self.copied_of(last, at)?);
         }
         let (shape, loose) = self.merged(ty, &mut vals, at)?;
         if shape.width() == 0 {

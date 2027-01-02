@@ -81,6 +81,35 @@ fn a_shift_gives_what_its_operand_has() {
     }
 }
 
+/// So does an assignment to a slice whose bounds depend on values, for what was there and for what
+/// it gets.
+#[test]
+fn a_write_to_a_slice_gives_what_its_values_have() {
+    let data = |before: &str, new: &str| {
+        let moves = format!(
+            "process (all) variable v : std_logic_vector(3 downto 0); begin v := {before};
+             if n < 3 then v(n + 1 downto n) := {new}; end if; t <= v; end process;"
+        );
+        move |first: &str| driven("", &format!("{first} {moves}"), "t")
+    };
+    for text in [data("s", "d0(1 downto 0)"), data("d0", "s(3 downto 2)")] {
+        check_refused(&text(OFF), IS_OFF);
+        check_refused(&text(WEAK), IS_WEAK);
+    }
+    check_refused(&data("\"HHHH\"", "d0(1 downto 0)")(""), IS_WEAK);
+    check_refused(&data("d0", "\"HL\"")(""), IS_WEAK);
+    // A strong value in both.
+    let found = built(&data("to_x01(s)", "to_x01(s(3 downto 2))")(OFF));
+    assert_eq!(merged(&found).len(), 1);
+    // And a result that is made strong.
+    let strong = "process (all) variable v : std_logic_vector(3 downto 0); begin v := d0;
+         v(n + 1 downto n) := s(3 downto 2); t <= to_x01(v); end process;";
+    for first in [OFF, WEAK] {
+        let found = built(&driven("", &format!("{first} {strong}"), "t"));
+        assert_eq!(merged(&found).len(), 1);
+    }
+}
+
 /// So does one in another entity.
 #[test]
 fn a_shift_in_an_entity_gives_what_its_input_has() {

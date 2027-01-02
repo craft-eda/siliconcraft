@@ -23,6 +23,8 @@ flowchart LR
   checker -->|"refuted"| caller
 ```
 
+[sc-bv](/design/platform/bit-vector-solving/) uses it as an option: `Encoding::Proved` makes the clauses of the simplified formula with one store, and the proof checker gets them from the store, so an `unsat` is checked from the simplified formula on.
+
 ## What is proved
 
 | Theorem | Says |

@@ -126,6 +126,16 @@ pub enum Mutation {
     FuseIgnoresExternal,
     /// A fused sum leaves out the highest bit that is read of a root with unread bits.
     FuseNarrowsTooFar,
+    /// The exact extension join takes a tree whose lower bound is below the range.
+    FuseJoinLowerIgnored,
+    /// The exact extension join emits a constant with the other extension.
+    FuseJoinConstOtherExt,
+    /// The exact extension join takes a tree whose upper bound is one above the range.
+    FuseJoinBoundTooLarge,
+    /// The exact extension join reads the constant factor of a product at the width of its own bits, not at the width of the columns.
+    FuseJoinConstNarrow,
+    /// The exact extension join bounds a product whose factor is a sign extension as if it were a zero extension.
+    FuseJoinSextFactor,
     /// A conditional or a select is a copy of its first arm, whatever the others are.
     FoldsAnyArms,
     /// A conversion to a two-state type reads an x bit as 0 (the rule before the don't care rule). Mapping level.

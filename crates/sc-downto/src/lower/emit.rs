@@ -101,7 +101,19 @@ pub(super) struct Ops<'b> {
     pub(super) strips: BTreeMap<ValueId, u8>,
     /// The lowest bit of each operand of a concatenation, from the last operand on.
     offsets: BTreeMap<ValueId, Rc<[u32]>>,
+    /// The results of [`Ops::put`]. Their ops do not say that they move bits.
+    puts: BTreeMap<ValueId, Put>,
     pub(super) metas: Metas,
+}
+
+/// A value with others of its elements from a start that depends on values.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Put {
+    pub(super) base: ValueId,
+    pub(super) start: ValueId,
+    pub(super) new: ValueId,
+    /// The width of an element. The start is that of one.
+    pub(super) elem: u32,
 }
 
 impl<'b> Ops<'b> {
@@ -116,6 +128,7 @@ impl<'b> Ops<'b> {
             origins: BTreeMap::new(),
             strips: BTreeMap::new(),
             offsets: BTreeMap::new(),
+            puts: BTreeMap::new(),
             metas: Metas::default(),
         }
     }
@@ -511,6 +524,41 @@ impl<'b> Ops<'b> {
             parts.push(self.extract(a, 0, low, at)?);
         }
         self.concat(&parts, at)
+    }
+
+    /// The word `base` with the bits of `new` in the place of its own from bit `start` up. Bits
+    /// past the last one are dropped.
+    ///
+    /// The bits go there with a shift, and a shifted mask says which ones they are, so the logic
+    /// is that of two shifters for a slice of any width.
+    pub(super) fn put(&mut self, put: Put, at: Place<'_>) -> R<ValueId> {
+        let Put {
+            base, start, new, ..
+        } = put;
+        let (width, count) = (self.width(base), self.width(new));
+        let ones = self.bits(count, |_| true, at)?;
+        // A constant stays as narrow as the slice: the op is not folded.
+        let mut moved = |a| {
+            let kind = OpKind::Zext;
+            let wide = self.value(OpSpec::Ext { kind, a, width }, at)?;
+            self.shift(OpKind::Shl, wide, start, at)
+        };
+        let (mask, new) = (moved(ones)?, moved(new)?);
+        let others = self.not(mask, at)?;
+        // The result is a new value for every call, which stands for what it was made from.
+        let mut pair = |kind, args: [ValueId; 2]| {
+            let args = &args;
+            self.value(OpSpec::Nary { kind, args }, at)
+        };
+        let kept = pair(OpKind::And, [base, others])?;
+        let all = pair(OpKind::Or, [kept, new])?;
+        self.puts.insert(all, put);
+        Ok(all)
+    }
+
+    /// What [`Ops::put`] made `v` from.
+    pub(super) fn put_in(&self, v: ValueId) -> Option<&Put> {
+        self.puts.get(&v)
     }
 
     /// The element at `index` of `a`, which is made of elements of `elem` bits. An index past the

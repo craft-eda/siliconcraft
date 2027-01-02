@@ -61,7 +61,6 @@ use sc_db::LibSet;
 use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0101, SYN0107, SYN0138};
-use crate::knobs::DatapathKnobs;
 use crate::matchlib::MatchLib;
 
 pub(crate) type R<T> = Result<T, Diagnostic>;
@@ -73,8 +72,6 @@ pub(crate) type R<T> = Result<T, Diagnostic>;
     reason = "one switch for each fusion or form of the lowering, set by the flow or a test"
 )]
 pub struct LowerOpts {
-    /// The knobs `datapath.*`. They steer the lowering of arithmetic.
-    pub datapath: DatapathKnobs,
     /// The first region ID that the lowering may take for the adders and carry chains it
     /// builds (the next free region of the design); `None` opens no regions. The regions are
     /// listed in [`Lowered::regions`] in ID order.
@@ -118,7 +115,6 @@ pub struct LowerOpts {
 impl Default for LowerOpts {
     fn default() -> LowerOpts {
         LowerOpts {
-            datapath: DatapathKnobs::default(),
             arith_regions: None,
             region_offset: 0,
             arrays: false,
@@ -139,9 +135,8 @@ impl LowerOpts {
     /// enable and every constant synchronous control stays on its flop (the pass `legalize_dff`
     /// moves into the data those that no usable flop carries).
     #[must_use]
-    pub fn for_flow(datapath: DatapathKnobs) -> Self {
+    pub fn for_flow() -> Self {
         LowerOpts {
-            datapath,
             arith_regions: None,
             region_offset: 0,
             arrays: false,
@@ -156,16 +151,15 @@ impl LowerOpts {
     }
 
     /// [`LowerOpts::for_flow`] as the stage `lower` of `synthesize` runs it: the regions of the
-    /// adders (and of the array reads, with `datapath.array_marks`) go after the regions of the
-    /// design, from `arith_base`. The stage and the
-    /// pass test of `datapath` build their options here.
+    /// adders (and of the array reads, with `array_marks`) go after the regions of the
+    /// design, from `arith_base`. The stage and the pass test of `datapath` build their options
+    /// here.
     #[must_use]
-    pub fn in_flow(datapath: DatapathKnobs, arith_base: u32) -> Self {
-        let arrays = datapath.array_marks;
+    pub fn in_flow(array_marks: bool, arith_base: u32) -> Self {
         LowerOpts {
             arith_regions: Some(arith_base),
-            arrays,
-            ..LowerOpts::for_flow(datapath)
+            arrays: array_marks,
+            ..LowerOpts::for_flow()
         }
     }
 
@@ -175,22 +169,10 @@ impl LowerOpts {
     /// (`prove::prove_tree`, with the budgets `proof`); a tree that is not proved is lowered as
     /// chained adders.
     #[must_use]
-    pub fn for_golden(datapath: DatapathKnobs, proof: prove::TreeProof) -> Self {
+    pub fn for_golden(proof: prove::TreeProof) -> Self {
         LowerOpts {
             tree_proof: Some(proof),
-            ..LowerOpts::for_flow(datapath)
-        }
-    }
-}
-
-/// The options of the golden side of `synth.check`: no regions, the sums of plain addends as
-/// proved counter trees (`LowerOpts::for_golden`) with the default budgets of the knobs.
-impl From<DatapathKnobs> for LowerOpts {
-    fn from(datapath: DatapathKnobs) -> Self {
-        LowerOpts {
-            datapath,
-            tree_proof: Some(prove::TreeProof::default()),
-            ..LowerOpts::default()
+            ..LowerOpts::for_flow()
         }
     }
 }

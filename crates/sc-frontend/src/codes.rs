@@ -396,6 +396,12 @@ pub const VHDL_METAVALUE: Code = Code::note("RTL0457");
 pub const VHDL_DIVISION: Code = Code::note("RTL0458");
 /// Regions of VHDL sources between comment directives are skipped.
 pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
+/// An entry of the black boxes names an entity that several VHDL libraries have.
+pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
+/// The last of several architectures of an entity is used.
+pub const VHDL_ARCHITECTURE: Code = Code::note("RTL0466");
+/// The VHDL sources are too large for downto.
+pub const DOWNTO_SIZE: Code = Code::error("RTL0467");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1446,7 +1452,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DOWNTO_TOP,
         summary: "top entity or generic not found by downto",
-        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or the sources have several libraries and the top does not say which one it is in. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
+        explanation: "The top of `elaborate` is no entity or configuration of the VHDL sources, a value for a generic does not fit the top entity (it has no such generic, the value is no literal of its type, or the generic has two values), or several libraries of the sources have a unit of its name and the top does not say which one it is. A name is `entity` or `library.entity`. The message names the top or the generic. Severity: error.",
     },
     CodeInfo {
         code: DOWNTO_SETTING,
@@ -1482,6 +1488,21 @@ pub const CODES: &[CodeInfo] = &[
         code: VHDL_REGIONS_SKIPPED,
         summary: "regions of VHDL sources skipped",
         explanation: "The knob `frontend.translate_off` is on, so the text of VHDL sources between a comment `-- synthesis translate_off` and the next `-- synthesis translate_on` is not read. The first word of a directive is `synthesis`, `synopsys` or `pragma`, and the second one is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same words with `_on`. The message counts the regions. A directive without its other half is an error (`RTL0451`). Switch the knob off to have each region refused. Severity: note.",
+    },
+    CodeInfo {
+        code: VHDL_BLACK_BOX_LIBRARY,
+        summary: "black-box entry names entities of several VHDL libraries",
+        explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
+    },
+    CodeInfo {
+        code: VHDL_ARCHITECTURE,
+        summary: "the last of several architectures is used",
+        explanation: "An entity of VHDL has several architectures, and neither the instance nor a configuration names one. IEEE Std 1076-2008 then takes the most recently analysed architecture (7.3.3), which is the last one in the order of the sources. The place is that architecture, and the message lists all of them in this order. There is one note for an entity. Name the architecture, as in `entity work.e(rtl)`, or use a configuration to choose another one. Severity: note.",
+    },
+    CodeInfo {
+        code: DOWNTO_SIZE,
+        summary: "VHDL sources too large for downto",
+        explanation: "A VHDL source has more bytes than 32 bits can count, or there are more sources than the VHDL library `downto` has numbers for. The message names the source and its size, or says that there are too many. Split the source, or leave out the files that the design does not use. Severity: error.",
     },
 ];
 
@@ -1699,6 +1720,9 @@ mod tests {
             (VHDL_METAVALUE, "note"),
             (VHDL_DIVISION, "note"),
             (VHDL_REGIONS_SKIPPED, "note"),
+            (VHDL_BLACK_BOX_LIBRARY, "error"),
+            (VHDL_ARCHITECTURE, "note"),
+            (DOWNTO_SIZE, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

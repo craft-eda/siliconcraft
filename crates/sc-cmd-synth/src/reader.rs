@@ -25,10 +25,10 @@ pub(super) fn finish(
 }
 
 /// The diagnostics `diags` in their order, with equal notes as one: the first one, with the number
-/// of uses.
-pub(super) fn folded(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let key = |d: &Diagnostic| {
-        (d.severity() == Severity::Note).then(|| {
+/// of uses. One with a true beside it is of the object at its place and stays alone.
+pub(super) fn folded(diags: Vec<(Diagnostic, bool)>) -> Vec<Diagnostic> {
+    let key = |(d, is_of_object): &(Diagnostic, bool)| {
+        (d.severity() == Severity::Note && !is_of_object).then(|| {
             (
                 d.code().as_str().to_owned(),
                 d.payload.to_string(),
@@ -41,8 +41,10 @@ pub(super) fn folded(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
         *uses.entry(key).or_default() += 1;
     }
     let mut out = Vec::new();
-    for mut diag in diags {
-        if let Some(key) = key(&diag) {
+    for of in diags {
+        let key = key(&of);
+        let (mut diag, _) = of;
+        if let Some(key) = key {
             match uses.remove(&key) {
                 Some(1) => {}
                 Some(n) => diag.message = format!("{} ({n} uses)", diag.message),

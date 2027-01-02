@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-blast = { path = "../sc-blast" }
 sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
 sc-lrat = { path = "../sc-lrat" }

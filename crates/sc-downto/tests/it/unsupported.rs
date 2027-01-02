@@ -179,8 +179,6 @@ fn a_type_without_bits_is_refused_where_it_is_used() {
     );
 }
 
-/// Statements of an alternative or of a null range that is not elaborated (IEEE 1076-2008 11.9,
-/// 14.5.3) give nothing, also where they have no form.
 /// The warnings of `downto` come with the reason that there is no result, without those that only
 /// repeat it. One that belongs to an entity that stands for a cell repeats nothing.
 #[test]
@@ -242,6 +240,8 @@ fn a_refusal_has_the_warnings_beside_it() {
     );
 }
 
+/// Statements of an alternative or of a null range that is not elaborated (IEEE 1076-2008 11.9,
+/// 14.5.3) give nothing, also where they have no form.
 #[test]
 fn a_statement_counts_where_its_generate_statement_has_a_block() {
     let text = |n: u32| {

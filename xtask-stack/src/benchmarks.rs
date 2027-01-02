@@ -20,6 +20,7 @@
 //! of marking nothing. Without `git` the changes are kept with `known = false`, contained by no
 //! run, and `cargo xtask docs` prints a note.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1410,15 +1411,59 @@ pub(crate) fn generate_from(root: &Path, results: &Path, loader: &Loader) -> Res
         );
     }
     let changes = resolve_flow_changes(changes, history.as_deref())?;
-    let contains = |change: &str, run: &str| {
-        // Both are full hashes: the run's from `reachable`'s check, the change's from the parser.
-        run.len() == 40
-            && run.bytes().all(|b| b.is_ascii_hexdigit())
-            && git_code(root, &["merge-base", "--is-ancestor", change, run]) == Some(0)
-    };
+    let ancestry = Ancestry::new(|run| ancestors(root, run));
+    let contains = |change: &str, run: &str| ancestry.has(run, change);
     add_flow_changes(&mut out, changes, &contains);
     out.ppa_goals = Some(Goals::load(root)?);
     Ok(serde_json::to_string_pretty(&out)? + "\n")
+}
+
+/// Which commits a run holds: the history of each run is listed once, when it is first asked for.
+/// There are many flow changes for each run, and a `git` process for each pair of them took most of
+/// the time of the page.
+struct Ancestry<F> {
+    /// The commit and all its ancestors.
+    list: F,
+    seen: RefCell<BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl<F: Fn(&str) -> BTreeSet<String>> Ancestry<F> {
+    fn new(list: F) -> Self {
+        Self {
+            list,
+            seen: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// Whether `commit` is `run` or an ancestor of it.
+    fn has(&self, run: &str, commit: &str) -> bool {
+        let mut seen = self.seen.borrow_mut();
+        let all = seen
+            .entry(run.to_owned())
+            .or_insert_with(|| (self.list)(run));
+        all.contains(commit)
+    }
+}
+
+/// The commit `commit` and all its ancestors; none when `git` does not know it.
+fn ancestors(root: &Path, commit: &str) -> BTreeSet<String> {
+    // The text comes from a file: only a full hash is handed to the tool, never an option.
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return BTreeSet::new();
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-list", commit, "--"])
+        .output();
+    let Ok(out) = out else {
+        return BTreeSet::new();
+    };
+    if !out.status.success() {
+        return BTreeSet::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().map(str::to_owned).collect()
 }
 
 /// The hash and subject of every commit of HEAD, or `None` when `git` cannot list them.
@@ -2309,6 +2354,58 @@ stages = ["routing"]
         assert_eq!(kinds(&c), [("b", ChangeKind::Equiv)]);
         assert_eq!(c[0].from_status.as_deref(), Some("undecided"));
         assert_eq!(c[0].to_status.as_deref(), Some("different"));
+    }
+
+    /// The same answers as `git merge-base --is-ancestor`, on a history with a merge and a branch
+    /// that is not in it, with one listing for each run.
+    #[test]
+    fn the_history_of_a_run_is_listed_once_and_says_what_git_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let commit = |name: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", name]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let base = commit("base");
+        git(&["checkout", "-q", "-b", "side"]);
+        let side = commit("side");
+        git(&["checkout", "-q", "main"]);
+        let next = commit("next");
+        git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        let merge = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "-b", "other", &base]);
+        let other = commit("other");
+        let unknown = "0123456789012345678901234567890123456789".to_owned();
+        let all = [base, side, next, merge, other, unknown];
+        let listed = std::cell::Cell::new(0);
+        let ancestry = Ancestry::new(|run: &str| {
+            listed.set(listed.get() + 1);
+            ancestors(root, run)
+        });
+        let mut held = 0;
+        for run in &all {
+            for change in &all {
+                let want = git_code(root, &["merge-base", "--is-ancestor", change, run]) == Some(0);
+                assert_eq!(ancestry.has(run, change), want, "{change} in {run}");
+                held += u32::from(want);
+            }
+        }
+        assert_eq!(held, 11);
+        assert_eq!(listed.get(), all.len());
+        assert!(ancestors(root, "--help").is_empty());
+        assert!(ancestors(root, "main").is_empty());
     }
 
     #[test]

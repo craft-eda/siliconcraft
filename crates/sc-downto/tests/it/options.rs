@@ -98,6 +98,37 @@ fn a_deviation_from_the_standard_is_an_error_only_without_the_relaxed_rules() {
     assert_eq!(got, [("DT0905", Severity::Error)]);
 }
 
+/// A process waits for the index of `mem(i).f`, which the text of IEEE 1076-2008 10.2 leaves out.
+/// That is a deviation without a warning, and the strict mode has one error for the signal.
+#[test]
+fn an_index_that_a_process_has_to_wait_for_is_one_error_in_the_strict_mode() {
+    let sources = [work(
+        "entity top is port (i : in natural range 0 to 3; d : in bit_vector(3 downto 0);
+           q, r : out bit); end;
+         architecture a of top is type pair is record e, f : bit; end record;
+           type pairs is array (0 to 3) of pair; signal mem : pairs; begin
+           g : for k in 0 to 3 generate mem(k) <= (e => '0', f => d(k)); end generate;
+           q <= mem(i).f and mem(i).e;
+           process (all) begin r <= mem(i).f; end process;
+         end;",
+    )];
+    let found = word(&sources, "work", "top", Options::default()).unwrap();
+    assert_eq!(found.findings, []);
+    let strict = Options {
+        relaxed: false,
+        ..Options::default()
+    };
+    let result = word(&sources, "work", "top", strict).map_err(|refused| refused.failure);
+    let Err(Failure::Sources(findings)) = result else {
+        panic!("{result:#?}");
+    };
+    let got: Vec<_> = (findings.iter().map(|f| &f.diagnostic))
+        .map(|d| (d.code, d.severity, &sources[0].text[d.span.range.clone()]))
+        .collect();
+    let want = ("DT0921", Severity::Error, "i");
+    assert_eq!(got, [want, want]);
+}
+
 /// A design with `region` before a statement with an error when `end` is a name that is not there.
 fn with_region(region: &str, end: &str) -> String {
     format!(

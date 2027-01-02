@@ -34,6 +34,9 @@ pub(super) struct Stores {
     is_held: Vec<bool>,
     /// The value that the store in hand keeps.
     held: Option<Val>,
+    /// While it is worked out which bits of a latch its data writes: a number of bits that each
+    /// write to a part of it has or leaves out together, from a multiple of it up.
+    pub(super) unit: Option<u32>,
     /// For each region, which block of its `for` generate statement it is.
     pub(super) ordinals: Vec<usize>,
     /// For each process, how many process statements are before it in the order of elaboration,
@@ -85,6 +88,7 @@ impl Stores {
             first: 0,
             is_held,
             held: None,
+            unit: None,
             ordinals: ordinals(&du.unit.regions),
             statements: du
                 .unit
@@ -234,7 +238,7 @@ impl<'a> Body<'_, 'a> {
                     "no register or latch holds `{name}`, so its attribute `keep` has no effect"
                 ),
             };
-            self.log.note(NoteKind::Ignored, at, text);
+            self.log.note_object(NoteKind::Ignored, at, text);
         }
     }
 
@@ -312,7 +316,7 @@ impl<'a> Body<'_, 'a> {
                 "the initial value of `{}` has no effect: a register or latch starts unknown",
                 self.called(item)
             );
-            self.log.note(NoteKind::Ignored, at, text);
+            self.log.note_object(NoteKind::Ignored, at, text);
         }
         self.fill(holes, value, at)
     }
@@ -329,13 +333,13 @@ impl<'a> Body<'_, 'a> {
         let cells = cells.or_else(|e| self.refuse(at, e))?;
         if cells.iter().any(|c| is_meta(*c)) {
             let text = format!("`{}` has bits that nothing changes", self.called(item));
-            self.log.note(NoteKind::Undriven, at, text);
+            self.log.note_object(NoteKind::Undriven, at, text);
         }
         self.ops.driven(&cells, at)
     }
 
-    /// `if enable then s := data; end if;` A value kept in the data is a path of the latch around
-    /// itself while it is open.
+    /// `if enable then s := data; end if;` Where the data keeps bits, a latch is open only for
+    /// those that it writes.
     fn latch(
         &mut self,
         item: &Item,
@@ -344,16 +348,126 @@ impl<'a> Body<'_, 'a> {
         shape: &Rc<Shape>,
     ) -> R<ValueId> {
         let at = self.item_place(item);
-        if self.stores.is_held(data.index()) {
-            return self.refuse(at, "latch that keeps a part of its value while it is open");
+        let en = self.get(enable)?;
+        let en = self.word_of(&en, at)?;
+        let whole = shape.width();
+        if !self.stores.is_held(data.index()) {
+            let d = self.get(data)?;
+            let d = self.bits_of(&d, shape, at)?;
+            return self.one_latch(item, (0, whole), (en, d), at);
         }
-        let (en, d) = (self.get(enable)?, self.get(data)?);
-        let (en, d) = (self.word_of(&en, at)?, self.bits_of(&d, shape, at)?);
-        let name = self.stored_name(item, 0, shape.width(), None, at)?;
+        let (kept, unit) = self.kept_bits(data, shape, at)?;
+        // What a latch gets while it is closed has no effect.
+        let free = self.ops.undef(whole, at)?;
+        let d = self.data(data, free, shape, at)?;
+        let mut latches = Vec::with_capacity((whole / unit) as usize);
+        for low in (0..whole).step_by(unit as usize) {
+            let kept = self.ops.extract(kept, low, 1, at)?;
+            let written = self.ops.not(kept, at)?;
+            let en = self.ops.nary(OpKind::And, &[en, written], at)?;
+            let d = self.ops.extract(d, low, unit, at)?;
+            latches.push(self.one_latch(item, (low, unit), (en, d), at)?);
+        }
+        latches.reverse();
+        self.ops.concat(&latches, at)
+    }
+
+    /// The latch of the `width` bits from bit `low` up of an item.
+    fn one_latch(
+        &mut self,
+        item: &Item,
+        (low, width): (u32, u32),
+        (en, d): (ValueId, ValueId),
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let name = self.stored_name(item, low, width, None, at)?;
         let name = name.as_str();
         let q = self.ops.value(OpSpec::Latch { name, en, d }, at)?;
         self.keep(item, q)?;
         Ok(q)
+    }
+
+    /// The bits of the expression `data` of a store whose value is `held`.
+    fn data(
+        &mut self,
+        data: ExprId,
+        held: ValueId,
+        shape: &Rc<Shape>,
+        at: Place<'_>,
+    ) -> R<ValueId> {
+        let made = self.hold(&[data], Val::new(Node::Word(held), Rc::clone(shape)));
+        let word = self.get(data).and_then(|d| self.bits_of(&d, shape, at));
+        for i in made {
+            self.made[i] = None;
+        }
+        self.stores.held = None;
+        word
+    }
+
+    /// Which bits the data of a latch keeps, as a value with a 1 for each, and a number of bits
+    /// that are all written or all kept, from each multiple of it up.
+    ///
+    /// The data is worked out with ones for the value that the latch keeps and zeros for each one
+    /// that it gets, so a 1 is a bit that is kept.
+    fn kept_bits(&mut self, data: ExprId, shape: &Rc<Shape>, at: Place<'_>) -> R<(ValueId, u32)> {
+        if !self.stays(data) {
+            return self.refuse(at, "latch that reads its own value while it is open");
+        }
+        let ones = self.ops.bits(shape.width(), |_| true, at)?;
+        self.stores.unit = Some(shape.width());
+        let kept = self.data(data, ones, shape, at);
+        let unit = self.stores.unit.take().unwrap_or(1);
+        Ok((kept?, unit))
+    }
+
+    /// Whether each element that the data of a latch keeps stays in its place, and nothing else
+    /// reads one.
+    fn stays(&self, data: ExprId) -> bool {
+        let is_held = |e: &ExprId| self.stores.is_held(e.index());
+        let (mut seen, mut operands) = (BTreeSet::new(), Vec::new());
+        let mut todo = vec![data];
+        while let Some(expr) = todo.pop() {
+            if !is_held(&expr) || !seen.insert(expr.index()) {
+                continue;
+            }
+            let kind = &self.word.exprs[expr.index()].kind;
+            let before = todo.len();
+            match kind {
+                ExprKind::Hold => {}
+                ExprKind::Update { base, .. } => todo.push(*base),
+                ExprKind::Select { arms, otherwise } => {
+                    todo.extend(arms.iter().map(|arm| arm.value).chain([*otherwise]));
+                }
+                ExprKind::Case { alternatives, .. } => {
+                    todo.extend(alternatives.iter().map(|a| a.value));
+                }
+                _ => return false,
+            }
+            operands.clear();
+            kind.operands(&mut operands);
+            let held = operands.iter().filter(|e| is_held(e)).count();
+            if held > todo[before..].iter().filter(|e| is_held(e)).count() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The value of an operand that gives bits to the value of its user: zeros while it is worked
+    /// out which bits a latch keeps, if it is not what the latch keeps.
+    pub(super) fn copied_of(&mut self, id: ExprId, at: Place<'_>) -> R<Val> {
+        let val = self.get(id)?;
+        if self.stores.unit.is_none() || self.stores.is_held(id.index()) {
+            return Ok(val);
+        }
+        let node = match val.node {
+            Node::Number(_) => Node::Number(0),
+            Node::Null => Node::Null,
+            Node::Word(_) | Node::Net { .. } => {
+                Node::Word(self.ops.number(0, val.shape.width(), at)?)
+            }
+        };
+        Ok(Val { node, ..val })
     }
 
     /// `if c1 then s := v1; elsif EDGE then s := data; end if;`

@@ -705,15 +705,154 @@ fn a_store_without_a_form_is_refused() {
             "{body}\n{all:#?}"
         );
     }
-    let latch = top(
-        "e, d : in std_ulogic; a : in natural range 0 to 3; q : out std_ulogic_vector(3 downto 0)",
+}
+
+/// A latch is open only for the bits that its data writes: one latch for each part that a write has
+/// or leaves out as a whole.
+#[test]
+fn a_latch_keeps_the_bits_that_its_data_does_not_write() {
+    let ports =
+        "e, f : in std_ulogic; a : in natural range 0 to 3; d : in std_ulogic_vector(2 downto 0);
+                 q : out std_ulogic_vector(5 downto 0)";
+    check(
+        ports,
         "",
-        "process (all) begin if e then q(a) <= d; end if; end process;",
+        "process (all) begin if e then q(a + 2 downto a) <= d; if f then q(5) <= '1'; end if;
+         end if; end process;",
+        &[
+            (&[("e", 1), ("d", 0b101)], &[("q", 0b00_0101)]),
+            (&[("a", 3)], &[("q", 0b10_1101)]),
+            (&[("d", 0b010)], &[("q", 0b01_0101)]),
+            (&[("e", 0), ("d", 0b111), ("f", 1)], &[("q", 0b01_0101)]),
+            (&[("a", 1)], &[("q", 0b01_0101)]),
+            (&[("e", 1)], &[("q", 0b11_1111)]),
+        ],
     );
-    assert_eq!(
-        refused(&latch, "top"),
-        ["latch that keeps a part of its value while it is open @ q(a) <= d;"]
+    let rows = top(
+        "e : in std_ulogic; a, b : in natural range 0 to 3; d : in std_ulogic_vector(7 downto 0);
+         q : out std_ulogic_vector(7 downto 0)",
+        "type rows is array (0 to 3) of std_ulogic_vector(7 downto 0); signal r : rows;",
+        "process (all) begin if e then r(a) <= d; end if; end process; q <= r(b);",
     );
+    let found = run("top", &rows);
+    let names = [0, 1, 2, 3].map(|i| format!("r[{i}][7:0]"));
+    assert_eq!(stores(&found.ir), names);
+    let mut machine = Machine::new(&found.ir);
+    for (a, d) in [(0, 17), (1, 34), (2, 51), (3, 68), (1, 85)] {
+        for (name, value) in [("a", a), ("d", d), ("e", 1)] {
+            machine.set(name, value);
+        }
+        machine.step();
+        machine.set("e", 0);
+        machine.step();
+    }
+    for (b, want) in [(0, 17), (1, 85), (2, 51), (3, 68)] {
+        machine.set("b", b);
+        machine.step();
+        assert_eq!(machine.get("q"), want);
+    }
+}
+
+/// The parts that a write has as a whole are no wider than its steps: an element, the place of a
+/// field and the step of a slice.
+#[test]
+fn a_latch_has_a_part_for_each_step_of_a_write() {
+    let types = "type item is record a : std_ulogic_vector(1 downto 0);
+           b : std_ulogic_vector(3 downto 0); end record;
+         type items is array (0 to 1) of item; signal r : items; signal v : std_ulogic_vector(0 to 7);
+         type rows is array (0 to 3) of std_ulogic_vector(0 to 1); signal w : rows;";
+    for (target, count, want) in [
+        ("v(a to a + 3)", 8, 0b0111_1000),
+        ("v(4 * (a mod 2) to 4 * (a mod 2) + 3)", 8, 0b0000_1111),
+        ("r(a mod 2).b", 6, 0b0011_1100_0000),
+        ("r(a mod 2).a", 6, 0b1100_0000_0000),
+        ("w(a to a + 1)", 4, 0b0011_1100),
+    ] {
+        let (name, _) = target.split_once('(').unwrap();
+        let (width, all) = match name {
+            "r" => (12, "r(1).a & r(1).b & r(0).a & r(0).b"),
+            "v" => (8, "v"),
+            _ => (8, "w(0) & w(1) & w(2) & w(3)"),
+        };
+        let data = match name {
+            "w" => "(0 to 1 => \"11\")",
+            _ => "(others => '1')",
+        };
+        let text = top(
+            &format!(
+                "e : in std_ulogic; a : in natural range 0 to 4;
+                 q : out std_ulogic_vector({} downto 0)",
+                width - 1
+            ),
+            types,
+            &format!(
+                "process (all) begin if e then {target} <= {data}; end if; end process; q <= {all};"
+            ),
+        );
+        let found = run("top", &text);
+        assert_eq!(stores(&found.ir).len(), count, "{target}");
+        let mut machine = Machine::new(&found.ir);
+        machine.set("a", 1);
+        machine.set("e", 1);
+        machine.step();
+        assert_eq!(machine.get("q"), want, "{target}");
+    }
+}
+
+/// A branch that writes all of the latch keeps nothing, whatever the other ones do.
+#[test]
+fn a_latch_is_open_as_a_whole_in_a_branch_that_writes_it_all() {
+    for body in [
+        "if a = 0 then q(n) <= d(0); else q <= d; end if;",
+        "if a = 1 then q <= d; else q(n) <= d(0); end if;",
+        "case a is when 0 => q(n) <= d(0); when others => q <= d; end case;",
+        "case a is when 1 => q <= d; when others => q(n) <= d(0); end case;",
+    ] {
+        check(
+            "e : in std_ulogic; a : in natural range 0 to 1; n : in natural range 0 to 3;
+             d : in std_ulogic_vector(3 downto 0); q : out std_ulogic_vector(3 downto 0)",
+            "",
+            &format!("process (all) begin if e then {body} end if; end process;"),
+            &[
+                (&[("e", 1), ("a", 1), ("d", 0b1010)], &[("q", 0b1010)]),
+                (&[("d", 0b0101)], &[("q", 0b0101)]),
+                (&[("a", 0), ("n", 1)], &[("q", 0b0111)]),
+                (&[("d", 0b1110), ("n", 2)], &[("q", 0b0011)]),
+                (&[("e", 0), ("n", 3), ("d", 0b1111)], &[("q", 0b0011)]),
+            ],
+        );
+    }
+}
+
+/// What is next to the array of the slice keeps its value, also where a bound is outside the array,
+/// which is an error (IEEE 1076-2008 8.5).
+#[test]
+fn a_write_to_a_slice_stays_in_its_array() {
+    let text = top(
+        "c : in std_ulogic; n : in natural range 0 to 7; m : in natural range 0 to 3;
+         d : in std_ulogic_vector(2 downto 0); q : out std_ulogic_vector(15 downto 0);
+         x, z : out std_ulogic; y : out std_ulogic_vector(3 downto 0)",
+        "type rows is array (0 to 3) of std_ulogic_vector(3 downto 0); signal w : rows;
+         type item is record a : std_ulogic; b : std_ulogic_vector(3 downto 0); c : std_ulogic;
+         end record; signal r : item;",
+        "process (c) begin if rising_edge(c) then
+           w(m)(n + 2 downto n) <= d; r.b(n + 2 downto n) <= d; end if; end process;
+         q <= w(3) & w(2) & w(1) & w(0); x <= r.a; y <= r.b; z <= r.c;",
+    );
+    let found = run("top", &text);
+    let mut machine = Machine::new(&found.ir);
+    machine.set("d", 7);
+    for n in 0..8 {
+        for (name, value) in [("m", 1), ("n", n), ("c", 1)] {
+            machine.set(name, value);
+        }
+        machine.step();
+        assert_eq!(machine.get("q") & 0xff0f, 0, "{n}");
+        machine.set("c", 0);
+        machine.step();
+    }
+    assert_eq!(machine.get("q"), 0x00f0);
+    assert_eq!(machine.get("y"), 0xf);
 }
 
 #[test]

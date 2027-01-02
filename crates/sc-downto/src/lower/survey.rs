@@ -33,7 +33,8 @@ impl Body<'_, '_> {
             let text = format!(
                 "enumeration type `{short}` uses binary encoding ({bits} bits, {literals} literals)"
             );
-            self.log.note(NoteKind::Encoding, self.place(span), text);
+            self.log
+                .note_object(NoteKind::Encoding, self.place(span), text);
         }
         self.survey_ports();
         self.survey_regions();
@@ -216,7 +217,7 @@ impl Body<'_, '_> {
             let text = format!(
                 "the initial value of signal `{name}` has no effect where the signal is driven"
             );
-            self.log.note(NoteKind::Ignored, at, text);
+            self.log.note_object(NoteKind::Ignored, at, text);
         }
         // With a refusal that is the cause.
         if is_open && self.word.refusals.is_empty() {

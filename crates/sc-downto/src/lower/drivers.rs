@@ -354,7 +354,7 @@ impl<'a> Body<'_, 'a> {
             (tri, []) => {
                 let sites: Vec<_> = ways.iter().map(|(d, _)| self.site(*d)).collect();
                 let note = tri_merge::merged(name, bits, &sites);
-                self.log.note(NoteKind::Merged, at, note.message);
+                self.log.note_object(NoteKind::Merged, at, note.message);
                 let ops = &mut self.ops;
                 let value = tri_merge::merge(tri, width, &mut |spec| ops.built(spec, at));
                 Ok((self.ops.done(value)?, true))
@@ -367,7 +367,7 @@ impl<'a> Body<'_, 'a> {
                     bits.0,
                     on.len()
                 );
-                self.log.note(NoteKind::Merged, at, text);
+                self.log.note_object(NoteKind::Merged, at, text);
                 Ok((*first, false))
             }
             (_, [(first, _), ..]) => {

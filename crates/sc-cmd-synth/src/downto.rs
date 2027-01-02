@@ -11,9 +11,9 @@ use sc_downto::{
     VhdlStd,
 };
 use sc_frontend::codes::{
-    DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_TOP, DOWNTO_UNSUPPORTED, DOWNTO_WARNING,
-    RTL0301, VHDL_DIVISION, VHDL_DRIVERS_MERGED, VHDL_ENUM_BINARY, VHDL_METAVALUE,
-    VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
+    DOWNTO_ERROR, DOWNTO_FAULT, DOWNTO_SETTING, DOWNTO_SIZE, DOWNTO_TOP, DOWNTO_UNSUPPORTED,
+    DOWNTO_WARNING, RTL0301, VHDL_ARCHITECTURE, VHDL_DIVISION, VHDL_DRIVERS_MERGED,
+    VHDL_ENUM_BINARY, VHDL_METAVALUE, VHDL_REGIONS_SKIPPED, VHDL_RELAXED, VHDL_UNDRIVEN,
 };
 use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{Lowered, Peaks};
@@ -23,7 +23,7 @@ use sc_kernel::Ctx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::elaborate::{ElaborateParams, Elaborated, sources};
+use super::elaborate::{ElaborateParams, Elaborated, is_identifier, sources};
 use super::reader::{finish, folded, span};
 
 /// The `format` member of every request.
@@ -138,9 +138,9 @@ impl Request {
     ///
     /// # Errors
     /// Every reason that there is no Word IR, in the order of the sources: `RTL0448`, `RTL0451` to
-    /// `RTL0454`, or a code of a component or an entity that stands for a library cell. The warnings
-    /// of `downto` are among them (`RTL0449`), and the note of the relaxed rules (`RTL0450`) is
-    /// first.
+    /// `RTL0454`, `RTL0467`, or a code of a component or an entity that stands for a library cell.
+    /// The warnings of `downto` are among them (`RTL0449`), and the notes of the relaxed rules
+    /// (`RTL0450`) and of the skipped regions (`RTL0459`) are first.
     pub fn read(&self, library: Library<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         let (of, entity) = self.top().map_err(|e| vec![e])?;
         let sources = self.sources.iter();
@@ -169,25 +169,27 @@ impl Request {
                            are accepted, some of them with a warning";
             diags.push(Diagnostic::new(VHDL_RELAXED, message));
         }
-        match sc_downto::word(&sources, of, entity, options) {
+        let read = sc_downto::word(&sources, of, entity, options);
+        let skipped = read
+            .as_ref()
+            .map_or_else(|r| r.skipped, |done| done.skipped);
+        if skipped > 0 {
+            let regions = if skipped == 1 { "region" } else { "regions" };
+            let message = format!(
+                "text between a start and an end comment is skipped: {skipped} {regions} skipped"
+            );
+            diags.push(Diagnostic::new(VHDL_REGIONS_SKIPPED, message));
+        }
+        match read {
             Ok(done) => {
-                if done.skipped > 0 {
-                    let regions = if done.skipped == 1 {
-                        "region"
-                    } else {
-                        "regions"
-                    };
-                    let message = format!(
-                        "text between a start and an end comment is skipped: {} {regions} skipped",
-                        done.skipped
-                    );
-                    diags.push(Diagnostic::new(VHDL_REGIONS_SKIPPED, message));
-                }
                 let findings = done.findings.into_iter().map(|f| places.finding(f));
+                let others = done.unused.into_iter().chain(done.pads);
+                let others = others.map(|d| places.placed(d));
+                let all = findings
+                    .chain(others)
+                    .map(|(order, diag)| (order, diag, false));
                 let notes = done.notes.into_iter().map(|n| places.note(n));
-                diags.extend(in_order(findings.chain(notes).collect()));
-                diags.extend(done.unused);
-                diags.extend(done.pads);
+                diags.extend(in_order(all.chain(notes).collect()));
                 Ok(Lowered {
                     ir: done.ir,
                     tops: vec![done.top],
@@ -203,8 +205,8 @@ impl Request {
         }
     }
 
-    /// The library and the entity of the top.
-    fn top(&self) -> Result<(&str, &str), Diagnostic> {
+    /// The library of the top, if it names one, and the entity.
+    fn top(&self) -> Result<(Option<&str>, &str), Diagnostic> {
         let setting = |message: String| Err(Diagnostic::new(DOWNTO_SETTING, message));
         if self.options.std != VhdlStd::Vhdl2008 {
             return setting(format!(
@@ -221,25 +223,9 @@ impl Request {
             ));
         };
         // A dot in an extended identifier is a part of the name.
-        if !top.starts_with('\\')
-            && let Some(names) = top.split_once('.')
-        {
-            return Ok(names);
-        }
-        let mut libraries: Vec<&str> = self.sources.iter().map(|s| &*s.library).collect();
-        libraries.sort_unstable();
-        libraries.dedup();
-        match libraries.as_slice() {
-            [] => Ok(("work", top)),
-            [library] => Ok((library, top)),
-            _ => Err(Diagnostic::new(
-                DOWNTO_TOP,
-                format!(
-                    "the top `{top}` names no library, and the sources have several: {}; name it \
-                     as `library.entity`",
-                    libraries.join(", ")
-                ),
-            )),
+        match top.split_once('.') {
+            Some((library, entity)) if !top.starts_with('\\') => Ok((Some(library), entity)),
+            _ => Ok((None, top)),
         }
     }
 }
@@ -250,7 +236,9 @@ impl Request {
 /// As [`Request::read`], the errors of the command for its parameters, of the cancellation, and of
 /// the passes after the reading. The design is then as it was.
 pub fn elaborate(ctx: &mut Ctx, p: &ElaborateParams) -> Result<Elaborated, Diagnostic> {
-    let (generics, black_boxes) = p.checked()?;
+    // An entry names an entity as `top` does: `entity` or `library.entity`.
+    let is_entity = |name: &str| name.splitn(2, '.').all(is_identifier);
+    let (generics, black_boxes) = p.checked(is_entity)?;
     let snap = ctx.db.snapshot();
     let design = &snap.design;
     let rtl = sources(design)?;
@@ -274,18 +262,22 @@ pub fn elaborate(ctx: &mut Ctx, p: &ElaborateParams) -> Result<Elaborated, Diagn
 /// `downto` brings with it are after the sources.
 type Order = (usize, usize, usize);
 
-/// Diagnostics with their places in the order of the sources.
-type Ordered = Vec<(Order, Diagnostic)>;
+/// The diagnostics in the order of their places and [`folded`], where the flag stands for an object.
+fn in_order(mut diags: Vec<(Order, Diagnostic, bool)>) -> Vec<Diagnostic> {
+    diags.sort_by_key(|(order, ..)| *order);
+    let diags = diags
+        .into_iter()
+        .map(|(_, diag, is_of_object)| (diag, is_of_object));
+    folded(diags.collect())
+}
 
-/// The diagnostics in the order of their places and [`folded`].
-fn in_order(mut diags: Ordered) -> Vec<Diagnostic> {
-    diags.sort_by_key(|(order, _)| *order);
-    folded(diags.into_iter().map(|(_, diag)| diag).collect())
+/// The name of a file that `downto` brings with it, for the end of a message.
+fn bundled(path: &str) -> String {
+    format!("(in `{path}` of `downto`)")
 }
 
 /// The sources by position and by path.
 struct Places<'a> {
-    sources: &'a [Source<'a>],
     positions: BTreeMap<&'a str, usize>,
 }
 
@@ -293,7 +285,7 @@ impl<'a> Places<'a> {
     fn new(sources: &'a [Source<'a>]) -> Self {
         let paths = sources.iter().map(|s| s.path);
         let positions = paths.enumerate().map(|(at, path)| (path, at)).collect();
-        Places { sources, positions }
+        Places { positions }
     }
 
     /// The diagnostic `code` at the bytes `range` of `path`, which the message names when the file
@@ -309,7 +301,7 @@ impl<'a> Places<'a> {
         let diag = if position.is_some() {
             Diagnostic::new(code, message).at(span(path, range))
         } else {
-            Diagnostic::new(code, format!("{message} (in `{path}` of `downto`)"))
+            Diagnostic::new(code, format!("{message} {}", bundled(path)))
         };
         (order, diag)
     }
@@ -323,19 +315,22 @@ impl<'a> Places<'a> {
         };
         let mut message = d.message;
         let mut more: Vec<Location> = Vec::new();
-        for (at, text) in d.related {
+        for ((at, text), path) in d.related.into_iter().zip(&finding.related) {
             message = format!("{message}; {text}");
-            let source = usize::try_from(at.source.0).ok();
-            let source = source.and_then(|at| self.sources.get(at));
-            more.extend(source.map(|source| span(source.path, at.range)));
+            if self.positions.contains_key(&**path) {
+                more.push(span(&**path, at.range));
+            } else {
+                message = format!("{message} {}", bundled(path));
+            }
         }
         let (order, diag) = self.at(code, message, (&finding.path, d.span.range));
         let diag = diag.with_payload(json!({"downto": d.code}));
         (order, more.into_iter().fold(diag, Diagnostic::at))
     }
 
-    fn note(&self, note: Note) -> (Order, Diagnostic) {
+    fn note(&self, note: Note) -> (Order, Diagnostic, bool) {
         let code = match note.kind {
+            NoteKind::Architecture => VHDL_ARCHITECTURE,
             NoteKind::Encoding => VHDL_ENUM_BINARY,
             NoteKind::Ignored => RTL0301,
             NoteKind::Undriven => VHDL_UNDRIVEN,
@@ -343,7 +338,8 @@ impl<'a> Places<'a> {
             NoteKind::Comparison | NoteKind::Metavalue => VHDL_METAVALUE,
             NoteKind::Division => VHDL_DIVISION,
         };
-        self.at(code, note.message, (&note.path, note.range))
+        let (order, diag) = self.at(code, note.message, (&note.path, note.range));
+        (order, diag, note.is_of_object)
     }
 
     fn unsupported(&self, found: Unsupported) -> (Order, Diagnostic) {
@@ -352,10 +348,18 @@ impl<'a> Places<'a> {
     }
 
     /// The reasons of `refused`, with at least one error, and the findings beside them.
-    fn refused(&self, Refused { failure, findings }: Refused) -> Vec<Diagnostic> {
-        let mut all: Ordered = findings.into_iter().map(|f| self.finding(f)).collect();
+    fn refused(&self, refused: Refused) -> Vec<Diagnostic> {
+        let Refused {
+            failure,
+            cells,
+            findings,
+            skipped: _,
+        } = refused;
+        let mut all: Vec<_> = findings.into_iter().map(|f| self.finding(f)).collect();
+        all.extend(cells.into_iter().map(|d| self.placed(d)));
         match failure {
             Failure::Request(why) => all.push(self.placed(Diagnostic::new(DOWNTO_TOP, why))),
+            Failure::Size(why) => all.push(self.placed(Diagnostic::new(DOWNTO_SIZE, why))),
             Failure::Sources(findings) => {
                 let is_error = |f: &Finding| f.diagnostic.severity == Severity::Error;
                 if !findings.iter().any(is_error) {
@@ -373,7 +377,8 @@ impl<'a> Places<'a> {
             Failure::Word(diag) => all.push(self.placed(diag)),
             Failure::Internal(why) => all.push(self.placed(Diagnostic::new(DOWNTO_FAULT, why))),
         }
-        in_order(all)
+        let all = all.into_iter().map(|(order, diag)| (order, diag, false));
+        in_order(all.collect())
     }
 
     /// A diagnostic with the order of its first place. One without a place is before the others.
@@ -430,6 +435,15 @@ mod tests {
         assert_eq!(
             said(Failure::Internal(why.clone())),
             [("RTL0454".to_owned(), why, vec![])]
+        );
+    }
+
+    #[test]
+    fn sources_that_are_too_large_have_a_code_of_their_own() {
+        let why = "too many source files".to_owned();
+        assert_eq!(
+            said(Failure::Size(why.clone())),
+            [("RTL0467".to_owned(), why, vec![])]
         );
     }
 

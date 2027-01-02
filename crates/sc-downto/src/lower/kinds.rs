@@ -85,6 +85,17 @@ impl Kinds {
         })
     }
 
+    /// Those of the value `v` of `width` bits: `old` with `new` in every element.
+    fn written(v: ValueId, width: usize, old: Option<&Self>, new: &Rc<[u16]>) -> Option<Self> {
+        let none = || Self {
+            of: v,
+            bits: vec![0; width].into(),
+            written: None,
+            all: 0,
+        };
+        old.cloned().unwrap_or_else(none).write(v, new)
+    }
+
     /// Those of the value `v`, which has the bits of one of the two.
     fn either(&self, v: ValueId, other: &Self) -> Option<Self> {
         if self.of == other.of {
@@ -117,6 +128,15 @@ impl Known {
     pub(super) fn get(&self, v: ValueId) -> Option<&Kinds> {
         self.of.get(&v)?.as_ref()
     }
+}
+
+/// For each bit of an element of `width` bits the sets `of` of it in any element.
+fn of_element(of: impl Iterator<Item = u16>, width: usize) -> Rc<[u16]> {
+    let mut out = vec![0; width];
+    for (i, k) in of.enumerate() {
+        out[i % width] |= k;
+    }
+    out.into()
 }
 
 /// For each bit what the bits from it up, or those up to it, can bring there.
@@ -177,6 +197,13 @@ impl Ops<'_> {
             };
             return Kinds::new(v, vec![all; width].into());
         }
+        if let (Some(put), [base, new]) = (self.put_in(v), &*of) {
+            let Some(new) = new else {
+                return base.clone();
+            };
+            let new = of_element(new.iter(), put.elem as usize);
+            return Kinds::written(v, width, base.as_ref(), &new);
+        }
         let op = self.ir.value_op(v);
         let widths: Vec<usize> = args.iter().map(|a| self.width(*a) as usize).collect();
         let op_kind = self.ir.op_kind(op);
@@ -209,14 +236,7 @@ impl Ops<'_> {
                 let Some(new) = new else {
                     return a.clone();
                 };
-                let none = || Kinds {
-                    of: v,
-                    bits: vec![0; width].into(),
-                    written: None,
-                    all: 0,
-                };
-                let new: Rc<[u16]> = new.iter().collect();
-                return a.clone().unwrap_or_else(none).write(v, &new);
+                return Kinds::written(v, width, a.as_ref(), &new.iter().collect());
             }
             (OpKind::Shiftx, [Some(a), None]) => {
                 let above = self.kinds_above(a);
@@ -238,22 +258,15 @@ impl Ops<'_> {
     /// Those of `v`, an element of the table with the sets `table` at a moving index.
     fn element_kinds(&mut self, v: ValueId, table: &Kinds) -> Option<Kinds> {
         let width = self.width(v) as usize;
-        let over = |sets: &mut dyn Iterator<Item = u16>| -> Rc<[u16]> {
-            let mut out = vec![0; width];
-            for (i, k) in sets.enumerate() {
-                out[i % width] |= k;
-            }
-            out.into()
-        };
         let written = match &table.written {
-            Some(w) if w.len() != width => return Kinds::new(v, over(&mut table.iter())),
+            Some(w) if w.len() != width => return Kinds::new(v, of_element(table.iter(), width)),
             written => written.as_ref(),
         };
         let key = (table.of, width);
         let kinds = self.metas.kinds.elements.entry(key);
         let kinds = kinds.or_insert_with(|| Kinds {
             of: v,
-            bits: over(&mut table.bits.iter().copied()),
+            bits: of_element(table.bits.iter().copied(), width),
             written: None,
             all: table.bits.iter().fold(0, |all, k| all | k),
         });

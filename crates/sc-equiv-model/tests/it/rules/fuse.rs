@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::aig::Node as ANode;
 use sc_equiv_model::aig::{Aig, AigBuilder, Lit};
+use sc_equiv_model::blast::fuse::{TermKind, shapes};
 use sc_equiv_model::blast::{Encoding, XLit, comb_fused};
 use sc_equiv_model::ir::{Bits4, Module, Node, Op, Sig, SigId};
 use sc_equiv_model::rules::Rules;
@@ -569,7 +570,513 @@ pub fn cases(w: u32) -> Vec<Case> {
             Box::new(move |i| i[0].wrapping_add(i[1]) & m),
         ));
     }
+    if w >= 3 {
+        // Exact extensions: the sum of two narrow values under an extension fits its width, so
+        // it joins the outer sum (the unsigned, the signed and the product form).
+        let h = w - 2;
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(h), x.sig(h), x.sig(w));
+        let (za, zb) = (x.ext(a, w - 1, false), x.ext(b, w - 1, false));
+        let s = x.add(za, zb, w - 1);
+        let e = x.ext(s, w, false);
+        let y = x.add(e, c, w);
+        v.push(x.finish(
+            "zext(za+zb)+c",
+            y,
+            &[a, b, c],
+            Box::new(move |i| (i[0] + i[1]).wrapping_add(i[2]) & m),
+        ));
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(h), x.sig(h), x.sig(w));
+        let (sa, sb) = (x.ext(a, w - 1, true), x.ext(b, w - 1, true));
+        let s = x.add(sa, sb, w - 1);
+        let e = x.ext(s, w, true);
+        let y = x.sub(c, e, w);
+        v.push(x.finish(
+            "c-sext(sa+sb)",
+            y,
+            &[a, b, c],
+            Box::new(move |i| {
+                let t = sext(i[0], h, w).wrapping_add(sext(i[1], h, w));
+                i[2].wrapping_sub(t) & m
+            }),
+        ));
+        let (pa, pb) = ((w - 1) / 2, (w - 1) - (w - 1) / 2);
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(pa), x.sig(pb), x.sig(w));
+        let (za, zb) = (x.ext(a, w - 1, false), x.ext(b, w - 1, false));
+        let p = x.mul(za, zb, w - 1);
+        let e = x.ext(p, w, false);
+        let y = x.add(e, c, w);
+        v.push(x.finish(
+            "zext(za*zb)+c",
+            y,
+            &[a, b, c],
+            Box::new(move |i| (i[0] * i[1]).wrapping_add(i[2]) & m),
+        ));
+    }
     v
+}
+
+/// One case of the exact extension join with the kinds of the addends of the trees it makes.
+pub struct JoinCase {
+    pub case: Case,
+    /// For each tree in node order, its addends (kind, shift, subtracted).
+    pub trees: Vec<Vec<(TermKind, u32, bool)>>,
+}
+
+/// The cases of the rule: a `zext` or `sext` of a one-reader `add`, `sub`, `neg`, `mul` or
+/// constant `shl` tree joins the outer sum when the integer value of the tree lies in the range
+/// of its width, and stays an addend when it does not. Each case has the reference value and the
+/// trees that the rule makes.
+pub fn join_cases() -> Vec<JoinCase> {
+    use TermKind::{Plain, Product, Sext, Zext};
+    let mut v = Vec::new();
+    let mut push = |case: Case, trees: Vec<Vec<(TermKind, u32, bool)>>| {
+        v.push(JoinCase { case, trees });
+    };
+    // Joins: the sum of two 2-bit values in 3 bits, read by a 6 bit sum.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(2), x.sig(2), x.sig(6));
+        let (za, zb) = (x.ext(a, 3, false), x.ext(b, 3, false));
+        let s = x.add(za, zb, 3);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: zext(a+b)+c",
+                y,
+                &[a, b, c],
+                Box::new(|i| (i[0] + i[1] + i[2]) & 63),
+            ),
+            vec![vec![(Zext, 0, false), (Zext, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // The small FMA: a 4x4 product zero extended into a shifted 10 bit sum with an addend and a
+    // carry-in.
+    {
+        let mut x = B::new();
+        let (a, b, c, ci) = (x.sig(4), x.sig(4), x.sig(10), x.sig(1));
+        let (za, zb) = (x.ext(a, 8, false), x.ext(b, 8, false));
+        let p = x.mul(za, zb, 8);
+        let zp = x.ext(p, 10, false);
+        let sh = x.shl(zp, 2, 10);
+        let s = x.add(sh, c, 10);
+        let zc = x.ext(ci, 10, false);
+        let y = x.add(s, zc, 10);
+        push(
+            x.finish(
+                "join: small fma",
+                y,
+                &[a, b, c, ci],
+                Box::new(|i| ((i[0] * i[1]) << 2).wrapping_add(i[2]).wrapping_add(i[3]) & 1023),
+            ),
+            vec![vec![
+                (Product, 2, false),
+                (Plain, 0, false),
+                (Zext, 0, false),
+            ]],
+        );
+    }
+    // A popcount of four bits: pairs of bits, then the pairs.
+    {
+        let mut x = B::new();
+        let bits: Vec<SigId> = (0..4).map(|_| x.sig(1)).collect();
+        let z: Vec<SigId> = bits.iter().map(|b| x.ext(*b, 2, false)).collect();
+        let s1 = x.add(z[0], z[1], 2);
+        let s2 = x.add(z[2], z[3], 2);
+        let (e1, e2) = (x.ext(s1, 3, false), x.ext(s2, 3, false));
+        let y = x.add(e1, e2, 3);
+        push(
+            x.finish(
+                "join: popcount",
+                y,
+                &bits,
+                Box::new(|i| i.iter().sum::<u64>()),
+            ),
+            vec![vec![(Zext, 0, false); 4]],
+        );
+    }
+    // Signed: the sum of two signed 2-bit values in 3 bits, sign extended, subtracted.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(2), x.sig(2), x.sig(6));
+        let (sa, sb) = (x.ext(a, 3, true), x.ext(b, 3, true));
+        let s = x.add(sa, sb, 3);
+        let e = x.ext(s, 6, true);
+        let y = x.sub(c, e, 6);
+        push(
+            x.finish(
+                "join: c-sext(sa+sb)",
+                y,
+                &[a, b, c],
+                Box::new(|i| {
+                    i[2].wrapping_sub(sext(i[0], 2, 6).wrapping_add(sext(i[1], 2, 6))) & 63
+                }),
+            ),
+            vec![vec![(Plain, 0, false), (Sext, 0, true), (Sext, 0, true)]],
+        );
+    }
+    // A shifted tree and a negated one.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(2), x.sig(2), x.sig(6));
+        let (za, zb) = (x.ext(a, 4, false), x.ext(b, 4, false));
+        let sh = x.shl(za, 1, 4);
+        let s = x.add(sh, zb, 4);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: zext((a<<1)+b)+c",
+                y,
+                &[a, b, c],
+                Box::new(|i| ((i[0] << 1) + i[1] + i[2]) & 63),
+            ),
+            vec![vec![(Zext, 1, false), (Zext, 0, false), (Plain, 0, false)]],
+        );
+        let mut x = B::new();
+        let (a, c) = (x.sig(2), x.sig(6));
+        let za = x.ext(a, 3, false);
+        let n = x.node(Op::Neg, &[za], 3);
+        let k = x.konst(3, 3);
+        let s = x.add(n, k, 3);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: zext(3-a)+c",
+                y,
+                &[a, c],
+                Box::new(|i| (3 - i[0] + i[1]) & 63),
+            ),
+            vec![vec![(Zext, 0, true), (Zext, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // A constant under the extension is read with it: the top bit of 8 is set in 4 bits, and
+    // -2 is set in 4 bits signed.
+    {
+        let mut x = B::new();
+        let (a, c) = (x.sig(2), x.sig(6));
+        let za = x.ext(a, 4, false);
+        let k = x.konst(4, 8);
+        let s = x.add(za, k, 4);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: zext(a+8)+c",
+                y,
+                &[a, c],
+                Box::new(|i| (i[0] + 8 + i[1]) & 63),
+            ),
+            vec![vec![(Zext, 0, false), (Zext, 0, false), (Plain, 0, false)]],
+        );
+        let mut x = B::new();
+        let (a, c) = (x.sig(2), x.sig(6));
+        let sa = x.ext(a, 4, true);
+        let k = x.konst(4, 14);
+        let s = x.add(sa, k, 4);
+        let e = x.ext(s, 6, true);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: sext(sa-2)+c",
+                y,
+                &[a, c],
+                Box::new(|i| sext(i[0], 2, 6).wrapping_sub(2).wrapping_add(i[1]) & 63),
+            ),
+            vec![vec![(Sext, 0, false), (Sext, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // Negatives: each stays an operand (the extension is a term of its own).
+    // The sum does not fit its width: 3 bit values, 3 bit sum.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(3), x.sig(3), x.sig(6));
+        let s = x.add(a, b, 3);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "stays: zext(a+b) wraps",
+                y,
+                &[a, b, c],
+                Box::new(|i| (((i[0] + i[1]) & 7) + i[2]) & 63),
+            ),
+            vec![],
+        );
+    }
+    // The upper bound is 2^n: 0..7 plus 9 in 4 bits reaches 16.
+    {
+        let mut x = B::new();
+        let (a, c) = (x.sig(3), x.sig(6));
+        let za = x.ext(a, 4, false);
+        let k = x.konst(4, 9);
+        let s = x.add(za, k, 4);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "stays: zext(a+9) reaches 16",
+                y,
+                &[a, c],
+                Box::new(|i| (((i[0] + 9) & 15) + i[1]) & 63),
+            ),
+            vec![],
+        );
+    }
+    // The lower bound is below 0: a difference under a zero extension.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(2), x.sig(2), x.sig(6));
+        let (za, zb) = (x.ext(a, 3, false), x.ext(b, 3, false));
+        let s = x.sub(za, zb, 3);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "stays: zext(a-b)",
+                y,
+                &[a, b, c],
+                Box::new(|i| ((i[0].wrapping_sub(i[1]) & 7) + i[2]) & 63),
+            ),
+            vec![],
+        );
+    }
+    // A product of fewer than p+q bits: 3 and 3 bits in 4.
+    {
+        let mut x = B::new();
+        let (a, b, c, d) = (x.sig(3), x.sig(3), x.sig(8), x.sig(8));
+        let (za, zb) = (x.ext(a, 4, false), x.ext(b, 4, false));
+        let p = x.mul(za, zb, 4);
+        let e = x.ext(p, 8, false);
+        let s = x.add(e, c, 8);
+        let y = x.add(s, d, 8);
+        push(
+            x.finish(
+                "stays: zext(a*b) in 4 bits",
+                y,
+                &[a, b, c, d],
+                Box::new(|i| (((i[0] * i[1]) & 15) + i[2] + i[3]) & 255),
+            ),
+            vec![vec![(Zext, 0, false), (Plain, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // An unsigned product under a sign extension: 9 is not below 8.
+    {
+        let mut x = B::new();
+        let (a, b, c, d) = (x.sig(2), x.sig(2), x.sig(8), x.sig(8));
+        let (za, zb) = (x.ext(a, 4, false), x.ext(b, 4, false));
+        let p = x.mul(za, zb, 4);
+        let e = x.ext(p, 8, true);
+        let s = x.add(e, c, 8);
+        let y = x.add(s, d, 8);
+        push(
+            x.finish(
+                "stays: sext(a*b) unsigned factors",
+                y,
+                &[a, b, c, d],
+                Box::new(|i| (sext(i[0] * i[1], 4, 8) + i[2] + i[3]) & 255),
+            ),
+            vec![vec![(Sext, 0, false), (Plain, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // Two readers of the sum: it is an operand of both.
+    {
+        let mut x = B::new();
+        let (a, b, c) = (x.sig(2), x.sig(2), x.sig(6));
+        let (za, zb) = (x.ext(a, 3, false), x.ext(b, 3, false));
+        let s = x.add(za, zb, 3);
+        let (e1, e2) = (x.ext(s, 6, false), x.ext(s, 6, false));
+        let t = x.add(e1, c, 6);
+        let y = x.add(t, e2, 6);
+        push(
+            x.finish(
+                "stays: two readers",
+                y,
+                &[a, b, c],
+                Box::new(|i| (2 * (i[0] + i[1]) + i[2]) & 63),
+            ),
+            vec![vec![(Zext, 0, false), (Plain, 0, false), (Zext, 0, false)]],
+        );
+    }
+    // A shift that leaves the width of the tree.
+    {
+        let mut x = B::new();
+        let (a, c, d) = (x.sig(3), x.sig(8), x.sig(8));
+        let za = x.ext(a, 4, false);
+        let sh = x.shl(za, 2, 4);
+        let e = x.ext(sh, 8, false);
+        let s = x.add(e, c, 8);
+        let y = x.add(s, d, 8);
+        push(
+            x.finish(
+                "stays: zext(a<<2) past 4 bits",
+                y,
+                &[a, c, d],
+                Box::new(|i| (((i[0] << 2) & 15) + i[1] + i[2]) & 255),
+            ),
+            vec![vec![(Zext, 0, false), (Plain, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // A product by a constant joins whatever its top bit: the join reads the constant at the
+    // width of the columns (13 is +16-4+1 there; at 4 bits its digits drop the carry).
+    for k in [13u64, 11] {
+        let mut x = B::new();
+        let (a, c, e) = (x.sig(1), x.sig(8), x.sig(8));
+        let za = x.ext(a, 4, false);
+        let kk = x.konst(4, k);
+        let p = x.mul(za, kk, 4);
+        let ep = x.ext(p, 8, false);
+        let s = x.add(ep, c, 8);
+        let y = x.add(s, e, 8);
+        push(
+            x.finish(
+                if k == 13 {
+                    "join: zext(bit*13) top bit set"
+                } else {
+                    "join: zext(bit*11) top bit set"
+                },
+                y,
+                &[a, c, e],
+                Box::new(move |i| (i[0] * k + i[1] + i[2]) & 255),
+            ),
+            vec![vec![
+                (Product, 0, false),
+                (Plain, 0, false),
+                (Plain, 0, false),
+            ]],
+        );
+    }
+    // A top bit clear: 5 and 7.
+    for k in [5u64, 7] {
+        let mut x = B::new();
+        let (a, c, e) = (x.sig(1), x.sig(8), x.sig(8));
+        let za = x.ext(a, 4, false);
+        let kk = x.konst(4, k);
+        let p = x.mul(za, kk, 4);
+        let ep = x.ext(p, 8, false);
+        let s = x.add(ep, c, 8);
+        let y = x.add(s, e, 8);
+        push(
+            x.finish(
+                if k == 5 {
+                    "join: zext(bit*5)"
+                } else {
+                    "join: zext(bit*7)"
+                },
+                y,
+                &[a, c, e],
+                Box::new(move |i| (i[0] * k + i[1] + i[2]) & 255),
+            ),
+            vec![vec![
+                (Product, 0, false),
+                (Plain, 0, false),
+                (Plain, 0, false),
+            ]],
+        );
+    }
+    // A shift by the width or more is no node of a tree: its operand has x bits that the chain
+    // gives to the result (the x-rail check runs every case).
+    {
+        let mut x = B::new();
+        let (a, c) = (x.sig(2), x.sig(6));
+        let za = x.ext(a, 4, false);
+        let sh = x.shl(za, 4, 4);
+        let z0 = x.konst(4, 0);
+        let s = x.add(sh, z0, 4);
+        let e = x.ext(s, 6, false);
+        let y = x.add(e, c, 6);
+        push(
+            x.finish(
+                "join: zext((a<<4)+0)+c",
+                y,
+                &[a, c],
+                Box::new(|i| i[1] & 63),
+            ),
+            vec![vec![(Zext, 0, false), (Zext, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // A sign extended factor has no bound: the builder reads its bits as unsigned, so 15 * 3 is 45
+    // in the columns and 13 in 4 bits.
+    {
+        let mut x = B::new();
+        let (a, c, d) = (x.sig(2), x.sig(8), x.sig(8));
+        let sa = x.ext(a, 4, true);
+        let k3 = x.konst(4, 3);
+        let p = x.mul(sa, k3, 4);
+        let e = x.ext(p, 8, false);
+        let s = x.add(e, c, 8);
+        let y = x.add(s, d, 8);
+        push(
+            x.finish(
+                "stays: zext4(sext4(a)*3)+c+d",
+                y,
+                &[a, c, d],
+                Box::new(|i| {
+                    ((sext(i[0], 2, 4) * 3) & 15)
+                        .wrapping_add(i[1])
+                        .wrapping_add(i[2])
+                        & 255
+                }),
+            ),
+            vec![vec![(Zext, 0, false), (Plain, 0, false), (Plain, 0, false)]],
+        );
+    }
+    // The review case: the product of each operand by 0 is a defined 0 whatever the x of the
+    // operand, and the shift by the width gives a defined 0 in the chain. A join that took the
+    // tree under the shift would put the x of `a` and `b` into the root.
+    {
+        let mut x = B::new();
+        let (a, b, c, d) = (x.sig(2), x.sig(2), x.sig(8), x.sig(8));
+        let (za, zb) = (x.ext(a, 4, false), x.ext(b, 4, false));
+        let z0 = x.konst(4, 0);
+        let (pa, pb) = (x.mul(za, z0, 4), x.mul(zb, z0, 4));
+        let s = x.add(pa, pb, 4);
+        let sh = x.shl(s, 4, 4);
+        let e = x.ext(sh, 8, false);
+        let t = x.add(e, c, 8);
+        let y = x.add(t, d, 8);
+        push(
+            x.finish(
+                "stays: zext((a*0+b*0)<<4)+c+d x of the operands",
+                y,
+                &[a, b, c, d],
+                Box::new(|i| (i[2] + i[3]) & 255),
+            ),
+            vec![
+                vec![(Product, 0, false), (Product, 0, false)],
+                vec![(Zext, 0, false), (Plain, 0, false), (Plain, 0, false)],
+            ],
+        );
+    }
+    v
+}
+
+/// The exact extension join makes the trees of its table, and every case has the value of its
+/// reference (every input) and of the chain.
+///
+/// # Errors
+///
+/// The first case whose trees or value differ.
+pub fn check_fused_extension_joins(rules: &Rules) -> Result<(), String> {
+    for jc in join_cases() {
+        let case = &jc.case;
+        values_of_case(case, 0, rules, true, 0)?;
+        let got: Vec<Vec<(TermKind, u32, bool)>> = shapes(&case.m)
+            .iter()
+            .map(|t| t.terms.iter().map(|x| (x.kind, x.shift, x.neg)).collect())
+            .collect();
+        if got != jc.trees {
+            return Err(format!(
+                "{}: trees {got:?}, expected {:?}",
+                case.name, jc.trees
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The bits of every input, then the blast of the case: the AIG, the input bits, the x input
@@ -754,55 +1261,63 @@ pub fn check_fused_sums_values(rules: &Rules) -> Result<(), String> {
 pub fn check_fused_sums_x_rails_match_the_chain(rules: &Rules) -> Result<(), String> {
     for w in [3u32, 4, 8, 16, 33] {
         for case in cases(w) {
-            let fused = build(&case, rules, Encoding::Dual, true);
-            let chain = build(&case, &rules.with_fuse_sums(false), Encoding::Dual, true);
-            // The x inputs in order; a round either draws sparse x at random or, in the
-            // single-bit rounds, gives lane `l` of round `r` exactly the x input `64 r + l`.
-            let xvars: Vec<u32> = fused
-                .aig
-                .inputs()
-                .filter(|(name, _)| name.starts_with('x'))
-                .map(|(_, v)| v)
-                .collect();
-            let single = xvars.len().div_ceil(64);
-            let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ u64::from(w));
-            for round in 0..24 + single {
-                let words: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
-                let run = |b: &Built| {
-                    simulate(&b.aig, &mut |var| {
-                        let i = var as usize - 1;
-                        let wv = words[i % words.len()];
-                        match xvars.iter().position(|v| *v == var) {
-                            None => wv,
-                            Some(o) if round >= 24 => {
-                                let at = (round - 24) * 64;
-                                if (at..at + 64).contains(&o) {
-                                    1u64 << (o - at)
-                                } else {
-                                    0
-                                }
-                            }
-                            Some(_) => {
-                                wv & words[(i * 7 + 3) % words.len()]
-                                    & words[(i * 11 + 5) % words.len()]
-                            }
-                        }
-                    })
-                };
-                let (vf, vc) = (run(&fused), run(&chain));
-                for k in 0..64 {
-                    for (i, (f, c)) in fused.out.iter().zip(&chain.out).enumerate() {
-                        let (xf, xc) = (word(&vf, f.x) >> k & 1, word(&vc, c.x) >> k & 1);
-                        if xf != xc {
-                            return Err(format!(
-                                "{} at {w} bits: the x of result bit {i} is {xf} fused, {xc} in the chain (round {round}, lane {k})",
-                                case.name
-                            ));
-                        }
-                        if xf == 0 && (word(&vf, f.v) ^ word(&vc, c.v)) >> k & 1 == 1 {
-                            return Err(format!("{} at {w} bits: bit {i} differs", case.name));
+            x_rails_of_case(&case, w, rules)?;
+        }
+    }
+    for jc in join_cases() {
+        x_rails_of_case(&jc.case, 0, rules)?;
+    }
+    Ok(())
+}
+
+/// One case: the x rails of the fused sum are those of the chain, and equal values where defined.
+fn x_rails_of_case(case: &Case, w: u32, rules: &Rules) -> Result<(), String> {
+    let fused = build(case, rules, Encoding::Dual, true);
+    let chain = build(case, &rules.with_fuse_sums(false), Encoding::Dual, true);
+    // The x inputs in order; a round either draws sparse x at random or, in the
+    // single-bit rounds, gives lane `l` of round `r` exactly the x input `64 r + l`.
+    let xvars: Vec<u32> = fused
+        .aig
+        .inputs()
+        .filter(|(name, _)| name.starts_with('x'))
+        .map(|(_, v)| v)
+        .collect();
+    let single = xvars.len().div_ceil(64);
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ u64::from(w));
+    for round in 0..24 + single {
+        let words: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
+        let run = |b: &Built| {
+            simulate(&b.aig, &mut |var| {
+                let i = var as usize - 1;
+                let wv = words[i % words.len()];
+                match xvars.iter().position(|v| *v == var) {
+                    None => wv,
+                    Some(o) if round >= 24 => {
+                        let at = (round - 24) * 64;
+                        if (at..at + 64).contains(&o) {
+                            1u64 << (o - at)
+                        } else {
+                            0
                         }
                     }
+                    Some(_) => {
+                        wv & words[(i * 7 + 3) % words.len()] & words[(i * 11 + 5) % words.len()]
+                    }
+                }
+            })
+        };
+        let (vf, vc) = (run(&fused), run(&chain));
+        for k in 0..64 {
+            for (i, (f, c)) in fused.out.iter().zip(&chain.out).enumerate() {
+                let (xf, xc) = (word(&vf, f.x) >> k & 1, word(&vc, c.x) >> k & 1);
+                if xf != xc {
+                    return Err(format!(
+                        "{} at {w} bits: the x of result bit {i} is {xf} fused, {xc} in the chain (round {round}, lane {k})",
+                        case.name
+                    ));
+                }
+                if xf == 0 && (word(&vf, f.v) ^ word(&vc, c.v)) >> k & 1 == 1 {
+                    return Err(format!("{} at {w} bits: bit {i} differs", case.name));
                 }
             }
         }

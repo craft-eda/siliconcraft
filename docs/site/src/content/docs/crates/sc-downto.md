@@ -10,6 +10,8 @@ Layer 2. It depends on `sc-frontend` of the same layer, for the rules that the r
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `word` returns the whole design as Word IR (`Elaborated`), with the findings of `downto`, the notes of the lowering and the number of regions that `translate_off` skipped.
 
+The top is an entity or a configuration. Both take its library, or `None` for the only library of the sources that has one of this name.
+
 Both take `Options`:
 
 | Option | Default | Meaning |
@@ -31,15 +33,16 @@ Both return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
-| `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
+| `Request` | The top does not fit the request, or the language standard is not VHDL-2008. No library has the top, or several have it and none is given; the message lists them. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
+| `Size` | A source has more bytes than 32 bits can count, or there are more than about four billion sources. |
+| `Sources` | The sources have errors; every diagnostic of `downto` is in it. So it is when the top is declared twice, and when its entity has no architecture; the place is then the name of the entity. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
 | `Pads` | Logic is on a pad wire, a port is on one in a part, or an assignment joins two pads; the diagnostics of `sc_frontend::pads` are in it. Only `word` gives it. |
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | A fault of `downto` or of this crate: a panic, whose text is in it, or a part of the design without a result and without a reason. Or the system gave no thread to run on. |
 
-`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`.
+`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown, and with the errors of the library cells (`Refused::cells`) beside an `Unsupported`. The errors of `Pads` are not beside another failure: a refused instance leaves its pins out of the wires, so such an error can come from that alone. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`. `Refused::skipped` counts the regions that `translate_off` skipped, since a name that is not declared can be from one.
 
 Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
@@ -52,6 +55,7 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | VHDL | Word IR |
 | --- | --- |
 | Design entity with its generics | One module with the name of the entity, after those it instantiates. An entity with several generic values has one module for each: the first in the order of elaboration has its name, and the others are copies of it, named by `sc_core::copy_name`. `Elaborated::parameter_sets` has the pairs of these names and the first one |
+| Entity with several architectures, where neither the instance nor a configuration names one | The last one in the order of the sources, which is the order of analysis (IEEE 1076-2008, 7.3.3). A note names it, once for each entity. `elaborate` has no notes; `Top::architecture` is the one of the top |
 | Instance of a design entity | `inst` of its module. Blocks and generate statements put a prefix on its name (below) |
 | Instance of a component without a design entity | `inst` of a library cell (below) |
 | Port map | Each association drives the port or the actual, in parts and through conversions of types and of `std_logic_1164` and `numeric_std`. An open input has the default value of its port. An expression as an actual is a signal without a name |
@@ -66,11 +70,12 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
 | Asynchronous set and reset | `rst async` with the constant value. The bits that other branches set are registers of their own |
-| Level without an assignment on every path | `latch` |
+| Level without an assignment on every path | `latch`. Where the data keeps bits, as after an assignment at an index that is not static, one latch for each group of bits that the assignments write together, open only when they are written |
 | Variable that is read before it is assigned | `reg` or `latch` with the name `p<N>$<variable>`, where N is the number of process statements before its process in the order of elaboration |
 | Array in a register | `reg` of an array type; a write at an index that is not static is `array_inject`, and with an index outside the array it changes nothing. A record with an array in it is a register for each element |
 | Index that is not static | `array_get`, or a shift for an element of a vector |
 | Slice whose bounds depend on values and whose width does not, such as `a(i + 7 downto i)` | `shiftx` from the lowest bit of the slice |
+| Assignment to such a slice | Two `shl` from the lowest bit of the slice, one of the value and one of a mask, which says which bits of the old value go |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Ops, with the meaning of the package body |
 | Attribute `keep` of a signal or variable | The flag `keep` on each register and latch that holds a part of it, also when nothing reads it. Where no register or latch of the module holds a part, it has no effect there (note). What a package, a subprogram or a protected type declares has no register or latch: one note for each name |
 
@@ -82,7 +87,7 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Other enumeration types | The position number in the least width that holds them all (note) |
 | Arrays and records | Those of the elements |
 
-The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined.
+The width of a slice is static when its bounds are sums with the same terms: `+`, `-`, and `*` by a static number, in any order. A part that both bounds have can be of any length. What is left of them can have fewer than 1024 operations. An element outside the array is an error in VHDL (IEEE 1076-2008, 8.5), so its bits are undefined. The slice of an assignment has as many elements as its value (10.5.2.2, 10.6.2.2), so its bounds can be any expressions. One that leaves the array writes nothing outside it: no other word of a memory and no other field of a record.
 
 An op has the place of its expression in the sources of the caller. An expression in a bundled package has that of the call.
 
@@ -93,7 +98,7 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - A choice with one never occurs.
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
 - Assigned to a signal it is an undefined value, but for `'Z'`, which turns the driver off. A `'Z'` that gets to a signal in another way, such as through an index that is not static, a register or `to_x01z`, is refused.
-- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
+- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note). In a static expression `downto` gives the 0 before the lowering, without a note.
 - In `?=`, `?/=`, `std_match` and a choice of `case?` a `'-'` matches any value.
 
 A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, from a function with several returns, or from a variable that has one in some branches, as after `v := (others => '-'); case s is when "00" => v := a; when others => null; end case;`. Assigned to a signal it is an undefined bit (16.8.2.4.9). In a variable it is not free: it stays a metavalue for the operations that read the variable. Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:
@@ -153,9 +158,10 @@ Two things stand for a library cell, by the rules and the code of the other read
 | In the design | Cell |
 | --- | --- |
 | Component without a design entity | The cell of the entry of `black_boxes` that has the values of its generics, or the cell of its name when it has no generics and no entry |
-| Entity that an entry of `black_boxes` names | The cell of the entry. What is in the entity is not lowered |
+| Entity that an entry of `black_boxes` names | The cell of the entry, whose name is `entity` or `library.entity`. What is in the entity is not lowered |
 
 - A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
+- An entry without a library stands for the entities of one library. When the design has entities of its name from several, and no entry with the library names them, it is an error with the place of each.
 - A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
 - A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
 - A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.
@@ -170,7 +176,6 @@ Two things stand for a library cell, by the rules and the code of the other read
 - guarded signals of kind `register`
 - logic on a pad wire, an `inout` port of a block that is on no pad wire, ports of mode `linkage`
 - registers with several clocks, with an asynchronous value that is not constant, such as an input port of the entity (a port of a block with a constant is one), and with branches that set and clear the same bit
-- latches that keep a part of their value while they are open, as after an assignment at an index that is not static
 - drivers of signals of a package, signals that an external name drives
 - a user function as the conversion of a port map, an instance that `downto` does not bind
 - generic types, subprograms and packages of a component or entity that stands for a library cell
@@ -180,7 +185,7 @@ Two things stand for a library cell, by the rules and the code of the other read
 - for a metavalue that the hardware chooses: a predefined order and the relations `?<` to `?>=`, `minimum` and `maximum`, `?=` where it can be another one than `'-'`, `to_x01` and its kind where they change it, a choice with a metavalue in the plain `case`, and a comparison of two values that can have the same metavalue at one place, unless the hardware chooses both and each place can have only one kind of metavalue
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`
-- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, an index or a slice of a slice with bounds that are not static, and assignments to such a slice
+- slices whose width depends on values or whose bounds are two different sums of 1024 operations or more, and an index or a slice of a slice with bounds that are not static
 - `**` but for a power of two, predefined `sla` and `sra`, an integer divided by a `signed`, aggregates of arrays of several dimensions
 - functions of the packages of the library `ieee` that have no mapping: `find_leftmost` and `find_rightmost`, and those of any package but `std_logic_1164`, `numeric_std` and `numeric_bit`, such as `numeric_std_unsigned` and `fixed_pkg`
 - signals of a physical or floating-point type, arrays with an index of type `std_ulogic`, and values wider than 16777216 bits
