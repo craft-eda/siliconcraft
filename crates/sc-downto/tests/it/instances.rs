@@ -8,9 +8,7 @@ use sc_word::{Bits, OpKind, StrId, WordIr};
 
 use crate::generated::Gen;
 use crate::machine::{Machine, to_text};
-use crate::word::{
-    HEAD, PORTS, check_refused, golden, notes, of_frontend, print, refused, run, same, top,
-};
+use crate::word::{HEAD, PORTS, check_refused, notes, print, refused, run, top};
 
 /// A pattern for inputs of these widths: all zeros, all ones, or random bits.
 pub(crate) fn pattern(round: u64, widths: &[u32]) -> Vec<Bits> {
@@ -70,20 +68,6 @@ pub(crate) fn tree(ir: &WordIr) -> Vec<String> {
         format!("{} [{}]", ir.module_name(m), all.join(", "))
     };
     ir.modules().into_iter().map(of).collect()
-}
-
-#[test]
-fn the_recorded_hierarchy_has_the_same_outputs() {
-    let found = run("hierarchy", &of_frontend("vhdl/hierarchy.vhd"));
-    same(&golden("hierarchy"), &found.ir);
-    assert_eq!(
-        tree(&found.ir),
-        [
-            "adder_leaf []",
-            "hierarchy [u0: adder_leaf, u1: adder_leaf]"
-        ]
-    );
-    assert_eq!(found.parameter_sets, []);
 }
 
 /// Each output is of another input, so that two that are swapped give other values.
@@ -730,7 +714,8 @@ fn a_copy_has_a_name_of_its_own() {
     assert_eq!(outputs.iter().map(to_text).collect::<Vec<_>>(), ["1110"]);
 }
 
-/// The names are those of the path through the exchange.
+/// A name starts with the labels of the blocks around it. That of a `for` generate has the number
+/// of the iteration, from 0.
 #[test]
 fn an_instance_has_the_names_of_the_blocks_around_it() {
     let text = format!(

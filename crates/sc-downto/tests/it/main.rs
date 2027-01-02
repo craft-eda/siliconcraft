@@ -1,14 +1,14 @@
-//! Integration tests of `sc-downto`: elaboration and the exchange through the linked `downto`
+//! Integration tests of `sc-downto`: elaboration and the Word IR through the linked `downto`
 //! library.
 
 mod buses;
 mod cells;
 mod clocked;
+mod concurrent;
 mod deep;
 mod differential;
 mod drivers;
 mod elaborate;
-mod exchange;
 mod generated;
 mod generics;
 mod hierarchy;
@@ -19,7 +19,6 @@ mod machine;
 mod meaning;
 mod options;
 mod pads;
-mod render;
 mod scaling;
 mod sequential;
 #[path = "../../../sc-astli/tests/it/sim.rs"]
