@@ -275,6 +275,98 @@ fn an_output_that_can_be_off_gives_its_enable() {
     );
 }
 
+/// The packed parts of a record are merged each for itself, so that each has its enable.
+#[test]
+fn the_parts_of_a_record_are_merged_apart() {
+    let units = format!(
+        "package p is type pair is record a : std_logic; b : std_logic_vector(2 downto 0);
+           end record; end;
+         {HEAD}entity two is port (e, f : in std_logic; c, d : in work.p.pair;
+           r : out work.p.pair); end;
+         architecture rtl of two is begin
+           r <= c when e else ('Z', \"ZZZ\"); r <= d when f else ('Z', \"ZZZ\");
+         end;"
+    );
+    let found = built(
+        &units,
+        "signal s, t, u : work.p.pair;",
+        "s <= (d0(3), d0(2 downto 0)); t <= (d1(3), d1(2 downto 0)); y <= u.a & u.b;
+         x : entity work.two port map (e0, e1, s, t, u);
+         u.b(2 downto 1) <= d2(1 downto 0) when e2 else \"ZZ\";",
+    );
+    let notes: Vec<&str> = (merged(&found).iter())
+        .map(|n| n.split(';').next().unwrap())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "bits [0:0] of `r.a` have 2 tri-state drivers",
+            "bits [2:0] of `r.b` have 2 tri-state drivers",
+            "bits [2:1] of `u.b` have 2 tri-state drivers",
+        ]
+    );
+    let all = ops(&found.ir);
+    for name in ["r.a#en", "r.b#en"] {
+        let is_it = |l: &&String| l.starts_with(&format!("output \"{name}\""));
+        assert_eq!(all.iter().filter(is_it).count(), 1, "{all:#?}");
+    }
+}
+
+/// The bits of an array of vectors are in one run, and each vector is a port.
+#[test]
+fn the_vectors_of_an_array_are_merged_apart() {
+    let units = format!(
+        "library ieee; use ieee.std_logic_1164.all;
+         package p is type rows is array (0 to 1) of std_logic_vector(1 downto 0); end;
+         {HEAD}entity two is port (e, f : in std_logic; c, d : in std_logic_vector(3 downto 0);
+           r : out work.p.rows); end;
+         architecture rtl of two is begin
+           r <= (c(1 downto 0), c(3 downto 2)) when e else (\"ZZ\", \"ZZ\");
+           r <= (d(1 downto 0), d(3 downto 2)) when f else (\"ZZ\", \"ZZ\");
+         end;"
+    );
+    let found = built(
+        &units,
+        "signal r : work.p.rows;",
+        "x : entity work.two port map (e0, e1, d0, d1, r); y <= r(1) & r(0);",
+    );
+    let notes: Vec<&str> = (merged(&found).iter())
+        .map(|n| n.split(';').next().unwrap())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "bits [1:0] of `r[1]` have 2 tri-state drivers",
+            "bits [1:0] of `r[0]` have 2 tri-state drivers",
+        ]
+    );
+}
+
+/// An input that is only in the logic of an output does not make the output a bus that can be
+/// off while the driver is on.
+#[test]
+fn a_bus_can_be_in_the_logic_of_a_driver() {
+    let units = format!(
+        "{HEAD}entity gate is port (en : in std_logic; c, d : in std_logic_vector(3 downto 0);
+           y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of gate is begin y <= c xor d when en else \"ZZZZ\"; end;
+         {HEAD}entity both is port (en : in std_logic; c, d : in std_logic_vector(3 downto 0);
+           y : out std_logic_vector(3 downto 0)); end;
+         architecture rtl of both is begin y <= c when en and d(0) else \"ZZZZ\"; end;"
+    );
+    for unit in ["gate", "both"] {
+        let found = built(
+            &units,
+            "signal s : std_logic_vector(3 downto 0);",
+            &format!(
+                "s <= d2 when e2 else \"ZZZZ\"; u : entity work.{unit} port map (e0, d0, s, y);
+                 y <= d1 when e1 else \"ZZZZ\";"
+            ),
+        );
+        assert_eq!(merged(&found).len(), 1);
+    }
+}
+
 /// A bus that is a register under an enable has the register in the data.
 #[test]
 fn a_register_can_be_on_a_bus() {
@@ -510,6 +602,12 @@ fn a_weak_value_is_found_where_its_bits_do_not_say_it() {
         (
             "signal s : std_logic_vector(3 downto 0);",
             "s <= \"HHHH\" when e2 else \"1111\";",
+            "s",
+        ),
+        (
+            "signal s : std_logic_vector(3 downto 0);
+             constant h : std_logic_vector(3 downto 0) := \"HHHH\";",
+            "s <= h when e2 else h;",
             "s",
         ),
         (
