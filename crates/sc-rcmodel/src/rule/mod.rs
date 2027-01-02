@@ -33,13 +33,13 @@ pub use self::walls::{AroundCut, Pin};
 
 use self::ahead::Front;
 use self::lack::{absent, range, size, unsolved};
-use self::load::{Layer, Loader, NO_TIPS};
+use self::load::{Layer, Loader, MOST_PLACES, MOST_POINTS, NO_TIPS};
 use self::metal::{Beyond, Piece};
 use self::next::{Near, Question};
 use self::prepared::{State, plain, span};
 use self::silicon::{Both, by_masks, cut, rows, table, thickness, wire};
 use self::solid::{same, via_layers};
-use self::sort::{Role as Use, Sorted, Sorter, Span, Tip};
+use self::sort::{MOST_COMPARED, Role as Use, Sorted, Sorter, Span, Tip};
 use self::tip::Targets;
 use self::walls::{AskedCut, Counts, Place, Walls};
 use crate::Kit;
@@ -47,7 +47,7 @@ use crate::content::{
     self, Capacitor, Coefficients, Cover, CutBias, Direction, Metal, Quantity, Role, Table,
     ViaResistance, ViaValue, WireResistance, find,
 };
-use crate::fault::{Fault, RCM0107, RCM0108};
+use crate::fault::{Fault, RCM0102, RCM0107, RCM0108};
 use crate::write::Geometry;
 
 /// Drawn sizes that differ by less are the same.
@@ -379,7 +379,7 @@ impl Rule {
             .map(|m| m.map_or_else(Span::default, span))
             .collect();
         let sorter = Sorter::new(c, &geometry, spans.clone());
-        let fits = crate::fits(c, chosen);
+        let fits = crate::fits(c, chosen, &mut BTreeMap::new());
         let Found {
             records,
             tips,
@@ -398,6 +398,11 @@ impl Rule {
             metals: metals.clone(),
             least: layers.iter().map(|l| l.width[0].unwrap_or(0.0)).collect(),
         };
+        if loader.places() > MOST_PLACES {
+            let place = format!("capacitance.{}", chosen.capacitance);
+            let text = format!("more than {MOST_PLACES} places in the grids of the patterns");
+            return Err(Fault::new(RCM0102, &place, text));
+        }
         let none = if fits {
             NO_PATTERNS
         } else {
@@ -1931,14 +1936,47 @@ struct Found {
     unused: Vec<String>,
 }
 
+/// Things in order, and those for one use without going through all.
+struct ByUse<K, T> {
+    all: Vec<T>,
+    places: BTreeMap<K, Vec<usize>>,
+}
+
+impl<K: Ord, T> ByUse<K, T> {
+    fn new() -> Self {
+        Self {
+            all: Vec::new(),
+            places: BTreeMap::new(),
+        }
+    }
+
+    /// The first one for this use that is like something.
+    fn find(&self, of: &K, is_like: impl Fn(&T) -> bool) -> Option<usize> {
+        let mut places = self.places.get(of).into_iter().flatten().copied();
+        places.find(|i| self.all.get(*i).is_some_and(&is_like))
+    }
+
+    /// Adds one, or not when its use has [`MOST_POINTS`].
+    fn add(&mut self, of: K, one: T) -> Option<()> {
+        let places = self.places.entry(of).or_default();
+        if places.len() == MOST_POINTS {
+            return None;
+        }
+        places.push(self.all.len());
+        self.all.push(one);
+        Some(())
+    }
+}
+
 fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Result<Found, Fault> {
     let set = find(&c.capacitance, &corner.capacitance);
     let other = set.and_then(|s| s.like.as_ref());
     let other = other.and_then(|l| find(&c.capacitance, l));
     let mut records = Sorted::new();
     let mut unused = Vec::new();
-    let mut tips: Vec<Tip> = Vec::new();
-    let mut ahead: Vec<ahead::Ahead> = Vec::new();
+    let mut tips = ByUse::<_, Tip>::new();
+    let mut ahead = ByUse::<_, ahead::Ahead>::new();
+    let mut cuts = 0;
     let of_other = set.and_then(|s| s.like.as_ref());
     let of_other = of_other.unwrap_or(&corner.capacitance);
     for (name, set) in [(&corner.capacitance, set), (of_other, other)] {
@@ -1946,18 +1984,36 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
         // What the corner has of its own comes first. It replaces a record of the other set with the same shapes, and no
         // other one.
         let own = records.clone();
-        let (own_tips, own_ahead) = (tips.len(), ahead.len());
+        let (own_tips, own_ahead) = (tips.all.len(), ahead.all.len());
+        // Each point is compared with all others of its use, so there have to be few.
+        let too_many = |r: &content::Record| {
+            let place = format!("capacitance.{name}.patterns.{}", r.pattern);
+            let text = format!("more than {MOST_POINTS} points of records for one use");
+            Fault::new(RCM0102, &place, text)
+        };
         for r in set.into_iter().flat_map(|s| &s.patterns) {
             if let Some(t) = sorter.tip(r) {
-                match tips.iter().position(|o| o.is_like(&t)) {
+                match tips.find(&t.of(), |o| o.is_like(&t)) {
                     Some(k) if k < own_tips => {}
                     Some(_) => return Err(twice(name, r, all(), sorter)),
-                    None => tips.push(t),
+                    None => tips.add(t.of(), t).ok_or_else(|| too_many(r))?,
                 }
                 continue;
             }
             match sorter.sort(r) {
                 Some((role, entries)) => {
+                    let is_cut = matches!(role, Use::Cut { .. });
+                    if is_cut && sorter.compares_too_much() {
+                        let text =
+                            format!("more than {MOST_COMPARED} comparisons of shapes at cuts");
+                        let place = format!("capacitance.{name}.patterns.{}", r.pattern);
+                        return Err(Fault::new(RCM0102, &place, text));
+                    }
+                    cuts += usize::from(is_cut);
+                    let there = records.get(&role).map_or(0, Vec::len);
+                    if cuts > MOST_POINTS || there + entries.len() > MOST_POINTS {
+                        return Err(too_many(r));
+                    }
                     let known = |all: &Sorted| {
                         let all = all.get(&role).map(Vec::as_slice).unwrap_or_default();
                         entries.iter().any(|e| all.iter().any(|f| e.is_at(f)))
@@ -1965,8 +2021,10 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
                     // One size of a cut has one pattern, the first one of the corner. Another one, with other metal
                     // around, would be another number for the same question.
                     let in_place = |all: &Sorted| {
-                        all.iter()
-                            .any(|(o, e)| is_same_cut((role, &entries), (*o, e)))
+                        is_cut
+                            && all
+                                .iter()
+                                .any(|(o, e)| is_same_cut((role, &entries), (*o, e)))
                     };
                     if known(&own) || in_place(&own) {
                         continue;
@@ -1985,16 +2043,16 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
                         unused.push(r.pattern.clone());
                         continue;
                     };
-                    let known = |all: &[ahead::Ahead]| {
-                        found.iter().any(|a| all.iter().any(|o| o.is_like(a)))
-                    };
-                    if known(&ahead[..own_ahead]) {
-                        continue;
+                    // One of the corner itself counts before one of the set itself.
+                    let like = |a: &ahead::Ahead| ahead.find(&a.of(), |o| o.is_like(a));
+                    match found.iter().filter_map(like).min() {
+                        Some(k) if k < own_ahead => continue,
+                        Some(_) => return Err(twice(name, r, all(), sorter)),
+                        None => {}
                     }
-                    if known(&ahead) {
-                        return Err(twice(name, r, all(), sorter));
+                    for a in found {
+                        ahead.add(a.of(), a).ok_or_else(|| too_many(r))?;
                     }
-                    ahead.extend(found);
                 }
                 None => {}
             }
@@ -2002,8 +2060,8 @@ fn sort(c: &content::Content, corner: &content::Corner, sorter: &Sorter) -> Resu
     }
     Ok(Found {
         records,
-        tips,
-        ahead,
+        tips: tips.all,
+        ahead: ahead.all,
         unused,
     })
 }

@@ -1,17 +1,117 @@
 //! What has to hold between the parts of a file. The reader and the writer share it, so the reader takes
 //! what the writer writes.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
+use crate::at::MOST;
 use crate::content::{
     Axis, ByMasks, Content, Edge, Frame, From, GeometrySet, Layer, LineEnds, Metal, Named,
     Quantity, Record, Shape, Sizes, Sum, Table, What, find,
 };
-use crate::fault::{Code, Fault, RCM0106, RCM0107};
+use crate::fault::{Code, Fault, RCM0102, RCM0106, RCM0107};
+use crate::json::Limits;
+use crate::steps;
 use crate::write::Geometry;
 
 /// Two lengths in um that differ by less are the same.
 pub(crate) const SAME: f64 = 1e-6;
+
+/// What a record has too much of, if anything: to look at its shapes at each point has a cost that is none of the length of
+/// the file. `terms` is what may still come of them in the file.
+pub(crate) fn too_much(r: &Record, limits: &Limits, terms: &Cell<usize>) -> Option<String> {
+    let points = r.points();
+    if points > limits.points {
+        return Some(format!("more than {} points of a record", limits.points));
+    }
+    let sets = r.axes.iter().map(|a| a.sets.len()).sum::<usize>();
+    if sets + r.fixed.len() > limits.parameters {
+        let most = limits.parameters;
+        return Some(format!("more than {most} parameters of a record"));
+    }
+    let of = |s: &Shape| {
+        let linings = s.linings.as_ref().map_or(0, Vec::len);
+        1 + linings + sums(s).into_iter().map(Named::len).sum::<usize>()
+    };
+    let all = r.shapes.iter().map(of).sum::<usize>();
+    let Some(left) = terms.get().checked_sub(points.saturating_mul(all)) else {
+        let most = limits.terms;
+        return Some(format!(
+            "more than {most} terms of records, each at all points of its record"
+        ));
+    };
+    terms.set(left);
+    None
+}
+
+/// The numbers of a table, and two for each list of masks that it is for.
+fn numbers(t: &Table) -> usize {
+    match t {
+        Table::Number(_) => 1,
+        Table::Grid(g) => g.values.len() + g.axes.iter().map(|a| a.points.len()).sum::<usize>(),
+    }
+}
+
+fn numbers_by_masks(all: &[ByMasks]) -> usize {
+    let one = |e: &ByMasks| numbers(&e.table) + 2 * e.pairs.as_ref().map_or(0, Vec::len);
+    all.iter().map(one).sum()
+}
+
+/// The numbers of a set of geometry, but for the few that each metal and each dielectric has.
+fn size(set: &GeometrySet) -> usize {
+    let metal = |m: &Metal| {
+        let steps = m.bias.iter().map(Vec::as_slice);
+        let ends = m.line_ends.iter();
+        let ends = ends.flat_map(|e| [Some(&e.by_masks), e.cut_apart.as_ref()]);
+        let lists = steps
+            .chain(ends.flatten().map(Vec::as_slice))
+            .chain(m.mask_factor.as_deref());
+        let damage = m.damage.iter().map(|d| &d.side);
+        let change = m.thickness_change.iter().map(|t| {
+            let terms = t.ranges.iter().map(|r| 1 + 3 * r.terms.len());
+            terms.sum::<usize>() + 3 * t.density_limits.as_ref().map_or(0, Vec::len)
+        });
+        lists.map(numbers_by_masks).sum::<usize>()
+            + damage.chain(&m.bottom_move).map(numbers).sum::<usize>()
+            + change.sum::<usize>()
+            + 4 * m.linings.as_ref().map_or(0, Vec::len)
+    };
+    let cuts = set
+        .vias
+        .iter()
+        .map(|(_, b)| numbers(&b.shorter) + numbers(&b.longer));
+    set.metals.iter().map(|(_, m)| metal(m)).sum::<usize>()
+        + cuts.sum::<usize>()
+        + 3 * set.dielectrics.as_ref().map_or(0, Vec::len)
+}
+
+/// What a file has more of than it can: each of these is looked through for each use of a name, or for each corner.
+fn bounds(c: &Content, limits: &Limits) -> Vec<Fault> {
+    let counts = [
+        ("sources", c.sources.len(), limits.names, "sources"),
+        ("layers", c.layers.len(), limits.names, "layers"),
+        ("vias", c.vias.len(), limits.names, "kinds of vias"),
+        ("corners", c.corners.len(), limits.names, "corners"),
+        ("geometry", c.geometry.len(), limits.sets, "sets"),
+        ("resistance", c.resistance.len(), limits.sets, "sets"),
+        ("capacitance", c.capacitance.len(), limits.sets, "sets"),
+    ];
+    let counts = counts.map(|(place, n, most, what)| (place.to_owned(), n, most, what));
+    let masks = c.layers.iter().map(|(name, l)| {
+        let place = format!("layers.{name}.masks");
+        (place, l.masks.len(), limits.masks, "masks")
+    });
+    let sets = c.geometry.iter().map(|(name, s)| {
+        let place = format!("geometry.{name}");
+        (place, size(s), limits.geometry, "numbers")
+    });
+    let all = counts.into_iter().chain(masks).chain(sets);
+    all.filter(|(_, n, most, _)| n > most)
+        .map(|(place, _, most, what)| {
+            Fault::new(RCM0102, &place, format!("more than {most} {what}"))
+        })
+        .collect()
+}
 
 /// The parameters of a record: each that is set, once.
 fn parameters(r: &Record, out: &mut Vec<String>) -> BTreeSet<String> {
@@ -118,7 +218,8 @@ fn places(r: &Record, out: &mut Vec<String>) -> BTreeSet<usize> {
     all
 }
 
-/// Checks the values of a record against its axes and its groups.
+/// Checks the values of a record against its axes and its groups. What comes after the lists of values have the right
+/// length looks at each point.
 fn values(r: &Record, out: &mut Vec<String>) {
     let [charged, floating] = groups(r, out);
     let count = r.points();
@@ -131,6 +232,9 @@ fn values(r: &Record, out: &mut Vec<String>) {
     }
     if !potential.is_subset(&floating) {
         out.push("`potential` has a group that does not float".to_owned());
+    }
+    if !out.is_empty() {
+        return;
     }
     let lists = r.charge.iter().chain(&r.potential);
     for (name, list) in lists {
@@ -186,6 +290,7 @@ fn repeats(r: &Record, out: &mut Vec<String>) {
         return;
     }
     for i in 0..r.points() {
+        steps::count(1);
         // The last axis is the one that changes from point to point.
         let (mut left, mut at) = (i, r.fixed.clone());
         for a in r.axes.iter().rev() {
@@ -242,6 +347,9 @@ pub(crate) fn record(r: &Record) -> Vec<String> {
     }
     if out.is_empty() {
         values(r, &mut out);
+    }
+    // Without a value for each point of the axes it has other points than the record says.
+    if out.is_empty() {
         repeats(r, &mut out);
     }
     out
@@ -255,7 +363,10 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn add(&mut self, code: Code, place: &str, text: impl Into<String>) {
-        self.faults.push(Fault::new(code, place, text));
+        // All of these are errors, and a file that is wrong all over needs no longer list.
+        if self.faults.len() < MOST {
+            self.faults.push(Fault::new(code, place, text));
+        }
     }
 
     fn there<T>(&mut self, all: &[(String, T)], name: &str, place: &str) -> bool {
@@ -599,7 +710,11 @@ impl Checker<'_> {
 }
 
 /// What does not hold between the parts of a file.
-pub(crate) fn content(c: &Content) -> Vec<Fault> {
+pub(crate) fn content(c: &Content, limits: &Limits) -> Vec<Fault> {
+    let too_much = bounds(c, limits);
+    if !too_much.is_empty() {
+        return too_much;
+    }
     let mut k = Checker {
         content: c,
         faults: Vec::new(),

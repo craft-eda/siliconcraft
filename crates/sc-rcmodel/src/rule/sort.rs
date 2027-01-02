@@ -1,11 +1,12 @@
 //! Section 4 of the rule: which record is which, told by its shapes and never by its names.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use super::solid::{Numbers, Of, Solid, align, extent, same, via_layers};
 use super::walls::{Counts, Place};
 use crate::content::{Content, Record};
+use crate::steps;
 use crate::write::Geometry;
 
 /// How a pattern of parallel wires differs from the plain one.
@@ -118,6 +119,9 @@ impl Entry {
     }
 }
 
+/// What tells the ends near crossing wires of one use: the layer, the side, the layer of the crossing wires, and the planes.
+pub(crate) type Near = (usize, bool, usize, [Plane; 2]);
+
 /// A wire that ends near crossing wires on the next layer of one side, with planes behind these and on the other side.
 #[derive(Clone, Debug)]
 pub(crate) struct Tip {
@@ -135,11 +139,16 @@ pub(crate) struct Tip {
 }
 
 impl Tip {
+    /// What it is for.
+    pub(crate) fn of(&self) -> Near {
+        (self.layer, self.up, self.next, self.planes)
+    }
+
     /// Whether two have the same shapes.
     pub(crate) fn is_like(&self, o: &Self) -> bool {
         let sides = |t: &Self| -> Vec<f64> { t.wires.iter().flat_map(|w| w.0).collect() };
         let (a, b) = (sides(self), sides(o));
-        (self.layer, self.up, self.next, self.planes) == (o.layer, o.up, o.next, o.planes)
+        self.of() == o.of()
             && same(self.width, o.width)
             && same(self.length, o.length)
             && a.len() == b.len()
@@ -166,23 +175,35 @@ pub(crate) struct Sorter<'a> {
     pub(crate) spans: Vec<Span>,
     /// What is beside a cut, each once, in the order in which the records have it.
     around: RefCell<Vec<Vec<Beside>>>,
+    /// How often two shapes beside cuts were compared.
+    compared: Cell<usize>,
 }
+
+/// The most comparisons of two shapes beside cuts for a corner. Each list of them is compared with all others, and in any
+/// order, which takes the square of their number twice.
+pub(crate) const MOST_COMPARED: usize = 10_000_000;
 
 /// A shape beside a cut: what it is, its group if it is of the own net, and its sizes.
 type Beside = ((Of, Option<bool>), [[f64; 2]; 5]);
 
-/// Whether two lists have the same shapes, in any order.
-fn alike(a: &[Beside], b: &[Beside]) -> bool {
+/// Whether two lists have the same shapes, in any order, and how many pairs of shapes that took.
+fn alike(a: &[Beside], b: &[Beside]) -> (bool, usize) {
+    if a.len() != b.len() {
+        return (false, 1);
+    }
+
     let like = |x: &Beside, y: &Beside| {
         let mut sizes = x.1.as_flattened().iter().zip(y.1.as_flattened());
         x.0 == y.0 && sizes.all(|(a, b)| same(*a, *b))
     };
     let mut left: Vec<&Beside> = b.iter().collect();
+    let mut pairs = 0;
     let taken = a.iter().all(|x| {
         let at = left.iter().position(|y| like(x, y));
+        pairs += at.map_or(left.len(), |i| i + 1);
         at.map(|i| left.swap_remove(i)).is_some()
     });
-    taken && left.is_empty()
+    (taken, pairs)
 }
 
 /// The shapes of a point, by what they are to the wire.
@@ -206,18 +227,16 @@ fn put<'s, 'a>(place: &mut Option<&'s Solid<'a>>, s: &'s Solid<'a>) -> Option<()
 impl<'a> Sorter<'a> {
     pub(crate) fn new(content: &'a Content, geometry: &'a Geometry<'a>, spans: Vec<Span>) -> Self {
         Self {
-            numbers: Numbers { content, geometry },
+            numbers: Numbers::new(content, geometry),
             spans,
             around: RefCell::default(),
+            compared: Cell::default(),
         }
     }
 
     /// Whether a layer is above another one: 1, below it: 0, or neither.
     pub(crate) fn side(&self, layer: usize, other: usize) -> Option<usize> {
-        let metal = |i: usize| {
-            let (name, _) = self.numbers.content.layers.get(i)?;
-            self.numbers.geometry.metal(name)
-        };
+        let metal = |i: usize| self.numbers.metal(i);
         let (a, b) = (metal(layer)?, metal(other)?);
         if b.bottom + b.thickness <= a.bottom {
             Some(0)
@@ -230,8 +249,7 @@ impl<'a> Sorter<'a> {
 
     fn nominal(&self, s: &Solid) -> bool {
         let Of::Metal(i) = s.of else { return true };
-        let name = self.numbers.content.layers.get(i);
-        let metal = name.and_then(|(n, _)| self.numbers.geometry.metal(n));
+        let metal = self.numbers.metal(i);
         metal.is_some_and(|m| same(m.bottom, s.z[0])) && s.is_nominal()
     }
 
@@ -484,8 +502,7 @@ impl<'a> Sorter<'a> {
         if !others.clone().all(|s| self.nominal(s)) {
             return None;
         }
-        let name = self.numbers.content.layers.get(layer);
-        let bottom = self.numbers.geometry.metal(&name?.0)?.bottom;
+        let bottom = self.numbers.metal(layer)?.bottom;
         let moved = own.z[0] - bottom;
         let other = beside.first().map_or(moved, |s| s.z[0] - bottom);
         let as_one = |s: &Solid| {
@@ -535,7 +552,12 @@ impl<'a> Sorter<'a> {
         (changed != 0).then_some(changed)
     }
 
-    /// The place in the list of what is beside a cut.
+    /// Whether the shapes beside cuts took more comparisons than they may.
+    pub(crate) fn compares_too_much(&self) -> bool {
+        self.compared.get() > MOST_COMPARED
+    }
+
+    /// The place in the list of what is beside a cut. What comes after too many comparisons is of no use.
     fn beside<'s>(&self, all: impl Iterator<Item = &'s Solid<'a>>) -> usize
     where
         'a: 's,
@@ -556,7 +578,12 @@ impl<'a> Sorter<'a> {
         let mut known = self.around.borrow_mut();
         known
             .iter()
-            .position(|k| alike(k, &all))
+            .position(|k| {
+                let (found, pairs) = alike(k, &all);
+                steps::count(pairs);
+                self.compared.set(self.compared.get() + pairs);
+                found || self.compares_too_much()
+            })
             .unwrap_or_else(|| {
                 known.push(all);
                 known.len() - 1

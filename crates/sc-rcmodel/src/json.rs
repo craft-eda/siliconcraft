@@ -18,14 +18,26 @@ pub struct Limits {
     pub depth: usize,
     /// Bytes of one text.
     pub text: usize,
-    /// Numbers in the file.
+    /// Numbers and `null` in the file.
     pub values: usize,
     /// Axes of a record.
     pub axes: usize,
-    /// Points of one axis.
+    /// Points of a record: of all its axes together, and so of each.
     pub points: usize,
     /// Shapes of a record.
     pub shapes: usize,
+    /// Parameters of a record.
+    pub parameters: usize,
+    /// Terms of the sums and linings of all records, each at all points of its record.
+    pub terms: usize,
+    /// Layers, kinds of vias, sources, or corners.
+    pub names: usize,
+    /// Sets of geometry, of resistance, or of capacitance.
+    pub sets: usize,
+    /// Masks of a layer.
+    pub masks: usize,
+    /// Numbers of a set of geometry.
+    pub geometry: usize,
 }
 
 impl Default for Limits {
@@ -34,10 +46,16 @@ impl Default for Limits {
             bytes: 1 << 30,
             depth: 16,
             text: 4096,
-            values: 10_000_000,
+            values: 40_000_000,
             axes: 4,
             points: 1000,
             shapes: 256,
+            parameters: 16,
+            terms: 100_000_000,
+            names: 256,
+            sets: 64,
+            masks: 16,
+            geometry: 500_000,
         }
     }
 }
@@ -72,7 +90,7 @@ pub struct Numbers {
 
 struct Seed<'a> {
     limits: &'a Limits,
-    /// Numbers that may still come.
+    /// Numbers and `null` that may still come.
     left: &'a Cell<usize>,
     /// Objects and lists that may still open.
     depth: usize,
@@ -87,13 +105,18 @@ fn plain(x: f64) -> f64 {
 }
 
 impl Seed<'_> {
-    fn number<E: Error>(&self, x: f64) -> Result<Json, E> {
+    /// Counts a number or `null`.
+    fn count<E: Error>(&self) -> Result<(), E> {
         let Some(left) = self.left.get().checked_sub(1) else {
             let limit = self.limits.values;
-            return Err(E::custom(format_args!("{LIMIT}{limit} numbers")));
+            return Err(E::custom(format_args!("{LIMIT}{limit} numbers and `null`")));
         };
         self.left.set(left);
-        Ok(Json::Number(plain(x)))
+        Ok(())
+    }
+
+    fn number<E: Error>(&self, x: f64) -> Result<Json, E> {
+        self.count().map(|()| Json::Number(plain(x)))
     }
 
     fn deeper<E: Error>(&self) -> Result<Self, E> {
@@ -131,7 +154,7 @@ impl<'de> Visitor<'de> for Seed<'_> {
     }
 
     fn visit_unit<E: Error>(self) -> Result<Json, E> {
-        Ok(Json::Null)
+        self.count().map(|()| Json::Null)
     }
 
     fn visit_bool<E: Error>(self, v: bool) -> Result<Json, E> {

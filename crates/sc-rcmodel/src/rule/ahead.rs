@@ -11,7 +11,7 @@ use super::{At, Stop};
 use crate::content::Record;
 
 /// What is ahead of the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     Nothing,
     /// As wide as the wire, in line with it, and with an end of its own.
@@ -25,7 +25,7 @@ pub(crate) enum Kind {
 }
 
 /// What the neighbours of the wire do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Beside {
     None,
     /// They go on past its end.
@@ -85,14 +85,18 @@ pub(crate) struct Ahead {
 }
 
 impl Ahead {
+    /// What it is for.
+    pub(crate) fn of(&self) -> (usize, Kind, Beside) {
+        (self.layer, self.kind, self.beside)
+    }
+
     /// Whether two have the same shapes.
     pub(crate) fn is_like(&self, o: &Self) -> bool {
         let sizes = |a: &Self| {
             let [low, high] = a.across;
             [a.distance, a.width, a.gap, low, high, a.long]
         };
-        (self.layer, self.kind, self.beside) == (o.layer, o.kind, o.beside)
-            && sizes(self).iter().zip(sizes(o)).all(|(a, b)| same(*a, b))
+        self.of() == o.of() && sizes(self).iter().zip(sizes(o)).all(|(a, b)| same(*a, b))
     }
 }
 
@@ -311,7 +315,7 @@ impl Front {
     pub(crate) fn new(all: &[Ahead], layer: usize, targets: &Targets) -> Result<Self, Lack> {
         const NONE: Lack = absent("no patterns for metal ahead of an end");
         let of = |kind: Kind, beside: Beside| -> Result<Vec<(Ahead, Charges)>, Lack> {
-            let fits = |a: &&Ahead| (a.layer, a.kind, a.beside) == (layer, kind, beside);
+            let fits = |a: &&Ahead| a.of() == (layer, kind, beside);
             let found = all.iter().filter(fits);
             let found = found.map(|a| Ok((*a, a.charges.ok_or(hole(kind, beside))?)));
             let mut found = found.collect::<Result<Vec<_>, Lack>>()?;

@@ -552,11 +552,13 @@ fn checked(at: &At) -> Option<Checked> {
 fn records(at: &At) -> Option<Vec<Record>> {
     let all = at.list(|v| {
         let notes = Notes::new(v.notes.limits);
+        notes.terms.set(v.notes.terms.get());
         let found = record(&At {
             notes: &notes,
             place: String::new(),
             value: v.value,
         });
+        v.notes.terms.set(notes.terms.get());
         let wrong = notes.take();
         let Some(first) = wrong.first() else {
             return Some(found);

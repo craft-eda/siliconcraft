@@ -229,7 +229,14 @@ Shapes of one group that touch are one conductor without a wall. Shapes of two g
 - **Layout**: a list with a value for each point has each run of the last axis on a line of its own, when there is more than one run. Any other object or list is on one line, with one space after each comma and colon, when nothing in it has to be broken and the line with its indent and key, without a comma behind it, has at most 160 characters. Else each entry is on a line of its own, one space further in than
   the line with the opening bracket. The closing bracket follows the last entry. In a list of values the first run stays on the line of the key. The file ends with a line feed.
 - **Order**: keys as on this page; names as the builder gives them; records in any order. A reader does not check layout, order or the form of numbers. A writer's own test does.
-- **Limits**: depth 16 with the outer object as 1, texts 4096 bytes, 4 axes with 1000 points each, 256 shapes, 10 million values in a file, checked before memory is taken. The hash of a file is SHA-256 and is kept outside it.
+- **Limits**. What a file has more of than this is an error (`RCM0102`), and a reader finds it before it takes memory or time for it. A product of sizes that the file chooses never decides how long a reader works.
+  - The file: 1 GiB, depth 16 with the outer object as 1, texts 4096 bytes, 40 million numbers and `null`. In memory a file of sky130 takes about 300 bytes for each number, most of it for the shapes of its patterns and their names, so one with as many numbers as it may have takes about 12 GB.
+  - A record: 4 axes, 1000 points of all its axes together, 16 parameters, 256 shapes.
+  - All records: 100 million terms. A term is an entry of a sum, a lining, or a shape itself, and each counts at every point of its record.
+  - 256 layers, kinds of vias, sources, and corners each; 64 sets of geometry, of resistance, and of capacitance each; 16 masks of a layer; 500,000 numbers in the tables of a geometry set.
+  - A corner, when its rule is made: 1000 points of all records for one use, 1000 records for cuts, 10 million comparisons of two shapes beside cuts, and 1 million places. The places of a use are those of the grid over all sizes that its points have, as one axis can set several sizes at once. A row on a second layer also counts the wires over which its spread is summed.
+  - The largest of the open kits has 56 points of a use, 4 parameters, 8 kinds of vias, 520,000 terms and 15,000 places.
+- The hash of a file is SHA-256 and is kept outside it.
 
 ## Evidence
 

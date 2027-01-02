@@ -10,6 +10,7 @@ use super::sort::{Change, Entry, Plane, Role, Sorted, Sorter, Stops, Tip};
 use super::tip::{Targets, Tips};
 use crate::check::SAME;
 use crate::content::Metal;
+use crate::steps;
 
 /// Distances beyond this, over the height of the second layer, do not count.
 pub(crate) const FARTHEST: f64 = 3.1;
@@ -122,6 +123,8 @@ impl Second {
     }
 }
 
+/// How far to the side the sum for a spread can go, over the height of the second layer.
+const WIDEST: f64 = FARTHEST * SPREAD[1];
 /// The most wires of a row on the second layer on each side that the sum for its spread goes over.
 const MOST_WIRES: f64 = 1e4;
 
@@ -133,7 +136,7 @@ fn are_even(here: &[&Entry], height: f64) -> bool {
     let pitch = here.first().map_or(0.0, |e| e.at[4]);
     let step = 0.5 * pitch / count(steps);
     let fits = |(i, e): (usize, &&Entry)| same(e.at[5], count(i) * step);
-    let few = FARTHEST * SPREAD[1] * height < MOST_WIRES * pitch;
+    let few = WIDEST * height < MOST_WIRES * pitch;
     steps > 0 && step > SAME && few && here.iter().enumerate().all(fits)
 }
 
@@ -202,6 +205,7 @@ fn sizes(all: impl Iterator<Item = f64>) -> Vec<f64> {
 }
 
 fn near(list: &[Entry], at: &[(usize, f64)]) -> Option<[f64; 4]> {
+    steps::count(list.len());
     let here = |e: &&Entry| at.iter().all(|(i, x)| same(e.at[*i], *x));
     list.iter().find(here)?.charge
 }
@@ -213,6 +217,12 @@ fn ratio(without: f64, with: f64, total: f64) -> f64 {
     }
     blend(1.0, with / without, without.min(with) / (SMALL * total))
 }
+
+/// The most points of all records for one use. Each is compared with each other one.
+pub(crate) const MOST_POINTS: usize = 1000;
+/// The most places of a corner: those of the grid over all sizes of each use, and the wires of each row on a second layer
+/// that the sum for its spread goes over.
+pub(crate) const MOST_PLACES: usize = 1_000_000;
 
 /// Builds the layers of a corner.
 pub(crate) struct Loader<'a> {
@@ -227,6 +237,34 @@ pub(crate) struct Loader<'a> {
 }
 
 impl Loader<'_> {
+    /// How many places the patterns of the corner have, see [`MOST_PLACES`]. One axis can set all sizes at once, so that is
+    /// no number of points. Nothing is made for a place before this is known.
+    pub(crate) fn places(&self) -> usize {
+        let grid = |all: &[Entry]| {
+            let each = (0..6).map(|i| sizes(all.iter().map(|e| e.at[i])).len());
+            each.fold(1, usize::saturating_mul)
+        };
+        let wires = |role: &Role, all: &[Entry]| {
+            let Role::Row { layer, on, .. } = role else {
+                return 0;
+            };
+            let height = self.height(*layer, *on).unwrap_or(0.0);
+            // Rows with more have no answer.
+            let first = all.iter().filter(|e| same(e.at[5], 0.0) && e.at[4] > 0.0);
+            let each = first.map(|e| (height * WIDEST / e.at[4]).min(MOST_WIRES));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "each is at most `MOST_WIRES`"
+            )]
+            let all = each.sum::<f64>() as usize;
+            all
+        };
+        let each = self.sorted.iter();
+        let each = each.map(|(role, all)| grid(all).saturating_add(wires(role, all)));
+        each.fold(0, usize::saturating_add)
+    }
+
     fn wires(
         &self,
         layer: usize,
@@ -417,6 +455,7 @@ impl Loader<'_> {
         let axis = |i: usize| sizes(two.iter().map(|e| e.at[i]));
         let [ws, gaps, widths, spacings] = [0, 1, 2, 3].map(axis);
         let find = |list: &[Entry], at: &[(usize, f64)], count: u8| {
+            steps::count(list.len());
             let here = |e: &&Entry| at.iter().all(|(i, x)| same(e.at[*i], *x));
             list.iter().find(here).and_then(|e| reach(e, count))
         };

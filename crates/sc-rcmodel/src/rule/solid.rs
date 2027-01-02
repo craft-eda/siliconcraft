@@ -1,7 +1,8 @@
 //! A record with numbers in place of its parameters, seen along the wire.
 
 use crate::check::SAME;
-use crate::content::{Content, Edge, Record, Shape, Sum, What};
+use crate::content::{Content, Edge, Metal, Record, Shape, Sum, What};
+use crate::steps;
 use crate::write::Geometry;
 
 /// What a shape is, by the places of names in the file.
@@ -73,10 +74,33 @@ impl Solid<'_> {
 /// The numbers of a record.
 pub(crate) struct Numbers<'a> {
     pub(crate) content: &'a Content,
-    pub(crate) geometry: &'a Geometry<'a>,
+    geometry: &'a Geometry<'a>,
+    /// The least damage of each layer, which goes through a whole table.
+    least: Vec<f64>,
 }
 
 impl<'a> Numbers<'a> {
+    pub(crate) fn new(content: &'a Content, geometry: &'a Geometry<'a>) -> Self {
+        let least = |(name, _): &(String, crate::content::Layer)| {
+            let damage = geometry.metal(name)?.damage.as_ref()?;
+            Some(damage.side.least().max(0.0))
+        };
+        Self {
+            least: content
+                .layers
+                .iter()
+                .map(|l| least(l).unwrap_or(0.0))
+                .collect(),
+            content,
+            geometry,
+        }
+    }
+
+    /// The metal of a layer by its place in the file.
+    pub(crate) fn metal(&self, layer: usize) -> Option<&'a Metal> {
+        self.geometry.metal(&self.content.layers.get(layer)?.0)
+    }
+
     /// The parameters at a point, by the index on each axis.
     fn parameters(r: &'a Record, mut point: usize) -> Vec<(&'a str, f64)> {
         let mut all: Vec<_> = r.fixed.iter().map(|(n, x)| (n.as_str(), *x)).collect();
@@ -101,6 +125,7 @@ impl<'a> Numbers<'a> {
     /// The same with that metal.
     pub(crate) fn with_rest(&self, r: &'a Record, point: usize) -> Option<Vec<Solid<'a>>> {
         let set = Self::parameters(r, point);
+        steps::count(r.shapes.len());
         r.shapes.iter().map(|s| self.solid(&set, s)).collect()
     }
 
@@ -140,8 +165,10 @@ impl<'a> Numbers<'a> {
         let z =
             s.z.as_ref()
                 .map_or(nominal, |z| [value(&z[0]), value(&z[1])]);
-        let least = metal.and_then(|m| m.damage.as_ref());
-        let least = least.map_or(0.0, |d| d.side.least().max(0.0));
+        let least = match of {
+            Of::Metal(l) | Of::Times(l) => self.least.get(l).copied().unwrap_or(0.0),
+            Of::Cut(_) => 0.0,
+        };
         let damage = match s.damage.as_deref() {
             None => [least; 2],
             Some([one]) => [value(one); 2],

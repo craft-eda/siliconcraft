@@ -1,7 +1,7 @@
 //! A value with its place in the file, and the ways to take it as what the format says it is. What is
 //! wrong is noted with its place, and the reader goes on, so that it finds all of it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::content::Named;
 use crate::fault::{Code, Fault, RCM0104, RCM0105, RCM0106, Severity};
@@ -14,6 +14,8 @@ pub(crate) const MOST: usize = 1000;
 /// What was found so far.
 pub(crate) struct Notes {
     pub(crate) limits: Limits,
+    /// The terms of records that may still come, see [`Limits::terms`].
+    pub(crate) terms: Cell<usize>,
     faults: RefCell<Vec<Fault>>,
 }
 
@@ -21,6 +23,7 @@ impl Notes {
     pub(crate) fn new(limits: Limits) -> Self {
         Self {
             limits,
+            terms: Cell::new(limits.terms),
             faults: RefCell::default(),
         }
     }

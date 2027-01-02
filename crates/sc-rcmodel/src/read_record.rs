@@ -219,6 +219,10 @@ pub(crate) fn record(at: &At) -> Option<Record> {
         asked: asked?,
         reached: reached?,
     };
+    if let Some(text) = check::too_much(&record, &limits, &o.notes.terms) {
+        o.notes.add(RCM0102, &o.place, text);
+        return None;
+    }
     if (used? == 1) != record.check.is_some() {
         o.wrong("a pattern with `drawn` is one for `check`, and no other is");
     }

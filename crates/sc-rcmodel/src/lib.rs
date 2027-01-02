@@ -5,6 +5,8 @@
 //! share it file by file.
 
 mod at;
+#[cfg(test)]
+mod bounds_tests;
 mod check;
 pub mod content;
 mod fault;
@@ -12,8 +14,12 @@ mod json;
 mod read;
 mod read_record;
 pub mod rule;
+mod steps;
 mod words;
 mod write;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
 
@@ -52,7 +58,7 @@ impl Kit {
         let Some(content) = content else {
             return Err(faults);
         };
-        faults.extend(check::content(&content));
+        faults.extend(check::content(&content, limits));
         if read::refuses(&faults) {
             return Err(faults);
         }
@@ -65,10 +71,16 @@ impl Kit {
     ///
     /// All that the reader would refuse, and every record that it would leave out.
     pub fn new(content: Content) -> Result<Self, Vec<Fault>> {
-        let mut faults = check::content(&content);
+        let limits = Limits::default();
+        let mut faults = check::content(&content, &limits);
+        let terms = Cell::new(limits.terms);
         for (name, set) in &content.capacitance {
             for r in &set.patterns {
                 let place = format!("capacitance.{name}.patterns.{}", r.pattern);
+                if let Some(text) = check::too_much(r, &limits, &terms) {
+                    faults.push(Fault::new(RCM0102, &place, text));
+                    continue;
+                }
                 let wrong = check::record(r).into_iter();
                 faults.extend(wrong.map(|t| Fault::new(RCM0201, &place, t)));
             }
@@ -82,8 +94,10 @@ impl Kit {
 
     /// Adds what is known about the corners.
     fn with(content: Content, mut notes: Vec<Fault>) -> Self {
+        // Corners share sets, and each hash goes through a whole one.
+        let mut known = BTreeMap::new();
         for (name, corner) in &content.corners {
-            if !fits(&content, corner) {
+            if !fits(&content, corner, &mut known) {
                 let place = format!("corners.{name}");
                 let text = "`solved_for` is not that of its geometry, its patterns and the set that these are like";
                 notes.push(Fault::new(RCM0202, &place, text));
@@ -123,15 +137,23 @@ pub fn solved_for(content: &Content, geometry: &str) -> Option<String> {
     Some(Sha256::digest(text.as_bytes()).iter().map(hex).collect())
 }
 
-/// Whether the patterns of a corner were solved for its geometry.
-fn fits(c: &Content, corner: &content::Corner) -> bool {
-    let wanted = solved_for(c, &corner.geometry);
+/// Whether the patterns of a corner were solved for its geometry. `known` keeps the hash of each set of geometry.
+fn fits<'a>(
+    c: &'a Content,
+    corner: &'a content::Corner,
+    known: &mut BTreeMap<&'a str, Option<String>>,
+) -> bool {
+    let mut hash = |set: &'a str| {
+        let found = known.entry(set).or_insert_with(|| solved_for(c, set));
+        found.clone()
+    };
+    let wanted = hash(&corner.geometry);
     let set = content::find(&c.capacitance, &corner.capacitance);
-    let same = |s: &content::CapacitanceSet| {
-        wanted.as_ref() == Some(&s.solved_for) && solved_for(c, &s.geometry) == wanted
+    let mut same = |s: &'a content::CapacitanceSet| {
+        wanted.as_ref() == Some(&s.solved_for) && hash(&s.geometry) == wanted
     };
     set.is_some_and(|s| {
         let other = s.like.as_ref().map(|l| content::find(&c.capacitance, l));
-        same(s) && other.is_none_or(|o| o.is_some_and(same))
+        same(s) && other.is_none_or(|o| o.is_some_and(&mut same))
     })
 }
