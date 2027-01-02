@@ -35,7 +35,8 @@
 //! **Ends and metal in front.** At an end of the metal of the net the model is asked what the end does at the
 //! piece there: a charge to each side and to each rectangle, which can be below 0, and how much longer the
 //! metal is than drawn. It goes to the node of the end. Where that leaves a net below 0 over the whole wire
-//! it gets nothing, ground gives the difference, and `EXT0123` counts it.
+//! it gets nothing and ground gives the difference; a ground below 0 takes it from the other nets. So the total of the
+//! net stays what the model says. `EXT0123` counts both.
 //!
 //! **Own metal.** The metal of the net itself is part of each question, and what goes to it is no capacitance:
 //! wire and metal have one voltage.
@@ -1487,8 +1488,10 @@ pub(crate) struct Below {
     /// Their sum, and the lowest of them, in fF.
     pub sum: f64,
     pub worst: f64,
-    /// The sum to ground when it is below 0 itself, in fF. Nothing is left to take it, so the total rises by it.
+    /// The sum to ground when it is below 0 then, in fF. The couplings of the net give it.
     pub ground: f64,
+    /// The total of the net when it is below 0, in fF. Nothing is left to give it, and the net has no capacitance.
+    pub total: f64,
 }
 
 /// Gives a sum to the nodes that have a part of it above 0. One node can be below 0 alone, where the end of a wire is
@@ -1502,8 +1505,8 @@ fn part_of(v: f64, [sum, above]: [f64; 2]) -> f64 {
 }
 
 /// Takes the capacitance to nets that an end brought below 0: the net gets nothing at all and ground the
-/// difference, so the total stays. Only where the sum to ground is then below 0 itself it is cut to 0, and the total
-/// rises by what is cut.
+/// difference. Where the sum to ground is then below 0 itself it is 0, and the couplings give what is missing, each by
+/// its size. So the total stays, unless it is below 0.
 fn settle(gnd: &mut [f64], couple: &mut Couplings) -> Below {
     let mut out = Below::default();
     if couple.values().all(|v| *v >= 0.0) && gnd.iter().all(|v| *v >= 0.0) {
@@ -1538,6 +1541,16 @@ fn settle(gnd: &mut [f64], couple: &mut Couplings) -> Below {
     }
     for v in gnd.iter_mut() {
         *v = part_of(*v, ground);
+    }
+    if ground[0] < 0.0 {
+        let all: f64 = couple.values().sum();
+        let total = all + ground[0];
+        if total < -LEAST {
+            out.total = total;
+        }
+        for v in couple.values_mut() {
+            *v = part_of(*v, [total, all]);
+        }
     }
     out
 }
@@ -1679,25 +1692,50 @@ mod tests {
         assert_eq!(same, couple);
     }
 
-    /// Breaks when a sum to ground below 0 is not told apart from one to a net, or its size is not that by which the
-    /// total rises.
+    /// Breaks when a sum to ground below 0 is not told apart from one to a net, lifts the total, or is not taken from
+    /// the couplings by their size.
     #[test]
-    fn a_ground_below_0_lifts_the_total_by_what_is_told() {
+    fn a_ground_below_0_is_taken_from_the_couplings() {
         let a = NetId::new(1);
         let mut gnd = [0.25, -0.5];
-        let mut couple = Couplings::from([((0, a), 1.0), ((1, NetId::new(2)), -0.125)]);
+        let (b, c) = (NetId::new(2), NetId::new(3));
+        let list = [
+            ((0, a), 1.0),
+            ((1, b), -0.125),
+            ((1, a), 1.0),
+            ((1, c), 1.0),
+        ];
+        let mut couple = Couplings::from(list);
         let total = |g: &[f64], c: &Couplings| g.iter().sum::<f64>() + c.values().sum::<f64>();
         let before = total(&gnd, &couple);
         let below = settle(&mut gnd, &mut couple);
-        // The second net gives its 0.125 to ground, which is then at -0.375.
+        // The second net gives its 0.125 to ground, which is then at -0.375: an eighth of the 3 that are left.
         let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} {b}");
         assert_eq!(below.nets, 1);
         close(below.sum, -0.125);
         close(below.worst, -0.125);
         close(below.ground, -0.375);
         close(gnd[0].abs() + gnd[1].abs(), 0.0);
-        close(couple[&(0, a)], 1.0);
-        close(total(&gnd, &couple) - before, 0.375);
+        for at in [(0, a), (1, a), (1, c)] {
+            close(couple[&at], 0.875);
+        }
+        close(couple[&(1, b)], 0.0);
+        close(total(&gnd, &couple), before);
+        close(below.total, 0.0);
+    }
+
+    /// Breaks when a net whose total is below 0 keeps a part of it, or nothing says so.
+    #[test]
+    fn a_total_below_0_is_told() {
+        let a = NetId::new(1);
+        let mut gnd = [-0.5];
+        let mut couple = Couplings::from([((0, a), 0.125)]);
+        let below = settle(&mut gnd, &mut couple);
+        let none = |v: f64| assert!(v.abs() < 1e-12, "{v}");
+        none(gnd[0]);
+        none(couple[&(0, a)]);
+        none(below.ground + 0.5);
+        none(below.total + 0.375);
     }
 
     /// Breaks when a neighbour that goes on in another shape counts as metal ahead, or one that turns in front of the

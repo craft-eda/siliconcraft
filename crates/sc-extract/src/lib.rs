@@ -315,6 +315,80 @@ struct NetOut<T> {
     issues: Vec<Issue>,
 }
 
+/// Sums of some nets that were below 0: how many, what was missing in all, and the most with its net.
+#[derive(Default)]
+struct Missing {
+    count: usize,
+    sum: f64,
+    most: Option<(f64, NetId)>,
+}
+
+impl Missing {
+    /// Adds `count` sums of a net that are `sum` in all, the lowest `worst`.
+    fn add(&mut self, net: NetId, count: usize, [sum, worst]: [f64; 2]) {
+        self.count += count;
+        self.sum -= sum;
+        if worst < 0.0 && self.most.is_none_or(|(most, _)| -worst > most) {
+            self.most = Some((-worst, net));
+        }
+    }
+
+    /// The sizes, when there are any.
+    fn sizes(&self, d: &Design) -> Option<String> {
+        self.most.map(|(most, net)| {
+            let name = d.net_name(net);
+            format!(
+                "{:.6} fF in all, {most:.6} fF at most, of net {name}",
+                self.sum
+            )
+        })
+    }
+}
+
+/// What was below 0 in all nets: couplings, sums to ground and totals.
+#[derive(Default)]
+struct BelowZero {
+    couplings: Missing,
+    ground: Missing,
+    total: Missing,
+}
+
+impl BelowZero {
+    fn add(&mut self, net: NetId, below: &around::Below) {
+        self.couplings
+            .add(net, below.nets, [below.sum, below.worst]);
+        for (sum, all) in [
+            (below.ground, &mut self.ground),
+            (below.total, &mut self.total),
+        ] {
+            all.add(net, usize::from(sum < 0.0), [sum; 2]);
+        }
+    }
+
+    fn note(&self, d: &Design) -> Option<Diagnostic> {
+        let couplings = self.couplings.sizes(d).map(|sizes| {
+            format!(
+                "the ends of wires take more from {} couplings than the wires have: {sizes}; they are 0 and ground has the difference",
+                self.couplings.count
+            )
+        });
+        let ground = self.ground.sizes(d).map(|sizes| {
+            format!(
+                "the capacitance to ground of {} nets is then below 0: {sizes}; it is 0 and the couplings of the net have the difference",
+                self.ground.count
+            )
+        });
+        let total = self.total.sizes(d).map(|sizes| {
+            format!(
+                "the total of {} nets is below 0 itself: {sizes}; they have no capacitance",
+                self.total.count
+            )
+        });
+        let text: Vec<String> = [couplings, ground, total].into_iter().flatten().collect();
+        (!text.is_empty()).then(|| Diagnostic::new(codes::EXT0123, text.join("; ")))
+    }
+}
+
 /// The networks of the nets with what their source gives, and the diagnostics.
 type Folded<T> = (Vec<(NetId, RcNet, T)>, Vec<Diagnostic>);
 
@@ -879,49 +953,16 @@ pub fn extract_model(
     diags.extend(more);
     let mut cover: BTreeMap<usize, around::Cover> = BTreeMap::new();
     let mut nets = Vec::with_capacity(made.len());
-    let mut all = around::Below::default();
-    let mut lowest = None;
-    // The nets whose sum to ground was below 0, by how much their totals rose, and the largest.
-    let mut lifted: (usize, f64, Option<(f64, NetId)>) = (0, 0.0, None);
+    let mut sums = BelowZero::default();
     for (net, rc, (couplings, of_net, below)) in made {
-        all.nets += below.nets;
-        all.sum += below.sum;
-        if below.ground < 0.0 {
-            lifted.0 += 1;
-            lifted.1 -= below.ground;
-            if lifted.2.is_none_or(|(most, _)| -below.ground > most) {
-                lifted.2 = Some((-below.ground, net));
-            }
-        }
-        if below.worst < all.worst {
-            all.worst = below.worst;
-            lowest = Some(net);
-        }
+        sums.add(net, &below);
         for (slot, c) in of_net {
             cover.entry(slot).or_default().add(&c);
         }
         nets.push(CoupledNet { net, rc, couplings });
     }
     let mut coverage = Vec::with_capacity(cover.len());
-    let mut text = Vec::new();
-    if let Some(net) = lowest {
-        text.push(format!(
-            "the ends of wires take more from {} couplings than the wires have: {:.6} fF in all, {:.6} fF at most, of net {}; they are 0 and ground has the difference",
-            all.nets,
-            -all.sum,
-            -all.worst,
-            d.net_name(net)
-        ));
-    }
-    if let (count, sum, Some((most, net))) = lifted {
-        text.push(format!(
-            "the capacitance to ground of {count} nets is below 0 itself and is 0, so their totals rise by what is cut: {sum:.6} fF in all, {most:.6} fF at most, of net {}",
-            d.net_name(net)
-        ));
-    }
-    if !text.is_empty() {
-        diags.push(Diagnostic::new(codes::EXT0123, text.join("; ")));
-    }
+    diags.extend(sums.note(d));
     for (slot, c) in cover {
         tech.cover_notes(slot, &c, &mut diags);
         coverage.push(Coverage {
