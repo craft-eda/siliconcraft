@@ -5,7 +5,7 @@
 //! built from `fc_ts::Ts`. A solver variable is a node of the system (node 0 is the constant
 //! false). The literal of a node is positive when it is true.
 
-use fc_ts::{Cone, Init, NodeKind, Roots, Ts};
+use fc_ts::{Cone, Init, NodeKind, Roots, Ts, TsBuilder};
 use sc_sat::{Lit, SatSolver, Var, gates};
 
 /// The solver literal of a literal of the system.
@@ -16,6 +16,53 @@ pub(crate) fn sat_lit(l: fc_ts::Lit) -> Lit {
 /// The literal of the system for a solver literal.
 pub(crate) fn ts_lit(l: Lit) -> fc_ts::Lit {
     fc_ts::Lit::new(l.var().0, l.is_neg())
+}
+
+/// A planted mistake: the system as a cone that leaves out the gate of the bad literal of
+/// `property` would read it. The gate is a free input (the last one), so every reader of the
+/// system, the replay too, sees a system in which the gate is not computed. `None` when the
+/// bad literal is not an AND.
+pub(crate) fn without_bad_gate(ts: &Ts, property: u32) -> Option<Ts> {
+    let victim = ts.safety().get(property as usize)?.node();
+    ts.and_fanins(victim)?;
+    let mut b = TsBuilder::new(ts.num_inputs() + 1, ts.num_regs());
+    let mut map = vec![fc_ts::Lit::FALSE; ts.num_nodes() as usize];
+    let lit = |map: &[fc_ts::Lit], l: fc_ts::Lit| {
+        let m = map[l.node() as usize];
+        if l.is_compl() { !m } else { m }
+    };
+    for n in 1..ts.num_nodes() {
+        map[n as usize] = if n == victim {
+            b.input(ts.num_inputs())
+        } else {
+            match ts.kind(n)? {
+                NodeKind::Input(i) => b.input(i),
+                NodeKind::Reg(r) => b.reg(r),
+                NodeKind::Const => return None,
+                NodeKind::And => {
+                    let [x, y] = ts.and_fanins(n)?;
+                    b.and(lit(&map, x), lit(&map, y))
+                }
+            }
+        };
+    }
+    for (r, &next) in ts.reg_nexts().iter().enumerate() {
+        b.set_next(r as u32, lit(&map, next));
+        b.set_init(
+            r as u32,
+            match ts.reg_inits()[r] {
+                Init::Lit(l) => Init::Lit(lit(&map, l)),
+                i => i,
+            },
+        );
+    }
+    for &a in ts.assumptions() {
+        b.assume(lit(&map, a));
+    }
+    for &s in ts.safety() {
+        b.safety(lit(&map, s));
+    }
+    b.build().ok()
 }
 
 /// `reg_of` of a state variable that is not a register of the system.

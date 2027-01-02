@@ -102,6 +102,9 @@ pub enum Fault {
     WrongGate,
     /// A call that ends without an answer counts as unsatisfiable.
     ExhaustedIsUnsat,
+    /// The gate of the bad literal is missing from the cone, in the engine and in the replay
+    /// of its trace alike: only the last check, over the whole system, can refuse the trace.
+    ConeMissesGate,
 }
 
 impl Default for Config {

@@ -29,3 +29,4 @@ mod rule;
 mod scale;
 mod session;
 mod sweep;
+mod trace_check;

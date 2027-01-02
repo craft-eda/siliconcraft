@@ -14,9 +14,9 @@ use sc_sat::{Lit, SatSolver};
 
 use crate::activity::Activity;
 use crate::block::BlockResult;
-use crate::certify::{InvariantError, check_invariant, clauses_of_cubes};
+use crate::certify::{InvariantError, check_invariant, check_trace, clauses_of_cubes};
 use crate::config::{Config, Fault};
-use crate::ctx::{Ctx, ts_lit};
+use crate::ctx::{Ctx, ts_lit, without_bad_gate};
 use crate::frame::Frames;
 use crate::lift::Lifter;
 use crate::localabs::LocalAbs;
@@ -76,7 +76,10 @@ pub struct Report {
 
 pub struct Ic3<S: SatSolver> {
     pub(crate) cfg: Config,
+    /// The system that the engine reads and its replay checks.
     pub(crate) ts: Ts,
+    /// The system as it is, when the planted mistake `ConeMissesGate` makes `ts` another one.
+    truth: Option<Ts>,
     pub(crate) ctx: Rc<Ctx>,
     pub(crate) sh: Rc<Shared<S>>,
     pub(crate) solvers: Vec<FrameSolver<S>>,
@@ -100,8 +103,8 @@ pub struct Ic3<S: SatSolver> {
     make: Rc<dyn Fn() -> S>,
 }
 
-/// Runs the engine on property `cfg.property` of `ts`. Every `Fails` is replayed on the system
-/// and every `Holds` is checked by three queries on a fresh solver before it is returned.
+/// Runs the engine on property `cfg.property` of `ts`. Every `Fails` is replayed on the system,
+/// then checked over the whole system by `check_trace`, and every `Holds` is checked by three queries on a fresh solver before it is returned.
 ///
 /// # Errors
 ///
@@ -133,8 +136,15 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 "internal signals do not go with local abstraction or the predicate property",
             ));
         }
-        let mut ctx =
-            Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?;
+        let (engine_ts, truth) = match cfg.fault {
+            Some(Fault::ConeMissesGate) => match without_bad_gate(ts, cfg.property) {
+                Some(spoiled) => (spoiled, Some(ts.clone())),
+                None => (ts.clone(), None),
+            },
+            _ => (ts.clone(), None),
+        };
+        let mut ctx = Ctx::new(&engine_ts, cfg.property)
+            .ok_or(Ic3Error::BadInput("no such safety property"))?;
         if cfg.fault == Some(Fault::WrongGate) {
             ctx.spoil_gates();
         }
@@ -166,7 +176,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
             activity: Activity::new(&ctx),
             rng: Rng::new(cfg.seed),
             cfg: cfg.clone(),
-            ts: ts.clone(),
+            ts: engine_ts,
+            truth,
             ctx,
             sh,
             solvers: Vec::new(),
@@ -257,7 +268,11 @@ impl<S: SatSolver + 'static> Ic3<S> {
         Ok(match done {
             Done::Fails(po) => {
                 let trace = self.build_trace(po)?;
-                replay(&self.ts, fc_ts::Target::Safety(self.cfg.property), &trace)
+                let target = fc_ts::Target::Safety(self.cfg.property);
+                // The last check reads the whole system, with nothing of the cone.
+                let truth = self.truth.as_ref().unwrap_or(&self.ts);
+                replay(&self.ts, target, &trace)
+                    .and_then(|()| check_trace(truth, self.cfg.property, &trace))
                     .map_err(Ic3Error::TraceRejected)
                     .map(|()| Outcome::Fails(trace))
             }

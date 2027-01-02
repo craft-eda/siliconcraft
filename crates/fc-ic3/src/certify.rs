@@ -14,7 +14,7 @@
 //! cycles each of them satisfies `I` and none is bad. `I` says nothing of a cycle that is not
 //! allowed. The role of `src/transys/certify.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`).
 
-use fc_ts::{Init, Invariant, Lit as TsLit, Ts};
+use fc_ts::{Init, Invariant, Lit as TsLit, ReplayError, Trace, Ts, lit_value};
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
 use sc_sat::{Budget, Lit, SatResult, SatSolver, Var};
@@ -248,4 +248,74 @@ pub fn witness(ts: &Ts, property: u32, inv: &Invariant) -> Result<Ts, Diagnostic
     b.safety(any);
     b.build()
         .map_err(|ds| ds.into_iter().next().unwrap_or_else(|| err("bad witness")))
+}
+
+/// The last check of a counterexample, written apart from the engine and from `fc_ts::replay`:
+/// no cone, no `Ctx`. The trace is extended over the whole system (`Trace::extend`: what it
+/// does not list takes an allowed value), and the whole system is evaluated with `Ts::eval` in
+/// every cycle. The registers have their initial values, every assumption is true in every
+/// cycle up to and including the last, and the bad literal is true in the last one. A gate
+/// that a cone leaves out of the engine and of `replay` alike is evaluated here.
+///
+/// # Errors
+///
+/// The first rule that the trace breaks, as `fc_ts::replay` names it.
+pub fn check_trace(ts: &Ts, property: u32, trace: &Trace) -> Result<(), ReplayError> {
+    let Some(&bad) = ts.safety().get(property as usize) else {
+        return Err(ReplayError::UnknownProperty);
+    };
+    if trace.loop_start.is_some() {
+        return Err(ReplayError::UnexpectedLoop);
+    }
+    if trace.inputs.is_empty() {
+        return Err(ReplayError::NoCycle);
+    }
+    if trace.reg_ids.len() != trace.init.len() {
+        return Err(ReplayError::InitLength);
+    }
+    if let Some(cycle) = trace
+        .inputs
+        .iter()
+        .position(|row| row.len() != trace.input_ids.len())
+    {
+        return Err(ReplayError::InputWidth { cycle });
+    }
+    let full = trace.extend(ts);
+    let listed = |r: usize| trace.reg_ids.binary_search(&(r as u32)).is_ok();
+    let mut state = full.init.clone();
+    let mut values = Vec::new();
+    let last = full.inputs.len() - 1;
+    for (t, row) in full.inputs.iter().enumerate() {
+        ts.eval(&state, row, &mut values)
+            .map_err(|_| ReplayError::BadIndex)?;
+        if t == 0 {
+            for (r, init) in ts.reg_inits().iter().enumerate() {
+                // An unlisted register with an initial literal was set by `extend`.
+                let forced = match *init {
+                    Init::Zero => Some(false),
+                    Init::One => Some(true),
+                    Init::Free => None,
+                    Init::Lit(l) => listed(r).then(|| lit_value(&values, l)),
+                };
+                if forced.is_some_and(|f| f != state[r]) {
+                    return Err(ReplayError::InitValue { reg: r as u32 });
+                }
+            }
+        }
+        if let Some(index) = ts
+            .assumptions()
+            .iter()
+            .position(|&l| !lit_value(&values, l))
+        {
+            return Err(ReplayError::Assumption {
+                cycle: t,
+                index: index as u32,
+            });
+        }
+        if t == last && !lit_value(&values, bad) {
+            return Err(ReplayError::NotBad);
+        }
+        state = ts.next_state(&values);
+    }
+    Ok(())
 }
