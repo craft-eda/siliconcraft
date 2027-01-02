@@ -2158,16 +2158,24 @@ fn the_arcs_of_a_cell_follow_its_pins_in_any_order_of_the_ports() {
         dir,
         width: 1,
     };
-    let ports = vec![port("B", Dir::In), port("Y", Dir::Out), port("A", Dir::In)];
-    let mut ir = sc_word::WordIr::new();
-    Cells::new(Some(&set))
-        .black_box(&mut ir, of, ports)
-        .unwrap();
-    assert_eq!(
-        sc_word::print(&ir, &Design::new()),
-        "sc.word 1\nlibrary \"MIX\" {\n  %0 = input \"B\" : i1\n  %1 = input \"A\" : i1\n  \
-         %2 = output \"Y\" %1 : i1\n}\n"
-    );
+    let y = || port("Y", Dir::Out);
+    for (ports, inputs, a) in [
+        (vec![port("B", Dir::In), y(), port("A", Dir::In)], "BA", 1),
+        (vec![y(), port("A", Dir::In), port("B", Dir::In)], "AB", 0),
+    ] {
+        let mut ir = sc_word::WordIr::new();
+        Cells::new(Some(&set))
+            .black_box(&mut ir, of, ports)
+            .unwrap();
+        let (first, second) = inputs.split_at(1);
+        assert_eq!(
+            sc_word::print(&ir, &Design::new()),
+            format!(
+                "sc.word 1\nlibrary \"MIX\" {{\n  %0 = input \"{first}\" : i1\n  \
+                 %1 = input \"{second}\" : i1\n  %2 = output \"Y\" %{a} : i1\n}}\n"
+            )
+        );
+    }
 }
 
 #[test]

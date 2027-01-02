@@ -1089,15 +1089,20 @@ fn the_ports_of_an_instance_and_its_wires_move_together() {
     let (real, _) = read(REAL);
     let (top, held) = (by_name(&half, "top"), by_name(&half, "SUB"));
     let sub = (1, by_name(&real, "sub"));
-    let stands = BTreeMap::from([((0, held), stand(sub, &[1, 0], &[1, 0]))]);
-    let (ir, modules) = link(&[&half, &real], &[sub, (0, top)], &stands, |_, r| r).unwrap();
-    no_errors(&ir);
-    assert_eq!(modules[&(0, held)], modules[&sub]);
-    let want = "module \"top\" {\n  %0 = input \"i\" : i2\n  %1 = undef : i2\n  \
-                %2, %3, %4 = inst \"sub\" \"u\" (%0, %1) : i2, i2, i2\n  output \"o\" %3\n  \
-                inout \"w\" : i2\n  attach \"w\" port \"w\" 0..2, drive \"u\" \"x\" 0..2, \
-                load \"u\" \"b\" 0..2\n}\n";
-    assert_eq!(text(&ir), format!("{REAL}{want}"));
+    // The second list moves the outputs and leaves the inputs, so the two maps are not equal.
+    for (inputs, args, pin) in [([1, 0], "%0, %1", "b"), ([0, 1], "%1, %0", "a")] {
+        let stands = BTreeMap::from([((0, held), stand(sub, &inputs, &[1, 0]))]);
+        let (ir, modules) = link(&[&half, &real], &[sub, (0, top)], &stands, |_, r| r).unwrap();
+        no_errors(&ir);
+        assert_eq!(modules[&(0, held)], modules[&sub]);
+        let want = format!(
+            "module \"top\" {{\n  %0 = input \"i\" : i2\n  %1 = undef : i2\n  \
+             %2, %3, %4 = inst \"sub\" \"u\" ({args}) : i2, i2, i2\n  output \"o\" %3\n  \
+             inout \"w\" : i2\n  attach \"w\" port \"w\" 0..2, drive \"u\" \"x\" 0..2, \
+             load \"u\" \"{pin}\" 0..2\n}}\n"
+        );
+        assert_eq!(text(&ir), format!("{REAL}{want}"));
+    }
 }
 
 /// The modules to copy, what stands for the others, the code and a part of the message.

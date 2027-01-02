@@ -233,7 +233,12 @@ fn the_case_of_an_extended_identifier_counts() {
             linked(&[top, sub]);
         }
     }
-    // Two instances ports of SystemVerilog for the one port of VHDL.
+    // An extended identifier of the VHDL module has its case too.
+    let top = sv(&format!("{}{use_of}", port("clk")), &["m"], &[]);
+    let sub = vhdl(&real(&["\\\\Clk\\\\"]), &[], &["m"]);
+    let got = link(&[top, sub]).unwrap_err();
+    assert_eq!(got[0].code().as_str(), "RTL0432", "{got:?}");
+    // Two ports of a SystemVerilog instance for the one port of VHDL.
     let both = "library \"m\" {\n  %0 = input \"A\" : i1\n  %1 = input \"a\" : i1\n}\n\
                 module \"t\" {\n  %0 = input \"i\" : i1\n  inst \"m\" \"u\" (%0, %0)\n}\n";
     let got = refused(&[sv(both, &["m"], &[]), vhdl(&real(&["a"]), &[], &["m"])]);
