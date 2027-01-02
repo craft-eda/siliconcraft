@@ -40,7 +40,7 @@ fn run(generics: &[(&str, &str)]) -> Result<Elaborated, Failure> {
         generics: &generics,
         ..Options::default()
     };
-    let result = word(&[source], "work", "top", options);
+    let result = word(&[source], "work", "top", options).map_err(|e| e.failure);
     // `elaborate` takes them too.
     let top = elaborate(&[source], "work", "top", options);
     assert_eq!(top.as_ref().err(), result.as_ref().err());

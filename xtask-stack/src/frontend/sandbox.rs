@@ -288,7 +288,7 @@ fn vhdl(root: &Path, env: &WorkerEnv<'_>, auto_note: Option<Sandbox>) -> Result<
             &rtl,
             std::slice::from_ref(&name),
             &[],
-            &sc_frontend::ghdl::GhdlOptions::default(),
+            &sc_frontend::vhdl::VhdlOptions::default(),
         );
         let want = read(&std::fs::read(
             root.join(VHDL_EXCHANGE_DIR).join(format!("{name}.json")),

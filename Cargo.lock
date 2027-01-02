@@ -5544,6 +5544,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-dft",
+ "sc-downto",
  "sc-equiv",
  "sc-format",
  "sc-frontend",
@@ -5564,6 +5565,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5928,7 +5930,6 @@ dependencies = [
 name = "sc-ghdl"
 version = "0.0.0"
 dependencies = [
- "sc-api",
  "sc-worker",
  "schemars 1.2.3",
  "serde",

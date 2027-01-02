@@ -17,9 +17,10 @@ use crate::codes::{
 };
 use crate::exchange::bundle::SlangOptions;
 use crate::exchange::model::{Exchange, Expr, FORMAT, Inst, Module, Span, Stmt, Type, VERSION};
-use crate::ghdl::{self, GhdlOptions};
+use crate::ghdl;
 use crate::rtl::{FileKind, Rtl};
 use crate::slang::{self, Elaborated};
+use crate::vhdl::VhdlOptions;
 
 /// Maximum number of cross-language alternation rounds in [`elaborate`].
 const MAX_MIXED_ROUNDS: usize = 16;
@@ -83,7 +84,7 @@ pub fn elaborate(
     top: &[String],
     params: &[(String, String)],
     slang_opts: &SlangOptions,
-    ghdl_opts: &GhdlOptions,
+    vhdl_opts: &VhdlOptions,
 ) -> Result<(Vec<u8>, Elaborated), Vec<Diagnostic>> {
     let sv_defs = sv_module_names(rtl);
     let vhdl_defs = vhdl_entity_names(rtl);
@@ -132,7 +133,7 @@ pub fn elaborate(
 
         for vtop in vhdl_batch {
             let p = if round == 0 { params } else { &[] };
-            let bundle = ghdl::request(rtl, &[vtop], p, ghdl_opts);
+            let bundle = ghdl::request(rtl, &[vtop], p, vhdl_opts);
             if primary_bundle.is_none() {
                 primary_bundle = Some(bundle.clone());
             }

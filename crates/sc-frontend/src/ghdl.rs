@@ -4,7 +4,6 @@
 
 use sc_api::diag::{Code, Diagnostic, Location};
 use sc_ghdl::{EXCHANGE_FILE, RequestInput, WORKER, worker_request};
-pub use sc_ghdl::{GhdlOptions, VhdlStd};
 use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
@@ -18,6 +17,7 @@ use crate::exchange::read::{read, too_large};
 use crate::rtl::Rtl;
 use crate::sandbox::{self, Sandbox};
 use crate::slang::Elaborated;
+use crate::vhdl::VhdlOptions;
 
 /// How many bytes of the end of standard error a failure reports.
 const STDERR_TAIL: usize = 2048;
@@ -135,7 +135,7 @@ pub fn request(
     rtl: &Rtl,
     top: &[String],
     generics: &[(String, String)],
-    options: &GhdlOptions,
+    options: &VhdlOptions,
 ) -> Vec<u8> {
     let sources: Vec<sc_ghdl::VhdlSource<'_>> = rtl
         .vhdl_sources()
@@ -150,7 +150,10 @@ pub fn request(
         sources: &sources,
         top,
         generics,
-        options,
+        options: &sc_ghdl::GhdlOptions {
+            std: options.std.name(),
+            relaxed: options.relaxed,
+        },
     })
 }
 
@@ -165,7 +168,7 @@ pub fn elaborate(
     rtl: &Rtl,
     top: &[String],
     generics: &[(String, String)],
-    options: &GhdlOptions,
+    options: &VhdlOptions,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
     let bundle = request(rtl, top, generics, options);
     elaborate_bundle(env, bundle)

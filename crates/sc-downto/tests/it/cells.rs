@@ -38,7 +38,7 @@ fn run(text: &str, black_boxes: &[BlackBox]) -> Result<Elaborated, Failure> {
         },
         ..Options::default()
     };
-    word(&[source], "work", "top", options)
+    word(&[source], "work", "top", options).map_err(|e| e.failure)
 }
 
 fn built(text: &str, black_boxes: &[BlackBox]) -> Elaborated {

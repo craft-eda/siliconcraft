@@ -43,7 +43,7 @@ fn run(text: &str) -> Result<Elaborated, Failure> {
         },
         ..Options::default()
     };
-    word(&[source], "work", "t", options)
+    word(&[source], "work", "t", options).map_err(|e| e.failure)
 }
 
 /// A design entity with these ports, which can use the cells.
