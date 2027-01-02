@@ -881,9 +881,18 @@ pub fn extract_model(
     let mut nets = Vec::with_capacity(made.len());
     let mut all = around::Below::default();
     let mut lowest = None;
+    // The nets whose sum to ground was below 0, by how much their totals rose, and the largest.
+    let mut lifted: (usize, f64, Option<(f64, NetId)>) = (0, 0.0, None);
     for (net, rc, (couplings, of_net, below)) in made {
         all.nets += below.nets;
         all.sum += below.sum;
+        if below.ground < 0.0 {
+            lifted.0 += 1;
+            lifted.1 -= below.ground;
+            if lifted.2.is_none_or(|(most, _)| -below.ground > most) {
+                lifted.2 = Some((-below.ground, net));
+            }
+        }
         if below.worst < all.worst {
             all.worst = below.worst;
             lowest = Some(net);
@@ -894,17 +903,24 @@ pub fn extract_model(
         nets.push(CoupledNet { net, rc, couplings });
     }
     let mut coverage = Vec::with_capacity(cover.len());
+    let mut text = Vec::new();
     if let Some(net) = lowest {
-        diags.push(Diagnostic::new(
-            codes::EXT0123,
-            format!(
-                "the ends of wires take more from {} couplings than the wires have: {:.6} fF in all, {:.6} fF at most, of net {}; they are 0 and ground has the difference",
-                all.nets,
-                -all.sum,
-                -all.worst,
-                d.net_name(net)
-            ),
+        text.push(format!(
+            "the ends of wires take more from {} couplings than the wires have: {:.6} fF in all, {:.6} fF at most, of net {}; they are 0 and ground has the difference",
+            all.nets,
+            -all.sum,
+            -all.worst,
+            d.net_name(net)
         ));
+    }
+    if let (count, sum, Some((most, net))) = lifted {
+        text.push(format!(
+            "the capacitance to ground of {count} nets is below 0 itself and is 0, so their totals rise by what is cut: {sum:.6} fF in all, {most:.6} fF at most, of net {}",
+            d.net_name(net)
+        ));
+    }
+    if !text.is_empty() {
+        diags.push(Diagnostic::new(codes::EXT0123, text.join("; ")));
     }
     for (slot, c) in cover {
         tech.cover_notes(slot, &c, &mut diags);
