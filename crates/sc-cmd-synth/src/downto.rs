@@ -21,7 +21,7 @@ use sc_kernel::Ctx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::elaborate::{ElaborateParams, Elaborated, is_identifier, sources};
+use super::elaborate::{ElaborateParams, Elaborated, ModuleNames, is_identifier, sources};
 use super::reader::{finish, folded, span};
 
 /// The `format` member of every request.
@@ -230,8 +230,11 @@ impl Request {
 /// the passes after the reading. The design is then as it was.
 pub fn elaborate(ctx: &mut Ctx, p: &ElaborateParams) -> Result<Elaborated, Diagnostic> {
     // An entry names an entity as `top` does: `entity` or `library.entity`.
-    let is_entity = |name: &str| name.splitn(2, '.').all(is_identifier);
-    let (generics, black_boxes) = p.checked(is_entity)?;
+    let entity = ModuleNames {
+        is_one: |name| name.splitn(2, '.').all(is_identifier),
+        what: "`entity` or `library.entity`",
+    };
+    let (generics, black_boxes) = p.checked(entity)?;
     let snap = ctx.db.snapshot();
     let design = &snap.design;
     let rtl = sources(design)?;

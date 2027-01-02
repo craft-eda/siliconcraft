@@ -506,6 +506,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An entry of `black_boxes` of `elaborate` names one parameter twice: \
                       twice in `parameters`, twice in `ignore`, or once in each. A module has \
                       each parameter once, so the entry would not say which value it means. \
+                      For a generic of VHDL, whose name has no case, `W` and `w` are one name. \
                       The message names the entry and the parameter. Severity: error.",
     },
     CodeInfo {
@@ -1487,8 +1488,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: VHDL_BLACK_BOX_LIBRARY,
-        summary: "black-box entry names entities of several VHDL libraries",
-        explanation: "An entry of `black_boxes` names an entity without its library, and the design has entities of this name from several libraries. They are different entities, and an entry stands for one of them. The locations are the entities, and the message names their libraries. Name the entity in the entry as `library.entity`. Severity: error.",
+        summary: "black-box entry names several VHDL entities",
+        explanation: "An entry of `black_boxes` names several entities of a design, and an entry stands for one of them. They are entities of one name in several libraries, or a name and an extended identifier with the same characters, as `leaf` and `\\leaf\\`, which are different names in VHDL (IEEE Std 1076-2008 15.4.3). A component without an entity and an entity are two such names too. The locations are the entities and components, and the message names them. For several libraries name the entity in the entry as `library.entity`. Otherwise give one of them another name. Severity: error.",
     },
     CodeInfo {
         code: VHDL_ARCHITECTURE,

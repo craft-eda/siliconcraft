@@ -161,7 +161,8 @@ Two things stand for a library cell, by the rules and the code of the other read
 | Entity that an entry of `black_boxes` names | The cell of the entry, whose name is `entity` or `library.entity`. The dot always ends the library, so an extended identifier with a dot has no entry. What is in the entity is not lowered |
 
 - A name is first looked for as `downto` gives it, and then without case when one name fits. So it is for cells, entries, generics and pins. The case of an extended identifier counts. Each entry has its own case of the names of generics; an entry that fits with equal names comes before one that fits without case.
-- An entry without a library stands for the entities of one library. When the design has entities of its name from several, and no entry with the library names them, it is an error with the place of each.
+- An entry stands for one entity. When it fits several, the run is refused with the place of each (`RTL0465`): entities of one name in several libraries, which an entry with the library tells apart, or a basic and an extended identifier with the same characters, such as `leaf` and `\leaf\`, which are two names in VHDL. An entity and a component of another name are two such names too.
+- Entries whose names differ only in case, such as `Leaf` and `LEAF`, are entries of one entity. When both fit its generics and give different cells, that is `RTL0270`. An entry that gives one generic twice in two cases is `RTL0012`.
 - A generic has its value as the text of a literal: `8`, `true`, `1.5`, `"0101"`, and a physical value as the number of its primary unit, such as `1000000 fs`.
 - A port is the pin of its name, or the pins `p[0]` to `p[n]`; it has the type of one bit or of an array of bits. A null array has no pin.
 - A component with generics and without an entry is refused, since a cell has none. So is one that has the name of a module of the design.

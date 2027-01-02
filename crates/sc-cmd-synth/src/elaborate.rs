@@ -8,7 +8,8 @@ use sc_api::diag::{Diagnostic, Severity};
 use sc_api::fact::{Fact, FrameFacts};
 use sc_api::knob::Knobs;
 use sc_frontend::SvReader;
-use sc_frontend::codes::{BLACK_BOX_DUPLICATE, BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::cells::parameter_twice;
+use sc_frontend::codes::{BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
 use sc_frontend::elab_bundle::ElabBundle;
 use sc_frontend::lower::{BlackBox, LowerOptions, Lowered, lower_black_boxes};
 use sc_frontend::rtl::{RTL, Rtl};
@@ -48,12 +49,12 @@ pub struct ElaborateParams {
 }
 
 impl ElaborateParams {
-    /// The overrides and the black boxes, when the request is well formed. `is_module` says which
-    /// names of modules the reader takes in an entry.
+    /// The overrides and the black boxes, when the request is well formed. `names` are
+    /// those of modules that the reader takes in an entry.
     ///
     /// # Errors
     /// `RTL0008`, `RTL0009`, `RTL0011` or `RTL0012`.
-    pub(super) fn checked(&self, is_module: fn(&str) -> bool) -> Result<Checked, Diagnostic> {
+    pub(super) fn checked(&self, names: ModuleNames) -> Result<Checked, Diagnostic> {
         if self.top.is_empty() || self.top.iter().any(String::is_empty) {
             return Err(Diagnostic::new(
                 NO_TOP,
@@ -65,9 +66,23 @@ impl ElaborateParams {
             ));
         }
         let overrides = name_values(&self.parameters, "parameter override", PARAM_OVERRIDE)?;
-        Ok((overrides, entries(&self.black_boxes, is_module)?))
+        Ok((overrides, entries(&self.black_boxes, names)?))
     }
 }
+
+/// The names of modules that an entry of the black boxes can have.
+#[derive(Clone, Copy)]
+pub(super) struct ModuleNames {
+    pub(super) is_one: fn(&str) -> bool,
+    /// What they are, for the error.
+    pub(super) what: &'static str,
+}
+
+/// An identifier.
+const MODULE: ModuleNames = ModuleNames {
+    is_one: is_identifier,
+    what: "an identifier",
+};
 
 /// The overrides of the tops as `(name, value)`, and the black boxes.
 type Checked = (Vec<(String, String)>, Vec<BlackBox>);
@@ -137,7 +152,7 @@ impl Command<Ctx> for ElaborateCmd {
             `black_boxes` makes modules that the RTL defines stand for library cells, such as the empty module of a memory macro. An entry names a module definition, the parameter values a module must have (`NAME=VALUE`, the value as slang prints it), the parameters that do not change the cell (`ignore`, such as simulation settings) and the cell; every other parameter of the module must be listed, and the entry may list no parameter the module lacks. A module that an entry matches is not lowered and each of its instances is an instance of the cell: a port `p` of one bit is the pin `p` (or `p[0]` when the cell has no pin `p`), and a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (`RTL0267` when a port does not fit, `RTL0271` when its type does not bind bit by bit). A module of a named definition that no entry matches is `RTL0266`, with all its parameter values in the message; an entry that matches nothing is the warning `RTL0268`; a black box that is a top is `RTL0269`; a module that entries of two cells match is `RTL0270`; a malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
             The knob `frontend.sv_reader` says what reads SystemVerilog and Verilog. With `slang` (the default) it is the slang worker. With `astli` it is the library `astli`, linked in-process: it needs no worker, gives the Word IR without an exchange, and reports what it finds as `RTL0438` (error), `RTL0439` (warning) and `RTL0440` (a part that has no effect); an input port left open that reads the default value of its type is `RTL0284`, as with `slang`. It does not read every construct: each use of one that it has no form for is `RTL0441`, a top or a parameter that is not there is `RTL0442`, and a design with VHDL sources beside the SystemVerilog ones is `RTL0443`. `frontend.compat` and `frontend.allow_use_before_declare` have no effect on it, with a note when one is set (`RTL0446`). `black_boxes` works as with slang, and an `extern module` is the library cell of its name without an entry (`RTL0444` when there is no such cell, `RTL0445` when an instance gives it parameters). `frontend.translate_off` and `frontend.synthesis_define` work as with slang; `frontend.unroll_limit` and `frontend.array_warn_bits` are not read. Everything after the reading is the same for both.\n\n\
             Four knobs give slang the options that synthesis flows rely on. Two are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`) and `frontend.allow_use_before_declare` (`RTL0412`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`. There is no knob for time: slang always gets a default time scale for the design elements that have none, which IEEE 1800-2023 asks for once one element has one, and time has no meaning for synthesis (a `$time` or a time literal is an unsupported construct).\n\n\
-            A design of VHDL alone has one top, as `entity` or `library.entity`, which may also be a configuration; `parameters` gives values to its generics, and `black_boxes[].module` names an entity in the same way, with the values of its generics as literals (`8`, `true`, `\"0101\"`). Without a library the name has to be in one library only. The errors of the sources are `RTL0448` and the warnings `RTL0449`, each with its place and the code of `downto`. Each use of a construct that has no form in the Word IR is `RTL0451`, so nothing is left out in silence. A top or a generic that does not fit is `RTL0452`, a setting that `downto` does not take `RTL0453`. Notes name what the logic does not show: undriven bits (`RTL0455`), merged drivers (`RTL0456`), metavalues (`RTL0457`), a division by 0 (`RTL0458`), and an architecture that nothing names (`RTL0466`). `frontend.translate_off` skips regions as in SystemVerilog (`RTL0459` counts them). `frontend.vhdl_std` is the edition of IEEE 1076: `vhdl-2008`, the default, is the only one for a design of VHDL alone, and a mixed design also takes `vhdl-1993` and `vhdl-2019`. `frontend.vhdl_relaxed` is on by default: forms are accepted that the standard does not allow and that other tools read, the doubtful ones with a warning. With it off the strict rules of IEEE 1076-2008 hold, which refuse common code such as `others` in an element of another aggregate.\n\n\
+            A design of VHDL alone has one top, as `entity` or `library.entity`, which may also be a configuration; `parameters` gives values to its generics, a string or a vector of bits without quotes, and `black_boxes[].module` names an entity in the same way, with the values of its generics as literals (`8`, `true`, `\"0101\"`). Without a library the name has to be in one library only, and an entry that names several entities is `RTL0465`. The errors of the sources are `RTL0448` and the warnings `RTL0449`, each with its place and the code of `downto`. Each use of a construct that has no form in the Word IR is `RTL0451`, so nothing is left out in silence. A top or a generic that does not fit is `RTL0452`, a setting that `downto` does not take `RTL0453`. Notes name what the logic does not show: undriven bits (`RTL0455`), merged drivers (`RTL0456`), metavalues (`RTL0457`), a division by 0 (`RTL0458`), and an architecture that nothing names (`RTL0466`). `frontend.translate_off` skips regions as in SystemVerilog (`RTL0459` counts them). `frontend.vhdl_std` is the edition of IEEE 1076: `vhdl-2008`, the default, is the only one for a design of VHDL alone, and a mixed design also takes `vhdl-1993` and `vhdl-2019`. `frontend.vhdl_relaxed` is on by default: forms are accepted that the standard does not allow and that other tools read, the doubtful ones with a warning. With it off the strict rules of IEEE 1076-2008 hold, which refuse common code such as `others` in an element of another aggregate.\n\n\
             After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). Before that, the entry of a `onehot_mux` that is the register itself is split off the data (`mux(bit, q, rest)`) when its select is exclusive and, for the last two entries, total under the enable and the multiplexers above it, and the split is checked on patterns, with every open value completed the same way, for outputs, sink operands and next states (`SYN0137` for a difference). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Before that, a hold arm that is the register through `extract` and `concat` (a memory row that holds through the `concat` of all rows) becomes the register itself, so that each row hold is an enable. Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `elaborate.controls.*` count what it did.\n\n\
             On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`; with the reader `astli` the request that slang would get, and for a design of VHDL alone all that `downto` reads), all set in one step. `equiv.frontend` checks the frozen copy against the SystemVerilog RTL by running the worker on that recorded request, whichever reader made it. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`), and for a mixed design the GHDL worker too. A design of VHDL alone needs none, and one of SystemVerilog alone needs none with the reader `astli`.",
@@ -180,7 +195,7 @@ elaborate -top mac4 -label elaborate
         if sources(design).is_ok_and(Rtl::is_vhdl) {
             return super::downto::elaborate(ctx, &p);
         }
-        let (params, black_boxes) = p.checked(is_identifier)?;
+        let (params, black_boxes) = p.checked(MODULE)?;
         let rtl = sources(design)?;
         let job = ctx.env.job.clone();
         if rtl.has_sv() && SvReader::from_knobs(&ctx.env.knobs)? == SvReader::Astli {
@@ -604,22 +619,19 @@ pub(super) fn finish_word(
 /// # Errors
 /// `RTL0011` or `RTL0012` for a black box the request cannot take.
 pub fn black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBox>, Diagnostic> {
-    entries(list, is_identifier)
+    entries(list, MODULE)
 }
 
-/// [`black_boxes`] with the names of modules that `is_module` takes.
-fn entries(
-    list: &[BlackBoxParam],
-    is_module: fn(&str) -> bool,
-) -> Result<Vec<BlackBox>, Diagnostic> {
+/// [`black_boxes`] with the names of modules in `names`.
+fn entries(list: &[BlackBoxParam], names: ModuleNames) -> Result<Vec<BlackBox>, Diagnostic> {
     let mut out = Vec::with_capacity(list.len());
     for b in list {
-        if !is_module(&b.module) || b.cell.is_empty() {
+        if !(names.is_one)(&b.module) || b.cell.is_empty() {
             return Err(Diagnostic::new(
                 BLACK_BOX_ENTRY,
                 format!(
-                    "black-box entry `{}` for cell `{}` needs a module that is an identifier and a cell name",
-                    b.module, b.cell
+                    "black-box entry `{}` for cell `{}` needs a module that is {} and a cell name",
+                    b.module, b.cell, names.what
                 ),
             ));
         }
@@ -636,30 +648,22 @@ fn entries(
         if let Some(n) = b.ignore.iter().find(|n| !is_identifier(n)) {
             return Err(entry(format!("ignores `{n}`, which is not an identifier")));
         }
-        let mut names: Vec<&str> = parameters
-            .iter()
-            .map(|(n, _)| n.as_str())
-            .chain(b.ignore.iter().map(String::as_str))
-            .collect();
+        let entry = BlackBox {
+            module: b.module.clone(),
+            parameters,
+            ignore: b.ignore.clone(),
+            cell: b.cell.clone(),
+        };
+        let names = entry.parameters.iter().map(|(n, _)| n);
+        let mut names: Vec<&String> = names.chain(&entry.ignore).collect();
         names.sort_unstable();
         if let Some(n) = names.windows(2).find_map(|w| match w {
             [x, y] if x == y => Some(*x),
             _ => None,
         }) {
-            return Err(Diagnostic::new(
-                BLACK_BOX_DUPLICATE,
-                format!(
-                    "black-box entry `{}` for cell `{}` names the parameter `{n}` twice",
-                    b.module, b.cell
-                ),
-            ));
+            return Err(parameter_twice(&entry, n, n));
         }
-        out.push(BlackBox {
-            module: b.module.clone(),
-            parameters,
-            ignore: b.ignore.clone(),
-            cell: b.cell.clone(),
-        });
+        out.push(entry);
     }
     Ok(out)
 }

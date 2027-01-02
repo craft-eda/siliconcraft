@@ -830,6 +830,10 @@ fn the_parameters_of_the_command_are_checked() {
     ] {
         assert_eq!(refused(&mut c, params)[0].0, code);
     }
+    let entry = json!({"top": ["reg"], "black_boxes": [{"module": "a.b.c", "cell": "X"}]});
+    let message = "black-box entry `a.b.c` for cell `X` needs a module that is `entity` or \
+                   `library.entity` and a cell name";
+    assert_eq!(refused(&mut c, entry), [said("RTL0011", message, &[])]);
     let mut c = Collect::standard().ctx(Db::new());
     let error = run(&mut c, json!({"top": ["reg"]})).unwrap_err();
     assert_eq!(error.code().as_str(), "RTL0010");
@@ -980,6 +984,11 @@ configuration setup of t is for rtl end for; end configuration;
         refused(&mut c, json!({"top": ["top"]})),
         [said("RTL0452", message, &[])]
     );
+    // Nor does it hide the entity of its name in another library.
+    let again = "package reg is end package;";
+    let twice = [sources[0], ("cells", "again.vhd", again), sources[1]];
+    let all = refused(&mut with(&twice), json!({"top": ["reg"]}));
+    assert!(all.iter().all(|d| d.0 == "RTL0448"), "{all:?}");
     let message = "cells.top is neither an entity nor a configuration";
     assert_eq!(
         refused(&mut c, json!({"top": ["cells.top"]})),
@@ -1406,6 +1415,201 @@ end architecture;
     }
 }
 
+/// A buffer with the body `x <= {of}`.
+fn part(name: &str, of: &str) -> String {
+    format!(
+        "entity {name} is
+  port (A : in bit; X : out bit);
+end entity;
+architecture rtl of {name} is
+begin
+  X <= {of};
+end architecture;
+"
+    )
+}
+
+/// A top `t` with the instances `u` and `v` of `of`, and the component declarations `parts`.
+fn two_parts(parts: &str, of: [&str; 2]) -> String {
+    format!(
+        "entity t is
+  port (a : in bit; y, z : out bit);
+end entity;
+architecture rtl of t is
+{parts}begin
+  u : {} port map (a, y);
+  v : {} port map (a, z);
+end architecture;
+",
+        of[0], of[1]
+    )
+}
+
+/// The parameters of a run with the top `t` and an entry for the cell `buf_2` for each of `names`.
+fn buffers(names: &[&str]) -> Value {
+    let all = names.iter();
+    let all = all.map(|n| json!({"module": n, "cell": "sky130_fd_sc_hd__buf_2"}));
+    json!({"top": ["t"], "black_boxes": all.collect::<Vec<_>>()})
+}
+
+/// An extended identifier is another name than the basic one with the same characters, so an entry
+/// that fits both says nothing of which one is the cell.
+#[test]
+fn an_entry_takes_no_second_entity_of_its_name() {
+    let basic = part("leaf", "A");
+    let of = |extended: &str| {
+        let other = part(extended, "not A");
+        let second = format!("entity work.{extended}");
+        let top = two_parts("", ["entity work.leaf", &second]);
+        let mut c = with(&[
+            ("work", "leaf.vhd", &basic),
+            ("work", "other.vhd", &other),
+            ("work", "t.vhd", &top),
+        ]);
+        add_cells(&mut c);
+        c
+    };
+    for (extended, entry) in [
+        ("\\leaf\\", "leaf"),
+        ("\\leaf\\", "work.leaf"),
+        ("\\Leaf\\", "Leaf"),
+        ("\\Leaf\\", "work.Leaf"),
+    ] {
+        let message = format!(
+            "black-box entry `{entry}` names the entity work.{extended} and the entity work.leaf, \
+             and an entry stands for one of them; give the others another name"
+        );
+        let other = format!("other.vhd: {extended}");
+        assert_eq!(
+            refused(&mut of(extended), buffers(&[entry])),
+            [said("RTL0465", &message, &[&other, "leaf.vhd: leaf"])],
+            "{entry}"
+        );
+    }
+    // An entry that fits one of them takes it, and the other one keeps its body.
+    let run_one = |entries: &[&str]| {
+        let mut c = of("\\Leaf\\");
+        let out = run(&mut c, buffers(entries)).unwrap();
+        assert_eq!(shown_codes(&mut c), [""; 0], "{entries:?}");
+        let text = word(&c);
+        let found = text.matches("inst \"sky130_fd_sc_hd__buf_2\"").count();
+        (out.modules, found, text.contains("not"))
+    };
+    assert_eq!(run_one(&["leaf"]), (3, 1, true));
+    assert_eq!(run_one(&["leaf", "Leaf"]), (2, 2, false));
+}
+
+/// A library makes an entry clear when the two names are in two of them.
+#[test]
+fn an_entry_with_a_library_takes_one_of_two_names() {
+    let text = two_parts("", ["entity one.leaf", "entity two.\\leaf\\"]);
+    let text = format!("library one, two;\n{text}");
+    let mut c = with(&[
+        ("one", "leaf.vhd", &part("leaf", "A")),
+        ("two", "other.vhd", &part("\\leaf\\", "not A")),
+        ("work", "t.vhd", &text),
+    ]);
+    add_cells(&mut c);
+    let message = "black-box entry `leaf` names an entity of several libraries: one, two; name it \
+                   as `library.entity`";
+    assert_eq!(
+        refused(&mut c, buffers(&["leaf"])),
+        [said(
+            "RTL0465",
+            message,
+            &["leaf.vhd: leaf", "other.vhd: \\leaf\\"]
+        )]
+    );
+    let out = run(&mut c, buffers(&["one.leaf"])).unwrap();
+    assert_eq!(out.modules, 3);
+    assert!(word(&c).contains("not"), "{}", word(&c));
+}
+
+/// A component without an entity is the cell of its entry, and an entity with another name is not.
+#[test]
+fn an_entry_of_a_component_takes_no_entity_of_another_name() {
+    let component = |name: &str| {
+        format!("  component {name} is port (A : in bit; X : out bit); end component;\n")
+    };
+    let other = part("\\leaf\\", "not A");
+    let text = two_parts(&component("leaf"), ["leaf", "entity work.\\leaf\\"]);
+    let mut c = with(&[("work", "other.vhd", &other), ("work", "t.vhd", &text)]);
+    add_cells(&mut c);
+    let message = "black-box entry `leaf` names the component leaf and the entity work.\\leaf\\, \
+                   and an entry stands for one of them; give the others another name";
+    assert_eq!(
+        refused(&mut c, buffers(&["leaf"])),
+        [said(
+            "RTL0465",
+            message,
+            &["t.vhd: u", "other.vhd: \\leaf\\"]
+        )]
+    );
+    // Two components have no body that an entry could hide.
+    let parts = component("leaf") + &component("\\leaf\\");
+    let text = two_parts(&parts, ["leaf", "\\leaf\\"]);
+    let mut c = with(&[("work", "t.vhd", &text)]);
+    add_cells(&mut c);
+    run(&mut c, buffers(&["leaf"])).unwrap();
+    assert_eq!(shown_codes(&mut c), [""; 0]);
+}
+
+/// Entries that differ in the case of the name are entries of one entity, and so are two cases of
+/// a parameter in one entry.
+#[test]
+fn a_name_has_no_case_in_the_entries_of_one_entity() {
+    let leaf = part("leaf", "A").replace("  port", "  generic (w, \\W\\ : natural := 1);\n  port");
+    let plain = leaf.replace("w, \\W\\", "w");
+    let text = two_parts("", ["entity work.leaf"; 2]);
+    let of = |leaf: &str| {
+        let mut c = with(&[("work", "leaf.vhd", leaf), ("work", "t.vhd", &text)]);
+        add_cells(&mut c);
+        c
+    };
+    let entry = |module: &str, parameters: &[&str], ignore: &[&str], size: u32| {
+        let cell = format!("sky130_fd_sc_hd__buf_{size}");
+        json!({"module": module, "parameters": parameters, "ignore": ignore, "cell": cell})
+    };
+    let boxes = |all: &[Value]| json!({"top": ["t"], "black_boxes": all});
+    let mut c = of(&plain);
+    let all = refused(
+        &mut c,
+        boxes(&[
+            entry("Leaf", &["w=1"], &[], 2),
+            entry("LEAF", &["w=1"], &[], 4),
+        ]),
+    );
+    let message = "module `Leaf` (w=1) matches black-box entries of the cells \
+                   `sky130_fd_sc_hd__buf_2`, `sky130_fd_sc_hd__buf_4`";
+    assert_eq!(all, [said("RTL0270", message, &["leaf.vhd: leaf"])]);
+    // The generics choose between them.
+    let out = run(
+        &mut c,
+        boxes(&[
+            entry("Leaf", &["w=1"], &[], 2),
+            entry("LEAF", &["w=2"], &[], 4),
+        ]),
+    );
+    assert_eq!(out.unwrap().modules, 2);
+    assert_eq!(shown_codes(&mut c), ["RTL0268"]);
+
+    let message = "black-box entry `leaf` for cell `sky130_fd_sc_hd__buf_2` names the parameter \
+                   `w` twice, also as `W`: a name of VHDL has no case";
+    for twice in [
+        entry("leaf", &["w=1", "W=1"], &[], 2),
+        entry("leaf", &["w=1"], &["W"], 2),
+    ] {
+        let all = refused(&mut of(&plain), boxes(&[twice]));
+        assert_eq!(all, [said("RTL0012", message, &["leaf.vhd: leaf"])]);
+    }
+    // Here they are the names of two generics.
+    run(
+        &mut of(&leaf),
+        boxes(&[entry("leaf", &["w=1", "W=1"], &[], 2)]),
+    )
+    .unwrap();
+}
+
 /// The dot of an entry of the black boxes is the end of a library. So an extended identifier with
 /// a dot has no entry, also where its text is equal to one, and the run says that the entry is for
 /// nothing.
@@ -1480,6 +1684,96 @@ end architecture;
     let message = "black-box entry `gone` (no parameters) for cell `X` matches no module of the \
                    design";
     assert_eq!(all[1], said("RTL0268", message, &[]));
+}
+
+/// An entry of a component with an entity names that entity, so a refused run does not call it
+/// unused. What a generate statement hides can be of any entry, and then none is.
+#[test]
+fn a_refused_run_names_no_entry_that_may_have_a_use() {
+    let parts = "  component leaf is port (A : in bit; X : out bit); end component;
+  component lone is port (A : in bit; X : out bit); end component;
+  signal s : bit;
+";
+    let text = two_parts(parts, ["leaf", "lone"]);
+    let refusal = "begin\n  process is begin wait for 1 ns; s <= a; end process;\n  u :";
+    let text = text.replace("begin\n  u :", refusal);
+    let leaf = part("leaf", "A");
+    let sources = [("work", "leaf.vhd", &*leaf), ("work", "t.vhd", &*text)];
+    let codes = |all: Vec<(String, String, Vec<String>)>| -> Vec<String> {
+        let of = |d: (String, String, Vec<String>)| match d.0.as_str() {
+            "RTL0268" => d.1.split('`').nth(1).unwrap().to_owned(),
+            _ => d.0,
+        };
+        all.into_iter().map(of).collect()
+    };
+    let mut c = with(&sources);
+    add_cells(&mut c);
+    assert_eq!(
+        codes(refused(&mut c, buffers(&["leaf", "lone", "gone"]))),
+        ["RTL0451", "gone"]
+    );
+
+    let package = "package p is
+  function f (n : integer) return integer;
+end package;
+package body p is
+  function f (n : integer) return integer is
+    variable i : integer := 0;
+  begin
+    while true loop
+      i := n;
+    end loop;
+    return i;
+  end function;
+end package body;
+";
+    let text = "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+begin
+  g : if work.p.f(1) = 1 generate
+    u : entity work.leaf port map (a, y);
+  end generate;
+end architecture;
+";
+    let mut c = with(&[
+        ("work", "p.vhd", package),
+        ("work", "leaf.vhd", &leaf),
+        ("work", "t.vhd", text),
+    ]);
+    let all = codes(refused(&mut c, buffers(&["leaf", "gone"])));
+    assert!(
+        all.iter().all(|d| d.starts_with("RTL04")),
+        "an entry is called unused: {all:?}"
+    );
+}
+
+/// The unused entries also come when a cell or a pad is all that is wrong.
+#[test]
+fn a_cell_or_a_pad_that_is_wrong_hides_no_unused_entry() {
+    let unused = "black-box entry `gone` (no parameters) for cell `sky130_fd_sc_hd__buf_2` matches \
+                  no module of the design";
+    let parts = "  component lone is port (A : in bit; X : out bit); end component;\n";
+    let cell = two_parts(parts, ["lone", "lone"]);
+    let pad = "library ieee; use ieee.std_logic_1164.all;
+entity t is
+  port (p : inout std_logic; y : out std_logic);
+end entity;
+architecture rtl of t is
+begin
+  y <= not p;
+end architecture;
+";
+    for (text, code) in [(&*cell, "RTL0267"), (pad, "RTL0272")] {
+        let mut c = with(&[("work", "t.vhd", text)]);
+        add_cells(&mut c);
+        let all = refused(&mut c, buffers(&["gone"]));
+        // The first error is that of the command.
+        assert_eq!(all[0].0, code, "{all:?}");
+        assert_eq!(all[1], said("RTL0268", unused, &[]), "{all:?}");
+        assert!(all[2..].iter().all(|d| d.0 == code), "{all:?}");
+    }
 }
 
 /// The name of a top can be an extended identifier, and a dot in it is no end of a library.
