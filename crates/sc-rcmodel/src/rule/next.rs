@@ -106,12 +106,20 @@ impl Term {
             angle: (0.5 * PI * here / apart).tan(),
             full: 1.0,
         };
-        out.full = 2.0 * out.up_to(FAR * apart);
+        out.full = 2.0 * out.inside(FAR * apart);
         out
     }
 
     fn up_to(&self, place: f64) -> f64 {
-        let x = place.clamp(-FAR * self.apart, FAR * self.apart);
+        if place.abs() < FAR * self.apart {
+            self.inside(place)
+        } else {
+            // All of one half.
+            0.5_f64.copysign(place)
+        }
+    }
+
+    fn inside(&self, x: f64) -> f64 {
         ((0.5 * PI * x / self.apart).tanh() / self.angle).atan() / self.full
     }
 }
@@ -156,9 +164,6 @@ impl Law for Sides<'_> {
 pub(crate) struct Ended {
     /// How much longer than drawn it acts, at both ends together, for each term.
     more: [f64; 4],
-    /// Its length and the gap in silicon.
-    pub(crate) length: f64,
-    pub(crate) gap: f64,
 }
 
 /// All that [`Ended`] depends on for one wire: the length and the gap, how much of a plate the wires above are, the
@@ -175,11 +180,14 @@ impl Key {
     fn place(&self, size: usize) -> usize {
         /// 2^64 over the golden ratio.
         const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
-        let more = self.ends.map(|m| m.map_or(0, |m| u64::from(m) + 1));
-        let (up, deep) = self.side;
-        let all = self.sizes.into_iter().chain(more);
-        let all = all.chain([u64::from(up) * 2 + u64::from(deep)]);
-        let mixed = all.fold(0_u64, |h, x| (h.rotate_left(23) ^ x).wrapping_mul(SPREAD));
+        let mix = |h: u64, x: u64| (h.rotate_left(23) ^ x).wrapping_mul(SPREAD);
+        let [own, other] = self.ends.map(|m| m.map_or(0, |m| u64::from(m) + 1));
+        let plane = u64::from(self.side.0) * 2 + u64::from(self.side.1);
+        let [length, gap, above] = self.sizes;
+        let mixed = mix(
+            mix(mix(mix(mix(mix(0, length), gap), above), own), other),
+            plane,
+        );
         usize::try_from(mixed >> 40).unwrap_or(0) % size.max(1)
     }
 }
@@ -253,6 +261,28 @@ pub(crate) struct Question<'a> {
     pub(crate) above: f64,
 }
 
+impl Question<'_> {
+    /// What the process makes of metal of a length with a gap in front of its end, with the masks of both.
+    pub(crate) fn silicon(
+        &self,
+        [length, gap]: [f64; 2],
+        ends: [Mask; 2],
+    ) -> Result<[f64; 2], Lack> {
+        // Less than the smallest metal or gap, which is a part of one, has what that has.
+        let [own, other] = ends;
+        let own = Rule::mask(self.info, own)?;
+        let size = [length.max(self.least[0]), gap.max(self.least[1])];
+        let beside = if gap.is_finite() {
+            Some((size[1], Rule::mask(self.info, other)?))
+        } else {
+            None
+        };
+        let silicon = wire(&self.metal.bias, size[0], own, [beside; 2])?.width;
+        let silicon = (length + silicon - size[0]).max(0.0);
+        Ok([silicon, length + gap - silicon])
+    }
+}
+
 impl Ended {
     /// What the process adds to the metal, and the reach that it has then, with the second layer behind it or, `deep`,
     /// the third one. Kept with the wire.
@@ -291,18 +321,7 @@ impl Ended {
         let none = absent("no patterns with crossing wires");
         let last = q.layer.reaches.get(&(q.up, deep, false));
         let last = last.ok_or(none)?.last();
-        // Less than the smallest metal or gap, which is a part of one, has what that has.
-        let [own, other] = ends;
-        let own = Rule::mask(q.info, own)?;
-        let size = [length.max(q.least[0]), gap.max(q.least[1])];
-        let beside = if gap.is_finite() {
-            Some((size[1], Rule::mask(q.info, other)?))
-        } else {
-            None
-        };
-        let silicon = wire(&q.metal.bias, size[0], own, [beside; 2])?.width;
-        let silicon = (length + silicon - size[0]).max(0.0);
-        let open = length + gap - silicon;
+        let [silicon, open] = q.silicon([length, gap], ends)?;
         let acts = p.acts(
             q.layer,
             (q.up, deep),
@@ -312,8 +331,6 @@ impl Ended {
         )?;
         Ok(Self {
             more: acts.map(|r| silicon + r.min(open) - length),
-            length: silicon,
-            gap: open,
         })
     }
 }
@@ -329,7 +346,7 @@ fn alone(l: &Layer, up: bool, height: f64, state: State) -> Result<f64, Lack> {
         width: r.ws.first().copied().unwrap_or(0.0),
         ..state
     };
-    let [reach, ..] = Over::new(r, &narrow).at(r, width, spacing.ln())?;
+    let reach = Over::new(r, &narrow).first(r, width, spacing.ln())?;
     Ok((reach * (spacing / first).min(1.0)).min(ALONE * height))
 }
 
@@ -456,16 +473,23 @@ impl Places {
     /// What all places are worth up to one where something changes: for each term where the side is with the reach of this
     /// piece.
     fn up_to(&self, e: &Edge) -> [f64; TERMS] {
-        std::array::from_fn(|t| {
-            let side = e.most.min(self.reach * FALLS[t].side(e.part));
-            self.terms[t].up_to(e.at + e.out * side)
-        })
+        std::array::from_fn(|t| self.terms[t].up_to(self.side(t, e)))
+    }
+
+    /// Where a side is for a term.
+    fn side(&self, t: usize, e: &Edge) -> f64 {
+        let side = e.most.min(self.reach * FALLS[t].side(e.part));
+        e.at + e.out * side
+    }
+
+    /// The first term of [`Self::up_to`].
+    fn first(&self, e: &Edge) -> f64 {
+        self.terms[0].up_to(self.side(0, e))
     }
 
     /// Where a side is for the first term: before the places that count, among them, or after them.
-    fn first(&self, e: &Edge) -> std::cmp::Ordering {
-        let side = e.most.min(self.reach * FALLS[0].side(e.part));
-        let (x, far) = (e.at + e.out * side, FAR * self.terms[0].apart);
+    fn among(&self, e: &Edge) -> std::cmp::Ordering {
+        let (x, far) = (self.side(0, e), FAR * self.terms[0].apart);
         if x <= -far {
             std::cmp::Ordering::Less
         } else if x >= far {
@@ -487,11 +511,11 @@ struct Weights<'a> {
 
 impl<'a> Weights<'a> {
     fn new(worth: &'a mut Worth, rows: &'a Rows, places: Places) -> Self {
-        let mut all = rows.edges().map(|e| places.first(e));
+        let mut all = rows.edges().map(|e| places.among(e));
         let first = all
             .position(std::cmp::Ordering::is_ge)
             .unwrap_or(usize::MAX);
-        let mut all = rows.edges().map(|e| places.first(e));
+        let mut all = rows.edges().map(|e| places.among(e));
         let last = all.rposition(std::cmp::Ordering::is_le).unwrap_or(0);
         Self {
             worth,
@@ -510,7 +534,7 @@ impl tip::Weigh for Weights<'_> {
             places,
             ..
         } = self;
-        worth.between(rows, at, |_, e| places.up_to(e))[0]
+        worth.first(rows, at, |e| places.first(e))
     }
 
     fn counts(&self, at: [u32; 2]) -> bool {
@@ -521,8 +545,8 @@ impl tip::Weigh for Weights<'_> {
         }
         // Sides act out differently far, so a place that counts can be between two that do not.
         let mut all = self.rows.edges().skip(from).take(to - from + 1);
-        let side = all.next().map(|e| self.places.first(e));
-        side.is_some_and(|s| s.is_eq() || all.any(|e| self.places.first(e) != s))
+        let side = all.next().map(|e| self.places.among(e));
+        side.is_some_and(|s| s.is_eq() || all.any(|e| self.places.among(e) != s))
     }
 }
 
@@ -543,6 +567,8 @@ pub(crate) struct Memory {
     window: Window,
     walk: Walk,
     worth: Worth,
+    /// The numbers that the worth is for. `None` when the metal is another one since.
+    last: Option<[u64; 3]>,
     mine: Mine,
     ends: tip::Work,
 }
@@ -560,6 +586,7 @@ impl Memory {
         if w.of == of && w.metal.iter().map(bits).eq(metal.iter().map(bits)) {
             return;
         }
+        self.last = None;
         w.of = of;
         w.metal.clear();
         w.metal.extend_from_slice(metal);
@@ -580,6 +607,7 @@ impl Memory {
 
     /// Forgets the metal, so that no piece takes that of an earlier window.
     pub(crate) fn forget(&mut self) {
+        self.last = None;
         self.window.of = None;
     }
 
@@ -604,11 +632,16 @@ impl Memory {
             window: Window { metal, rows, .. },
             worth,
             mine,
+            last,
             ..
         } = self;
         mine.set(metal.len());
         let places = Places::new(near);
-        worth.set(rows);
+        // The next question is often for the same wire at the same gaps, and each place is worth the same then.
+        let key = [near.height, near.other, near.reach].map(f64::to_bits);
+        if last.replace(key) != Some(key) {
+            worth.set(rows);
+        }
         let acts = |row: &Row, needed: [bool; 2]| {
             let size = row.along[1] - row.along[0];
             let mask = |i: Option<u32>| i.and_then(|i| metal.get(i as usize)?.mask);

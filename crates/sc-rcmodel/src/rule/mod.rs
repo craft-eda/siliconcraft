@@ -1011,10 +1011,7 @@ impl Rule {
             };
             ends[up].resize(next[up].len(), 0.0);
             let q = self.question(l, up == 1, 0.0)?;
-            let mut silicon = |size: [f64; 2], masks| {
-                let found = next::Ended::new(p, &q, false, size, masks, &mut Marks::default())?;
-                Ok([found.length, found.gap])
-            };
+            let mut silicon = |size: [f64; 2], masks| made_at_an_end((l, &q), p, size, masks);
             let (start, at) = match stop.at {
                 At::Start => (true, piece.sides[up].from),
                 At::End => (false, piece.sides[up].from + piece.length),
@@ -1813,6 +1810,20 @@ fn neighbour(l: &Layer, weights: &[Weights; 2], width: f64, gap: f64) -> Result<
 /// Whether a rectangle has a width and a length. One with a side that is no number has none.
 fn has_size(sides: [[f64; 2]; 2]) -> bool {
     sides.iter().all(|[a, b]| a < b)
+}
+
+/// The length of metal on the next layer and the gap in front of it in silicon, near an end. Metal that has no answer over a
+/// piece has none here.
+fn made_at_an_end(
+    (l, q): (&Layer, &Question),
+    p: &mut Prepared,
+    size: [f64; 2],
+    masks: [Mask; 2],
+) -> Result<[f64; 2], Lack> {
+    let reaches = l.reaches.get(&(q.up, false, false)).ok_or(NO_TIPS)?;
+    let [length, gap] = q.silicon(size, masks)?;
+    p.can_act(l, (q.up, false), [length, gap.min(reaches.last())], q.above)?;
+    Ok([length, gap])
 }
 
 /// The mean over the pairs of planes.

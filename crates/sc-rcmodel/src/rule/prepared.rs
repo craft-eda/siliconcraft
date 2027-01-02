@@ -309,6 +309,16 @@ pub(crate) fn log_place(axis: &[f64], x: f64) -> (usize, f64) {
     }
 }
 
+/// A gap between metal as the reach of its ends is looked up. Two parts of metal can come so close that nothing is left
+/// between them in silicon, or less than that: then the reach is 0, which is the first point of the patterns at a gap of 0.
+fn open(spacing: f64) -> f64 {
+    if spacing < 0.0 { 0.0 } else { spacing }
+}
+
+fn has_all(curves: &[Curve; 4]) -> bool {
+    curves.iter().all(|c| !c.is_empty())
+}
+
 impl Over {
     /// The curves for a wire.
     pub(crate) fn new(r: &Reaches, s: &State) -> Self {
@@ -357,13 +367,43 @@ impl Over {
 
     /// The reach of the four terms for crossing wires of a width, at the logarithm of a spacing.
     pub(crate) fn at(&self, r: &Reaches, width: f64, spacing: f64) -> Result<[f64; 4], Lack> {
+        self.terms(r, width, spacing)
+    }
+
+    /// Whether [`Self::at`] has an answer, without working it out.
+    fn is_known(&self, r: &Reaches, width: f64, spacing: f64) -> Result<(), Lack> {
+        if let Some(l) = self.lack {
+            return Err(l);
+        }
+        let there = |i: usize| self.curves.get(i).is_some_and(has_all);
+        let (i, t) = log_place(&r.widths, width);
+        if !spacing.is_nan() && there(i) && (t <= 0.0 || there(i + 1)) {
+            Ok(())
+        } else {
+            Err(HOLE)
+        }
+    }
+
+    /// The same for the first term alone, the coupling to the wires.
+    pub(crate) fn first(&self, r: &Reaches, width: f64, spacing: f64) -> Result<f64, Lack> {
+        self.terms(r, width, spacing).map(|[x]| x)
+    }
+
+    /// The first ones of the terms.
+    fn terms<const N: usize>(
+        &self,
+        r: &Reaches,
+        width: f64,
+        spacing: f64,
+    ) -> Result<[f64; N], Lack> {
         if let Some(l) = self.lack {
             return Err(l);
         }
         let (i, t) = log_place(&r.widths, width);
-        let one = |i: usize| -> Option<[f64; 4]> {
-            let curves = self.curves.get(i)?;
-            let mut out = [0.0; 4];
+        let one = |i: usize| -> Option<[f64; N]> {
+            // One term without a curve leaves all without an answer, also those that are asked for alone.
+            let curves = self.curves.get(i).filter(|c| has_all(c))?;
+            let mut out = [0.0; N];
             for (o, c) in out.iter_mut().zip(curves) {
                 *o = c.near(spacing)?.exp();
             }
@@ -374,7 +414,7 @@ impl Over {
             return Ok(a);
         }
         let b = one(i + 1).ok_or(HOLE)?;
-        Ok([0, 1, 2, 3].map(|k| a[k] + t * (b[k] - a[k])))
+        Ok(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))
     }
 }
 
@@ -447,6 +487,35 @@ impl Prepared {
         Ok(wider.map(|r| ((width + r) / (width + spacing)).min(1.0)))
     }
 
+    /// Whether [`Self::acts`] has an answer, without working it out.
+    pub(crate) fn can_act(
+        &mut self,
+        l: &Layer,
+        (up, deep): (bool, bool),
+        [width, spacing]: [f64; 2],
+        above: f64,
+    ) -> Result<(), Lack> {
+        const NONE: Lack = absent("no patterns with crossing wires");
+        let mixed = !up && l.sides[1].len() == 1;
+        let state = self.state;
+        for (empty, weight) in [
+            (false, if mixed { above } else { 1.0 }),
+            (true, 1.0 - above),
+        ] {
+            if empty && !mixed || weight <= 0.0 {
+                continue;
+            }
+            let r = l.reaches.get(&(up, deep, empty)).ok_or(NONE)?;
+            let place = usize::from(up) * 4 + usize::from(deep) * 2 + usize::from(empty);
+            let over = &mut self.over[place];
+            if !over.made {
+                over.make(r, &state);
+            }
+            over.is_known(r, width, open(spacing).ln())?;
+        }
+        Ok(())
+    }
+
     /// How much wider than they are crossing wires act for each of the four terms, at their spacing. One that is
     /// larger than all solved ones gives what the last of these does.
     pub(crate) fn acts(
@@ -475,7 +544,7 @@ impl Prepared {
             if !over.made {
                 over.make(r, &state);
             }
-            let ln = spacing.ln();
+            let ln = open(spacing).ln();
             let inside = |axis: &[f64], x: f64| {
                 let (low, high) = (x + ROUNDED, x - ROUNDED);
                 axis.first().is_some_and(|a| *a <= low) && axis.last().is_some_and(|b| high <= *b)
@@ -493,7 +562,7 @@ impl Prepared {
             }
             least = r.spacings.first().copied().unwrap_or(0.0).exp();
         }
-        let closer = (spacing / least).min(1.0);
+        let closer = (open(spacing) / least).min(1.0);
         Ok(reach.map(|r| r * closer))
     }
 }

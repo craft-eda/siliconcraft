@@ -101,7 +101,8 @@ fn plain(tip: &Near, metal: &[Shape], up_to: fn(f64) -> f64) -> (Vec<f64>, [f64;
                 for k in [0, 1] {
                     let masks = masks[k].map(|i| i.and_then(|i| metal[i].mask));
                     let acts = silicon([size, gaps[k]], masks);
-                    let spot = tip.tips.spot(tip.reaches, acts, place).unwrap().unwrap();
+                    let size = tip.tips.size(tip.reaches, acts).unwrap().unwrap();
+                    let spot = tip.tips.spot(&size, place).unwrap();
                     add(
                         &mut adds,
                         spot.adds(part).map(|x| 0.5 * tip.left * worth * x),

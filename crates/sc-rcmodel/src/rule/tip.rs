@@ -177,6 +177,22 @@ impl Rows {
     }
 }
 
+/// What is the same for all wires of a size with the same gap beside them.
+#[derive(Clone, Copy, Debug)]
+struct Size {
+    /// In silicon, the gap as one of the solved ones or between two.
+    width: f64,
+    gap: f64,
+    /// The closer one of the two solved spacings, and how far it is to the other one.
+    low: usize,
+    way: f64,
+    /// How much wider than a narrowest one it is, on each side.
+    out: f64,
+    /// `c` of a narrowest one, and its own over that.
+    own: f64,
+    more: f64,
+}
+
 /// Where a wire lies between the solved ones.
 struct Spot<'a> {
     rows: [&'a Rows; 2],
@@ -200,11 +216,17 @@ impl Spot<'_> {
                 let here = rows.line(f64::midpoint(low, high));
                 return here.map(|v| v * (part[1] - part[0]));
             }
-            let [before, all] = part.map(|t| rows.sum(low + t * (high - low)));
+            let before = rows.sum(low + part[0] * (high - low));
+            let all = rows.sum(low + part[1] * (high - low));
             std::array::from_fn(|k| (all[k] - before[k]) / (high - low))
         };
-        let [near, far] = self.rows.map(of);
-        let mut sum: Adds = std::array::from_fn(|k| near[k] + self.way * (far[k] - near[k]));
+        let [near, far] = self.rows;
+        let mut sum = if self.way <= 0.0 {
+            of(near)
+        } else {
+            let (near, far) = (of(near), of(far));
+            std::array::from_fn(|k| near[k] + self.way * (far[k] - near[k]))
+        };
         sum[0] *= self.more;
         sum
     }
@@ -314,7 +336,7 @@ impl Reaches {
 fn half(over: &Over, r: &Reaches, width: f64, gap: f64) -> Result<f64, Lack> {
     let first = r.spacings.first().copied().unwrap_or(0.0).exp();
     let s = gap.min(r.last());
-    let [reach, ..] = over.at(r, width, s.ln())?;
+    let reach = over.first(r, width, s.ln())?;
     Ok(f64::midpoint(
         width,
         (reach * (s / first).min(1.0)).min(gap),
@@ -495,34 +517,51 @@ impl Tips {
         self.inside.max(ENDLESS * self.lone)
     }
 
-    /// Where a wire with its middle at a place past the end and a gap beside it lies between the solved ones.
-    fn spot(
-        &self,
-        r: &Reaches,
-        [width, gap]: [f64; 2],
-        place: f64,
-    ) -> Result<Option<Spot<'_>>, Lack> {
-        let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) else {
+    /// The solved spacing for a gap, or the one between two.
+    fn solved(&self, gap: f64) -> f64 {
+        match (self.rows.first(), self.rows.last()) {
+            (Some(first), Some(last)) => gap.clamp(first.spacing, last.spacing),
+            _ => gap,
+        }
+    }
+
+    /// Where a wire of a width with a gap beside it, in silicon, lies between the solved ones, wherever it is. `None` without
+    /// any, which no side with patterns has.
+    fn size(&self, r: &Reaches, [width, gap]: [f64; 2]) -> Result<Option<Size>, Lack> {
+        let Some(first) = self.rows.first() else {
             return Ok(None);
         };
-        let gap = gap.clamp(first.spacing, last.spacing);
+        let gap = self.solved(gap);
         let own = half(&self.over, r, self.width, gap)?;
         let after = self.rows.partition_point(|r| r.spacing <= gap);
         let low = after.clamp(1, (self.rows.len() - 1).max(1)) - 1;
         let near = self.rows.get(low).unwrap_or(first);
         let far = self.rows.get(low + 1).unwrap_or(near);
-        let way = if far.spacing > near.spacing {
-            (gap / near.spacing).ln() / (far.spacing / near.spacing).ln()
-        } else {
-            0.0
-        };
-        let out = 0.5 * (width - self.width).max(0.0);
-        Ok(Some(Spot {
-            rows: [near, far],
-            way,
-            range: [place - out, place + out].map(|x| x / own),
+        Ok(Some(Size {
+            width,
+            gap,
+            low,
+            way: if far.spacing > near.spacing {
+                (gap / near.spacing).ln() / (far.spacing / near.spacing).ln()
+            } else {
+                0.0
+            },
+            out: 0.5 * (width - self.width).max(0.0),
+            own,
             more: half(&self.over, r, width, gap)? / own,
         }))
+    }
+
+    /// The same with its middle at a place past the end.
+    fn spot(&self, size: &Size, place: f64) -> Option<Spot<'_>> {
+        let near = self.rows.get(size.low)?;
+        let far = self.rows.get(size.low + 1).unwrap_or(near);
+        Some(Spot {
+            rows: [near, far],
+            way: size.way,
+            range: [place - size.out, place + size.out].map(|x| x / size.own),
+            more: size.more,
+        })
     }
 }
 
@@ -553,8 +592,73 @@ pub(crate) struct Work {
     cut: Vec<Cut>,
     parts: Vec<Part>,
     near: Vec<Beside>,
+    /// How far rows are where nothing is added, where they begin, and their places.
+    others: Vec<(f64, f64, [u32; 2])>,
     /// For each place the next one that no row has yet.
     free: Vec<u32>,
+    sizes: Sizes,
+}
+
+/// The sizes of an end that were worked out, by what is drawn. Metal near an end has few different ones.
+#[derive(Clone, Debug, Default)]
+struct Sizes {
+    /// Each at the place that its bits give.
+    all: Vec<Drawn>,
+    /// The number of this end.
+    end: u32,
+}
+
+/// What a drawn length and gap are near one end.
+#[derive(Clone, Debug, Default)]
+struct Drawn {
+    /// The number of that end.
+    end: u32,
+    bits: [u64; 2],
+    masks: [Mask; 2],
+    size: Option<Size>,
+}
+
+impl Sizes {
+    const COUNT: usize = 64;
+
+    /// Begins again for another end.
+    fn clear(&mut self) {
+        self.end = self.end.wrapping_add(1);
+        if self.end == 0 || self.all.is_empty() {
+            self.all.clear();
+            self.all.resize(Self::COUNT, Drawn::default());
+            self.end = 1;
+        }
+    }
+
+    /// What is known of a drawn length and gap, or what `make` gives. A size without an answer is not kept.
+    fn get(
+        &mut self,
+        drawn: [f64; 2],
+        masks: [Mask; 2],
+        make: impl FnOnce() -> Result<Option<Size>, Lack>,
+    ) -> Result<Option<Size>, Lack> {
+        /// 2^64 over the golden ratio.
+        const SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
+        let bits = drawn.map(f64::to_bits);
+        let mixed = (bits[0].wrapping_mul(SPREAD).rotate_left(23) ^ bits[1]).wrapping_mul(SPREAD);
+        let at = usize::try_from(mixed >> 58).unwrap_or(0) % Self::COUNT;
+        if let Some(d) = self.all.get(at)
+            && (d.end, d.bits, d.masks) == (self.end, bits, masks)
+        {
+            return Ok(d.size);
+        }
+        let size = make()?;
+        if let Some(place) = self.all.get_mut(at) {
+            *place = Drawn {
+                end: self.end,
+                bits,
+                masks,
+                size,
+            };
+        }
+        Ok(size)
+    }
 }
 
 impl Cut {
@@ -614,27 +718,15 @@ impl Cut {
     }
 }
 
-/// Lists the rows as an end reaches them. A row that metal further away has parted is one again, and their order comes from
-/// where they are. So no sum depends on metal that the end does not see, not even by its rounding.
-fn cut(
-    rows: &Metal,
-    range: [f64; 2],
-    metal: &[Shape],
-    (out, parts): (&mut Vec<Cut>, &mut Vec<Part>),
-) {
-    out.clear();
-    parts.clear();
-    out.extend(
-        rows.all
-            .iter()
-            .filter_map(|l| Cut::new(l, rows.parts(&l.row), range, metal, parts)),
-    );
-    out.sort_unstable_by(|a, b| {
+/// Puts rows that are cut in order. A row that metal further away has parted is one again, and their order comes from where
+/// they are. So no sum depends on metal that the end does not see, not even by its rounding.
+fn order(all: &mut Vec<Cut>, parts: &[Part]) {
+    all.sort_unstable_by(|a, b| {
         let by = a.along[0].total_cmp(&b.along[0]);
         by.then(a.along[1].total_cmp(&b.along[1]))
             .then(a.places.cmp(&b.places))
     });
-    out.dedup_by(|next, last| {
+    all.dedup_by(|next, last| {
         let same = last.goes_on(next, parts);
         if same {
             last.places[1] = next.places[1];
@@ -664,6 +756,45 @@ pub(crate) struct Near<'a> {
     /// Whether it is the start of the piece, and its place.
     pub(crate) start: bool,
     pub(crate) at: f64,
+}
+
+/// Gives each place to the row that is nearest to the end, and adds up what the planes below and above and all metal
+/// together have by these rows.
+fn paint(near: &mut [Beside], next: &mut Vec<u32>, worth: &mut dyn Weigh) -> [f64; 3] {
+    near.sort_unstable_by(|a, b| {
+        let by = a.far.total_cmp(&b.far);
+        by.then(a.begin.total_cmp(&b.begin))
+            .then(a.places.cmp(&b.places))
+    });
+    // Only the places from the first to the last one of these.
+    let range = near.iter().fold([u32::MAX, 0], |m, b| {
+        [m[0].min(b.places[0]), m[1].max(b.places[1])]
+    });
+    let first = range[0].min(range[1]);
+    next.clear();
+    next.extend(0..=range[1] - first);
+    let mut change = [0.0; 3];
+    for b in near.iter() {
+        let [from, to] = b.places.map(|p| p - first);
+        let mut at = free(next, from);
+        while at < to {
+            let begin = at;
+            while at < to && next[at as usize] == at {
+                next[at as usize] = at + 1;
+                at += 1;
+            }
+            let [_, more @ ..] = b.adds;
+            if more.iter().any(|x| x.abs() > 0.0) {
+                let worth = worth.of([begin + first, at + first]);
+                change
+                    .iter_mut()
+                    .zip(more)
+                    .for_each(|(sum, x)| *sum += worth * x);
+            }
+            at = free(next, at);
+        }
+    }
+    change
 }
 
 /// The next place from one on that no row has yet.
@@ -697,12 +828,31 @@ impl Near<'_> {
             cut: seen,
             parts,
             near,
+            others,
             free: next,
+            sizes,
         } = work;
+        seen.clear();
+        parts.clear();
         near.clear();
+        others.clear();
+        sizes.clear();
         let reach = ENDLESS * self.tips.lone;
         let range = [self.at - reach, self.at + reach].map(super::strips::on_grid);
-        cut(rows, range, metal, (seen, parts));
+        for l in &rows.all {
+            let along = [l.row.along[0].max(range[0]), l.row.along[1].min(range[1])];
+            if along[0] >= along[1] {
+                continue;
+            }
+            let middle = self.beyond(f64::midpoint(along[0], along[1]));
+            if self.counts(along[1] - along[0], middle) {
+                seen.extend(Cut::new(l, rows.parts(&l.row), range, metal, parts));
+            } else {
+                // Nothing is added there, whatever the process makes of the metal.
+                others.push((middle.abs(), along[0], l.places));
+            }
+        }
+        order(seen, parts);
         // To the metal by its own places, and how far the last row is that has anything.
         let (mut all, mut most) = (0.0, 0.0_f64);
         for row in seen.iter() {
@@ -710,81 +860,78 @@ impl Near<'_> {
                 continue;
             }
             let worth = worth.of(row.places);
-            let middle = self.beyond(f64::midpoint(row.along[0], row.along[1]));
             let of = &parts[row.parts[0]..row.parts[1]];
-            let adds = self.row(row, of, worth, silicon, out)?;
+            let adds = self.row((row, of), worth, (silicon, sizes), out)?;
+            let middle = self.beyond(f64::midpoint(row.along[0], row.along[1]));
+            let far = super::strips::on_grid(middle.abs());
             if adds.iter().any(|x| x.abs() > 0.0) {
                 all += worth * adds[0];
-                most = most.max(super::strips::on_grid(middle.abs()));
+                most = most.max(far);
             }
             near.push(Beside {
-                far: super::strips::on_grid(middle.abs()),
+                far,
                 begin: row.along[0],
                 places: row.places,
                 adds,
             });
         }
         near.retain(|b| b.far <= most);
-        near.sort_unstable_by(|a, b| {
-            let by = a.far.total_cmp(&b.far);
-            by.then(a.begin.total_cmp(&b.begin))
-                .then(a.places.cmp(&b.places))
-        });
-        next.clear();
-        next.extend((0..=rows.places()).map(super::strips::number));
-        let mut change = [0.0; 3];
-        for b in near.iter() {
-            let [from, to] = b.places;
-            let mut at = free(next, from);
-            while at < to {
-                let begin = at;
-                while at < to && next[at as usize] == at {
-                    next[at as usize] = at + 1;
-                    at += 1;
-                }
-                let [_, more @ ..] = b.adds;
-                if more.iter().any(|x| x.abs() > 0.0) {
-                    let worth = worth.of([begin, at]);
-                    change
-                        .iter_mut()
-                        .zip(more)
-                        .for_each(|(sum, x)| *sum += worth * x);
-                }
-                at = free(next, at);
+        // Others can be nearer than one of these. Most are further by more than a step of the grid of lengths.
+        for &(middle, begin, places) in others.iter().filter(|o| o.0 <= most + 1e-6) {
+            let far = super::strips::on_grid(middle);
+            if far <= most && worth.counts(places) {
+                near.push(Beside {
+                    far,
+                    begin,
+                    places,
+                    adds: [0.0; 4],
+                });
             }
         }
+        let change = paint(near, next, worth);
         let [below, above, sum] = change;
         let mut change = [below, above];
         change[usize::from(self.up)] += sum - all;
         Ok(change)
     }
 
+    /// Whether a row of a length, with its middle at a place past the end, lies where an end can add anything.
+    fn counts(&self, size: f64, place: f64) -> bool {
+        // By more than half of a size further than these, as metal can be wider in silicon.
+        place - size <= self.tips.past && place + size >= -self.tips.inside
+    }
+
     /// What the end adds near a row, for all of its places together one. Its rectangles get their shares.
     fn row(
         &self,
-        row: &Cut,
-        parts: &[Part],
+        (row, parts): (&Cut, &[Part]),
         worth: f64,
-        silicon: &mut Silicon,
+        (silicon, sizes): (&mut Silicon, &mut Sizes),
         out: &mut [f64],
     ) -> Result<Adds, Lack> {
-        // By more than half of a size further than these, as metal can be wider in silicon.
-        let (inside, past) = (self.tips.inside, self.tips.past);
         let [a, b] = row.along;
         let (size, place) = (b - a, self.beyond(f64::midpoint(a, b)));
-        if place - size > past || place + size < -inside {
-            // Nothing is added there, whatever the process makes of the metal.
+        let mut acts = [None; 2];
+        for (k, acts) in acts.iter_mut().enumerate() {
+            let (drawn, masks) = ([size, row.gaps[k]], row.masks[k]);
+            *acts = sizes.get(drawn, masks, || {
+                self.tips.size(self.reaches, silicon(drawn, masks)?)
+            })?;
+        }
+        let [Some(low), Some(high)] = acts else {
             return Ok([0.0; 4]);
-        }
-        let mut spots = [None, None];
-        for (k, spot) in spots.iter_mut().enumerate() {
-            let acts = silicon([size, row.gaps[k]], row.masks[k])?;
-            *spot = self.tips.spot(self.reaches, acts, place)?;
-        }
+        };
+        // Metal with nothing near it in front of both of its ends is the same seen from each.
+        let bits = |s: &Size| [s.width, s.gap].map(f64::to_bits);
+        let same = bits(&low) == bits(&high);
+        let high = (!same).then(|| self.tips.spot(&high, place)).flatten();
+        let low = self.tips.spot(&low, place);
+        let part_of = if same { 1.0 } else { 0.5 };
+        let spots = [low, high];
         let of = |part: [f64; 2]| {
             let mut adds = [0.0; 4];
             for spot in spots.iter().flatten() {
-                add(&mut adds, spot.adds(part).map(|x| 0.5 * self.left * x));
+                add(&mut adds, spot.adds(part).map(|x| part_of * self.left * x));
             }
             adds
         };

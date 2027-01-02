@@ -40,7 +40,7 @@ The charge of the piece is `per_um` times its length and all of `longer`, and ea
 | `none` | When |
 |---|---|
 | `absent` | The file has nothing for it: corner, layer, pair of masks, size of a cut, patterns, coefficients |
-| `size` | A drawn width or spacing below the smallest of its layer (for the resistance only the width), or a capacitor outside its sizes (1e-9 um does not count); no metal or gap left in silicon; a rectangle without a width or a length; a question about the end of a neighbour where there is none |
+| `size` | A drawn width or spacing below the smallest of its layer (for the resistance only the width), or a capacitor outside its sizes (1e-9 um does not count); no metal or gap left in silicon, of our wire with its neighbours and ends or of crossing wires given by a width and a spacing (between rectangles it has a value, see section 6); a rectangle without a width or a length; a question about the end of a neighbour where there is none |
 | `range` | A width, gap or factor outside the solved ones, a table that is an `error` outside, or a correction that leaves nothing |
 | `unsolved` | Points without a result |
 
@@ -48,7 +48,7 @@ When several are true, any of them is right. A mask that the layer does not have
 
 | `word` | When |
 |---|---|
-| `beyond` | At the side of crossing wires: `W` or `c` is outside the points of `crossed` or `deep` that are read, a gap is below the first one (a gap above the last one, or none at all, is not outside), or `s` is below the first or above the last `cs`. With `metal` this is asked for each end of a piece that is read (section 6), with its `c` and its `s'`, which is never above the last one; when none is read, nothing is outside. At `ends`: the width of an end is outside its two widths. At `wire`: a spacing below the smallest of the layer, for the resistance |
+| `beyond` | At the side of crossing wires: `W` or `c` is outside the points of `crossed` or `deep` that are read, a gap is below the first one (a gap above the last one, or none at all, is not outside), or `s` is below the first or above the last `cs`. With `metal` this is asked for each end of a piece that is read (section 6), with its `c` and its `s'`, which is never above the last one, and is below the first one also where `s` is 0 or less and no reach is looked up; when none is read, nothing is outside. At `ends`: the width of an end is outside its two widths. At `wire`: a spacing below the smallest of the layer, for the resistance |
 | `scaled` | Crossing wires are a mean and may be smaller than any drawn ones. Width and spacing are then multiplied by the same number until neither is below the limit of the layer |
 | `replaced` | A wire that ends stands for the pin at a cut; a layer counts as the one that it stands for; a change is known for one extreme pair of planes only; a pair of planes with a weight of at most 0.01 has no value and is left out |
 | `wide` | The drawn `width` of the piece is above the largest one of its layer. Crossing wires, rectangles and stops are not looked at |
@@ -320,7 +320,7 @@ A via: the `ohm` of its size, or `per_area` over its drawn area, times `F` at th
 
 ## 9. Check
 
-`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 227 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
+`made-up.json` has charges from short formulas: patterns for two of five routing layers, a variant of one and a plate, three corners, three patterns for `check`, a layer that stands for another, and points without a result. `made-up-questions.json` has 230 questions on it, and `made-up-answers.json` the answers. The values on the way, what is found at load, and the report in it are a help in a form of their own, and no part of an answer. Codes, words and places are part of an answer, and free text is not.
 
 ## 10. One question with its numbers
 

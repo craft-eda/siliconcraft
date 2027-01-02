@@ -127,6 +127,11 @@ impl Curve {
             .extend(each.map(|(i, p)| [p.1, slope(n, i, &point)]));
     }
 
+    /// Whether it has no point, and so no value anywhere.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.xs.is_empty()
+    }
+
     /// `None` outside the points.
     pub(crate) fn at(&self, x: f64) -> Option<f64> {
         let b = basis(&self.xs, x)?;

@@ -1248,3 +1248,56 @@ fn a_caller_finds_the_metal_in_front() {
     let near = moved(ask(&front(length + 0.1)));
     assert!(near > beyond, "{near} {beyond}");
 }
+
+/// Two pieces of metal so close that no gap is left between them in silicon have a value, and the last digit of where they
+/// are has no say in that.
+#[test]
+fn metal_without_a_gap_in_silicon_has_a_value() {
+    let kit = kit();
+    let rule = Rule::new(&kit, Some("typical")).unwrap();
+    let wire = Wire {
+        layer: rule.layer("m3").unwrap(),
+        width: 0.2,
+        mask: Some(1),
+        sides: [None; 2],
+    };
+    // What the piece and its end have of two pieces with a gap between them, all moved along the wire.
+    let ask = |gap: f64, begin: f64| {
+        let of = |along: [f64; 2], mask: u32| Shape {
+            across: [-2.0, 2.0],
+            along: along.map(|y| y + begin),
+            mask: Some(mask),
+        };
+        let metal = [of([0.2, 0.3], 2), of([0.3 + gap, 0.6 + gap], 1)];
+        let (mut p, mut scratch) = (Prepared::default(), Scratch::default());
+        rule.prepare(&wire, &mut p).unwrap();
+        rule.next_metal(wire.layer, Side::Above, &metal, &mut scratch)
+            .unwrap();
+        let around = before_plates(1, First::Window(begin));
+        let piece = rule.per_um(&mut p, &around, 1.0, &mut scratch).unwrap();
+        let stop = Stop {
+            at: At::End,
+            width: wire.width,
+            run: 1.0,
+            ahead: None,
+            metal: &[],
+            stops: [false; 2],
+        };
+        let end = rule.end(&mut p, wire.mask, &stop, &mut scratch).unwrap();
+        [piece.planes[1][0], end.planes[1][0]]
+    };
+    // The process takes all of a drawn gap of 0.04.
+    let none = ask(0.04, 0.0);
+    for begin in [0.0, 0.3, 0.7, 1.1, 1000.1] {
+        for (gap, near) in [(0.04, 1e-10), (0.04 + 1e-9, 1e-8), (0.04 - 1e-9, 1e-8)] {
+            for (x, y) in ask(gap, begin).iter().zip(none) {
+                assert!((x - y).abs() < near, "{gap} {begin} {x} {y}");
+            }
+        }
+    }
+    // The ends of both then act over what is between them, and no further: the metal covers the piece without a hole, so
+    // closer metal of the same sizes covers as much less as it lies closer.
+    let [a, b, c] = [0.03, 0.02, 0.01].map(|gap| ask(gap, 0.0)[0]);
+    assert!(none[0] > a && a > b && b > c);
+    assert!(((none[0] - a) - (a - b)).abs() < 1e-10 && ((a - b) - (b - c)).abs() < 1e-10);
+}

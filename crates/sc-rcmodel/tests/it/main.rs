@@ -3,5 +3,6 @@
 
 mod broken;
 mod file;
+mod parts;
 mod review;
 mod rule;

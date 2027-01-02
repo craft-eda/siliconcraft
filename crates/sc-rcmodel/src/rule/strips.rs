@@ -502,15 +502,50 @@ struct Going {
 }
 
 /// What all places up to each one are worth for one piece and each term, worked out when it is asked for: most metal is
-/// beside the piece and needs none.
+/// beside the piece and needs none. Each has the number of the piece that it is for.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Worth(Vec<Option<[f64; TERMS]>>);
+pub(crate) struct Worth {
+    known: Vec<(u32, [f64; TERMS])>,
+    /// For the first term alone, where the others are not asked for.
+    first: Vec<(u32, f64)>,
+    piece: u32,
+}
 
 impl Worth {
     /// Begins again for another piece.
     pub(crate) fn set(&mut self, rows: &Rows) {
-        self.0.clear();
-        self.0.resize(rows.places.len(), None);
+        self.piece = self.piece.wrapping_add(1);
+        if self.piece == 0 {
+            self.known.clear();
+            self.first.clear();
+            self.piece = 1;
+        }
+        if self.known.len() < rows.places.len() {
+            self.known.resize(rows.places.len(), (0, [0.0; TERMS]));
+            self.first.resize(rows.places.len(), (0, 0.0));
+        }
+    }
+
+    /// The same as [`Self::between`] for the first term alone.
+    pub(crate) fn first(
+        &mut self,
+        rows: &Rows,
+        places: [u32; 2],
+        up_to: impl Fn(&Edge) -> f64,
+    ) -> f64 {
+        let [a, b] = places.map(|i| {
+            let i = i as usize;
+            let (piece, all) = self.known[i];
+            if piece == self.piece {
+                return all[0];
+            }
+            let known = &mut self.first[i];
+            if known.0 != self.piece {
+                *known = (self.piece, up_to(&rows.places[i].1));
+            }
+            known.1
+        });
+        b - a
     }
 
     /// What all places between two are worth. `up_to` tells it up to a place, from where that is in the order and from
@@ -527,8 +562,12 @@ impl Worth {
     ) -> [f64; TERMS] {
         let [a, b] = places.map(|i| {
             let i = i as usize;
-            let (x, edge) = &rows.places[i];
-            *self.0[i].get_or_insert_with(|| up_to(*x, edge))
+            let known = &mut self.known[i];
+            if known.0 != self.piece {
+                let (x, edge) = &rows.places[i];
+                *known = (self.piece, up_to(*x, edge));
+            }
+            known.1
         });
         std::array::from_fn(|t| b[t] - a[t])
     }
@@ -586,11 +625,6 @@ impl Span {
 }
 
 impl Rows {
-    /// How many places there are.
-    pub(crate) fn places(&self) -> usize {
-        self.places.len()
-    }
-
     /// What changes at each place, in order.
     pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = &Edge> + ExactSizeIterator {
         self.places.iter().map(|(_, e)| e)
