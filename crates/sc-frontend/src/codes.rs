@@ -400,6 +400,8 @@ pub const VHDL_REGIONS_SKIPPED: Code = Code::note("RTL0459");
 pub const VHDL_BLACK_BOX_LIBRARY: Code = Code::error("RTL0465");
 /// The last of several architectures of an entity is used.
 pub const VHDL_ARCHITECTURE: Code = Code::note("RTL0466");
+/// The VHDL sources are too large for downto.
+pub const DOWNTO_SIZE: Code = Code::error("RTL0467");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1497,6 +1499,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "the last of several architectures is used",
         explanation: "An entity of VHDL has several architectures, and neither the instance nor a configuration names one. IEEE Std 1076-2008 then takes the most recently analysed architecture (7.3.3), which is the last one in the order of the sources. The place is that architecture, and the message lists all of them in this order. There is one note for an entity. Name the architecture, as in `entity work.e(rtl)`, or use a configuration to choose another one. Severity: note.",
     },
+    CodeInfo {
+        code: DOWNTO_SIZE,
+        summary: "VHDL sources too large for downto",
+        explanation: "A VHDL source has more bytes than 32 bits can count, or there are more sources than the VHDL library `downto` has numbers for. The message names the source and its size, or says that there are too many. Split the source, or leave out the files that the design does not use. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -1715,6 +1722,7 @@ mod tests {
             (VHDL_REGIONS_SKIPPED, "note"),
             (VHDL_BLACK_BOX_LIBRARY, "error"),
             (VHDL_ARCHITECTURE, "note"),
+            (DOWNTO_SIZE, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

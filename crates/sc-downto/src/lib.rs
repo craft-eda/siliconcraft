@@ -78,6 +78,9 @@ pub struct Finding {
     pub path: Arc<str>,
     /// The diagnostic.
     pub diagnostic: Diagnostic,
+    /// The path of the file of each further place in the diagnostic, in their order: one of the
+    /// caller's or one that `downto` brings with it.
+    pub related: Vec<Arc<str>>,
 }
 
 /// A port of the top unit.
@@ -133,6 +136,9 @@ pub struct Elaborated {
 pub struct Note {
     /// What it is about.
     pub kind: NoteKind,
+    /// The message names the signal, variable, type or entity at the place, so an equal note at
+    /// another place is about another one.
+    pub is_of_object: bool,
     /// The remark in words.
     pub message: String,
     /// The path of the file, one of the caller's.
@@ -172,6 +178,8 @@ pub enum NoteKind {
 pub enum Failure {
     /// The request does not fit the sources, for example a top entity that is not there.
     Request(String),
+    /// There are more sources, or longer ones, than the frontend can count.
+    Size(String),
     /// The sources have errors: every diagnostic, warnings and notes included.
     Sources(Vec<Finding>),
     /// The sources use constructs that have no form in the result: every use, so that nothing is
@@ -203,6 +211,8 @@ pub struct Refused {
     /// unknown. One that a use in [`Failure::Unsupported`] already says is not in them. Empty for
     /// [`Failure::Sources`], which has every diagnostic.
     pub findings: Vec<Finding>,
+    /// The regions that [`Options::translate_off`] skipped.
+    pub skipped: usize,
 }
 
 impl From<Failure> for Refused {
@@ -211,6 +221,7 @@ impl From<Failure> for Refused {
             failure,
             cells: Vec::new(),
             findings: Vec::new(),
+            skipped: 0,
         }
     }
 }
@@ -238,10 +249,11 @@ const REFUSAL: &str = "DT07";
 /// # Errors
 ///
 /// [`Failure::Request`] when the top is not in the sources, when several libraries have it and none
-/// is given, or when `downto` does not read the standard of the options, [`Failure::Sources`] when
-/// `downto` reports an error or gives no top unit, or when the top has no architecture,
-/// [`Failure::Unsupported`] when the top unit has a port of mode `linkage` or a directive has no
-/// other half, and [`Failure::Internal`] when the frontend panics.
+/// is given, or when `downto` does not read the standard of the options, [`Failure::Size`] when the
+/// sources are too large, [`Failure::Sources`] when `downto` reports an error or gives no top unit,
+/// or when the top has no architecture, [`Failure::Unsupported`] when the top unit has a port of
+/// mode `linkage` or a directive has no other half, and [`Failure::Internal`] when the frontend
+/// panics.
 pub fn elaborate<'a>(
     sources: &[Source<'_>],
     library: impl Into<Option<&'a str>>,
@@ -249,13 +261,13 @@ pub fn elaborate<'a>(
     options: Options<'_>,
 ) -> Result<Top, Failure> {
     let library = library.into();
-    read(sources, options, |sources, _| {
+    let (top, _) = read(sources, options, |sources| {
         let session = session(sources, options.relaxed)?;
         let library = top::library(&session, sources, library, entity)?;
         let report = session
             .design(&request(library, entity, options)?)
             .map_err(|why| top::failure(&session, sources, (library, entity), why))?;
-        let (design, findings) = (report.design, without_error(report.diagnostics)?);
+        let (design, findings) = (report.design, without_error(&session, report.diagnostics)?);
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
         };
@@ -291,7 +303,8 @@ pub fn elaborate<'a>(
                 .collect(),
             findings,
         })
-    })
+    });
+    top
 }
 
 /// The Word IR of the design under the entity `entity` of `library`, from the word stage of
@@ -310,7 +323,7 @@ pub fn word<'a>(
     options: Options<'_>,
 ) -> Result<Elaborated, Refused> {
     let library = library.into();
-    let (lowered, findings, skipped) = read(sources, options, |sources, skipped| {
+    let (read, skipped) = read(sources, options, |sources| {
         for source in sources {
             check_length(source.path, source.text.len())?;
         }
@@ -324,7 +337,7 @@ pub fn word<'a>(
             // With an error the word stage refuses every process for that reason.
             diagnostics.retain(|(_, d)| !d.code.starts_with(REFUSAL));
         }
-        let findings = without_error(diagnostics)?;
+        let findings = without_error(&session, diagnostics)?;
         if report.design.top.is_none() {
             return Err(Failure::Sources(findings));
         }
@@ -336,7 +349,11 @@ pub fn word<'a>(
             sources,
             options.library,
         );
-        Ok((lowered, findings, skipped))
+        Ok((lowered, findings))
+    });
+    let (lowered, findings) = read.map_err(|failure| Refused {
+        skipped,
+        ..failure.into()
     })?;
     match lowered {
         Ok(lowered) => Ok(Elaborated {
@@ -353,6 +370,7 @@ pub fn word<'a>(
             findings: beside(findings, &failure),
             failure,
             cells,
+            skipped,
         }),
     }
 }
@@ -366,36 +384,37 @@ fn beside(mut findings: Vec<Finding>, failure: &Failure) -> Vec<Finding> {
         .iter()
         .map(|u| (&*u.path, u.range.start, u.range.end))
         .collect();
-    findings.retain(|Finding { path, diagnostic }| {
-        let range = &diagnostic.span.range;
-        !diagnostic.code.starts_with(REFUSAL)
-            || !places.contains(&(&**path, range.start, range.end))
+    findings.retain(|f| {
+        let range = &f.diagnostic.span.range;
+        !f.diagnostic.code.starts_with(REFUSAL)
+            || !places.contains(&(&*f.path, range.start, range.end))
     });
     findings
 }
 
-/// Runs `work` in [`guard::run`] on the sources as `options` says to read them, and on the number
+/// Runs `work` in [`guard::run`] on the sources as `options` says to read them. The number is that
 /// of the regions that are skipped.
 fn read<T: Send>(
     sources: &[Source<'_>],
     options: Options<'_>,
-    work: impl FnOnce(&[Source<'_>], usize) -> Result<T, Failure> + Send,
-) -> Result<T, Failure> {
+    work: impl FnOnce(&[Source<'_>]) -> Result<T, Failure> + Send,
+) -> (Result<T, Failure>, usize) {
     let year = match options.std {
         VhdlStd::Vhdl2008 => None,
         VhdlStd::Vhdl1993 => Some(1993),
         VhdlStd::Vhdl2019 => Some(2019),
     };
     if let Some(year) = year {
-        return Err(Failure::Request(format!(
+        let why = format!(
             "the VHDL frontend does not read IEEE Std 1076-{year}, only IEEE Std 1076-2008 \
              (`vhdl-2008`)"
-        )));
+        );
+        return (Err(Failure::Request(why)), 0);
     }
     if !options.translate_off {
-        return guard::run(|| work(sources, 0));
+        return (guard::run(|| work(sources)), 0);
     }
-    guard::run(|| {
+    let without_regions = guard::run(|| {
         let mut texts = Vec::with_capacity(sources.len());
         let (mut unbalanced, mut skipped) = (Vec::new(), 0);
         for source in sources {
@@ -410,20 +429,24 @@ fn read<T: Send>(
         if !unbalanced.is_empty() {
             return Err(Failure::Unsupported(unbalanced));
         }
-        let read: Vec<Source<'_>> = sources
-            .iter()
-            .zip(&texts)
-            .map(|(source, text)| Source { text, ..*source })
-            .collect();
-        work(&read, skipped)
-    })
+        Ok((texts, skipped))
+    });
+    let (texts, skipped) = match without_regions {
+        Ok(done) => done,
+        Err(failure) => return (Err(failure), 0),
+    };
+    let read = sources.iter().zip(&texts);
+    let read: Vec<Source<'_>> = read
+        .map(|(source, text)| Source { text, ..*source })
+        .collect();
+    (guard::run(|| work(&read)), skipped)
 }
 
 /// Refuses a source whose places do not fit in the 32 bits that a place of the Word IR has.
 fn check_length(path: &str, bytes: usize) -> Result<(), Failure> {
     match u32::try_from(bytes) {
         Ok(_) => Ok(()),
-        Err(_) => Err(Failure::Request(format!(
+        Err(_) => Err(Failure::Size(format!(
             "{path}: a source of {bytes} bytes, more than 32 bits can count"
         ))),
     }
@@ -465,21 +488,31 @@ fn session(sources: &[Source<'_>], relaxed: bool) -> Result<Session, Failure> {
         let id = u32::try_from(i)
             .ok()
             .filter(|&id| id < FIRST_BUNDLED_FILE.0)
-            .ok_or_else(|| Failure::Request("too many source files".to_owned()))?;
+            .ok_or_else(|| Failure::Size("too many source files".to_owned()))?;
         session.set_file(SourceId(id), source.path, source.library, source.text);
     }
     Ok(session)
 }
 
-fn listed(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Vec<Finding> {
-    let all = diagnostics.into_iter();
-    all.map(|(path, diagnostic)| Finding { path, diagnostic })
-        .collect()
+fn listed(session: &Session, diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Vec<Finding> {
+    let all = diagnostics.into_iter().map(|(path, diagnostic)| {
+        let related = diagnostic.related.iter();
+        let related = related.map(|(at, _)| session.path(at.source).unwrap_or_default());
+        Finding {
+            path,
+            related: related.collect(),
+            diagnostic,
+        }
+    });
+    all.collect()
 }
 
 /// The diagnostics of a report, which has no error among them.
-fn without_error(diagnostics: Vec<(Arc<str>, Diagnostic)>) -> Result<Vec<Finding>, Failure> {
-    let findings = listed(diagnostics);
+fn without_error(
+    session: &Session,
+    diagnostics: Vec<(Arc<str>, Diagnostic)>,
+) -> Result<Vec<Finding>, Failure> {
+    let findings = listed(session, diagnostics);
     let failed = findings
         .iter()
         .any(|f| f.diagnostic.severity == Severity::Error);
@@ -498,7 +531,7 @@ mod tests {
         assert_eq!(check_length("top.vhd", 0xffff_ffff), Ok(()));
         assert_eq!(
             check_length("top.vhd", 0x1_0000_0000),
-            Err(Failure::Request(
+            Err(Failure::Size(
                 "top.vhd: a source of 4294967296 bytes, more than 32 bits can count".to_owned()
             ))
         );

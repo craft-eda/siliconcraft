@@ -398,6 +398,177 @@ end architecture;
     );
 }
 
+/// Equal notes of a construct are one with the number of uses. One that names a type or a signal is
+/// of that one, so each has its own, and only a place that two modules share is there once.
+#[test]
+fn equal_notes_of_different_objects_stay() {
+    let part = |name: &str| {
+        format!(
+            "library ieee;
+use ieee.std_logic_1164.all;
+entity {name} is
+  generic (n : integer := 0);
+  port (a : in std_ulogic; y, z, q : out std_ulogic);
+end entity;
+architecture rtl of {name} is
+  type state is (idle, busy, done);
+  signal now : state := idle;
+  signal s : std_ulogic;
+  signal m : std_logic;
+  signal r : std_ulogic := '0';
+  attribute keep : string;
+  attribute keep of m : signal is \"true\";
+begin
+  m <= a;
+  m <= a;
+  r <= m when rising_edge(a);
+  q <= r;
+  now <= busy after 1 ns when a = '1' else done after 1 ns;
+  y <= '1' when now = done else '0';
+  z <= s;
+end architecture;
+"
+        )
+    };
+    let (first, second) = (part("first"), part("second"));
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+entity t is
+  port (a : in std_ulogic; y, z, q : out std_ulogic_vector(2 downto 0));
+end entity;
+architecture rtl of t is
+begin
+  u : entity work.first port map (a, y(0), z(0), q(0));
+  v : entity work.second port map (a, y(1), z(1), q(1));
+  w : entity work.second generic map (1) port map (a, y(2), z(2), q(2));
+end architecture;
+";
+    let mut c = with(&[
+        ("work", "b.vhd", &first),
+        ("work", "a.vhd", &second),
+        ("work", "t.vhd", text),
+    ]);
+    run(&mut c, json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    let of = |file: &str| {
+        let initial = "the initial value of signal `now` has no effect where the signal is driven";
+        [
+            said(
+                "RTL0430",
+                "enumeration type `state` uses binary encoding (2 bits, 3 literals)",
+                &[&format!("{file}: state")],
+            ),
+            said("RTL0301", initial, &[&format!("{file}: now")]),
+            said(
+                "RTL0455",
+                "signal `s` is read and has bits that nothing drives",
+                &[&format!("{file}: s")],
+            ),
+            said(
+                "RTL0456",
+                "bits [0:0] of signal `m` have 2 drivers with the same value",
+                &[&format!("{file}: m")],
+            ),
+            said(
+                "RTL0301",
+                "no register or latch holds `m`, so its attribute `keep` has no effect",
+                &[&format!("{file}: keep")],
+            ),
+            said(
+                "RTL0301",
+                "the initial value of `r` has no effect: a register or latch starts unknown",
+                &[&format!("{file}: r <= m when rising_edge(a);")],
+            ),
+        ]
+    };
+    let delay = said(
+        "RTL0301",
+        "the delay of an assignment has no effect on the logic (2 uses)",
+        &["b.vhd: now <= busy after 1 ns when a = '1' else done after 1 ns;"],
+    );
+    let mut want = of("b.vhd").to_vec();
+    want.push(delay);
+    want.extend(of("a.vhd"));
+    assert_eq!(shown(&c, &all), want);
+}
+
+/// A name that a skipped region declares is unknown, so a refused run says too that there are
+/// regions.
+#[test]
+fn a_refused_run_says_that_regions_are_skipped() {
+    let text = |statement: &str| {
+        format!(
+            "entity t is
+  port (a : in bit; y : out bit);
+end entity;
+architecture rtl of t is
+  -- synthesis translate_off
+  signal s : bit;
+  -- synthesis translate_on
+begin
+  {statement}
+end architecture;
+"
+        )
+    };
+    let skipped = said(
+        "RTL0459",
+        "text between a start and an end comment is skipped: 1 region skipped",
+        &[],
+    );
+    for (statement, code, message, place) in [
+        ("y <= s;", "RTL0448", "s is not declared", "t.vhd: s"),
+        (
+            "y <= a; process is begin wait for 1 ns; end process;",
+            "RTL0451",
+            "not supported: the process waits for a time (DT0707)",
+            "t.vhd: wait for 1 ns;",
+        ),
+    ] {
+        let mut c = with(&[("work", "t.vhd", &text(statement))]);
+        let all = refused(&mut c, json!({"top": ["t"]}));
+        assert_eq!(all, [said(code, message, &[place]), skipped.clone()]);
+    }
+}
+
+/// A further place in a package that comes with `downto` is a part of the message.
+#[test]
+fn a_further_place_in_a_bundled_file_is_named() {
+    let text = "library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity t is
+  port (y : out unsigned(3 downto 0));
+end entity;
+architecture rtl of t is
+  constant c : unsigned(3 downto 0) := \"1010\" / unsigned'(\"0000\");
+begin
+  y <= c;
+end architecture;
+";
+    let mut c = with(&[("work", "t.vhd", text)]);
+    let all = refused(&mut c, json!({"top": ["t"]}));
+    let at = &["t.vhd: \"1010\" / unsigned'(\"0000\")"][..];
+    assert_eq!(
+        all,
+        [
+            said(
+                "RTL0448",
+                "index 4 is outside the index range 3 downto 0, in the call of \"/\"; evaluation \
+                 stopped here (in `<ieee>/numeric_std-body.vhdl` of `downto`)",
+                at
+            ),
+            said(
+                "RTL0449",
+                "assertion violation of severity error: \"NUMERIC_STD.DIVMOD: DIV, MOD, or REM by \
+                 zero\", in the call of \"/\"; reported here (in \
+                 `<ieee>/numeric_std-body.vhdl` of `downto`)",
+                at
+            ),
+        ]
+    );
+}
+
 /// An error stops the run with each one, its code of `downto` and every place that it names, in the
 /// order of the sources.
 #[test]
@@ -873,7 +1044,7 @@ fn the_last_of_several_architectures_is_used() {
             let mut c = with(&sources);
             run(&mut c, json!({"top": [top]})).unwrap();
             let all = emitted(&mut c);
-            assert_eq!(shown(&c, &all), [note.clone()], "{top} {text}");
+            assert_eq!(shown(&c, &all), std::slice::from_ref(&note), "{top} {text}");
             let found = word(&c);
             assert_eq!(found.contains(" not %"), last == "inverted", "{found}");
 

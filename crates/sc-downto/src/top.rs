@@ -90,13 +90,14 @@ pub(crate) fn failure(
     findings.push(Finding {
         path: entity.path.clone(),
         diagnostic: Diagnostic::error(ARCHITECTURE, Span { source: id, range }, message),
+        related: Vec::new(),
     });
     Failure::Sources(findings)
 }
 
 /// What `downto` says of the sources without a top.
 fn said(session: &Session) -> Vec<Finding> {
-    listed(session.eval(false).exprs.types.diagnostics)
+    listed(session, session.eval(false).exprs.types.diagnostics)
 }
 
 /// The place of the name in the text of an entity declaration.

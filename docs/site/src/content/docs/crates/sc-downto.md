@@ -33,7 +33,8 @@ Both return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | The top or a source does not fit the request, or the language standard is not VHDL-2008. No library has the top, or several have it and none is given; the message lists them. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
+| `Request` | The top does not fit the request, or the language standard is not VHDL-2008. No library has the top, or several have it and none is given; the message lists them. A value of a generic is given twice, names no generic of the top entity, or does not fit its type. |
+| `Size` | A source has more bytes than 32 bits can count, or there are more than about four billion sources. |
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. So it is when the top is declared twice, and when its entity has no architecture; the place is then the name of the entity. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
@@ -41,7 +42,7 @@ Both return a `Failure` when there is no result:
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | A fault of `downto` or of this crate: a panic, whose text is in it, or a part of the design without a result and without a reason. Or the system gave no thread to run on. |
 
-`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown, and with the errors of the library cells (`Refused::cells`) beside an `Unsupported`. The errors of `Pads` are not beside another failure: a refused instance leaves its pins out of the wires, so such an error can come from that alone. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`.
+`word` returns it with the warnings of `downto` beside it (`Refused`), such as a limit that left a value unknown, and with the errors of the library cells (`Refused::cells`) beside an `Unsupported`. The errors of `Pads` are not beside another failure: a refused instance leaves its pins out of the wires, so such an error can come from that alone. A warning that only repeats an `Unsupported` use is not in them, and those of `Sources` are in the `Failure`. `Refused::skipped` counts the regions that `translate_off` skipped, since a name that is not declared can be from one.
 
 Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. `downto` limits the nesting of expressions and statements, and the crate sets the limit of nested types and package instances to 4096 levels, which fit this stack. A deeper one has the warning `DT0408` and no value. There is no limit on the work of a call as a whole.
 
@@ -96,7 +97,7 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - A choice with one never occurs.
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
 - Assigned to a signal it is an undefined value, but for `'Z'`, which turns the driver off. A `'Z'` that gets to a signal in another way, such as through an index that is not static, a register or `to_x01z`, is refused.
-- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
+- `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note). In a static expression `downto` gives the 0 before the lowering, without a note.
 - In `?=`, `?/=`, `std_match` and a choice of `case?` a `'-'` matches any value.
 
 A metavalue that the hardware chooses has the same meaning. It comes from a table at an index that is not static, such as `k(n)` of `("1-", "00")`, from a slice of it with moving bounds, from a function with several returns, or from a variable that has one in some branches, as after `v := (others => '-'); case s is when "00" => v := a; when others => null; end case;`. Assigned to a signal it is an undefined bit (16.8.2.4.9). In a variable it is not free: it stays a metavalue for the operations that read the variable. Where an operation looks at it, `word` adds the logic that says for each bit whether it is a metavalue now:

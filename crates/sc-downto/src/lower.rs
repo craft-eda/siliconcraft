@@ -113,9 +113,19 @@ impl<'a> Log<'a> {
     }
 
     fn note(&mut self, kind: NoteKind, at: Place<'_>, message: impl Into<String>) {
+        self.add(kind, false, at, message.into());
+    }
+
+    /// As [`Self::note`], for a message that names the object or type at `at`.
+    fn note_object(&mut self, kind: NoteKind, at: Place<'_>, message: impl Into<String>) {
+        self.add(kind, true, at, message.into());
+    }
+
+    fn add(&mut self, kind: NoteKind, is_of_object: bool, at: Place<'_>, message: String) {
         self.notes.push(Note {
             kind,
-            message: message.into(),
+            is_of_object,
+            message,
             path: at.path.clone(),
             range: at.start as usize..at.end as usize,
         });

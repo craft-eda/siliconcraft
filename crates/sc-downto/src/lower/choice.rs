@@ -35,14 +35,14 @@ impl Log<'_> {
             };
             all.sort_by_key(|info| (info.file.0, info.range.start));
             let names = all.iter().filter_map(|info| info.id.secondary.as_ref());
-            let names: Vec<&str> = names.map(|name| name.as_str()).collect();
+            let names: Vec<String> = names.map(ToString::to_string).collect();
             let message = format!(
                 "entity {library}.{entity} has the architectures {}, and nothing names one: {} is \
                  used, the last one in the order of the sources",
                 names.join(", "),
                 du.unit.architecture
             );
-            self.note(NoteKind::Architecture, at, message);
+            self.note_object(NoteKind::Architecture, at, message);
         }
     }
 }
