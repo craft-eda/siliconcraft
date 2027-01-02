@@ -53,7 +53,7 @@ pub use fold::{
     array_get_folds,
 };
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-pub use import::{ImportError, NameClash, Take};
+pub use import::{ImportError, NameClash, PartModule, Stand, Take, link};
 pub use ir::{Probes, RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use numbering::{

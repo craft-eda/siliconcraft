@@ -118,6 +118,8 @@ pub const WRD0165: Code = Code::error("WRD0165");
 pub const WRD0166: Code = Code::error("WRD0166");
 /// A module of an import and the module to use for it have different ports.
 pub const WRD0167: Code = Code::error("WRD0167");
+/// The modules of a link do not fit together.
+pub const WRD0168: Code = Code::error("WRD0168");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -416,6 +418,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WRD0167,
         summary: "module of an import cannot stand for another",
         explanation: "An import of modules from another Word IR uses a module that is there already in place of a module of the source, and the two have different ports. The instances in the copied modules call the one in place of the other, so the inputs, the outputs and the `inout` ports have the same names and widths in the same order. The message names the two modules and the first port that differs. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0168,
+        summary: "modules of a link do not fit together",
+        explanation: "A link makes one Word IR of modules of several ones that call each other. Each module is copied once, or a copied module stands for it; then the caller says which port is which. The link fails when a module has two places in it, when an instance calls a module that is neither copied nor stood for, when an instance does not have the number of ports of its module, or when the ports that are given do not fit: an input of the module that is called that has no operand, two ports for one, other widths or other `inout` ports. The message names the modules and the port. It is a fault of the frontend and not of the sources. Severity: error.",
     },
     CodeInfo {
         code: WRD0122,
