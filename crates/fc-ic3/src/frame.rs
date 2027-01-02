@@ -144,6 +144,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
                         for k in i + 1..=frame {
                             self.solvers[k].add_clause(&clause);
                         }
+                        self.pred_prop_lemma(frame, &clause);
                         self.frame.frames[frame].push(FrameLemma { lemma, po });
                         self.frame.early = self.frame.early.min(i + 1);
                         return self.frame.frames[i].is_empty();
@@ -170,6 +171,7 @@ impl<S: sc_sat::SatSolver + 'static> Ic3<S> {
             // A planted mistake: the lemma is taken for a fact of the frame above.
             self.solvers[frame + 1].add_clause(&clause);
         }
+        self.pred_prop_lemma(frame, &clause);
         self.frame.frames[frame].push(FrameLemma { lemma, po });
         self.frame.early = self.frame.early.min(begin);
         inv_found

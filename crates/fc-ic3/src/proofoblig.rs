@@ -21,6 +21,9 @@ pub(crate) struct ProofObligation {
     /// The inputs of the cycle that takes the state to the next obligation (or makes the
     /// property bad).
     pub(crate) input: Vec<Lit>,
+    /// The inputs of the cycles after the first one, when the obligation is a bad state found
+    /// with an unrolling (the predicate property): its bad cycle is the last of them.
+    pub(crate) tail: Vec<Vec<Lit>>,
     pub(crate) state: LitOrdVec,
     pub(crate) depth: usize,
     pub(crate) next: Option<PoId>,
@@ -38,6 +41,7 @@ impl ProofObligation {
         Self {
             frame,
             input,
+            tail: Vec::new(),
             state,
             depth,
             next,

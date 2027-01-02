@@ -11,6 +11,7 @@ use crate::config::Fault;
 use crate::frame::FrameAt;
 use crate::ic3::Ic3;
 use crate::litvec::LitOrdVec;
+use crate::predprop::BadState;
 use crate::mic::{DropVarParameter, MicType};
 use crate::proofoblig::{PoId, ProofObligation};
 use crate::solver::{Base, FrameSolver, R};
@@ -100,15 +101,20 @@ impl<S: SatSolver + 'static> Ic3<S> {
         );
     }
 
-    /// A state of the last frame where the property is bad, and the inputs.
-    pub(crate) fn get_bad(&mut self) -> R<Option<(Vec<Lit>, Vec<Lit>)>> {
+    /// A state of the last frame where the property is bad, and the inputs of each cycle
+    /// (one, or more with the predicate property, which looks one cycle ahead).
+    pub(crate) fn get_bad(&mut self) -> R<Option<BadState>> {
+        if self.predprop.is_some() {
+            return self.pred_prop_get_bad();
+        }
         let bad = self.ctx.bad;
         if self.fault(Fault::BadWithoutAssumptions) {
-            return self.get_bad_unassumed(bad);
+            return Ok(self.get_bad_unassumed(bad)?.map(|(s, i)| (s, vec![i])));
         }
         let last = self.level();
         if self.solvers[last].solve(&[bad])? {
-            Ok(Some(self.get_pred(last + 1, true)?))
+            let (state, input) = self.get_pred(last + 1, true)?;
+            Ok(Some((state, vec![input])))
         } else {
             Ok(None)
         }

@@ -18,6 +18,7 @@ mod faults;
 mod hand;
 mod inn;
 mod options;
+mod predprop;
 mod random;
 mod rule;
 mod sweep;

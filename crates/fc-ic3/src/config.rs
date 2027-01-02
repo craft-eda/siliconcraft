@@ -26,6 +26,10 @@ pub struct Config {
     /// be over them ("IC3 with Internal Signals", Dureja, Gurfinkel, Ivrii and Vizel, FMCAD
     /// 2021).
     pub inn: bool,
+    /// Predicate property: the bad literal is taken as an assumption of every frame, and a bad
+    /// state is one with a successor where the bad literal is true. The base case is a query
+    /// on the initial states. Not with `inn`.
+    pub pred_prop: bool,
     /// The seed of the random choices.
     pub seed: u64,
     /// Which property of the system to check.
@@ -65,6 +69,13 @@ pub enum Fault {
     TransitionWithoutAssumptions,
     /// The query for a bad state has no assumptions.
     BadWithoutAssumptions,
+    /// The predicate property has no base query: a bad initial state is not found.
+    PredPropNoBase,
+    /// The bad state of the predicate property is looked for on a solver without the lemmas.
+    PredPropBadLemmasIgnored,
+    /// The bad state of the predicate property is looked for with no assumption in the second
+    /// cycle.
+    PredPropSecondCycleFree,
     /// The next-state literal of an internal signal is the signal itself.
     InnNextIsCurrent,
     /// The initial value of an internal signal that the initial values of the registers fix is
@@ -83,6 +94,7 @@ impl Default for Config {
             drop_po: true,
             parent_lemma: true,
             inn: false,
+            pred_prop: false,
             seed: 0,
             property: 0,
             limits: Limits::default(),

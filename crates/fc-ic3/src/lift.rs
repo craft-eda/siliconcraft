@@ -7,6 +7,10 @@
 //! unsatisfiable (the inputs and the state fix the cycle) and the core has the literals of the
 //! state that matter. The target has the assumptions of the system too: every state of the
 //! lifted cube must be allowed under the inputs.
+//!
+//! With an unrolling (`with_unroll`) the solver has every cycle of it, the state is that of
+//! cycle 0 and the inputs are those of every cycle (`complex_lift` of rIC3 with `num_unroll`
+//! above 0).
 
 use std::rc::Rc;
 
@@ -14,30 +18,57 @@ use sc_sat::{Lit, Model, SatResult, SatSolver};
 
 use crate::ctx::Ctx;
 use crate::solver::{R, Shared, Stop};
+use crate::unroll::Unroll;
 
 pub(crate) struct Lifter<S: SatSolver> {
     sat: S,
     ctx: Rc<Ctx>,
     sh: Rc<Shared<S>>,
     acts: u32,
+    unroll: Option<Unroll>,
 }
 
 impl<S: SatSolver> Lifter<S> {
     pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>) -> Self {
-        let mut sat = (sh.make)();
-        ctx.load_trans(&mut sat);
-        Self {
-            sat,
+        Self::build(ctx, sh, None)
+    }
+
+    /// A lifter over every cycle of `unroll` (of the same system).
+    pub(crate) fn with_unroll(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Unroll) -> Self {
+        Self::build(ctx, sh, Some(unroll))
+    }
+
+    fn build(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, unroll: Option<Unroll>) -> Self {
+        let mut s = Self {
+            sat: (sh.make)(),
             ctx: ctx.clone(),
             sh: sh.clone(),
             acts: 0,
+            unroll,
+        };
+        s.load();
+        s
+    }
+
+    fn load(&mut self) {
+        if let Some(u) = &self.unroll {
+            for k in 0..=u.num_unroll {
+                u.load_trans(&mut self.sat, k, false);
+            }
+        } else {
+            self.ctx.load_trans(&mut self.sat);
         }
     }
 
     fn renew(&mut self) {
         self.sat.reset();
-        self.ctx.load_trans(&mut self.sat);
+        self.load();
         self.acts = 0;
+    }
+
+    /// The literal of `l` in cycle `k`.
+    fn at(&self, l: Lit, k: usize) -> Lit {
+        self.unroll.as_ref().map_or(l, |u| u.lit_next(l, k))
     }
 
     /// The fewest literals of the state of `model` that force `target`, and the inputs of
@@ -47,15 +78,37 @@ impl<S: SatSolver> Lifter<S> {
         &mut self,
         model: &Model,
         target: &[Lit],
-        mut order: impl FnMut(usize, &mut [Lit]) -> bool,
+        order: impl FnMut(usize, &mut [Lit]) -> bool,
     ) -> R<(Vec<Lit>, Vec<Lit>)> {
+        let (state, inputs) = self.lift_cycles(model, target, order)?;
+        Ok((state, inputs.into_iter().next().unwrap_or_default()))
+    }
+
+    /// `lift` with the inputs of every cycle. An empty target gives an empty state and no
+    /// inputs.
+    pub(crate) fn lift_cycles(
+        &mut self,
+        model: &Model,
+        target: &[Lit],
+        mut order: impl FnMut(usize, &mut [Lit]) -> bool,
+    ) -> R<(Vec<Lit>, Vec<Vec<Lit>>)> {
+        if target.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         self.sh.lifted.set(self.sh.lifted.get() + 1);
-        let inputs: Vec<Lit> = self
-            .ctx
-            .inputs
-            .iter()
-            .map(|&v| Lit::new(v, model.value(v)))
-            .collect();
+        let cycles = self.unroll.as_ref().map_or(1, |u| u.num_unroll + 1);
+        let mut inputs: Vec<Vec<Lit>> = Vec::with_capacity(cycles);
+        let mut given: Vec<Lit> = Vec::new();
+        for k in 0..cycles {
+            let mut cycle = Vec::with_capacity(self.ctx.inputs.len());
+            for &v in &self.ctx.inputs {
+                let at = self.at(Lit::pos(v), k);
+                let value = model.lit_value(at);
+                cycle.push(Lit::new(v, value));
+                given.push(if value { at } else { !at });
+            }
+            inputs.push(cycle);
+        }
         let mut state: Vec<Lit> = self
             .ctx
             .regs
@@ -76,7 +129,7 @@ impl<S: SatSolver> Lifter<S> {
             let mut c = clause.clone();
             c.push(!a);
             self.sat.add_clause(&c);
-            let mut assumps = inputs.clone();
+            let mut assumps = given.clone();
             assumps.extend_from_slice(&state);
             assumps.push(a);
             let res = self.sh.solve(&mut self.sat, &assumps);

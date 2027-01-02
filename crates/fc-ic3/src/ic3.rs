@@ -16,9 +16,10 @@ use crate::activity::Activity;
 use crate::block::BlockResult;
 use crate::certify::{InvariantError, check_invariant, clauses_of_cubes};
 use crate::config::{Config, Fault};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, ts_lit};
 use crate::frame::Frames;
 use crate::lift::Lifter;
+use crate::predprop::PredProp;
 use crate::proofoblig::{PoArena, PoId, ProofObligation, ProofObligationQueue};
 use crate::solver::{Base, FrameSolver, R, Shared, Stop};
 use crate::unroll::Unroll;
@@ -74,6 +75,7 @@ pub struct Ic3<S: SatSolver> {
     pub(crate) inf_clauses: Vec<Vec<Lit>>,
     pub(crate) init_check: FrameSolver<S>,
     pub(crate) lift: Lifter<S>,
+    pub(crate) predprop: Option<PredProp<S>>,
     pub(crate) frame: Frames,
     pub(crate) pos: PoArena,
     pub(crate) obligations: ProofObligationQueue,
@@ -113,6 +115,11 @@ impl<S: SatSolver + 'static> Ic3<S> {
         make: impl Fn() -> S + 'static,
         job: &Job,
     ) -> Result<Self, Ic3Error> {
+        if cfg.inn && cfg.pred_prop {
+            return Err(Ic3Error::BadInput(
+                "internal signals do not go with the predicate property",
+            ));
+        }
         let mut ctx =
             Ctx::new(ts, cfg.property).ok_or(Ic3Error::BadInput("no such safety property"))?;
         if cfg.inn {
@@ -132,6 +139,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume);
         let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new());
         let lift = Lifter::new(&ctx, &sh);
+        let predprop = cfg
+            .pred_prop
+            .then(|| PredProp::new(&ctx, &sh, cfg.fault));
         Ok(Self {
             frame: Frames::new(&ctx),
             activity: Activity::new(&ctx),
@@ -145,6 +155,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             inf_clauses: Vec::new(),
             init_check,
             lift,
+            predprop,
             pos: PoArena::default(),
             obligations: ProofObligationQueue::new(),
             statistic: Statistic::default(),
@@ -185,6 +196,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         self.solvers
             .push(FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume));
         self.frame.extend();
+        if let Some(pp) = self.predprop.as_mut() {
+            pp.extend(nl == 0, &self.inf_clauses);
+        }
         if self.level() == 0 {
             for c in self.ctx.init_cubes() {
                 self.add_lemma(0, vec![c], false, None);
@@ -228,7 +242,12 @@ impl<S: SatSolver + 'static> Ic3<S> {
                     Err(Stop::Limit) => return Ok(self.unknown()),
                     Err(Stop::Job(d)) => return Err(Ic3Error::Job(*d)),
                 };
-                let inv = clauses_of_cubes(&cubes);
+                let mut inv = clauses_of_cubes(&cubes);
+                if self.predprop.is_some() {
+                    // The frames hold states where the bad literal is false: it is part of
+                    // the invariant.
+                    inv.clauses.push(vec![ts_lit(!self.ctx.bad)]);
+                }
                 let make = self.make.clone();
                 check_invariant(&self.ts, self.cfg.property, &inv, &*make, &self.sh.job)
                     .map_err(Ic3Error::InvariantRejected)?;
@@ -247,6 +266,17 @@ impl<S: SatSolver + 'static> Ic3<S> {
     }
 
     fn run(&mut self) -> R<Done> {
+        if self.predprop.is_some() {
+            if let Some(po) = self.prep_prop_base()? {
+                return Ok(Done::Fails(po));
+            }
+            self.completed_depth = Some(0);
+            if self.cfg.limits.max_frames.is_some_and(|m| m == 0) {
+                return Ok(Done::Bound(0));
+            }
+        }
+        // With the predicate property a frame also has no state with a bad successor.
+        let ahead = usize::from(self.predprop.is_some());
         self.extend();
         loop {
             loop {
@@ -255,16 +285,20 @@ impl<S: SatSolver + 'static> Ic3<S> {
                     BlockResult::Proved => return Ok(Done::Holds),
                     BlockResult::Success => {}
                 }
-                if let Some((bad, input)) = self.get_bad()? {
+                if let Some((bad, mut inputs)) = self.get_bad()? {
                     let state = crate::litvec::LitOrdVec::new(bad);
-                    let po = ProofObligation::new(self.level(), state, input, 0, None);
+                    let depth = inputs.len().saturating_sub(1);
+                    let tail = inputs.split_off(1.min(inputs.len()));
+                    let input = inputs.pop().unwrap_or_default();
+                    let mut po = ProofObligation::new(self.level(), state, input, depth, None);
+                    po.tail = tail;
                     let id = self.pos.alloc(po);
                     self.add_obligation(id);
                 } else {
                     break;
                 }
             }
-            let depth = self.level();
+            let depth = self.level() + ahead;
             self.completed_depth = Some(depth);
             if self.cfg.limits.max_frames.is_some_and(|m| depth >= m) {
                 return Ok(Done::Bound(depth));
@@ -285,6 +319,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         while let Some(id) = cur {
             let po = self.pos.get(id);
             inputs_seq.push(po.input.clone());
+            inputs_seq.extend(po.tail.iter().cloned());
             cur = po.next;
         }
         let cube = self.pos.get(start).state.to_vec();

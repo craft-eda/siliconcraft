@@ -203,6 +203,12 @@ impl Ctx {
         out
     }
 
+    /// Adds an assumption.
+    pub(crate) fn assume(&mut self, l: Lit) {
+        self.assumptions.push(l);
+        self.assume_cone = self.cone_of(self.assumptions.iter().map(|l| l.var()));
+    }
+
     /// The clauses of the gates, the constant and the assumptions.
     pub(crate) fn load_trans<S: SatSolver + ?Sized>(&self, sat: &mut S) {
         while sat.num_vars() < self.num_vars {

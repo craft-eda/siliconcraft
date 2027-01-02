@@ -28,6 +28,7 @@ mod ic3;
 mod lift;
 mod litvec;
 mod mic;
+mod predprop;
 mod proofoblig;
 mod propagate;
 mod solver;

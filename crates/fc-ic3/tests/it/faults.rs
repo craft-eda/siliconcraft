@@ -8,7 +8,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use fc_ic3::{Config, Fault, Ic3Error};
+use fc_ic3::{Config, Fault, Ic3Error, Limits};
 use fc_oracle::{Limits as OracleLimits, Verdict, generate};
 use fc_ts::{Outcome, Proof};
 
@@ -146,6 +146,28 @@ fn an_internal_signal_whose_next_is_itself() {
 #[test]
 fn an_internal_signal_with_the_wrong_initial_value() {
     planted_with(&Config { inn: true, ..cfg() }, Fault::InnInitFlipped, true, SEEDS);
+}
+
+#[test]
+fn a_predicate_property_without_the_base_query() {
+    planted_with(&Config { pred_prop: true, ..cfg() }, Fault::PredPropNoBase, true, SEEDS);
+}
+
+#[test]
+fn a_bad_state_query_without_the_lemmas() {
+    // The same state is found again and again: a run that is cut at a few queries is caught as
+    // "no answer".
+    let base = Config {
+        pred_prop: true,
+        limits: Limits { max_queries: Some(1500), ..crate::common::bounds() },
+        ..cfg()
+    };
+    planted_with(&base, Fault::PredPropBadLemmasIgnored, true, 0..300);
+}
+
+#[test]
+fn a_bad_state_query_with_a_free_second_cycle() {
+    planted_with(&Config { pred_prop: true, ..cfg() }, Fault::PredPropSecondCycleFree, true, SEEDS);
 }
 
 /// The wide range of seeds, for the numbers of a report: `cargo nextest run --run-ignored all`.

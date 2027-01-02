@@ -1,0 +1,195 @@
+//! The predicate property.
+//!
+//! Source: `src/ic3/predprop.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). The bad literal is
+//! taken as an assumption of every frame (`prep_prop_base`, after a query that the initial
+//! states have no bad cycle), so a frame has no state that is bad. A bad state of the last
+//! frame is then a state with a successor where the bad literal is true: the query runs on the
+//! system unrolled by one cycle (`PredProp`), has the lemmas of the last frame, and its model is
+//! lifted over both cycles. The obligation has the inputs of both cycles; depth 1.
+//!
+//! The solver of the query has no initial values above frame 0 and the lemmas that are added
+//! at the last frame (`add_lemma`), with the infinite frame, as the solver of the last frame has.
+
+use std::rc::Rc;
+
+use sc_sat::{Lit, SatResult, SatSolver};
+
+use crate::config::Fault;
+use crate::ctx::Ctx;
+use crate::ic3::Ic3;
+use crate::lift::Lifter;
+use crate::litvec::LitOrdVec;
+use crate::proofoblig::{PoId, ProofObligation};
+use crate::solver::{Base, FrameSolver, R, Shared};
+use crate::unroll::Unroll;
+
+/// A bad state (a cube) and the inputs of each cycle that it takes to the bad literal.
+pub(crate) type BadState = (Vec<Lit>, Vec<Vec<Lit>>);
+
+pub(crate) struct PredProp<S: SatSolver> {
+    /// The system before the bad literal is an assumption.
+    ctx: Rc<Ctx>,
+    unroll: Unroll,
+    sat: S,
+    lift: Lifter<S>,
+    sh: Rc<Shared<S>>,
+    /// The second cycle has no assumption: only a planted mistake.
+    free_second_cycle: bool,
+}
+
+impl<S: SatSolver> PredProp<S> {
+    pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, fault: Option<Fault>) -> Self {
+        let mut unroll = Unroll::new(ctx);
+        unroll.unroll();
+        let free_second_cycle = fault == Some(Fault::PredPropSecondCycleFree);
+        let mut s = Self {
+            ctx: ctx.clone(),
+            lift: Lifter::with_unroll(ctx, sh, unroll.clone()),
+            unroll,
+            sat: (sh.make)(),
+            sh: sh.clone(),
+            free_second_cycle,
+        };
+        s.load(true, &[]);
+        s
+    }
+
+    /// The two cycles, the assumptions of both and the bad literal false in the first, the
+    /// initial values at frame 0, and the clauses.
+    fn load(&mut self, frame0: bool, clauses: &[Vec<Lit>]) {
+        self.unroll.load_trans(&mut self.sat, 0, true);
+        self.unroll.load_trans(&mut self.sat, 1, !self.free_second_cycle);
+        self.sat.add_clause(&[!self.ctx.bad]);
+        if frame0 {
+            self.ctx.load_init(&mut self.sat);
+        }
+        for c in clauses {
+            self.sat.add_clause(c);
+        }
+    }
+
+    /// A new solver for the next frame: the clauses of the infinite frame.
+    pub(crate) fn extend(&mut self, frame0: bool, clauses: &[Vec<Lit>]) {
+        self.sat = (self.sh.make)();
+        self.load(frame0, clauses);
+    }
+
+    pub(crate) fn add_lemma(&mut self, clause: &[Lit]) {
+        self.sat.add_clause(clause);
+    }
+
+    /// The target of the lift and of its check: the bad literal in the second cycle, the
+    /// assumptions of both cycles and the bad literal false in the first.
+    fn target(&self) -> Vec<Lit> {
+        let mut t = vec![self.unroll.lit_next(self.ctx.bad, 1)];
+        for &a in &self.ctx.assumptions {
+            t.push(a);
+            if !self.free_second_cycle {
+                t.push(self.unroll.lit_next(a, 1));
+            }
+        }
+        t.push(!self.ctx.bad);
+        t
+    }
+}
+
+impl<S: SatSolver + 'static> Ic3<S> {
+    /// The base case: a query on the initial states. Gives the obligation of a bad initial
+    /// state, or makes the bad literal an assumption of the system and of the solvers.
+    pub(crate) fn prep_prop_base(&mut self) -> R<Option<PoId>> {
+        assert!(self.solvers.is_empty());
+        if !self.fault(Fault::PredPropNoBase) {
+            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Init, Vec::new());
+            if slv.solve(&[self.ctx.bad])? {
+                let model = slv.model();
+                let state = self
+                    .ctx
+                    .regs
+                    .iter()
+                    .map(|&v| Lit::new(v, model.value(v)))
+                    .collect();
+                let input = self
+                    .ctx
+                    .inputs
+                    .iter()
+                    .map(|&v| Lit::new(v, model.value(v)))
+                    .collect();
+                let po = ProofObligation::new(0, LitOrdVec::new(state), input, 0, None);
+                return Ok(Some(self.pos.alloc(po)));
+            }
+        }
+        let mut ctx = (*self.ctx).clone();
+        ctx.assume(!ctx.bad);
+        self.ctx = Rc::new(ctx);
+        let assume = !self.fault(Fault::TransitionWithoutAssumptions);
+        self.inf_solver =
+            FrameSolver::with_assumptions(&self.ctx, &self.sh, Base::Plain, Vec::new(), assume);
+        self.lift = Lifter::new(&self.ctx, &self.sh);
+        Ok(None)
+    }
+
+    /// The clause of a lemma added at `frame` goes to the solver of the query when the frame is
+    /// the last one.
+    pub(crate) fn pred_prop_lemma(&mut self, frame: usize, clause: &[Lit]) {
+        if frame == self.level()
+            && !self.fault(Fault::PredPropBadLemmasIgnored)
+            && let Some(pp) = self.predprop.as_mut()
+        {
+            pp.add_lemma(clause);
+        }
+    }
+
+    /// A state of the last frame with a successor where the bad literal is true, lifted, and the
+    /// inputs of both cycles.
+    pub(crate) fn pred_prop_get_bad(&mut self) -> R<Option<BadState>> {
+        let Some(pp) = self.predprop.as_mut() else {
+            panic!("no predicate property");
+        };
+        let bad = pp.unroll.lit_next(pp.ctx.bad, 1);
+        let SatResult::Sat(model) = self.sh.solve(&mut pp.sat, &[bad])? else {
+            return Ok(None);
+        };
+        let target = pp.target();
+        let ctx = &self.ctx;
+        let activity = &self.activity;
+        let rng = &mut self.rng;
+        let order = |i: usize, cube: &mut [Lit]| -> bool {
+            match i {
+                0 => activity.sort_by_activity(ctx, cube, false),
+                1 => cube.reverse(),
+                _ => rng.shuffle(cube),
+            }
+            true
+        };
+        let (state, inputs) = pp.lift.lift_cycles(&model, &target, order)?;
+        self.statistic.pred_bad += 1;
+        if self.cfg.self_check {
+            pp.check_lift(&state, &inputs, &target);
+        }
+        Ok(Some((state, inputs)))
+    }
+}
+
+impl<S: SatSolver> PredProp<S> {
+    /// The self-check of a lift over both cycles, on a fresh solver with the gates only: every
+    /// state of the cube, with the inputs of both cycles, is in the target.
+    fn check_lift(&self, state: &[Lit], inputs: &[Vec<Lit>], target: &[Lit]) {
+        let mut sat = (self.sh.make)();
+        for k in 0..=self.unroll.num_unroll {
+            self.unroll.load_trans(&mut sat, k, false);
+        }
+        sat.add_clause(&crate::litvec::negated(target));
+        let mut given = state.to_vec();
+        for (k, cycle) in inputs.iter().enumerate() {
+            for &l in cycle {
+                let at = self.unroll.lit_next(Lit::pos(l.var()), k);
+                given.push(if l.is_neg() { !at } else { at });
+            }
+        }
+        let res = sat.solve(&given, sc_sat::Budget::UNLIMITED, &self.sh.job);
+        assert!(
+            matches!(res, Ok(SatResult::Unsat(_)) | Err(_)),
+            "a lifted state has a completion that is not allowed or misses the target"
+        );
+    }
+}
