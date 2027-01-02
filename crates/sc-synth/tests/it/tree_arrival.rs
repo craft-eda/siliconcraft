@@ -22,13 +22,15 @@ use sc_kernel::{Job, run_at};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::datapath::adder_sites;
 use sc_synth::host::WordText;
-use sc_synth::tdm::CounterModel;
+use sc_synth::tdm::{self, CounterModel, GateArcs, TdmFault};
+use sc_synth::tree_row::dadda_rows;
+use sc_synth::{DontUse, MatchLib};
 use sc_synth::tree_arrival::{
     TreeFaults, TreeModel, TreeSkip, plan_trees, rebuild_trees, sum_sites,
 };
 use sc_synth::{Fs, LowerOpts, lower};
 
-use crate::common::fixture::{libs, match_lib};
+use crate::common::fixture::{asap7_libs, asap7_match_lib, libs, match_lib};
 
 /// The Bit IR of `text` lowered with the arithmetic marks, and the region table with the records
 /// and the addends of the lowering.
@@ -173,6 +175,11 @@ fn rebuild(
     regions: &DpRegionTable,
     faults: TreeFaults,
 ) -> (BitIr, sc_synth::tree_arrival::TreeRebuilt) {
+    // Every plan is taken: these tests are about the function of the rebuild, not the gain.
+    let faults = TreeFaults {
+        no_judgement: true,
+        ..faults
+    };
     let (sites, _) = sum_sites(bit, regions).unwrap();
     let plans = plan_trees(bit, &sites, &spread(&sites), &model(), faults).unwrap();
     let mut ir = bit.clone();
@@ -222,10 +229,12 @@ fn a_wrong_counter_is_refused_by_the_check() {
     for faults in [
         TreeFaults {
             swap_sum_carry: true,
+            no_judgement: true,
             ..TreeFaults::default()
         },
         TreeFaults {
             drop_counter: true,
+            no_judgement: true,
             ..TreeFaults::default()
         },
     ] {
@@ -311,4 +320,139 @@ fn the_rebuild_is_the_same_at_1_and_8_threads() {
     let eight = run_at(8, || rebuild(&bit, &regions, TreeFaults::default()).0).unwrap();
     assert!(one.content_eq(&eight));
     assert!(same(&bit, &one));
+}
+
+/// The columns of the `n` by `n` array of partial products plus one addend of `2 n` bits, all
+/// ready at 0 (the AND of a partial product is the same for every bit and left out).
+fn product_plus_addend(n: usize) -> Vec<Vec<u64>> {
+    let mut cols = vec![Vec::new(); 2 * n];
+    for i in 0..n {
+        for j in 0..n {
+            cols[i + j].push(0);
+        }
+    }
+    for c in &mut cols {
+        c.push(0);
+    }
+    cols
+}
+
+/// The ASAP7 full adder has complemented outputs (the complements of the sum and the carry): it
+/// is read as the full adder of the model, with its arcs in fs. The corpus kit leaves its half
+/// adder out, so the half adder is timed as the gates it is built of, in fs too. Mutation: the
+/// complement not accepted in `counter_arcs` leaves the full adder to the gates.
+#[test]
+fn the_asap7_full_adder_with_complemented_outputs_is_the_full_adder_of_the_model() {
+    let lib = asap7_match_lib();
+    let gates = GateArcs::from_lib(asap7_libs(), lib).unwrap();
+    let (m, parts) = CounterModel::of_library(lib, &gates);
+    assert!(parts.full_cell, "the full adder of ASAP7 is not read");
+    for pin in m.fa {
+        assert!(pin.iter().all(|a| *a > 1_000 && *a < 1_000_000), "{pin:?}");
+    }
+    if !parts.half_cell {
+        assert_eq!(m.ha[0], [gates.xor, gates.and]);
+    }
+}
+
+/// With no full adder and no half adder cell the counters are timed as their gates, in the
+/// same unit as the cells: a counter of the gate model is within a factor of 3 of twice the XOR
+/// arc of the library and of the slowest arc of the real full adder cell. Mutation: the units of
+/// `CounterModel::gates` in place of the gates of the library fail both.
+#[test]
+fn the_counters_of_the_gate_model_are_in_the_time_of_the_library() {
+    for (libset, globs, full) in [
+        (
+            asap7_libs(),
+            vec!["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*", "FA*", "HA*"],
+            CounterModel::of_library(
+                asap7_match_lib(),
+                &GateArcs::from_lib(asap7_libs(), asap7_match_lib()).unwrap(),
+            )
+            .0,
+        ),
+        (
+            libs(),
+            vec!["sky130_fd_sc_hd__fa*", "sky130_fd_sc_hd__ha*"],
+            CounterModel::from_lib(match_lib()).unwrap(),
+        ),
+    ] {
+        let dont = DontUse::new(&globs.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>()).unwrap();
+        let lib = MatchLib::new(libset, &dont).unwrap();
+        let gates = GateArcs::from_lib(libset, &lib).unwrap();
+        let (m, parts) = CounterModel::of_library(&lib, &gates);
+        assert!(!parts.full_cell && !parts.half_cell, "{globs:?}");
+        let counter = m.fa[0][0].max(m.fa[0][1]);
+        let within = |a: u64, b: u64| a <= 3 * b && b <= 3 * a;
+        assert!(within(counter, 2 * gates.xor), "{counter} {gates:?}");
+        let cell = full.fa[0][0].max(full.fa[0][1]);
+        assert!(within(counter, cell), "{counter} against the cell {cell}");
+    }
+}
+
+/// The depth in counter levels and the time of the rows of the planned tree and of the Dadda
+/// tree on the columns `cols`, in `model`.
+fn both(cols: &[Vec<u64>], model: &CounterModel) -> ((u32, u64), (u32, u64)) {
+    let plan = tdm::plan(cols, model, TdmFault::None);
+    let flat: Vec<u64> = cols.iter().flatten().copied().collect();
+    let planned = tdm::rows_key(&tdm::row_times(&plan, &flat, model)).0;
+    let (dadda, levels) = dadda_rows(cols, model).unwrap();
+    ((plan.levels(), planned), (levels, tdm::rows_key(&dadda).0))
+}
+
+/// The regression of the ripple: a 17 by 17 product plus a 34 bit addend, planned with the model
+/// of ASAP7 and of sky130 (fs), its bits ready together or spread over 40 ps as a trial map
+/// gives them. The planned tree is no deeper in counter levels than the Dadda tree plus three and
+/// its rows are ready no later in the model. The counters of the papers (units of 1 and 2)
+/// against arrivals in fs, the fault of the first measurement, make the counters free next to
+/// the spread, and the greedy choice chains them: that tree is far deeper, so the test can fail.
+#[test]
+fn a_product_plus_an_addend_is_no_deeper_and_no_later_than_dadda() {
+    let asap7 = CounterModel::of_library(
+        asap7_match_lib(),
+        &GateArcs::from_lib(asap7_libs(), asap7_match_lib()).unwrap(),
+    )
+    .0;
+    let sky130 = CounterModel::from_lib(match_lib()).unwrap();
+    let equal = product_plus_addend(17);
+    let spread: Vec<Vec<u64>> = equal
+        .iter()
+        .enumerate()
+        .map(|(c, col)| {
+            (0..col.len())
+                .map(|i| ((c * 7 + i * 13) % 41) as u64 * 1000)
+                .collect()
+        })
+        .collect();
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for (name, model) in [("asap7", asap7), ("sky130", sky130)] {
+        for (arr, cols) in [("equal", &equal), ("spread", &spread)] {
+            let ((pl, pt), (dl, dt)) = both(cols, &model);
+            seen.push(format!("{name} {arr}: levels {pl} against {dl}, {pt} fs against {dt}"));
+            ok &= pl <= dl + 3 && pt <= dt;
+        }
+    }
+    // The fault: the units of the papers against the spread in fs.
+    let ((pl, _), (dl, _)) = both(&spread, &CounterModel::gates());
+    seen.push(format!("units against fs: levels {pl} against {dl}"));
+    assert!(ok && pl > dl + 3, "{seen:?}");
+}
+
+/// A plan that is not ready earlier than the Dadda tree is not taken: with equal arrivals on
+/// three rows the two trees are the same, so the site is kept (`kept_no_gain`) and nothing
+/// changes. Mutation: the judgement removed rebuilds it.
+#[test]
+fn a_plan_that_gains_nothing_is_not_taken() {
+    let (bit, regions) = lowered(&module(2, &["macc add %0, add %1, add %2 : i2"]));
+    let (sites, _) = sum_sites(&bit, &regions).unwrap();
+    let zero: Vec<BTreeMap<u32, Fs>> = sites.iter().map(|_| BTreeMap::new()).collect();
+    let plans = plan_trees(&bit, &sites, &zero, &model(), TreeFaults::default()).unwrap();
+    assert_eq!(plans.len(), 1);
+    assert!(!plans[0].take, "{:?} {:?}", plans[0].planned, plans[0].dadda);
+    let mut ir = bit.clone();
+    let done = rebuild_trees(&mut ir, &sites, &plans, 9, None, TreeFaults::default()).unwrap();
+    assert_eq!(done.kept_no_gain, [0]);
+    assert!(done.rebuilt.is_empty() && done.plans.is_empty());
+    assert!(ir.content_eq(&bit));
 }

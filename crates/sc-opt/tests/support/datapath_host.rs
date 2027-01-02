@@ -216,10 +216,11 @@ fn report_lines(
     if let Some(t) = tree {
         let skipped: Vec<String> = t.skipped.iter().map(|(k, v)| format!("{v} {k}")).collect();
         lines.push(format!(
-            "tree: {} regions, {} sites, {} rebuilt, {} checked, {} open, {} full adders, {} half adders, skipped: {}",
+            "tree: {} regions, {} sites, {} rebuilt, {} kept_no_gain, {} checked, {} open, {} full adders, {} half adders, skipped: {}",
             t.regions,
             t.sites,
             t.rebuilt,
+            t.kept_no_gain,
             t.checked,
             t.check_open,
             t.full_adders,
@@ -230,6 +231,15 @@ fn report_lines(
                 skipped.join(", ")
             }
         ));
+        for r in &t.report {
+            lines.push(format!(
+                "tree {}: dadda {:.1} ps, planned {:.1} ps, {}",
+                r.region,
+                r.dadda_ps,
+                r.planned_ps,
+                if r.rebuilt { "rebuilt" } else { "kept" }
+            ));
+        }
     }
     for r in &out.report {
         lines.push(format!(

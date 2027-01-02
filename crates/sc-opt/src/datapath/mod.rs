@@ -127,9 +127,9 @@ pub struct DatapathOut {
     pub serial_margin_ps: Option<f64>,
     /// One entry for each adder region, in region order: what the step read, timed and chose.
     pub report: Vec<RegionReport>,
-    /// What the pass `tree_arrival` did before the choice (the metrics
-    /// `synth.datapath.tree.*`).
-    #[serde(skip)]
+    /// What the pass `tree_arrival` did before the choice (`datapath.tree`; left out when the
+    /// pass was off). Its counts are also the metrics `synth.datapath.tree.*`.
+    #[serde(skip_serializing_if = "tree::TreeOut::is_off")]
     pub tree: tree::TreeOut,
 }
 
@@ -362,7 +362,7 @@ fn profile(v: impl Iterator<Item = Fs>) -> Option<Profile> {
 }
 
 /// The name of the record of a region.
-fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
+pub(super) fn region_name(d: &sc_db::Design, r: DpRegionId) -> String {
     d.name(*d.dp_regions.name.get(r.raw())).to_owned()
 }
 

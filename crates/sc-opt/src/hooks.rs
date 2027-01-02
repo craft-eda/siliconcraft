@@ -554,6 +554,9 @@ pub enum TreeFault {
     /// The roles of the final adder of a rebuilt region are not set again
     /// (`tree_arrival.stale_roles`).
     StaleRoles,
+    /// Every plan is taken, whether its rows are ready earlier than the Dadda tree or not
+    /// (`tree_arrival.no_judgement`).
+    NoJudgement,
 }
 
 /// A fault of the cofactoring of the late roots (pass `late_cofactor`).
@@ -1562,6 +1565,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "tree_arrival.arrivals_ignored",
     "tree_arrival.check_skipped",
     "tree_arrival.stale_roles",
+    "tree_arrival.no_judgement",
     "remap.unit_unseeded",
     "remap.unit_top_keeps_blocks",
     "remap.unit_stale_top_seeds",
@@ -1683,7 +1687,7 @@ mod bit_tests {
             ),
             (
                 Fault::Tree(TreeFault::ByIndex),
-                Fault::Tree(TreeFault::StaleRoles),
+                Fault::Tree(TreeFault::NoJudgement),
             ),
         ];
         for w in groups.windows(2) {
@@ -1723,9 +1727,9 @@ impl LateCofactorFault {
 
 #[cfg(feature = "testing")]
 impl TreeFault {
-    /// The number of variants: the last one plus one. A variant added after `StaleRoles`
+    /// The number of variants: the last one plus one. A variant added after `NoJudgement`
     /// changes this line.
-    const COUNT: u8 = TreeFault::StaleRoles as u8 + 1;
+    const COUNT: u8 = TreeFault::NoJudgement as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

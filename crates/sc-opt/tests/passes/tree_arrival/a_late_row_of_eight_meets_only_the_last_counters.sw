@@ -18,7 +18,8 @@ module "top" {
   %8 = macc add %0, add %1, add %2, add %3, add %4, add %5, add %6, add %7 : i8
   output "y" %8
 }
-# CHECK: // tree: 1 regions, 1 sites, 1 rebuilt, 1 checked, 0 open, 42 full adders, 2 half adders, skipped: none
+# CHECK: // tree: 1 regions, 1 sites, 1 rebuilt, 0 kept_no_gain, 1 checked, 0 open, 42 full adders, 2 half adders, skipped: none
+# CHECK-NEXT: // tree top.sum0: dadda 4773.5 ps, planned 3591.2 ps, rebuilt
 # CHECK: // depth from input a: 22
 # CHECK: // depth from input g: 20
 # CHECK-NEXT: // depth from input h: 10

@@ -45,6 +45,7 @@ use crate::lower::{Matrix, RowFaults, Rows, place_rows, table_adder};
 use crate::Fs;
 use crate::prefix::GateSink;
 use crate::tdm::{self, CounterModel, CounterOut, Plan, TdmFault};
+use crate::tree_record::TreePlan;
 
 /// One `Sum` region with an intact boundary and a record that rebuilds its rows.
 #[derive(Clone, Debug)]
@@ -423,6 +424,8 @@ pub struct TreeFaults {
     pub drop_counter: bool,
     /// The check of the rebuilt regions is not made.
     pub skip_check: bool,
+    /// Every plan is taken, whether or not it is earlier than the Dadda tree.
+    pub no_judgement: bool,
     /// The roles of the final adder are not set again.
     pub stale_roles: bool,
 }
@@ -447,7 +450,7 @@ pub fn plan_trees(
     arrive: &[BTreeMap<u32, Fs>],
     model: &TreeModel,
     faults: TreeFaults,
-) -> Result<Vec<Plan>, Diagnostic> {
+) -> Result<Vec<Judged>, Diagnostic> {
     // The partial products of a plan are numbered above every node of the IR: they are keys of
     // the times only.
     let base = ir.node_count();
@@ -480,25 +483,51 @@ pub fn plan_trees(
         let arrivals: Vec<Vec<u64>> = mat
             .into_columns()
             .iter()
-            .map(|c| {
-                c.iter()
-                    .map(|l| {
-                        if faults.ignore_arrivals {
-                            0
-                        } else {
-                            time(&times, *l)
-                        }
-                    })
-                    .collect()
-            })
+            .map(|c| c.iter().map(|l| time(&times, *l)).collect())
             .collect();
+        let heights: Vec<usize> = arrivals.iter().map(Vec::len).collect();
         let fault = if faults.by_index {
             TdmFault::ByIndex
         } else {
             TdmFault::None
         };
-        Ok(tdm::plan(&arrivals, &model.counters, fault))
+        let plan = if faults.ignore_arrivals {
+            let zeros: Vec<Vec<u64>> = heights.iter().map(|h| vec![0; *h]).collect();
+            tdm::plan(&zeros, &model.counters, fault)
+        } else {
+            tdm::plan(&arrivals, &model.counters, fault)
+        };
+        // The judgement: both trees timed in the same model on the same arrivals.
+        let flat: Vec<u64> = arrivals.iter().flatten().copied().collect();
+        let planned = tdm::rows_key(&tdm::row_times(&plan, &flat, &model.counters));
+        let (dadda_rows, _) = crate::tree_row::dadda_rows(&arrivals, &model.counters)?;
+        let dadda = tdm::rows_key(&dadda_rows);
+        Ok(Judged {
+            take: planned < dadda || faults.no_judgement,
+            plan,
+            heights,
+            planned,
+            dadda,
+        })
     })
+}
+
+/// The plan of one site and its judgement.
+#[derive(Clone, Debug)]
+pub struct Judged {
+    /// The plan of the tree from the arrival times.
+    pub plan: Plan,
+    /// The height of each column of the matrix it was made on.
+    pub heights: Vec<usize>,
+    /// When the rows of the planned tree are ready, in the counter model on the arrivals of the
+    /// site: the latest row (fs), then the sum of the later row of each column
+    /// ([`tdm::rows_key`]).
+    pub planned: (u64, u64),
+    /// The same for the Dadda tree the region has ([`crate::tree_row::dadda_rows`]).
+    pub dadda: (u64, u64),
+    /// Whether the plan is taken: its rows are ready strictly earlier than Dadda's by that
+    /// order. A region whose plan is not taken keeps its tree (`kept_no_gain`).
+    pub take: bool,
 }
 
 /// What [`rebuild_trees`] did.
@@ -509,6 +538,12 @@ pub struct TreeRebuilt {
     /// The sites left as they were because a sum bit that is no gate of the region would move,
     /// by index.
     pub moved: Vec<usize>,
+    /// The sites left as they were because their plan is not ready earlier than their Dadda
+    /// tree ([`Judged::take`]), by index.
+    pub kept_no_gain: Vec<usize>,
+    /// The plans of the rebuilt sites, in the order of `rebuilt`, for the record of the design
+    /// ([`crate::tree_record`]).
+    pub plans: Vec<TreePlan>,
     /// The full adders and half adders of the rebuilt trees.
     pub full: u64,
     /// The half adders.
@@ -698,7 +733,7 @@ fn check_site(
 pub fn rebuild_trees(
     ir: &mut BitIr,
     sites: &[SumSite],
-    plans: &[Plan],
+    plans: &[Judged],
     seed: u64,
     check: Option<(&CheckOpts, &Job)>,
     faults: TreeFaults,
@@ -707,7 +742,12 @@ pub fn rebuild_trees(
     // The builds into the shared Bit IR, serial and edit-sized, in site order.
     let mut builds: Vec<(usize, Built)> = Vec::with_capacity(sites.len());
     let mut extra: Vec<NodeId> = Vec::new();
-    for (k, (site, plan)) in sites.iter().zip(plans).enumerate() {
+    for (k, (site, judged)) in sites.iter().zip(plans).enumerate() {
+        if !judged.take {
+            out.kept_no_gain.push(k);
+            continue;
+        }
+        let plan = &judged.plan;
         let b = build_site(ir, site, plan, faults)?;
         // A sum bit that is no gate of the region (an operand, a constant) stays that signal.
         let inside: HashSet<u32> = site.gates.iter().map(|g| g.raw()).collect();
@@ -783,6 +823,11 @@ pub fn rebuild_trees(
         if !faults.stale_roles {
             ir.set_arith_ports(site.module, site.adder, b.roles);
         }
+        out.plans.push(TreePlan::of(
+            site.region,
+            &plans[k].heights,
+            &plans[k].plan,
+        ));
         out.rebuilt.push(k);
     }
     out.killed = old.len() as u64;

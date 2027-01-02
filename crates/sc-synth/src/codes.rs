@@ -423,8 +423,11 @@ pub const SYN1415: Code = Code::error("SYN1415");
 pub const SYN1416: Code = Code::warning("SYN1416");
 /// The pass `tree_arrival` leaves sum regions as lowered.
 pub const SYN1417: Code = Code::note("SYN1417");
-/// The library lacks a cell that the delay model of the pass `tree_arrival` reads.
+/// The library has no full adder or no half adder cell: the pass `tree_arrival` times it as
+/// the gates it is built of.
 pub const SYN1418: Code = Code::note("SYN1418");
+/// The library has no timed two-input XOR, AND or OR cell: the pass `tree_arrival` plans no tree.
+pub const SYN1419: Code = Code::note("SYN1419");
 
 // `SYN1001` (the design has no Bit IR to inline) is retired and never reused: the stage `lower`
 // makes the Bit IR it inlines.
@@ -1684,8 +1687,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1418,
-        summary: "the delay model of the pass `tree_arrival` is not the library's",
-        explanation: "The pass `tree_arrival` plans a counter tree with the delays of the smallest full adder and half adder cells of the library, from each input pin to the sum and the carry, and puts a partial product at the later of its factors plus the delay of the smallest AND cell of two inputs. The usable library lacks one of these cells, so the plan takes the counters of the gate-level model (half units of an XOR delay) or an AND of no delay instead. The message names what is missing. Severity: note.",
+        summary: "the pass `tree_arrival` times a counter as the gates it is built of",
+        explanation: "The pass `tree_arrival` plans a counter tree with the delay from each input pin to the sum and the carry of the smallest full adder and half adder cells of the library, read at the gain of the cover; an output that is the complement of the sum or the carry counts, since the cover absorbs or adds the inverter. The usable library has no such cell with an arc from every input for the full adder, the half adder or both, so the plan times that counter as the gates the pass builds it of, with the arcs of the smallest two-input XOR, AND and OR cells at the same gain: the sum two XOR deep from the slow pins and one from the fast pin, the carry an XOR, an AND and an OR deep from the slow pins and an AND and an OR from the fast pin. The times stay in one unit, so the plan is not changed in kind. The message names the counters and the gate delays. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1419,
+        summary: "the pass `tree_arrival` has no model in time and plans no tree",
+        explanation: "The pass `tree_arrival` times its counters and partial products with the arcs of the two-input XOR, AND and OR cells of the library (and of its full adder and half adder cells where it has them), at the gain of the cover. The usable library has no cell of one of those functions (or of their class with complemented pins) with a timed arc, so no plan can be made in time, and a plan in units that are not time is never made. Every sum region keeps the counter tree of the lowering. The message gives the number of sum regions. Severity: note.",
     },
     CodeInfo {
         code: SYN1002,

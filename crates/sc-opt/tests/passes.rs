@@ -81,6 +81,7 @@ fn fault_of(name: Option<&str>) -> Result<Option<Fault>, Failure> {
         Some("tree_arrival.arrivals_ignored") => TreeFault::ArrivalsIgnored.into(),
         Some("tree_arrival.check_skipped") => TreeFault::CheckSkipped.into(),
         Some("tree_arrival.stale_roles") => TreeFault::StaleRoles.into(),
+        Some("tree_arrival.no_judgement") => TreeFault::NoJudgement.into(),
         Some("relax_area.no_margin") => RelaxFault::NoMargin.into(),
         Some("relax_area.margin_in_ps") => RelaxFault::MarginInPs.into(),
         Some("relax_area.no_endpoint_check") => RelaxFault::NoEndpointCheck.into(),

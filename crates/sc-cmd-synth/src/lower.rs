@@ -241,6 +241,7 @@ fn commit(
     t.remove_extension(&sc_synth::EQUIV_RECORD);
     t.remove_extension(&sc_synth::CLOCK_GATING);
     t.remove_extension(&sc_synth::RELAX_AREA);
+    t.remove_extension(&sc_synth::TREE_ARRIVAL);
     // The refinements of the free values that the expansion made, only when there are some: the
     // extension of an earlier lowering of the same Word IR is replaced, not appended to.
     if made.records.is_empty() {

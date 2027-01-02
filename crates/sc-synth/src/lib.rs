@@ -99,6 +99,7 @@ pub mod techmap;
 pub mod timing;
 pub mod tops;
 pub mod tree_arrival;
+pub mod tree_record;
 pub mod tree_row;
 pub mod uniquify;
 pub mod word;
@@ -189,6 +190,7 @@ pub use predecode::{Predecode, PredecodeCounts, PredecodeFault};
 pub use progress::{CheckProgress, LiveProgress};
 pub use refine_undef::{RefineCounts, RefineFault, RefineUndef};
 pub use relax_record::{RELAX_AREA, RelaxRecord, Room};
+pub use tree_record::{TREE_ARRIVAL, TreePlan, TreeRecord};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
 pub use retype_array_reg::{
     RetypeArrayReg, RetypeCounts, RetypeEvidence, RetypeFault, RetypeRefinement,

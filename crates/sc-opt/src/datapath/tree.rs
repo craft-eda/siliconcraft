@@ -8,8 +8,8 @@
 //! the trial map (the estimate of the pass `datapath`: the area-flow pass, timed by the step
 //! model), reads the arrival of every operand role node of the sites from it (the times of the
 //! boundary of a region, `trial::site_times`, which the pass `datapath` reads too) and gives the
-//! delays of the library: the counters of [`CounterModel::from_lib`] and the AND of a partial
-//! product from [`GateDelays::from_lib`] (both at the gain of the cover, in fs).
+//! delays of the library: the counters of [`CounterModel::of_library`] and the AND of a partial
+//! product from [`GateArcs::from_lib`] (both at the gain of the cover, in fs).
 //!
 //! One trial serves this pass only: the choice of the adder architecture that follows must time
 //! the rebuilt trees, whose rows arrive at other times, so it makes its own.
@@ -37,15 +37,13 @@ use sc_db::Db;
 use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
 use sc_sat::SatKnobs;
-use sc_synth::codes::{SYN1403, SYN1404, SYN1417, SYN1418};
-use sc_synth::prefix_profile::GateDelays;
-use sc_synth::tdm::CounterModel;
+use sc_synth::codes::{SYN1403, SYN1404, SYN1417, SYN1418, SYN1419};
+use sc_synth::tdm::{CounterModel, GateArcs};
 use sc_synth::tree_arrival::{TreeFaults, TreeModel, plan_trees, rebuild_trees, sum_sites};
 use sc_synth::{
-    BitSubject, CellLine, DatapathKnobs, DontUse, MapKnobs, MatchDelay as _, MatchLib,
-    SynthKnobs,
+    BitSubject, DatapathKnobs, DontUse, MapKnobs, MatchLib, SynthKnobs, TREE_ARRIVAL, TreePlan,
+    TreeRecord,
 };
-use sc_timing::TimingKnobs;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -54,7 +52,7 @@ use crate::hooks::{TreeFault, armed};
 use crate::trial_map::{map_opts, trial};
 
 /// What the pass `tree_arrival` did.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct TreeOut {
     /// Whether `datapath.tree` was on. Off, every count is 0 and nothing changed.
     pub enabled: bool,
@@ -80,8 +78,45 @@ pub struct TreeOut {
     pub gates_killed: u64,
     /// The trial maps made: 1, 0 without a site.
     pub trials: u64,
-    /// Whether the plan took the gate-level model of the counters (`SYN1418`).
-    pub gate_model: bool,
+    /// The counters the plan timed as the gates they are built of, because the library has no
+    /// cell for them (`SYN1418`): `full adder`, `half adder`, both joined by a comma, or empty.
+    pub gate_model: String,
+    /// Whether the library has no timed XOR, AND or OR cell, so no tree was planned (`SYN1419`).
+    pub no_gates: bool,
+    /// The sites whose planned tree is not ready earlier than the Dadda tree they have, in the
+    /// counter model on their arrivals: they keep it.
+    pub kept_no_gain: u64,
+    /// One entry for each site, in site order: the time the rows of both trees are ready in the
+    /// counter model, and whether it was rebuilt.
+    pub report: Vec<TreeRegion>,
+}
+
+impl TreeOut {
+    /// Whether the pass was off: nothing to report.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        !self.enabled
+    }
+}
+
+/// What the plan of one sum region predicts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct TreeRegion {
+    /// The name of the region.
+    pub region: String,
+    /// When the latest row of the Dadda tree it has is ready, in ps of the counter model on the
+    /// arrivals of the trial map.
+    pub dadda_ps: f64,
+    /// The same for the tree planned from the arrival times.
+    pub planned_ps: f64,
+    /// Whether the region was rebuilt: the planned rows are ready earlier.
+    pub rebuilt: bool,
+}
+
+/// `fs` in ps.
+#[allow(clippy::cast_precision_loss, reason = "times far below 2^53 fs")]
+fn ps_of(fs: u64) -> f64 {
+    fs as f64 / 1000.0
 }
 
 /// The counter trees of the sum regions, built again from arrival times.
@@ -93,6 +128,8 @@ pub struct TreeArrival<'a> {
     pub out: TreeOut,
     /// True when the last run rebuilt at least one region: the Bit IR of the subject differs.
     pub rebuilt: bool,
+    /// The plans of the regions the last run rebuilt, for the record of the design.
+    pub plans: Vec<TreePlan>,
 }
 
 impl<'a> TreeArrival<'a> {
@@ -102,6 +139,7 @@ impl<'a> TreeArrival<'a> {
             db,
             out: TreeOut::default(),
             rebuilt: false,
+            plans: Vec::new(),
         }
     }
 
@@ -125,7 +163,7 @@ impl<'a> TreeArrival<'a> {
         "wire",
     ])
     .with_codes(&[
-        "SYN0001", "SYN1403", "SYN1404", "SYN1415", "SYN1416", "SYN1417", "SYN1418", "OPT0235",
+        "SYN0001", "SYN1403", "SYN1404", "SYN1415", "SYN1416", "SYN1417", "SYN1418", "SYN1419", "OPT0235",
         "OPT0236", "OPT0237", "TIM0828",
     ])
     .with_phases(&["estimate", "plan", "rebuild"])
@@ -149,6 +187,7 @@ impl Pass<BitSubject> for TreeArrival<'_> {
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = TreeOut::default();
         self.rebuilt = false;
+        self.plans.clear();
         let mut an = sc_kernel::take(env);
         let r = self.rebuild(subject, env, &mut an);
         sc_kernel::put_back(env, an, r)
@@ -164,6 +203,7 @@ fn faults() -> TreeFaults {
         drop_counter: armed(TreeFault::CounterDropped),
         skip_check: armed(TreeFault::CheckSkipped),
         stale_roles: armed(TreeFault::StaleRoles),
+        no_judgement: armed(TreeFault::NoJudgement),
     }
 }
 
@@ -191,7 +231,7 @@ impl TreeArrival<'_> {
         SynthKnobs::from_values(&env.knobs)?;
         let check = CheckKnobs::from_values(&env.knobs)?;
         let sat = SatKnobs::from_values(&env.knobs)?;
-        let tk = TimingKnobs::from_values(&env.knobs)?;
+        sc_timing::TimingKnobs::from_values(&env.knobs)?;
         let dont_use = match DontUse::from_knobs(&env.knobs) {
             Ok(d) => d,
             Err(diags) => return Err(fail_in(env, diags, "reading synth.dont_use")),
@@ -234,40 +274,45 @@ impl TreeArrival<'_> {
             self.out = out;
             return Ok(());
         }
-        // The delays of the library: the counters and the AND of a partial product.
-        let mut missing: Vec<&str> = Vec::new();
-        let counters = CounterModel::from_lib(&lib).unwrap_or_else(|| {
-            missing.push("a full adder or a half adder cell with every arc");
-            CounterModel::gates()
-        });
-        let line = CellLine::gain(&libs, &lib, &tk);
-        let pin = |c, p| {
-            line.pin_delay(c, p, 0.0)
-                .and_then(|x| u64::try_from(x).ok())
+        // The delays of the library, all in fs at the gain of the cover: the two-input gates,
+        // the counters from their cells, or from the gates where the library has no cell.
+        let Some(gates) = GateArcs::from_lib(&libs, &lib) else {
+            out.no_gates = true;
+            env.emit(Diagnostic::new(
+                SYN1419,
+                format!(
+                    "the usable library has no cell of two inputs with a timed arc for an XOR, an AND or an OR, so the counter trees of the {} sum regions have no model in time and keep the tree of the lowering",
+                    sites.len()
+                ),
+            ));
+            self.out = out;
+            return Ok(());
         };
-        let and = GateDelays::from_lib(&lib, &pin, &|_, _| 0).map_or_else(
-            || {
-                missing.push("an AND and an XOR cell of two inputs");
-                0
-            },
-            |g| g.leaf_g,
-        );
-        if !missing.is_empty() {
-            out.gate_model = CounterModel::from_lib(&lib).is_none();
+        let (counters, parts) = CounterModel::of_library(&lib, &gates);
+        if !parts.full_cell || !parts.half_cell {
+            let lacks: Vec<&str> = [
+                (!parts.full_cell).then_some("full adder"),
+                (!parts.half_cell).then_some("half adder"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            out.gate_model = lacks.join(",");
             env.emit(Diagnostic::new(
                 SYN1418,
                 format!(
-                    "the usable library has no {}: the counter trees are planned with {}",
-                    missing.join(" and no "),
-                    if out.gate_model {
-                        "the counters of the gate-level model (half units of an XOR)"
-                    } else {
-                        "the counters of the library"
-                    }
+                    "the usable library has no {} cell with an arc from every input to the sum and the carry (or their complements): the plan times it as the gates it is built of, an XOR of {:.1} ps, an AND of {:.1} ps and an OR of {:.1} ps",
+                    lacks.join(" and no "),
+                    ps_of(gates.xor),
+                    ps_of(gates.and),
+                    ps_of(gates.or)
                 ),
             ));
         }
-        let model = TreeModel { counters, and };
+        let model = TreeModel {
+            counters,
+            and: gates.and,
+        };
 
         // The estimate: the trial map with the area-flow pass only, timed.
         let estimate = env.live.phase("estimate");
@@ -289,6 +334,19 @@ impl TreeArrival<'_> {
         let plan_phase = env.live.phase("plan");
         let plans = plan_trees(bit, &sites, &arrive, &model, faults)?;
         drop(plan_phase);
+        let snap = self.db.snapshot();
+        let design = &snap.design;
+        out.report = sites
+            .iter()
+            .zip(&plans)
+            .map(|(s, j)| TreeRegion {
+                region: super::region_name(design, s.region),
+                dadda_ps: ps_of(j.dadda.0),
+                planned_ps: ps_of(j.planned.0),
+                rebuilt: false,
+            })
+            .collect();
+        drop(snap);
 
         let _rebuild = env.live.phase("rebuild");
         let seed = env.rng(TaskKey(11)).next_u64();
@@ -318,6 +376,11 @@ impl TreeArrival<'_> {
                 ),
             ));
         }
+        for &k in &done.rebuilt {
+            out.report[k].rebuilt = true;
+        }
+        out.kept_no_gain = done.kept_no_gain.len() as u64;
+        self.plans.clone_from(&done.plans);
         out.rebuilt = done.rebuilt.len() as u64;
         out.checked = done.checked;
         out.check_open = done.open.len() as u64;
@@ -371,11 +434,25 @@ pub fn rebuild_trees_of(env: &mut Env, db: &mut Db) -> Result<TreeOut, Diagnosti
     drop(snap);
     let mut pass = TreeArrival::new(db);
     run_pass(env, &mut pass, &mut subject, &NoCheck)?;
-    let (out, rebuilt) = (std::mem::take(&mut pass.out), pass.rebuilt);
+    let (out, rebuilt, plans) = (
+        std::mem::take(&mut pass.out),
+        pass.rebuilt,
+        std::mem::take(&mut pass.plans),
+    );
     drop(pass);
     if rebuilt {
+        // The plans join the record of the design: a region rebuilt again replaces its plan.
+        let record = db
+            .snapshot()
+            .design
+            .ext::<TreeRecord>(&TREE_ARRIVAL)
+            .map_or_else(|| TreeRecord::of(&plans), |r| r.with(&plans));
         let mut t = db.begin();
         if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        if let Err(e) = t.set_extension(Arc::new(record)) {
             drop(t);
             return Err(Diagnostic::from(e));
         }

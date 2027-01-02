@@ -151,7 +151,7 @@ impl GateDelays {
 
 /// The smallest cell that computes the table `tt` of `k` leaves, the first match without negations
 /// else the first match, with the leaf of each of its pins.
-fn pick(lib: &MatchLib, tt: u64, k: u8) -> Option<(LibCellId, [u8; 6])> {
+pub(crate) fn pick(lib: &MatchLib, tt: u64, k: u8) -> Option<(LibCellId, [u8; 6])> {
     let all = lib.matches(tt, k);
     let m = all
         .iter()
