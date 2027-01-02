@@ -131,7 +131,8 @@
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-ghdl", "sc-worker"]
 "sc-slang" = ["sc-worker"]
 "sc-ghdl" = ["sc-worker"]
-"sc-downto" = ["sc-frontend"]
+# `sc-astli` is a dev-dependency of `sc-downto` only (the same design in both languages)
+"sc-downto" = ["sc-frontend", "sc-astli"]
 "sc-astli" = ["sc-frontend", "sc-kernel"]
 "sc-libbuild" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]

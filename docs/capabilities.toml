@@ -382,7 +382,7 @@ need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "in-progress"
 issues = [198, 1318]
-note = "Merge of several drivers exists; two enabled drivers with different data give a free value that `refine_undef` refines and records. Logic that reads or drives an inout port is refused."
+note = "Merge of several drivers exists; a bit in which two enabled drivers differ is a free value that `refine_undef` refines and records, and the other bits keep their value. Logic that reads or drives an inout port is refused."
 
 [[capability]]
 guide = "synthesis/elaboration#other-source-languages"

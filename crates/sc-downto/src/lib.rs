@@ -124,6 +124,9 @@ pub struct Elaborated {
     pub notes: Vec<Note>,
     /// A warning for each entry of the black boxes that names nothing of the design.
     pub unused: Vec<WordFault>,
+    /// A note for each port of mode `in` or `out` that is on a pad wire and so is an `inout` port
+    /// of its module.
+    pub pads: Vec<WordFault>,
 }
 
 /// A remark on how a construct is lowered.
@@ -150,7 +153,10 @@ pub enum NoteKind {
     Ignored,
     /// A signal or variable has bits that nothing drives and that have no initial value.
     Undriven,
-    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4).
+    /// Several drivers of a signal have one value.
+    Merged,
+    /// A static metavalue decides a comparison (IEEE 1076-2008 16.8.2.4.4), or the source asks
+    /// whether a bus that can be off is `'Z'`, which the hardware takes as driven.
     Comparison,
     /// A static metavalue becomes a number: the result of a function of a package, or the
     /// asynchronous value of a register.
@@ -173,6 +179,9 @@ pub enum Failure {
     /// Components or entities that stand for a library cell have none or do not fit it: the errors
     /// of [`sc_frontend::cells`].
     Cells(Vec<WordFault>),
+    /// Logic or a part of a port is on a pad wire, or two pads are on one: the errors of
+    /// [`sc_frontend::pads`], in the order of the sources.
+    Pads(Vec<WordFault>),
     /// A fault of this crate: its exchange breaks a rule of the format, or a part of the design has
     /// no result and no reason.
     Adapter(String),
@@ -281,8 +290,8 @@ pub fn exchange(
 ///
 /// As for [`elaborate`]; [`Failure::Unsupported`] when `downto` refuses a part of the design or
 /// the design uses a construct that is not lowered, [`Failure::Cells`] when a component or an entity
-/// that stands for a library cell does not fit it, and [`Failure::Word`] when the Word IR refuses an
-/// op.
+/// that stands for a library cell does not fit it, [`Failure::Pads`] when logic is on a pad wire,
+/// and [`Failure::Word`] when the Word IR refuses an op.
 pub fn word(
     sources: &[Source<'_>],
     library: &str,
@@ -314,6 +323,7 @@ pub fn word(
             findings,
             notes: lowered.notes,
             unused: lowered.unused,
+            pads: lowered.pads,
         })
     })
 }

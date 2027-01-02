@@ -174,6 +174,7 @@ impl Body<'_, '_> {
                     return Ok(self.decided(one, meta, at));
                 }
                 let word = self.word_of(a, at)?;
+                let word = self.ops.only(word, 0, at)?;
                 Ok(self.truth(word))
             }
             UnaryOp::Not => self.not(a, at),
@@ -246,6 +247,7 @@ impl Body<'_, '_> {
         let negated = self.negated(a, width, at)?;
         let width = negated.shape.width();
         let plain = self.fit(a, width, at)?;
+        let plain = self.ops.only(plain, 0, at)?;
         let sign = self.ops.extract(plain, width - 1, 1, at)?;
         let other = self.word_of(&negated, at)?;
         let word = self.ops.mux(sign, [other, plain], at)?;
@@ -269,7 +271,10 @@ impl Body<'_, '_> {
         // The result has the width that holds both operands.
         let (sx, sy) = (x.shape.is_signed(), y.shape.is_signed());
         let width = x.shape.width().max(y.shape.width()) + u32::from(sx != sy);
-        let mut words = [self.fit(x, width, at)?, self.fit(y, width, at)?];
+        let mut words = [
+            self.fit_elements(x, width, at)?,
+            self.fit_elements(y, width, at)?,
+        ];
         if is_max {
             words.reverse();
         }
@@ -550,7 +555,7 @@ impl Body<'_, '_> {
             let shift = if n < 0 { shift.reversed() } else { shift };
             self.moved(shift, val, n.unsigned_abs(), at)?
         } else {
-            let a = self.operand(val, at)?;
+            let a = self.given_on(val, at)?;
             let amount = self.operand(count, at)?;
             let forward = self.shifted(shift, a, amount, at)?;
             if count.shape.is_signed() {
@@ -807,10 +812,28 @@ impl Body<'_, '_> {
     }
 
     /// Whether the value has a metavalue, as `is_x` says it. A driven element has none.
-    pub(super) fn is_x(&mut self, a: &Val, at: Place<'_>) -> Val {
+    pub(super) fn is_x(&mut self, a: &Val, at: Place<'_>) -> R<Val> {
         let cells = self.odd_cells(a).unwrap_or_default();
         let is_x = cells.iter().any(|c| is_meta(*c));
-        self.decided(is_x, is_x, at)
+        if !is_x && !matches!(a.node, Node::Null | Node::Number(_)) {
+            let word = self.word_of(a, at)?;
+            let text = "`is_x` is always false, also for this value, which can be 'Z'";
+            self.ask(word, at, text);
+        }
+        Ok(self.decided(is_x, is_x, at))
+    }
+
+    /// `val` as a value that can be only what `keeps` has of [`OFF`](super::trace::OFF) and
+    /// [`WEAK`](super::trace::WEAK).
+    pub(super) fn only(&mut self, val: &Val, keeps: u8, at: Place<'_>) -> R<Val> {
+        if matches!(val.node, Node::Null | Node::Number(_)) {
+            return Ok(val.clone());
+        }
+        let word = self.word_of(val, at)?;
+        Ok(Val {
+            node: Node::Word(self.ops.only(word, keeps, at)?),
+            ..val.clone()
+        })
     }
 
     /// `val` with the static elements that `new` gives for its own.

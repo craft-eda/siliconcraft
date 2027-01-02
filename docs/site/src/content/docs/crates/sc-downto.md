@@ -36,6 +36,7 @@ All return a `Failure` when there is no result:
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Cells` | A component or an entity stands for a library cell that is not there or that it does not fit; the diagnostics of `sc_frontend::cells` are in it. Only `word` gives it. |
+| `Pads` | Logic is on a pad wire, a port is on one in a part, or an assignment joins two pads; the diagnostics of `sc_frontend::pads` are in it. Only `word` gives it. |
 | `Adapter` | The exchange breaks a rule of its format, or the lowering has no result and no reason; a fault of this crate. |
 | `Word` | The Word IR refuses an op, for example one that is too wide; its diagnostic is in it. Only `word` gives it. |
 | `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
@@ -111,9 +112,12 @@ The lowering refuses two uses that `exchange` maps: a concurrent assignment to a
 | Instance of a component without a design entity | `inst` of a library cell (below) |
 | Port map | Each association drives the port or the actual, in parts and through conversions of types and of `std_logic_1164` and `numeric_std`. An open input has the default value of its port. An expression as an actual is a signal without a name |
 | Block with ports | No op: a port is a signal of the same module |
-| Port of mode `in`; `out` or `buffer` | `input`; `output` |
+| Port of mode `in`; `out` or `buffer`; `inout` | `input`; `output`; `inout` (below) |
 | Port of a record or of an array of vectors | One port for each packed part, with `.field` and `[index]` in the name |
 | Signal | No op: a read gives the value of what drives it, and its initial value has no effect (note). Bits that nothing drives keep the initial value, and are undefined without one (note) |
+| Assignment with `'Z'` in some branches | `tristate` with the condition of the other branches, one for each part with a condition of its own. A driver with `'Z'` alone in each branch is never on |
+| Signal with several drivers | One value from all of them (below) |
+| Guarded assignment | To a signal of kind `bus` a `tristate` with the guard; to a signal without a kind a `latch` |
 | Types | Flat bits with the widths of `exchange`. A null array has none. In an array of bits the element on the left is the highest; in any other array it is the lowest, as is the first element of a record |
 | Process or assignment without a clock | Expressions: `if` is a `mux`; a `case` with several alternatives is a `onehot_mux` |
 | Process with a clock | `reg`, with `not` on the clock for a falling edge. An enable is a `mux` with the value of the register; a synchronous reset is a `mux` of the data |
@@ -136,7 +140,7 @@ A static metavalue has the meaning that IEEE 1076-2008, 16.8.2.4 gives it:
 - An order, a logical, arithmetic or shift operation of one and a value that is not static is refused.
 - A choice with one never occurs.
 - Concatenations, conversions, slices, `resize` and static shifts keep it.
-- Assigned to a signal it is an undefined value. A `'Z'` that gets to a signal where no three-state driver is, also through a choice, an index or `to_x01z`, is refused.
+- Assigned to a signal it is an undefined value, but for `'Z'`, which turns the driver off. A `'Z'` that gets to a signal in another way, such as through an index that is not static, a register or `to_x01z`, is refused.
 - `to_x01` and its kind give `'X'` for one; `to_x01z` keeps `'Z'` and `to_ux01` keeps `'U'`. `to_integer` gives 0 for a vector with one (note).
 - In `?=`, `?/=`, `std_match` and `case?` a `'-'` matches any value.
 
@@ -151,6 +155,36 @@ A register or latch starts unknown, so a given initial value of one has no effec
 The name of a register or latch lists the declared bits that it holds, with the labels of the blocks around the declaration before it, as `exchange` names them: `gen_0$q[7:0]`. The name of an instance is its label with those of the blocks around it. A label can read as another block or as the number of a process, such as a block `gen_0` beside the first block of a generate statement `gen`. Of several with one name the first keeps it, and each other one is a copy: `gen_0$q_1[7:0]`. Registers and latches come first, then the instances, each in the order of elaboration.
 
 In the order of elaboration the processes of a block, with their variables, come before the blocks in it, wherever they are in the text.
+
+### Signals with several drivers
+
+A bit of a signal has the resolved value of its drivers, which are the assignments and the port maps that drive it (IEEE 1076-2008, 4.6, and the resolution table of `std_logic_1164` in 16.7). The Word IR has one value for a bit, so the drivers are made one, for the bits that the same drivers drive and for each packed part of a record or array:
+
+| Drivers | Value |
+| --- | --- |
+| Three-state drivers | One `tristate`, made by `sc_frontend::tri_merge` as for the other readers: on when one of them is on, with the data of the one that is. A bit in which two enabled drivers differ is a free value, as the `'X'` of the table (note) |
+| A driver that is never on | It is left out. A signal with only such drivers is a `tristate` that is off, and a read of it gives an undefined value |
+| Drivers that are always on with the same value | That value (note). It is the same when it is made of the same bits of signals, or is the same constant |
+| A driver that is always on beside one with another value or beside a three-state driver | Refused, with both places |
+| One of several drivers that can be `'L'` or `'H'` | Refused at that driver, with the place of the weak value, since the Word IR has no strength. This is the pull of an open-drain bus |
+
+A signal that is assigned to another one as it is keeps its `'Z'`, also through parts, choices, shifts, rotations and the ports of instances. So a bus that is assigned to a driver of another bus is a driver of that one, and the data of one of several drivers can not be a bus that is off: then the driver is refused. A weak value moves the same way, and a register or latch that stores one is weak too.
+
+An operation that gives `'0'`, `'1'` or `'X'` for every operand is a driver of its own, which is always on and never weak: a logical or arithmetic operation, a conversion to a number or to `bit`, and `to_x01`, `to_ux01` and `to_01`, also in a port map. `to_x01z` keeps a `'Z'` and makes a weak value a strong one.
+
+The word of a bus that is off is a free value. So one that goes on to a signal with no other driver, or that a register or latch stores, gives a free value where VHDL has `'Z'`. The hardware has no answer to the question whether it is off: `is_x` and a `case` with a choice of `'Z'` take the bus as driven, and have a note when it can be off (`NoteKind::Comparison`).
+
+A module that another one instantiates has one more output `<port>#en` for each output that a three-state driver drives, after its declared outputs. It is the enable, and an instance of the module can be one of several drivers through it. An output whose parts have several enables, or whose data can be `'Z'`, has none. An instance with such an output is refused where the signal has another driver.
+
+### Pads
+
+A pad wire has no value: it joins `inout` ports to the `inout` pins of instances, as entries of the attach list of the module. The rules and the errors are those of `sc_frontend::pads`, which the readers of SystemVerilog use too:
+
+- A port of mode `inout` is on a pad wire, and so is each signal and port that an assignment, a port map or a pin joins to one with no logic between: names, parts of them, concatenations that make a vector, and conversions.
+- A port of mode `in`, `out` or `buffer` on a pad wire is an `inout` port of its module (note in `Elaborated::pads`). It has to be on pad wires whole.
+- The pins of mode `in` and `out` of library cells can be on a wire: they load it or drive it.
+- Logic that reads or drives a pad wire is refused, also a three-state driver. An `inout` port of an entity therefore goes to a pad cell.
+- A record or an array of vectors has an `inout` port for each packed part. A port of a block is another name of the wire.
 
 ### Library cells
 
@@ -172,14 +206,16 @@ Two things stand for a library cell, by the rules and the code of the other read
 
 `word` refuses, with the construct and its place:
 
-- three-state drivers
+- a signal with several drivers of which one is always on, unless their values are the same; one of several drivers that can be `'L'` or `'H'`, has no single enable, or has data that can be `'Z'`
+- guarded signals of kind `register`
+- logic on a pad wire, an `inout` port of a block that is on no pad wire, ports of mode `linkage`
 - registers with several clocks, with an asynchronous value that is not constant, such as an input port of the entity (a port of a block with a constant is one), and with branches that set and clear the same bit
 - latches that keep a part of their value while they are open, as after an assignment at an index that is not static
-- `inout` ports, also of components and blocks; drivers of signals of a package, signals that an external name drives
+- drivers of signals of a package, signals that an external name drives
 - a user function as the conversion of a port map, an instance that `downto` does not bind
 - generic types, subprograms and packages of a component or entity that stands for a library cell
 - every refusal of the word stage of `downto`, with its code (`DT0700` and up) and its reason
-- signals with several drivers, with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
+- signals with a resolution function of the user, forced signals, the attribute `foreign`, and `keep` of anything but a signal or a variable
 - a comparison of two values with the same metavalue at one place and a driven element at another, and one of a weak value with a driven element; the zeros that `resize` or a shift brings in count as driven too
 - a case with a choice of `'L'` or `'H'` without that of `'0'` or `'1'`
 - `?=` and the other matching relations of null arrays, a null array as the selector of a `case`

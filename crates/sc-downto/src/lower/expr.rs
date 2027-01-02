@@ -93,6 +93,23 @@ pub(super) fn of_operands(unit: &Unit, kind: &ExprKind, copied: Copied) -> Copie
     }
 }
 
+/// Whether an expression only moves its operands to places that are static, so that a static
+/// element of its value is known to be one of theirs.
+pub(super) fn is_move(kind: &ExprKind) -> bool {
+    matches!(
+        kind,
+        ExprKind::Design(
+            DesignKind::Convert(_)
+                | DesignKind::Qualify(_)
+                | DesignKind::Aggregate(_)
+                | DesignKind::Call(Call {
+                    callee: Callee::Operation(Operation::Binary(BinaryOp::Concat)),
+                    ..
+                })
+        )
+    )
+}
+
 /// Whether the result of a call can have a static element of an operand as it is.
 fn copies(unit: &Unit, call: &Call) -> bool {
     match &call.callee {
@@ -238,7 +255,7 @@ impl<'a> Body<'_, 'a> {
     }
 
     fn design(&mut self, id: ExprId, expr: &Expr, kind: &DesignKind, at: Place<'a>) -> R<Val> {
-        let copied = self.copied[id.index()];
+        let copied = self.copied(id.index());
         let val = match kind {
             DesignKind::Value(value) => self.constant(value, expr.ty, at)?,
             DesignKind::Object(object) => self.object(*object, at)?,
@@ -287,7 +304,8 @@ impl<'a> Body<'_, 'a> {
                 return self.refuse(at, why);
             }
         };
-        if copied == Copied::Whole {
+        // What an assignment has as its value is looked at there.
+        if self.copied[id.index()] == Copied::Whole {
             self.no_off(&val, at)?;
         }
         Ok(val)
@@ -572,14 +590,22 @@ impl<'a> Body<'_, 'a> {
     /// The bits of an operand of an operation that computes. A static metavalue in it is an error
     /// (IEEE 1076-2008 16.8.2.4.6), and a weak value is 0 or 1.
     pub(super) fn operand(&mut self, val: &Val, at: Place<'_>) -> R<ValueId> {
-        let word = self.word_of(val, at)?;
+        let word = self.given_on(val, at)?;
         match self.odd_cells(val) {
             None => Ok(word),
-            Some(cells) if cells.iter().any(|c| is_meta(*c)) => {
-                self.refuse(at, "operation on a metavalue")
-            }
             Some(cells) => self.ops.mapped(word, &cells, strong, at),
         }
+    }
+
+    /// The bits of an operand whose elements an operation gives on, with their strength. A static
+    /// metavalue in it is an error as for [`Body::operand`].
+    pub(super) fn given_on(&mut self, val: &Val, at: Place<'_>) -> R<ValueId> {
+        let word = self.word_of(val, at)?;
+        let odd = self.odd_cells(val).unwrap_or_default();
+        if odd.iter().any(|c| is_meta(*c)) {
+            return self.refuse(at, "operation on a metavalue");
+        }
+        Ok(word)
     }
 
     /// The low `width` bits of a number, or the number with more bits.
@@ -588,6 +614,15 @@ impl<'a> Body<'_, 'a> {
             return self.ops.number(v, width, at);
         }
         let word = self.operand(val, at)?;
+        self.ops.resize(word, width, val.shape.is_signed(), at)
+    }
+
+    /// The same for an operation that gives the elements of `val` on.
+    pub(super) fn fit_elements(&mut self, val: &Val, width: u32, at: Place<'_>) -> R<ValueId> {
+        if let Node::Number(v) = val.node {
+            return self.ops.number(v, width, at);
+        }
+        let word = self.given_on(val, at)?;
         self.ops.resize(word, width, val.shape.is_signed(), at)
     }
 
