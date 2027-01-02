@@ -197,11 +197,6 @@ pub(crate) fn excluded_metric(name: &str) -> bool {
         || EXCLUDED_METRIC_SUFFIXES.iter().any(|p| name.ends_with(p))
 }
 
-/// Prefixes of the metrics that exist at more than one thread only (the work counters of the
-/// parallel exact passes of the stage `map`). They are compared between commits at one thread count
-/// and left out of the comparison between thread counts.
-pub(crate) const THREAD_DEPENDENT_METRIC_PREFIXES: [&str; 1] = ["synth.map.exact_"];
-
 /// What one step wrote, as digests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StepHashes {
@@ -210,8 +205,6 @@ pub(crate) struct StepHashes {
     pub checkpoint: String,
     pub events: String,
     pub metrics: String,
-    /// The metrics without those of [`THREAD_DEPENDENT_METRIC_PREFIXES`].
-    pub metrics_threads: String,
 }
 
 /// What one run of a flow wrote.
@@ -459,20 +452,11 @@ pub(crate) fn events_lines(text: &str) -> Result<String> {
 }
 
 /// The metric rows as compared, one per line (`name`, iteration, value bits and value), without
-/// the excluded names, and without the thread-dependent ones when `threads` is false.
-pub(crate) fn metrics_lines(
-    rows: &[(String, Option<u32>, f64)],
-    with_thread_dependent: bool,
-) -> String {
+/// the excluded names.
+pub(crate) fn metrics_lines(rows: &[(String, Option<u32>, f64)]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
-    for (name, iter, value) in rows.iter().filter(|r| {
-        !excluded_metric(&r.0)
-            && (with_thread_dependent
-                || !THREAD_DEPENDENT_METRIC_PREFIXES
-                    .iter()
-                    .any(|p| r.0.starts_with(p)))
-    }) {
+    for (name, iter, value) in rows.iter().filter(|r| !excluded_metric(&r.0)) {
         let _ = writeln!(
             out,
             "{name}\t{}\t{:016x}\t{value:e}",
@@ -516,14 +500,13 @@ fn step_hashes(
     )?;
     std::fs::write(detail.join(format!("{step}.events.txt")), &events)?;
     let rows = crate::place::ispd::metrics(&dir)?;
-    let metrics = metrics_lines(&rows, true);
+    let metrics = metrics_lines(&rows);
     std::fs::write(detail.join(format!("{step}.metrics.txt")), &metrics)?;
     Ok(StepHashes {
         step: step.to_owned(),
         checkpoint,
         events: sha256_hex(events.as_bytes()),
         metrics: sha256_hex(metrics.as_bytes()),
-        metrics_threads: sha256_hex(metrics_lines(&rows, false).as_bytes()),
     })
 }
 
@@ -631,7 +614,7 @@ pub(crate) fn compare(base: &Record, new: &Record) -> Vec<String> {
             out.push(format!("{key}: not run"));
             continue;
         };
-        if let Some(d) = compare_point(b, n, false) {
+        if let Some(d) = compare_point(b, n) {
             out.push(format!("{key}: {d}"));
         }
     }
@@ -641,9 +624,8 @@ pub(crate) fn compare(base: &Record, new: &Record) -> Vec<String> {
     out
 }
 
-/// The first difference between two runs of one point. `threads`: the runs are at different
-/// thread counts, so the thread-dependent metrics are left out.
-fn compare_point(b: &PointHashes, n: &PointHashes, threads: bool) -> Option<String> {
+/// The first difference between two runs of one point.
+fn compare_point(b: &PointHashes, n: &PointHashes) -> Option<String> {
     for (i, bs) in b.steps.iter().enumerate() {
         let Some(ns) = n.steps.get(i) else {
             return Some(format!("step `{}` missing", bs.step));
@@ -654,15 +636,10 @@ fn compare_point(b: &PointHashes, n: &PointHashes, threads: bool) -> Option<Stri
                 bs.step, ns.step
             ));
         }
-        let metrics = if threads {
-            (&bs.metrics_threads, &ns.metrics_threads)
-        } else {
-            (&bs.metrics, &ns.metrics)
-        };
         for (what, same) in [
             ("checkpoint", bs.checkpoint == ns.checkpoint),
             ("events", bs.events == ns.events),
-            ("metrics", metrics.0 == metrics.1),
+            ("metrics", bs.metrics == ns.metrics),
         ] {
             if !same {
                 return Some(format!("step `{}`: the {what} differs", bs.step));
@@ -703,14 +680,14 @@ pub(crate) fn selected(base: &Record, labels: &[String], n: u32) -> Record {
     }
 }
 
-/// The thread count must not change the checkpoints, the events, the files or the metrics but
-/// those of [`THREAD_DEPENDENT_METRIC_PREFIXES`]. A missing point is a difference.
+/// The thread count must not change the checkpoints, the events, the files or the metrics. A
+/// missing point is a difference.
 pub(crate) fn thread_differences(rec: &Record, label: &str, a: u32, b: u32) -> Option<String> {
     let get = |t: u32| rec.points.get(&format!("{label}@{t}"));
     let (Some(x), Some(y)) = (get(a), get(b)) else {
         return Some(format!("{label}: no digests at {a} or {b} threads"));
     };
-    compare_point(x, y, true).map(|d| format!("{label}: {a} and {b} threads: {d}"))
+    compare_point(x, y).map(|d| format!("{label}: {a} and {b} threads: {d}"))
 }
 
 /// The first line that differs between two compared texts, with its number.
@@ -1123,7 +1100,6 @@ mod tests {
             checkpoint: c.to_owned(),
             events: "e".to_owned(),
             metrics: "m".to_owned(),
-            metrics_threads: "t".to_owned(),
         }
     }
 
@@ -1179,26 +1155,17 @@ mod tests {
             ]
         };
         assert_eq!(
-            metrics_lines(&rows(9.0, 1.5), true),
-            metrics_lines(&rows(10.0, 1.5), true)
+            metrics_lines(&rows(9.0, 1.5)),
+            metrics_lines(&rows(10.0, 1.5))
         );
         assert_ne!(
-            metrics_lines(&rows(9.0, 1.5), true),
-            metrics_lines(&rows(9.0, 1.500_000_000_000_000_2), true)
+            metrics_lines(&rows(9.0, 1.5)),
+            metrics_lines(&rows(9.0, 1.500_000_000_000_000_2))
         );
         assert_ne!(
-            metrics_lines(&rows(9.0, 0.0), true),
-            metrics_lines(&rows(9.0, -0.0), true)
+            metrics_lines(&rows(9.0, 0.0)),
+            metrics_lines(&rows(9.0, -0.0))
         );
-    }
-
-    #[test]
-    fn thread_dependent_metrics_are_left_out_of_the_thread_lines_only() {
-        let a = vec![("synth.map.area".to_owned(), None, 1.0)];
-        let mut b = a.clone();
-        b.push(("synth.map.exact_1_visits".to_owned(), None, 5.0));
-        assert_ne!(metrics_lines(&a, true), metrics_lines(&b, true));
-        assert_eq!(metrics_lines(&a, false), metrics_lines(&b, false));
     }
 
     #[test]
@@ -1308,17 +1275,15 @@ mod tests {
     }
 
     #[test]
-    fn thread_differences_ignore_thread_dependent_metrics_but_not_the_rest() {
-        let mut a = point(vec![step("a", "1")], "v");
+    fn a_metric_that_depends_on_the_thread_count_is_a_difference() {
+        let a = point(vec![step("a", "1")], "v");
         let mut b = a.clone();
+        let same = rec(&[("x@1", a.clone()), ("x@8", a.clone())]);
+        assert_eq!(thread_differences(&same, "x", 1, 8), None);
         b.steps[0].metrics = "other".into();
-        assert!(thread_differences(&rec(&[("x@1", a.clone()), ("x@8", b)]), "x", 1, 8).is_none());
-        a.steps[0].metrics_threads = "u".into();
-        let r = rec(&[("x@1", a), ("x@8", point(vec![step("a", "1")], "v"))]);
-        assert!(
-            thread_differences(&r, "x", 1, 8)
-                .unwrap()
-                .contains("metrics")
+        assert_eq!(
+            thread_differences(&rec(&[("x@1", a), ("x@8", b)]), "x", 1, 8).unwrap(),
+            "x: 1 and 8 threads: step `a`: the metrics differs"
         );
     }
 
