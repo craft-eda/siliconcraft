@@ -35,7 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
+use sc_bit::{
+    BInstId, BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, NodeKind, SetReset,
+};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, HintCounts, PairIndex,
     Pairs, SeqPin, check_comb_outputs, comb_cut,
@@ -2816,9 +2818,6 @@ struct Side<'a> {
     copy_ix: Option<&'a super::copies::ModIndex>,
     /// The netlist module of each copy checked on its own, by its module of the import.
     copies: &'a BTreeMap<u32, ModuleId>,
-    /// The output ports that were set to 0 because nothing reads them: `join_equal_outputs`
-    /// keeps each of them apart, as they stand for no signal.
-    blanked: &'a Blanked,
 }
 
 /// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
@@ -2864,20 +2863,24 @@ struct Prepared {
 /// The output nodes of the instances of module `m`, by instance name: for each output `k` of
 /// the instance, its node.
 fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)>> {
-    let mut by_inst: BTreeMap<String, Vec<(u32, Lit)>> = BTreeMap::new();
-    for (p, l) in comb_cut(ir, m).inputs {
-        if let CutPoint::Inst { inst, pin } = p {
-            let n_in = u32::try_from(ir.inst_inputs(inst).len()).unwrap_or(u32::MAX);
+    let mut by_inst: BTreeMap<u32, Vec<(u32, Lit)>> = BTreeMap::new();
+    for n in ir.nodes_of(m) {
+        if ir.node_kind(n) == NodeKind::InstOut {
+            let [inst, k] = ir.fanins(n).map(Lit::raw);
             by_inst
-                .entry(ir.str(ir.inst_name(inst)).to_owned())
+                .entry(inst)
                 .or_default()
-                .push((pin.saturating_sub(n_in), l));
+                .push((k, Lit::new(n, false)));
         }
     }
-    for v in by_inst.values_mut() {
-        v.sort_by_key(|e| e.0);
-    }
     by_inst
+        .into_iter()
+        .map(|(inst, mut outs)| {
+            outs.sort_by_key(|e| e.0);
+            let name = ir.str(ir.inst_name(BInstId::new(inst))).to_owned();
+            (name, outs)
+        })
+        .collect()
 }
 
 /// Joins the output pins of one instance whose output ports the module behind it drives from
@@ -2895,17 +2898,31 @@ fn instance_outputs(ir: &BitIr, m: BModuleId) -> BTreeMap<String, Vec<(u32, Lit)
 /// literal in the Word IR carry one signal in the netlist too, and ports driven from one
 /// literal in the netlist carry one signal in the Word IR; a netlist that merges ports that
 /// differ fails the check of that module.
+///
+/// `ims` are all modules of the netlist that are compared with `gm` (its namesake and the copies
+/// checked on their own). The module of the Word IR is one for all of them, so a class that one
+/// of them gives is joined in all.
 fn join_equal_outputs(
     (gold, gm): (&mut BitIr, BModuleId),
-    (imp, im): (&mut BitIr, BModuleId),
+    (imp, ims): (&mut BitIr, &[BModuleId]),
     blanked: &Blanked,
 ) -> Res<()> {
+    /// An instance output node for each output `k`, and the module behind, by instance name.
+    type Partner = (
+        BTreeMap<String, Vec<(u32, Lit)>>,
+        BTreeMap<String, BModuleId>,
+    );
     let outs_g = instance_outputs(gold, gm);
-    let outs_i = instance_outputs(imp, im);
-    let imp_insts: BTreeMap<String, BModuleId> = imp
-        .insts_of(im)
-        .into_iter()
-        .map(|i| (imp.str(imp.inst_name(i)).to_owned(), imp.inst_callee(i)))
+    let partners: Vec<Partner> = ims
+        .iter()
+        .map(|&im| {
+            let behind = imp
+                .insts_of(im)
+                .into_iter()
+                .map(|i| (imp.str(imp.inst_name(i)).to_owned(), imp.inst_callee(i)))
+                .collect();
+            (instance_outputs(imp, im), behind)
+        })
         .collect();
     let mut joins_g: Vec<(Lit, Lit)> = Vec::new();
     let mut joins_i: Vec<(Lit, Lit)> = Vec::new();
@@ -2915,24 +2932,29 @@ fn join_equal_outputs(
         // The driver of each output port of the callee, in port order: output `k` of the
         // instance is the `k`-th of them.
         let drivers: Vec<u32> = out_drivers(gold, callee);
-        let (Some(g), Some(i)) = (outs_g.get(&name), outs_i.get(&name)) else {
+        let Some(g) = outs_g.get(&name).filter(|g| g.len() == drivers.len()) else {
             continue;
         };
-        if g.len() != drivers.len() || i.len() != drivers.len() {
+        let pins: Vec<&Vec<(u32, Lit)>> = partners
+            .iter()
+            .filter_map(|(outs, _)| outs.get(&name).filter(|i| i.len() == drivers.len()))
+            .collect();
+        if pins.len() != partners.len() {
             continue;
         }
         // Ports that one literal drives in the netlist module behind the instance carry one
         // signal there; the check of that module proves each of them equal to its port of the
         // Word IR, so they are one signal in the Word IR as well, even on other gates.
-        let net_drivers = imp_insts
-            .get(&name)
-            .map(|&c| out_drivers(imp, c))
-            .filter(|d| d.len() == drivers.len());
+        let net_drivers: Vec<Vec<u32>> = partners
+            .iter()
+            .filter_map(|(_, behind)| behind.get(&name).map(|&c| out_drivers(imp, c)))
+            .filter(|d| d.len() == drivers.len())
+            .collect();
         // Ports in one class: equal driver in the Word IR or in the netlist module (closed
         // under both).
         let mut class: Dsu<usize> = Dsu::new(drivers.len());
         let callee_name = gold.module_name(callee).to_owned();
-        for ds in std::iter::once(&drivers).chain(net_drivers.as_ref()) {
+        for ds in std::iter::once(&drivers).chain(&net_drivers) {
             let mut first: BTreeMap<u32, usize> = BTreeMap::new();
             for (k, d) in ds.iter().enumerate() {
                 // A port set to 0 because nothing reads it stands for no signal: it is
@@ -2957,12 +2979,35 @@ fn join_equal_outputs(
             let f = class.find(k);
             if f != k {
                 joins_g.push((g[k].1, g[f].1));
-                joins_i.push((i[k].1, i[f].1));
+                joins_i.extend(pins.iter().map(|i| (i[k].1, i[f].1)));
             }
         }
     }
     gold.replace_uses_many(&joins_g)?;
     imp.replace_uses_many(&joins_i)?;
+    Ok(())
+}
+
+/// [`join_equal_outputs`] for every module of `gold` with all its partners of `pairs`. `lower`
+/// makes a module after the modules it instantiates, so in ID order a module sees the joins in
+/// the modules behind its instances, and the verdict does not depend on the order of the modules
+/// in the Word IR. Serial: a module is joined from the result of those modules, and the cost is
+/// one visit of the nodes of each module.
+fn join_all(
+    gold: &mut BitIr,
+    imp: &mut BitIr,
+    pairs: &[(BModuleId, Option<BModuleId>)],
+    blanked: &Blanked,
+) -> Res<()> {
+    let mut partners: BTreeMap<BModuleId, Vec<BModuleId>> = BTreeMap::new();
+    for &(gm, im) in pairs {
+        partners.entry(gm).or_default().extend(im);
+    }
+    for (gm, ims) in partners {
+        if !ims.is_empty() {
+            join_equal_outputs((gold, gm), (imp, &ims), blanked)?;
+        }
+    }
     Ok(())
 }
 
@@ -3000,7 +3045,6 @@ fn prepare_module(
     };
     if pass == Pass::Check {
         compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon)).map_err(|e| vec![e])?;
-        join_equal_outputs((gold, gm), (imp, im), ctx.blanked).map_err(|e| vec![e])?;
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
     let ci = folded_cut(imp, im).map_err(|e| vec![e])?;
@@ -3399,7 +3443,6 @@ pub(crate) fn compare_netlist(
         design,
         copy_ix: copy_ix.as_ref(),
         copies: &copies,
-        blanked: &blanked,
     };
     // The modules are prepared in order (the folding adds nodes, in the same order as one
     // module after the other), checked in parallel, and their results read in order, so the
@@ -3424,6 +3467,9 @@ pub(crate) fn compare_netlist(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
+    if pass == Pass::Check {
+        join_all(&mut gold, &mut imp, &pairs, &blanked).map_err(|e| vec![e])?;
+    }
     for (gm, im) in pairs {
         let r = prepare_module(&ctx, (&mut gold, gm), (&mut imp, im), &mut done);
         let stop = r.is_err() && pass == Pass::Map;

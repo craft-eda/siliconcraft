@@ -8,6 +8,8 @@
     reason = "tests; the fixtures are long designs"
 )]
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit};
 use sc_check::CheckOpts;
@@ -1168,7 +1170,7 @@ fn a_punched_port_that_copies_another_port_fails_the_check() {
 }
 
 /// What the second output `y2` of the leaf of `hier_twin_ir` is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Twin {
     /// `y`: the two ports carry one signal.
     Same,
@@ -1285,6 +1287,190 @@ fn a_punched_port_that_joins_the_loads_of_two_ports_passes_the_check() {
     let snap = db.snapshot();
     let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!(c.modules, 2);
+}
+
+/// A top `top` with an instance `u` of `mid`, which passes the outputs of its instance `u` of
+/// `leaf` on. The leaf drives `y` and `y2` as `twin` says, so what the ports `y` and `y2` of
+/// `mid` have in common comes through the instance in it; its port `z` is `y2 & a`. With `callers_first` the modules have the
+/// order top, mid, leaf, otherwise leaf, mid, top. With `twice` the top has a second instance
+/// `v` of `mid`.
+fn twins_through_ir(twin: Twin, callers_first: bool, twice: bool) -> WordIr {
+    let mut ir = WordIr::new();
+    let names = if callers_first {
+        ["top", "mid", "leaf"]
+    } else {
+        ["leaf", "mid", "top"]
+    };
+    let made: BTreeMap<&str, WModuleId> = names
+        .iter()
+        .map(|n| (*n, ir.add_module(n).unwrap()))
+        .collect();
+    let (leaf, mid, top) = (made["leaf"], made["mid"], made["top"]);
+    let (ins, q, y) = logic(&mut ir, leaf, false);
+    let y2 = match twin {
+        Twin::Same => y,
+        // `y ^ ((a & b) ^ ((a | b) & !(a ^ b)))`: the last term is 0, by logic that no
+        // local rule sees.
+        Twin::Absorbed => {
+            let (a, b) = (ins[4], ins[5]);
+            let and = nary(&mut ir, leaf, OpKind::And, &[a, b]);
+            let or = nary(&mut ir, leaf, OpKind::Or, &[a, b]);
+            let xor = nary(&mut ir, leaf, OpKind::Xor, &[a, b]);
+            let same = nary(&mut ir, leaf, OpKind::Not, &[xor]);
+            let both = nary(&mut ir, leaf, OpKind::And, &[or, same]);
+            let zero = nary(&mut ir, leaf, OpKind::Xor, &[and, both]);
+            nary(&mut ir, leaf, OpKind::Xor, &[y, zero])
+        }
+        Twin::Not | Twin::Other => unreachable!("not used here"),
+    };
+    for (name, v) in [("q", q), ("y", y), ("y2", y2)] {
+        output(&mut ir, leaf, name, v);
+    }
+    let second: &[&str] = if twice { &["u", "v"] } else { &["u"] };
+    for (m, callee, insts) in [(mid, leaf, &["u"][..]), (top, mid, second)] {
+        let args: Vec<ValueId> = [
+            ("clk", 1),
+            ("rst", 1),
+            ("en", 1),
+            ("sel", 1),
+            ("a", 4),
+            ("b", 4),
+        ]
+        .iter()
+        .map(|(n, w)| input(&mut ir, m, n, *w))
+        .collect();
+        for (k, name) in insts.iter().enumerate() {
+            let mut args = args.clone();
+            if k == 1 {
+                args.swap(4, 5);
+            }
+            let spec = OpSpec::Inst {
+                callee,
+                name,
+                args: &args,
+            };
+            let u = ir.add_op(m, spec, None, None).unwrap();
+            let rs: Vec<ValueId> = ir.op_results(u).map(ValueId::new).collect();
+            let z = (m == mid).then(|| nary(&mut ir, m, OpKind::And, &[rs[2], args[4]]));
+            let rs = rs.into_iter().chain(z);
+            for (port, r) in ["q", "y", "y2", "z"].iter().zip(rs) {
+                let port = if k == 0 {
+                    (*port).to_owned()
+                } else {
+                    format!("{port}_{name}")
+                };
+                output(&mut ir, m, &port, r);
+            }
+        }
+    }
+    ir
+}
+
+/// Gives the module `module` a port `sc_hfn0` that copies its port `y[0]`, and lets the top read
+/// the pin of it on the instance `inst` at its outputs `y[0]` and `y2[0]`.
+fn punch_twins(db: &mut Db, module: &str, inst: &str) {
+    let mut t = db.begin();
+    let d = t.design();
+    let (on, top) = (module_named(d, module), module_named(d, "top"));
+    let src = d.ports.net_of(port_named(d, on, "y", Some(0))).unwrap();
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| {
+            d.insts.is_alive(i) && d.inst_name(i) == inst && *d.insts.parent.get(i.raw()) == top
+        })
+        .unwrap();
+    let reads = ["y", "y2"].map(|n| port_named(d, top, n, Some(0)));
+    let m = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", on).unwrap();
+    let buf = MasterRef::LibCell(cell("buf_1"));
+    let g = t.add_inst(sc_db::ROOT_SCOPE, "g90000", on, buf).unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(on, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net(sc_db::ROOT_SCOPE, "sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    for port in reads {
+        t.connect_port(port, Some(b)).unwrap();
+    }
+    let _ = t.commit("punch");
+}
+
+/// The verdict does not depend on the order of the modules: two ports that are one signal only
+/// through the instance in their own module are one signal for the module above as well, also
+/// when that one comes first. With `Twin::Absorbed` only the netlist of the leaf says that the
+/// ports are one signal.
+#[test]
+fn the_join_of_equal_outputs_does_not_depend_on_the_order_of_the_modules() {
+    for twin in [Twin::Same, Twin::Absorbed] {
+        for callers_first in [false, true] {
+            let ir = twins_through_ir(twin, callers_first, false);
+            let mut db = mapped_unpropagated(&ir);
+            let mut t = db.begin();
+            let d = t.design();
+            let leaf = module_named(d, "leaf");
+            let y = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+            let y2 = port_named(d, leaf, "y2", Some(0));
+            t.connect_port(y2, Some(y)).unwrap();
+            let _ = t.commit("merge the ports");
+            punch_twins(&mut db, "mid", "u");
+            let snap = db.snapshot();
+            let c = check(&ir, &snap.design, 200_000)
+                .unwrap_or_else(|d| panic!("{twin:?}, callers first: {callers_first}: {d:#?}"));
+            assert_eq!(c.modules, 3);
+            assert_eq!(c.unproved, 0);
+        }
+    }
+}
+
+/// One module of the Word IR is compared with two of the netlist, `mid` and its copy `mid_1`. Only
+/// the leaf behind the copy drives its ports `y` and `y2` from one net; both are joined alike, so
+/// the netlist, which is right, passes.
+#[test]
+fn a_class_of_one_copy_is_joined_in_every_copy() {
+    let ir = twins_through_ir(Twin::Absorbed, false, true);
+    let mut db = mapped_unpropagated(&ir);
+    let mut t = db.begin();
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 2);
+    let _ = t.commit("uniquify");
+    let mut t = db.begin();
+    let d = t.design();
+    let (mid, leaf) = (module_named(d, "mid_1"), module_named(d, "leaf_1"));
+    let y = d.ports.net_of(port_named(d, leaf, "y", Some(0))).unwrap();
+    let y2 = port_named(d, leaf, "y2", Some(0));
+    let q = port_named(d, mid, "q", Some(0));
+    let q_net = d.ports.net_of(q).unwrap();
+    // The optimiser merged the two ports of the leaf behind the copy.
+    t.connect_port(y2, Some(y)).unwrap();
+    // A buffer in the copy, so that it is checked on its own.
+    let net = t.add_net(sc_db::ROOT_SCOPE, "buffered", mid).unwrap();
+    let buf = MasterRef::LibCell(cell("buf_1"));
+    let g = t.add_inst(sc_db::ROOT_SCOPE, "g90000", mid, buf).unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(q_net)).unwrap();
+    t.connect(px, Some(net)).unwrap();
+    t.connect_port(q, Some(net)).unwrap();
+    let _ = t.commit("edit the copies");
+    let snap = db.snapshot();
+    let (ix, origins) = (
+        sc_synth::ModIndex::new(&snap.design),
+        sc_synth::copy_origins(&snap.design),
+    );
+    for (copy, origin) in [("leaf_1", "leaf"), ("mid_1", "mid")] {
+        let (c, o) = (
+            module_named(&snap.design, copy),
+            module_named(&snap.design, origin),
+        );
+        let same = sc_synth::same_structure(&snap.design, &ix, &origins, c, o);
+        assert!(same.is_err(), "{copy} is checked with {origin}");
+    }
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    // `top`, `mid`, `leaf` and the two copies on their own.
+    assert_eq!(c.modules, 5);
+    assert_eq!(c.unproved, 0);
 }
 
 /// Two ports of the leaf carry one signal in the netlist (the optimiser merged their logic) and
