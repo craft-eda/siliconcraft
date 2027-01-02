@@ -105,27 +105,43 @@ mod tests {
         assert_eq!(s.ticks, 300 + 40 + 5 + 6);
     }
 
+    /// CPU seconds of the calling thread.
+    fn own_cpu() -> f64 {
+        use nix::time::{ClockId, clock_gettime};
+        let t = clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).expect("clock");
+        t.tv_sec() as f64 + t.tv_nsec() as f64 * 1e-9
+    }
+
+    // The threads work until they have used their CPU time, however long a loaded host takes for
+    // it, and stay alive until the counters are read.
     #[test]
     fn a_thread_with_the_name_is_left_out_and_the_others_are_not() {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (ready, used) = std::sync::mpsc::channel();
         let spin = |name: &str| {
-            let stop = stop.clone();
-            std::thread::Builder::new()
+            let ready = ready.clone();
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::Builder::new()
                 .name(name.to_owned())
                 .spawn(move || {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    while own_cpu() < 0.4 {
                         std::hint::spin_loop();
                     }
+                    ready.send(()).expect("the test waits");
+                    let _ = stopped.recv();
                 })
-                .expect("thread")
+                .expect("thread");
+            (stop, thread)
         };
-        let (skipped, counted) = (spin("skip-me"), spin("count-me"));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let threads = [spin("skip-me"), spin("count-me")];
+        for _ in &threads {
+            used.recv().expect("a thread has used its time");
+        }
         let me = std::process::id();
         let (all, left) = (tree_cpu(me, None), tree_cpu(me, Some("skip-me")));
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        skipped.join().expect("join");
-        counted.join().expect("join");
+        for (stop, thread) in threads {
+            drop(stop);
+            thread.join().expect("join");
+        }
         assert!(all - left > 0.3, "{all} {left}");
         assert!(left > 0.3, "{left}");
     }
@@ -136,7 +152,9 @@ mod tests {
             .args(["-c", "while :; do :; done"])
             .spawn()
             .expect("sh");
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        while tree_cpu(c.id(), None) <= 0.1 && c.try_wait().expect("wait").is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let (all, none) = (tree_cpu(c.id(), None), tree_cpu(c.id(), Some("sh")));
         c.kill().expect("kill");
         c.wait().expect("wait");
