@@ -29,12 +29,12 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_core::id::DpRegionId;
+use craft_db::{Addend, ArithKind, DpRegionTable, Ext, Role};
+use craft_kernel::Job;
 use sc_check::{CheckOpts, ConeSim, keyed};
-use sc_core::id::DpRegionId;
-use sc_db::{Addend, ArithKind, DpRegionTable, Ext, Role};
-use sc_kernel::Job;
 
 use crate::Fs;
 use crate::adders::BitSink;
@@ -272,7 +272,7 @@ pub fn sum_sites(
         at += g.len();
     }
     let items: Vec<usize> = (0..cand.len()).collect();
-    let checked = sc_kernel::try_map(&items, |_, &k| {
+    let checked = craft_kernel::try_map(&items, |_, &k| {
         let (_, r, adder, roles) = &cand[k];
         let g = &gates[k];
         let rows = &reads[starts[k]..starts[k] + g.len()];
@@ -483,7 +483,7 @@ pub fn plan_trees(
     // The partial products of a plan are numbered above every node of the IR: they are keys of
     // the times only.
     let base = ir.node_count();
-    sc_kernel::try_map(sites, |k, site| {
+    craft_kernel::try_map(sites, |k, site| {
         let t0 = &arrive[k];
         let mut times: BTreeMap<u32, u64> = BTreeMap::new();
         let time = |times: &BTreeMap<u32, u64>, l: Lit| -> u64 {
@@ -827,7 +827,7 @@ pub fn rebuild_trees(
                 .map(|(i, b)| one(i, b))
                 .collect::<Result<Vec<_>, Diagnostic>>()?
         } else {
-            sc_kernel::try_map(&builds, one)?
+            craft_kernel::try_map(&builds, one)?
         };
         out.checked = builds.len() as u64;
         for ((k, _), c) in builds.iter().zip(checks) {

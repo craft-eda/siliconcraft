@@ -13,17 +13,17 @@
     reason = "tests; clk, q, e are the roles of the nets"
 )]
 
-use sc_pass::run_pass;
+use craft_pass::run_pass;
+use craft_word::{Bits, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 use sc_synth::{
     BitSubject, ClockGateRefinement, ClockGating, FfExtract, GateClass, LowerOpts, WordRefinement,
     WordSubject, lower,
 };
-use sc_word::{Bits, OpKind, OpSpec, Pred, ValueId, WModuleId, WordIr};
 
 use super::clock_gating::{env, opts, reproof, subject};
 use super::common::fixture::{libs, match_lib};
 
-fn val(ir: &WordIr, op: sc_word::OpId) -> ValueId {
+fn val(ir: &WordIr, op: craft_word::OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
@@ -160,7 +160,7 @@ struct Outcome {
 fn gate(ir: &WordIr, controls: bool) -> Outcome {
     let mut s = WordSubject {
         ir: ir.clone(),
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     };
     if controls {
@@ -174,7 +174,11 @@ fn gate(ir: &WordIr, controls: bool) -> Outcome {
     }
     let l = lower(&s.ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut flops: Vec<String> = (0..l.bit.seq_count())
-        .map(|i| l.bit.str(l.bit.seq_name(sc_bit::SeqId::new(i))).to_owned())
+        .map(|i| {
+            l.bit
+                .str(l.bit.seq_name(craft_bit::SeqId::new(i)))
+                .to_owned()
+        })
         .collect();
     flops.sort();
     let mut b: BitSubject = subject(l.bit);

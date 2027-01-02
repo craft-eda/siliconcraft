@@ -5,11 +5,11 @@
 use std::sync::Mutex;
 
 use crate::codes::SYN0548;
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
-use sc_db::{LibSet, Txn};
-use sc_kernel::{TASK_COST, map_range, threads, try_map_costed};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
+use craft_db::{LibSet, Txn};
+use craft_kernel::{TASK_COST, map_range, threads, try_map_costed};
 
 /// The most cells the libraries may hold: a candidate of the cover names its cell by a 16-bit
 /// entry of the table of the cells of its module (`MatchLib::new` refuses more, `SYN0306`).
@@ -168,7 +168,7 @@ type Found = (BModuleId, Cover, multi::PairStats, [RoundStats; 2]);
 /// the cover and the writer add no node. `ir` is not changed; the transaction is left as it is
 /// on error and the caller drops it.
 ///
-/// The pricing and the cover are parallel over the modules (`sc_kernel::try_map`), and its result does
+/// The pricing and the cover are parallel over the modules (`craft_kernel::try_map`), and its result does
 /// not depend on the thread count: covers, notes and bindings are merged in module order, and
 /// an error is the one the serial order would raise first (the lowest module, its sequential
 /// mapping before its cover).
@@ -384,7 +384,7 @@ fn area_cover(
     m: BModuleId,
     opts: &MapOpts,
     lib: &MatchLib,
-    demands: &[sc_bit::Lit],
+    demands: &[craft_bit::Lit],
     roles: &[u32],
     flop_qn: &[(u32, FlopTwin)],
     chunk_cost: u64,
@@ -554,7 +554,7 @@ fn map_seq_windows(
     steps: u64,
     live: &Live,
 ) -> Result<Windowed, Vec<Diagnostic>> {
-    let window = sc_kernel::threads();
+    let window = craft_kernel::threads();
     let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
     let mut early: Option<Vec<Diagnostic>> = None;
     let mut start = 0;

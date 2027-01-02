@@ -5,7 +5,7 @@
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the trial placement knobs, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
 //! value) and `SYN10xx` the inline step of flat synthesis, `SYN12xx` the clock gate insertion, `SYN16xx` the netlist subject of the pass runner and `SYN17xx` the expansion of array ops. The tie codes keep their `APP09xx` numbers.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The result of a pass fails the IR verifier.
 pub const SYN0001: Code = Code::error("SYN0001");
@@ -767,12 +767,13 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0003,
         summary: "the self-check cannot pair the result with its input",
         explanation: "The self-check pairs modules by name, inputs and outputs by port name, and \
-                      registers, latches, clock gates and instances by kind and position in \
-                      their module. After the pass a module, a port or one of these ops is \
-                      missing, was added, or has another width. A pass that adds or removes \
-                      such an op cannot be compared by value and must not use this check. The \
-                      message names the module and the unpaired object. The IR is as it was \
-                      before the pass. Severity: error.",
+                      registers, latches, clock gates and memories by kind and name, and \
+                      instances by their position in the module and the module they are of. \
+                      After the pass a module, a port or one of these ops is missing, was \
+                      added, or has another width. A pass that adds or removes such an op \
+                      cannot be compared by value and must not use this check. The message \
+                      names the module and the unpaired object. The IR is as it was before \
+                      the pass. Severity: error.",
     },
     CodeInfo {
         code: SYN0004,

@@ -1,0 +1,63 @@
+sc.word 1
+module "mem_write_forms" {
+  %0 = input "clk" : i1 loc "mem_write_forms.sv" 430..433
+  %1 = input "j" : i3 loc "mem_write_forms.sv" 459..460
+  %2 = input "b" : i1 loc "mem_write_forms.sv" 486..487
+  %3 = input "v" : i4 loc "mem_write_forms.sv" 513..514
+  %4 = input "a" : i4 loc "mem_write_forms.sv" 540..541
+  %5 = input "e" : i2 loc "mem_write_forms.sv" 567..568
+  %6 = input "d" : i8 loc "mem_write_forms.sv" 594..595
+  %7 = input "ra" : i2 loc "mem_write_forms.sv" 621..623
+  %8 = input "rp" : i4 loc "mem_write_forms.sv" 649..651
+  %9 = memory "m_dyn[0:3][7:0]" : !array<4 x i8> loc "mem_write_forms.sv" 770..782
+  %10 = memory "m_clip[0:3][7:0]" : !array<4 x i8> loc "mem_write_forms.sv" 804..816
+  %11 = zext %7 : i34 loc "mem_write_forms.sv" 981..990
+  %12 = read_port %9, %11 : i8 loc "mem_write_forms.sv" 981..990
+  %13 = zext %7 : i34 loc "mem_write_forms.sv" 1010..1020
+  %14 = read_port %10, %13 : i8 loc "mem_write_forms.sv" 1010..1020
+  %15 = zext %8 : i34 loc "mem_write_forms.sv" 1040..1050
+  %16 = array_get %54, %15 : i32 loc "mem_write_forms.sv" 1040..1050
+  %17 = zext %1 : i58 loc "mem_write_forms.sv" 891..902
+  %18 = const 0x0 : i58 loc "mem_write_forms.sv" 891..902
+  %19 = add %17, %18 : i58 loc "mem_write_forms.sv" 891..902
+  %20 = const 0x0 : i32 loc "mem_write_forms.sv" 891..907
+  %21 = const 0x0 : i58 loc "mem_write_forms.sv" 891..907
+  %22 = icmp eq %19, %21 : i1 loc "mem_write_forms.sv" 891..907
+  %23 = const 0x1 : i58 loc "mem_write_forms.sv" 891..907
+  %24 = icmp eq %19, %23 : i1 loc "mem_write_forms.sv" 891..907
+  %25 = const 0x2 : i58 loc "mem_write_forms.sv" 891..907
+  %26 = icmp eq %19, %25 : i1 loc "mem_write_forms.sv" 891..907
+  %27 = const 0x3 : i58 loc "mem_write_forms.sv" 891..907
+  %28 = icmp eq %19, %27 : i1 loc "mem_write_forms.sv" 891..907
+  %29 = const 0x4 : i58 loc "mem_write_forms.sv" 891..907
+  %30 = icmp eq %19, %29 : i1 loc "mem_write_forms.sv" 891..907
+  %31 = const 0x5 : i58 loc "mem_write_forms.sv" 891..907
+  %32 = icmp eq %19, %31 : i1 loc "mem_write_forms.sv" 891..907
+  %33 = const 0x6 : i58 loc "mem_write_forms.sv" 891..907
+  %34 = icmp eq %19, %33 : i1 loc "mem_write_forms.sv" 891..907
+  %35 = const 0x7 : i58 loc "mem_write_forms.sv" 891..907
+  %36 = icmp eq %19, %35 : i1 loc "mem_write_forms.sv" 891..907
+  %37 = concat %2, %2, %2, %2, %2, %2, %2, %2 : i8 loc "mem_write_forms.sv" 891..907
+  %38 = concat %36, %34, %32, %30, %28, %26, %24, %22 : i8 loc "mem_write_forms.sv" 891..907
+  %39 = zext %3 : i6 loc "mem_write_forms.sv" 931..932
+  %40 = extract %39, 0 : i4 loc "mem_write_forms.sv" 913..932
+  %41 = const 0x1 : i32 loc "mem_write_forms.sv" 913..932
+  %42 = const 0x0 : i4 loc "mem_write_forms.sv" 913..932
+  %43 = concat %40, %42 : i8 loc "mem_write_forms.sv" 913..932
+  %44 = const 0xf0 : i8 loc "mem_write_forms.sv" 913..932
+  %45 = zext %4 : i34 loc "mem_write_forms.sv" 938..947
+  %46 = zext %5 : i34 loc "mem_write_forms.sv" 938..950
+  %47 = array_get %54, %45 : i32 loc "mem_write_forms.sv" 938..955
+  %48 = bitcast %47 : !array<4 x i8> loc "mem_write_forms.sv" 938..955
+  %49 = array_inject %48, %46, %6 : !array<4 x i8> loc "mem_write_forms.sv" 938..955
+  %50 = bitcast %49 : i32 loc "mem_write_forms.sv" 938..955
+  %51 = array_inject %54, %45, %50 : !array<16 x i32> loc "mem_write_forms.sv" 938..955
+  %52 = const 0x1 : i1 loc "mem_write_forms.sv" 856..962
+  write_port %9, %0, %20, %52, %37, %38 prio 0 loc "mem_write_forms.sv" 856..962
+  %53 = const 0x1 : i1 loc "mem_write_forms.sv" 856..962
+  write_port %10, %0, %41, %53, %43, %44 prio 0 loc "mem_write_forms.sv" 856..962
+  %54 = reg "m_pack[0:15][3:0][7:0]" %0, %51 : !array<16 x i32> loc "mem_write_forms.sv" 856..962
+  output "q_dyn" %12 loc "mem_write_forms.sv" 677..682
+  output "q_clip" %14 loc "mem_write_forms.sv" 708..714
+  output "q_pack" %16 loc "mem_write_forms.sv" 740..746
+}

@@ -17,11 +17,11 @@
 //! order and the same at any thread count. Memory: the field (8 bytes per tile and layer) and
 //! the result.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_kernel::try_map;
 use sc_grid::CapacityMap;
 use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_grid::rates::{LayerOcc, RateField};
-use sc_kernel::try_map;
 
 use crate::grid::{DemandMap, Leg, RouteGrid};
 use crate::groute::Groute;

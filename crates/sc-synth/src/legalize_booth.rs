@@ -86,14 +86,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::order::ReorderMap;
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::order::ReorderMap;
+use craft_word::{
     Bits, Ext, MaccTerm, OpId, OpKind, OpSpec, Stage, ValueId, WModuleId, WordIr, check_stage,
 };
 
@@ -1180,7 +1180,7 @@ impl LegalizeBooth {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<LegalizeBooth, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<LegalizeBooth, Diagnostic> {
         let own = crate::knobs::LegalizeBoothKnobs::from_values(knobs)?;
         Ok(LegalizeBooth::with(BoothCfg {
             rows: own.rows,

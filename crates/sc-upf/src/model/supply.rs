@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
-use sc_core::hier_name::HierPath;
+use craft_core::hier_name::HierPath;
 
 /// A number of the file: a finite real, `-0.0` normalised, equal by its bits.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]

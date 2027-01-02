@@ -6,10 +6,10 @@
 //! and bucketed by module with the kernel's counting sort); the drivers are found per module in
 //! parallel. Every array after that is sized by one module.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
-use sc_db::library::Master;
-use sc_db::{Csr, Design, LibSet, MasterRef, PinRole};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+use craft_db::library::Master;
+use craft_db::{Csr, Design, LibSet, MasterRef, PinRole};
 
 const NONE: u32 = u32::MAX;
 
@@ -30,7 +30,7 @@ pub enum Drv {
 
 /// A terminal of the net with the given local index, with what drives there. Its ID orders a
 /// port (`true`) after the pins; only a port of the top module counts as a pad.
-type NetTerm = (usize, Drv, sc_db::Terminal<(bool, u32)>);
+type NetTerm = (usize, Drv, craft_db::Terminal<(bool, u32)>);
 
 /// One module reachable from the top.
 pub struct ModData {
@@ -76,7 +76,7 @@ struct RowHier<'a> {
     top: ModuleId,
 }
 
-impl sc_db::occurrence::HierSource for RowHier<'_> {
+impl craft_db::occurrence::HierSource for RowHier<'_> {
     type Module = ModuleId;
 
     fn tops(&self) -> Vec<ModuleId> {
@@ -121,7 +121,7 @@ fn pairs<T: Copy + Send + Sync>(
     n: u32,
     f: impl Fn(u32) -> Option<(u32, T)> + Sync,
 ) -> Vec<(u32, T)> {
-    sc_kernel::map_range(n as usize, |i| f(u32::try_from(i).unwrap_or(u32::MAX)))
+    craft_kernel::map_range(n as usize, |i| f(u32::try_from(i).unwrap_or(u32::MAX)))
         .into_iter()
         .flatten()
         .collect()
@@ -157,10 +157,10 @@ impl<'a> Model<'a> {
             let inst = *d.pins.inst.get(i);
             (*d.pins.alive.get(i) && d.insts.is_alive(inst)).then(|| (inst.raw(), PinId::new(i)))
         });
-        let insts = sc_kernel::csr_from_pairs(nmods, &insts_p)?;
-        let nets = sc_kernel::csr_from_pairs(nmods, &nets_p)?;
-        let ports = sc_kernel::csr_from_pairs(nmods, &ports_p)?;
-        let pins = sc_kernel::csr_from_pairs(d.insts.len() as usize, &pins_p)?;
+        let insts = craft_kernel::csr_from_pairs(nmods, &insts_p)?;
+        let nets = craft_kernel::csr_from_pairs(nmods, &nets_p)?;
+        let ports = craft_kernel::csr_from_pairs(nmods, &ports_p)?;
+        let pins = craft_kernel::csr_from_pairs(d.insts.len() as usize, &pins_p)?;
 
         // The rows come from the one occurrence walk, each module once at its first place, so the
         // rows are in depth-first order (`top{a, b}`, `a{c}` gives top, a, c, b), and a module
@@ -170,7 +170,7 @@ impl<'a> Model<'a> {
         if top.raw() as usize >= nmods {
             return Ok(Model::empty(d, libs));
         }
-        let walk = sc_db::occurrence::occurrences_once(&RowHier {
+        let walk = craft_db::occurrence::occurrences_once(&RowHier {
             d,
             insts: &insts,
             top,
@@ -259,7 +259,7 @@ impl<'a> Model<'a> {
             levels,
             paths,
         };
-        let drivers = sc_kernel::map_range(mods.len(), |k| model.drivers(&mods, k));
+        let drivers = craft_kernel::map_range(mods.len(), |k| model.drivers(&mods, k));
         for (m, drv) in mods.iter_mut().zip(drivers) {
             m.driver = drv;
         }
@@ -326,7 +326,7 @@ impl<'a> Model<'a> {
     pub fn pin_map(&self, inst: InstId, master: &Master) -> Vec<Option<PinId>> {
         let mut out = vec![None; master.pins.len()];
         for &p in self.pins_of(inst) {
-            let name = sc_core::names::NameLookup::name(self.d, *self.d.pins.port.get(p.raw()));
+            let name = craft_core::names::NameLookup::name(self.d, *self.d.pins.port.get(p.raw()));
             if let Ok(ix) = master
                 .pins
                 .binary_search_by(|mp| mp.name.as_str().cmp(name))
@@ -348,7 +348,7 @@ impl<'a> Model<'a> {
 
     /// `path/name` of an instance of the module row `mi`.
     pub fn full_name(&self, mi: usize, inst: InstId) -> String {
-        sc_core::hier_name::object(&self.paths[mi], self.inst_name(inst))
+        craft_core::hier_name::object(&self.paths[mi], self.inst_name(inst))
     }
 
     /// The key of a pin on an instance of a module: its port name and bit.
@@ -368,7 +368,7 @@ impl<'a> Model<'a> {
     }
 
     /// The drivers of the nets of module row `k`: a bidirectional terminal drives only when no
-    /// other terminal does, and then one of them does (`sc_db::pick_driver`).
+    /// other terminal does, and then one of them does (`craft_db::pick_driver`).
     fn drivers(&self, mods: &[ModData], k: usize) -> Vec<Drv> {
         let m = &mods[k];
         let top = k == 0;
@@ -384,7 +384,7 @@ impl<'a> Model<'a> {
                 // not preferred. The rule is exact for the ports of the top and per module
                 // below it.
                 let port = top && matches!(v, Drv::Port(_));
-                terms.push((ix, v, sc_db::Terminal { id, role, port }));
+                terms.push((ix, v, craft_db::Terminal { id, role, port }));
             }
         };
         for &p in &m.ports {
@@ -397,8 +397,10 @@ impl<'a> Model<'a> {
         for &inst in &m.insts {
             if let Some(master) = self.master(inst) {
                 for &pin in self.pins_of(inst) {
-                    let name =
-                        sc_core::names::NameLookup::name(self.d, *self.d.pins.port.get(pin.raw()));
+                    let name = craft_core::names::NameLookup::name(
+                        self.d,
+                        *self.d.pins.port.get(pin.raw()),
+                    );
                     let Ok(ix) = master
                         .pins
                         .binary_search_by(|mp| mp.name.as_str().cmp(name))
@@ -449,7 +451,7 @@ impl<'a> Model<'a> {
         }
         weak.sort_by_key(|w| w.0);
         for run in weak.chunk_by(|a, b| a.0 == b.0) {
-            let picked = sc_db::pick_driver(false, run.iter().map(|w| w.2));
+            let picked = craft_db::pick_driver(false, run.iter().map(|w| w.2));
             if let Some(w) = run.iter().find(|w| Some(w.2.id) == picked) {
                 driver[w.0] = w.1;
             }

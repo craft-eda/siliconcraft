@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sc_kernel::{Job, run_at};
+use craft_kernel::{Job, run_at};
 use sc_power::{Group, PowerKnobs, analyse, propagate};
 use sc_timing::Scenario;
 
@@ -119,7 +119,7 @@ fn load() -> String {
 /// One timed run of `analyse` at `threads` threads; the first round prints the totals and notes.
 fn power_round(
     timer: &mut sc_timing::Timer,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     acts: &sc_power::Activities,
     threads: usize,
     round: usize,
@@ -219,8 +219,8 @@ fn measure(threads: usize, design: Design, power: bool) {
         let dir = std::path::Path::new(&dir);
         let v = std::fs::read_to_string(dir.join("netlist.v")).unwrap();
         let sdc = std::fs::read_to_string(dir.join("flow.sdc")).unwrap();
-        let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
-        let mut db = sc_db::Db::new();
+        let (netlist, _) = craft_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         t.set_libs(common::sky130().clone()).unwrap();
         sc_io::verilog::load(&[netlist], Some("ibex_minimal_synth"), &mut t).unwrap();
@@ -386,7 +386,7 @@ fn write_tree(t: &Tree, s: &mut String) {
 /// A backward SAIF file with an entry for every net of the top module, in the instance
 /// hierarchy of the `/` of the names: `TC` from the index, the times add up to the duration. A bit
 /// net is written in the bus form.
-fn saif_of_every_net(d: &sc_db::Design) -> String {
+fn saif_of_every_net(d: &craft_db::Design) -> String {
     let mut root = Tree::default();
     for i in 0..d.nets.len() {
         let Some(name) = sc_power::annotation::net_name(d, i) else {
@@ -425,8 +425,8 @@ fn measure_saif(threads: usize, wide: bool) {
             return;
         };
         let v = std::fs::read_to_string(std::path::Path::new(&dir).join("netlist.v")).unwrap();
-        let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
-        let mut db = sc_db::Db::new();
+        let (netlist, _) = craft_verilog::read::read(v.as_bytes(), "netlist.v").unwrap();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         t.set_libs(common::sky130().clone()).unwrap();
         sc_io::verilog::load(&[netlist], Some("ibex_minimal_synth"), &mut t).unwrap();
@@ -556,7 +556,7 @@ fn hier_netlist(m: usize, w: usize) -> String {
     v
 }
 
-/// The module-boundary join (`sc_db::hier::join_nets`, parallel, one class lookup for each net of the
+/// The module-boundary join (`craft_db::hier::join_nets`, parallel, one class lookup for each net of the
 /// design) of a hierarchical design, and the whole match of a one-entry file on it:
 /// `SC_POWER_HIER` modules (2000 by default) of `SC_POWER_HIER_WIDTH` inverters (100). It prints
 /// each step, three rounds. Run alone: `cargo nextest run -p sc-power --run-ignored only
@@ -570,8 +570,8 @@ fn measure_hier(threads: usize) {
     };
     let (m, w) = (var("SC_POWER_HIER", 2000), var("SC_POWER_HIER_WIDTH", 100));
     let v = hier_netlist(m, w);
-    let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "hier.v").unwrap();
-    let mut db = sc_db::Db::new();
+    let (netlist, _) = craft_verilog::read::read(v.as_bytes(), "hier.v").unwrap();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_libs(common::sky130().clone()).unwrap();
     sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
@@ -592,10 +592,10 @@ fn measure_hier(threads: usize) {
         let load0 = load();
         let (out, _) = run_at(threads, || {
             let t0 = std::time::Instant::now();
-            let prefix = sc_db::hier::module_prefixes(d).unwrap();
+            let prefix = craft_db::hier::module_prefixes(d).unwrap();
             let t_prefix = t0.elapsed().as_secs_f64();
             let t1 = std::time::Instant::now();
-            let classes = sc_db::hier::join_nets(d, &prefix);
+            let classes = craft_db::hier::join_nets(d, &prefix);
             let t_join = t1.elapsed().as_secs_f64();
             let t2 = std::time::Instant::now();
             let mut roots = 0_u64;

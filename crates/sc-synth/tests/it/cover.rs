@@ -16,22 +16,22 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Severity;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, name_key};
-use sc_check::{CheckOpts, CutPoint, check_comb, comb_cut, pair};
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, LibCellId};
-use sc_db::library::{
+use craft_api::diag::Severity;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, name_key};
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, LibCellId};
+use craft_db::library::{
     DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, PinDirection,
     PinUse, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::Job;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{OpId, OpKind, OpSpec, ValueId, VerifyOptions, WordIr, verify};
+use sc_check::{CheckOpts, CutPoint, check_comb, comb_cut, pair};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_sat::{BatSolver, Budget};
 use sc_synth::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
 use sc_synth::{Cover, DontUse, LowerOpts, MatchLib, cover, cover_passes, enumerate_priced, lower};
-use sc_word::{OpId, OpKind, OpSpec, ValueId, VerifyOptions, WordIr, verify};
 
 // ---- helpers ----------------------------------------------------------------------------------
 
@@ -61,7 +61,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -92,6 +92,8 @@ fn sky_lib() -> &'static MatchLib {
 
 fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,
@@ -104,16 +106,16 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
         fanout_load: None,
         function,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -141,10 +143,10 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -171,15 +173,17 @@ fn libset(mut masters: Vec<Master>) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -746,12 +750,12 @@ fn constants_and_wires_need_no_cell() {
     let a = ir
         .nodes_of(m)
         .into_iter()
-        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::Input)
+        .find(|n| ir.node_kind(*n) == craft_bit::NodeKind::Input)
         .unwrap();
     let wire_node = ir
         .nodes_of(m)
         .into_iter()
-        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::And)
+        .find(|n| ir.node_kind(*n) == craft_bit::NodeKind::And)
         .unwrap();
     assert_eq!(
         c.driver(Lit::new(wire_node, false)),
@@ -837,7 +841,7 @@ fn a_flagged_cell_alone_is_syn0405_and_is_named_with_its_reason() {
 
 #[test]
 fn a_special_purpose_cell_alone_is_syn0407_and_a_mix_stays_syn0405() {
-    use sc_db::library::SpecialRole;
+    use craft_db::library::SpecialRole;
     let build = |flagged: bool| {
         let mut x = comb("xor2_1", 9.0, 2, XOR2);
         x.special = vec![SpecialRole::Isolation];
@@ -1013,9 +1017,9 @@ fn measure() {
     let mut circuits = vec![("lowered 16-bit adder".to_owned(), lowered_adder(16))];
     if let Ok(path) = std::env::var("SC_COVER_AIG") {
         let bytes = std::fs::read(&path).unwrap();
-        let aig = sc_bit::aiger::read(&bytes, &path).unwrap();
+        let aig = craft_bit::aiger::read(&bytes, &path).unwrap();
         let mut ir = BitIr::new();
-        let (m, _) = sc_bit::aiger::aig_to_module(&aig, &mut ir, "top").unwrap();
+        let (m, _) = craft_bit::aiger::aig_to_module(&aig, &mut ir, "top").unwrap();
         circuits.push((format!("AIGER {path}"), (ir, m)));
     }
     for (name, (ir, m)) in circuits {
@@ -1025,7 +1029,7 @@ fn measure() {
             .filter(|n| {
                 matches!(
                     ir.node_kind(*n),
-                    sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+                    craft_bit::NodeKind::And | craft_bit::NodeKind::Xor
                 )
             })
             .count();
@@ -1073,12 +1077,12 @@ fn a_wire_feeds_a_gate_and_an_inverter() {
     let a = ir
         .nodes_of(m)
         .into_iter()
-        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::Input)
+        .find(|n| ir.node_kind(*n) == craft_bit::NodeKind::Input)
         .unwrap();
     let w = ir
         .nodes_of(m)
         .into_iter()
-        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::And)
+        .find(|n| ir.node_kind(*n) == craft_bit::NodeKind::And)
         .unwrap();
     for g in &cv.gates {
         assert!(g.inputs.iter().all(|l| l.node() != w), "{g:?}");
@@ -1092,7 +1096,7 @@ fn a_wire_feeds_a_gate_and_an_inverter() {
 }
 
 /// A module `top` with `o = (a ^ b) & c` and the XOR node.
-fn xor_below_and() -> (BitIr, BModuleId, sc_bit::NodeId) {
+fn xor_below_and() -> (BitIr, BModuleId, craft_bit::NodeId) {
     let (ir, m) = small(|ir, m, [a, b, c]| {
         let x = ir.xor(m, a, b, None).unwrap();
         vec![ir.and(m, x, c, None).unwrap()]
@@ -1100,7 +1104,7 @@ fn xor_below_and() -> (BitIr, BModuleId, sc_bit::NodeId) {
     let x = ir
         .nodes_of(m)
         .into_iter()
-        .find(|n| ir.node_kind(*n) == sc_bit::NodeKind::Xor)
+        .find(|n| ir.node_kind(*n) == craft_bit::NodeKind::Xor)
         .unwrap();
     (ir, m, x)
 }
@@ -1170,7 +1174,7 @@ fn a_cell_with_variables_out_of_pin_order_gets_its_inputs_by_pin() {
     let c_lit = ir
         .nodes_of(m)
         .into_iter()
-        .filter(|n| ir.node_kind(*n) == sc_bit::NodeKind::Input)
+        .filter(|n| ir.node_kind(*n) == craft_bit::NodeKind::Input)
         .nth(2)
         .map(|n| Lit::new(n, false))
         .unwrap();
@@ -1304,15 +1308,15 @@ fn cuts_of_another_ir_are_syn0408_and_name_the_nodes() {
     let cuts = enumerate_priced(&ir, m, 2, 1, lib);
     // The edit: node 4 reads the inputs again, so the visit reaches it before `x` and `y`.
     ir.set_fanin(
-        sc_bit::NodeId::new(4),
+        craft_bit::NodeId::new(4),
         1,
-        Lit::new(sc_bit::NodeId::new(2), false),
+        Lit::new(craft_bit::NodeId::new(2), false),
     )
     .unwrap();
     ir.set_fanin(
-        sc_bit::NodeId::new(4),
+        craft_bit::NodeId::new(4),
         0,
-        Lit::new(sc_bit::NodeId::new(1), false),
+        Lit::new(craft_bit::NodeId::new(1), false),
     )
     .unwrap();
     let e = cover(&ir, m, &cuts, lib).unwrap_err();
@@ -1349,10 +1353,10 @@ fn two_input_andnot_and_xnor_are_covered_with_the_reference_dont_use() {
 
 // ---- origins ----------------------------------------------------------------------------------
 
-fn is_gate(ir: &BitIr, n: sc_bit::NodeId) -> bool {
+fn is_gate(ir: &BitIr, n: craft_bit::NodeId) -> bool {
     matches!(
         ir.node_kind(n),
-        sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+        craft_bit::NodeKind::And | craft_bit::NodeKind::Xor
     )
 }
 

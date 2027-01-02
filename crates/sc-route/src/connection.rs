@@ -26,7 +26,7 @@
 use crate::grid::{GIdx, RouteGrid};
 use crate::maze::GVia;
 use crate::pattern::{GridRun, merge_runs};
-use sc_core::dsu::Dsu;
+use craft_core::dsu::Dsu;
 
 /// What stays of a stored route when its overflowed connections are ripped up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -116,13 +116,13 @@ fn a_failed_read_gives_no_record() {
 
 #[test]
 fn a_design_without_a_library_or_top_cannot_be_read() {
-    let db = sc_db::Db::new();
+    let db = craft_db::Db::new();
     let (_dir, f) = upf("upf_version 3.1\n");
     let e = read_upf(&db.snapshot().design, &[f]).unwrap_err();
     assert_eq!(e[0].code().as_str(), "PWI0003");
 }
 
-fn codes(e: &[sc_api::diag::Diagnostic]) -> Vec<&str> {
+fn codes(e: &[craft_api::diag::Diagnostic]) -> Vec<&str> {
     e.iter().map(|d| d.code().as_str()).collect()
 }
 

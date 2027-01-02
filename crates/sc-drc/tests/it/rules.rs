@@ -1,6 +1,6 @@
 //! One hand-made layout per rule kind with a violation, and its fixed version.
 
-use sc_db::library::{
+use craft_db::library::{
     CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEnclosure,
     CutEnclosureKind, CutSpacing, CutSpacingTable, CutTableEntry, Enclosure, EnclosureSide,
     EolEndToEnd, EolKeepOut, EolSpacing, MinEnclosedArea, MinStep, MinimumCut, ParallelEdge,
@@ -119,7 +119,7 @@ fn a_small_overlap_of_one_net_is_non_sufficient_metal() {
     assert_eq!(check(&t, &bridged), []);
 }
 
-fn prl(r: &mut [sc_db::library::LayerRules]) {
+fn prl(r: &mut [craft_db::library::LayerRules]) {
     r[0].spacing_tables.push(SpacingTable::ParallelRunLength {
         lengths: vec![0, 500],
         widths: vec![0, 300],
@@ -239,7 +239,7 @@ fn metal_in_front_of_a_line_end_breaks_the_end_of_line_rule() {
 #[test]
 fn a_parallel_edge_clause_needs_metal_beside_the_line_end() {
     let rule = |two_edges| {
-        move |r: &mut [sc_db::library::LayerRules]| {
+        move |r: &mut [craft_db::library::LayerRules]| {
             r[0].spacing.push(Spacing {
                 min: 150,
                 rule: SpacingRule::EndOfLine {
@@ -291,7 +291,7 @@ fn the_edge_facing_a_short_wire_may_be_longer_than_the_space_between_them() {
     );
 }
 
-fn cut_rule(min: i32, center_to_center: bool) -> impl FnOnce(&mut [sc_db::library::LayerRules]) {
+fn cut_rule(min: i32, center_to_center: bool) -> impl FnOnce(&mut [craft_db::library::LayerRules]) {
     move |r| {
         r[1].spacing.push(Spacing {
             min,
@@ -574,7 +574,7 @@ fn metal_in_the_keep_out_of_a_line_end() {
             forward: 200,
             except_within: None,
             corner_only: false,
-            clauses: sc_db::library::KeepOutClauses::default(),
+            clauses: craft_db::library::KeepOutClauses::default(),
         });
     });
     let bad = [
@@ -639,7 +639,7 @@ fn a_concave_corner_on_a_rectangles_only_layer() {
     assert_eq!(check(&t, &[wire(M1, 1, 0, 0, 1000, 100)]), []);
 }
 
-fn classes(r: &mut sc_db::library::LayerRules, default: i32) {
+fn classes(r: &mut craft_db::library::LayerRules, default: i32) {
     r.cut_classes = vec![CutClass {
         name: "a".to_owned(),
         width: 100,
@@ -722,7 +722,7 @@ fn a_via_on_wide_metal_under_a_minimum_cut_rule() {
 }
 
 /// The distance from a point to a rectangle (largest of the two axes).
-fn cheb(p: sc_core::geom::Point, r: sc_core::geom::Rect) -> i32 {
+fn cheb(p: craft_core::geom::Point, r: craft_core::geom::Rect) -> i32 {
     let dx = (r.lo.x - p.x).max(p.x - r.hi.x).max(0);
     let dy = (r.lo.y - p.y).max(p.y - r.hi.y).max(0);
     dx.max(dy)

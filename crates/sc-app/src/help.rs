@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use sc_api::command::{CommandKind, CommandMeta, ExampleKind, Stability};
-use sc_api::knob::{KnobClass, KnobDef, KnobType, KnobValue};
+use craft_api::command::{CommandKind, CommandMeta, ExampleKind, Stability};
+use craft_api::knob::{KnobClass, KnobDef, KnobType, KnobValue};
 
 use crate::registry::Registry;
 
@@ -485,7 +485,7 @@ fn knob_class_text(c: KnobClass) -> &'static str {
     }
 }
 
-use sc_api::knob::in_namespace;
+use craft_api::knob::in_namespace;
 
 fn knob_item(k: &KnobDef) -> Item {
     let mut lines = vec![k.doc.trim().to_owned()];
@@ -637,7 +637,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
             ],
         });
     }
-    let names = |fs: &[sc_api::fact::Fact]| {
+    let names = |fs: &[craft_api::fact::Fact]| {
         if fs.is_empty() {
             "none".to_owned()
         } else {
@@ -765,7 +765,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
     Some(Page { sections })
 }
 
-fn fact_names(facts: &[sc_api::fact::Fact]) -> String {
+fn fact_names(facts: &[craft_api::fact::Fact]) -> String {
     if facts.is_empty() {
         "none".to_owned()
     } else {
@@ -777,8 +777,8 @@ fn fact_names(facts: &[sc_api::fact::Fact]) -> String {
     }
 }
 
-fn check_text(c: sc_pass::CheckKind) -> String {
-    use sc_pass::{CheckKind, InPassRule, OutputBy};
+fn check_text(c: craft_pass::CheckKind) -> String {
+    use craft_pass::{CheckKind, InPassRule, OutputBy};
     match c {
         CheckKind::Output {
             by: OutputBy::Simulate { patterns },
@@ -818,7 +818,7 @@ fn run_by_blocks(commands: &[&str], hosts: &[crate::passes::Host]) -> Vec<Block>
 /// The page of pass `name`.
 #[allow(clippy::too_many_lines, reason = "one block per section of the page")]
 fn pass_page(reg: &Registry, name: &str) -> Option<Page> {
-    use sc_pass::Units;
+    use craft_pass::Units;
     let row = crate::passes::all_passes()
         .into_iter()
         .find(|r| r.meta.name == name)?;
@@ -1030,7 +1030,7 @@ fn knob_page(reg: &Registry, name: &str) -> Option<Page> {
     ];
     let readers: Vec<String> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
         .filter(|m| m.knobs.iter().any(|ns| in_namespace(&k.name, ns)))
         .map(|m| m.id.to_owned())
         .collect();
@@ -1138,7 +1138,7 @@ pub fn knob(reg: &Registry, name: &str, fmt: Format) -> Option<String> {
 pub fn command_list(reg: &Registry, fmt: Format) -> String {
     let metas: Vec<CommandMeta> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
         .collect();
     match fmt {
         Format::Text { width, bold, color } => {
@@ -1200,7 +1200,7 @@ pub fn knob_list(reg: &Registry, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn reg() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()

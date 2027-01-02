@@ -1,9 +1,9 @@
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_tiles::{Archive, BuildOptions, build};
 
 use crate::build::{Placed, design, grid_instances};
 
-fn archive_bytes(d: &sc_db::Design, threads: usize) -> Vec<u8> {
+fn archive_bytes(d: &craft_db::Design, threads: usize) -> Vec<u8> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()

@@ -2,17 +2,17 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::command::CommandKind;
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_kernel::Ctx;
+use craft_api::command::CommandKind;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
 use crate::Registry;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 pub(super) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -42,7 +42,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
 
 /// sky130 loaded, the netlist `v` and the constraints `s` read.
 pub(super) fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -51,14 +51,14 @@ pub(super) fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &s
         .collect();
     cells.sort();
     let sclib = dir.join("hd.sclib").display().to_string();
-    let mut ctx = Ctx::new(sc_db::Db::new());
+    let mut ctx = Ctx::new(craft_db::Db::new());
     for d in LibFitKnobs::defs()
         .into_iter()
         .chain(LibSyntheticKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
-        .chain([sc_kernel::backend_knob("sta")])
+        .chain([craft_kernel::backend_knob("sta")])
     {
         ctx.env.knobs.insert(d.name, d.default);
     }
@@ -130,9 +130,12 @@ fn adopt_report_user_data_and_remove() {
     let mut ctx = session(&reg, dir.path());
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+        craft_api::knob::KnobValue::Str("sdc".to_owned()),
     );
-    let before = sc_db::view::view(&ctx.db.snapshot().design, sc_db::view::ViewOpts::default());
+    let before = craft_db::view::view(
+        &ctx.db.snapshot().design,
+        craft_db::view::ViewOpts::default(),
+    );
 
     // The report needs a record.
     let e = run(&reg, "cts.report", &mut ctx, json!({})).unwrap_err();
@@ -212,7 +215,7 @@ fn adopt_report_user_data_and_remove() {
     assert_eq!(rec.state(), &sc_ctree::State::Absent);
     assert_eq!(rec.user().groups[0].pins, ["f0/CLK", "f1/CLK"]);
     // No clock buffer is left and every register is on the clock net.
-    let after = sc_db::view::view(&d, sc_db::view::ViewOpts::default());
+    let after = craft_db::view::view(&d, craft_db::view::ViewOpts::default());
     let lines = &after["clock_tree"];
     assert!(lines.iter().all(|l| !l.contains("clkbuf")), "{lines:?}");
     assert_eq!(lines.iter().filter(|l| l.contains("CLK=clk")).count(), 4);
@@ -228,7 +231,7 @@ fn adopt_report_user_data_and_remove() {
 /// `CTR0305` and the error of the timer.
 #[test]
 fn the_report_gives_the_latency_of_the_timing_queries() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
@@ -295,7 +298,7 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
 /// counted once.
 #[test]
 fn the_report_splits_the_latest_latency_by_role() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());
@@ -383,7 +386,7 @@ fn write_gated(dir: &std::path::Path) -> (String, String) {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
 fn each_tree_reports_the_latency_of_its_own_sinks() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let (v, s) = write_gated(dir.path());
@@ -471,7 +474,7 @@ fn each_tree_reports_the_latency_of_its_own_sinks() {
 
 /// An adopted tree on propagated clocks.
 fn propagated(reg: &Registry, dir: &std::path::Path) -> Ctx {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let mut ctx = session(reg, dir);
     run(reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     ctx.env.knobs.insert(
@@ -973,7 +976,7 @@ fn the_nodes_of_a_tree_refuse_what_they_cannot_do_with_their_codes() {
         assert!(e.message.contains(text), "{id} {p}: {}", e.message);
     }
     // A design with no record has no tree.
-    let mut none = Ctx::new(sc_db::Db::new());
+    let mut none = Ctx::new(craft_db::Db::new());
     let e = err_of(
         &reg,
         "design.find",
@@ -999,7 +1002,7 @@ fn the_figures_alone_are_the_figures_of_the_report_without_the_clock_network() {
     // A timer that cannot be built does not matter: the timer is not read.
     ctx.env.knobs.insert(
         "timing.wire".to_owned(),
-        sc_api::knob::KnobValue::Str("steiner".to_owned()),
+        craft_api::knob::KnobValue::Str("steiner".to_owned()),
     );
     let _ = codes(&mut ctx);
     let fig = run(&reg, "cts.report", &mut ctx, json!({"figures_only": true})).unwrap();
@@ -1035,7 +1038,7 @@ fn ideal_clocks_are_a_note_and_a_reason_not_a_flat_histogram() {
     let mut ctx = session(&reg, dir.path());
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+        craft_api::knob::KnobValue::Str("sdc".to_owned()),
     );
     run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     let _ = codes(&mut ctx);
@@ -1083,7 +1086,7 @@ fn a_list_of_too_many_pins_is_refused_with_its_code() {
     let mut ctx = propagated(&reg, dir.path());
     let all = run(&reg, "timing.clock_latency", &mut ctx, json!({})).unwrap();
     let pin = all["sinks"][0]["pin"].as_str().unwrap().to_owned();
-    let limits = |max_page| sc_kernel::QueryLimits {
+    let limits = |max_page| craft_kernel::QueryLimits {
         max_page,
         max_scan: 2000,
         max_text: 4096,
@@ -1132,7 +1135,7 @@ fn a_list_of_too_many_pins_is_refused_with_its_code() {
 /// about propagation: no note and no reason with propagated clocks.
 #[test]
 fn a_scope_without_register_sinks_is_not_called_ideal() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let (v, s) = write_gated(dir.path());
@@ -1171,7 +1174,7 @@ fn a_scope_without_register_sinks_is_not_called_ideal() {
     let mut ideal = session_with(&reg, dir.path(), &v, &s);
     ideal.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+        craft_api::knob::KnobValue::Str("sdc".to_owned()),
     );
     run(&reg, "cts.adopt", &mut ideal, json!({})).unwrap();
     let rep = run(
@@ -1194,11 +1197,11 @@ fn ideal_clock_pins_are_a_note_with_their_count() {
     let mut ctx = session(&reg, dir.path());
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+        craft_api::knob::KnobValue::Str("sdc".to_owned()),
     );
     ctx.env.knobs.insert(
         "timing.clocks".to_owned(),
-        sc_api::knob::KnobValue::Str("sdc".to_owned()),
+        craft_api::knob::KnobValue::Str("sdc".to_owned()),
     );
     run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
     let _ = codes(&mut ctx);
@@ -1661,7 +1664,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
     assert!(capped.segments.len() < whole.segments.len());
     // The aggregates are the same at one thread and at four.
     let mut build = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || {
+        craft_kernel::pool::run_at(threads, || {
             let mut t = crate::timing::timer(&mut ctx).unwrap();
             format!(
                 "{:?}",
@@ -1673,7 +1676,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
     assert_eq!(build(1), build(4));
     // The same bytes at one thread and at four.
     let bytes = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || {
+        craft_kernel::pool::run_at(threads, || {
             let g = super::tiles::NodeGrid::new(&tree).unwrap();
             let t = super::tiles::render(
                 &rec,
@@ -1722,7 +1725,7 @@ fn ticks_include_the_extreme_sinks() {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
 fn an_open_node_keeps_its_sinks_and_what_was_opened_stays_open() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let (v, s) = write_gated(dir.path());
@@ -1898,7 +1901,7 @@ fn a_clock_gate_names_its_enable_and_test_pins_from_the_library() {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
 fn a_network_joins_the_trees_at_the_gates() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let (v, s) = write_gated(dir.path());
@@ -2083,7 +2086,7 @@ fn the_networks_and_their_composition_are_made_once() {
     assert_eq!(cache.built(), 2);
     // A second request does not compose again: `make` is not called.
     let second = cache
-        .net(root, || -> Result<Net, sc_api::diag::Diagnostic> {
+        .net(root, || -> Result<Net, craft_api::diag::Diagnostic> {
             panic!("the composition was made again")
         })
         .unwrap();
@@ -2169,8 +2172,8 @@ fn the_caps_of_a_tile_thin_all_trees_alike() {
     reason = "small indices of a made-up tree"
 )]
 fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
-    use sc_core::geom::Point;
-    use sc_core::id::{NetId, PinId, PortId};
+    use craft_core::geom::Point;
+    use craft_core::id::{NetId, PinId, PortId};
     use sc_ctree::Obj;
     use sc_ctree::record::{NONE, NodeData, Role, TreeMeta};
     let node = |role, parent, pin: u32| NodeData {
@@ -2226,11 +2229,11 @@ fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
             )
         })
         .collect();
-    let one = sc_kernel::pool::run_at(1, || {
+    let one = craft_kernel::pool::run_at(1, || {
         format!("{:?}", super::cut::TreeAgg::build(&tree, arrivals.clone()))
     })
     .unwrap();
-    let four = sc_kernel::pool::run_at(4, || {
+    let four = craft_kernel::pool::run_at(4, || {
         format!("{:?}", super::cut::TreeAgg::build(&tree, arrivals.clone()))
     })
     .unwrap();
@@ -2248,8 +2251,8 @@ fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
 )]
 fn an_expand_that_opens_more_than_the_bound_is_refused() {
     use super::cut::{CutParams, MAX_BUDGET, Shape, visible};
-    use sc_core::geom::Point;
-    use sc_core::id::{NetId, PinId, PortId};
+    use craft_core::geom::Point;
+    use craft_core::id::{NetId, PinId, PortId};
     use sc_ctree::Obj;
     use sc_ctree::record::{NONE, NodeData, Role, TreeMeta};
     let node = |role, parent, pin: u32| NodeData {
@@ -2309,7 +2312,7 @@ fn an_expand_that_opens_more_than_the_bound_is_refused() {
 /// does; an explicit value wins. `timing.summary` and `cts.report` give the resolved mode.
 #[test]
 fn an_unset_clock_mode_is_propagated_once_the_tree_exists() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = session(&reg, dir.path());

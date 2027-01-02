@@ -1,13 +1,13 @@
 //! The generic pass command, `pass.run`.
 //!
 //! It reads an IR text (the header line says Word, Bit or netlist), runs a pipeline written as in the `pipeline` key of a flow step through
-//! `sc_synth::host` and prints the canonical text. The pass tests of `sc-synth` and `sc-logic`
+//! `sc_synth::host` and prints the canonical text. The pass tests of `sc-synth` and `craft-logic`
 //! run the same host code directly and do not go through these commands.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Code, CodeInfo, Diagnostic, Severity};
-use sc_kernel::Ctx;
-use sc_pass::Pipeline as PipelineText;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Code, CodeInfo, Diagnostic, Severity};
+use craft_kernel::Ctx;
+use craft_pass::Pipeline as PipelineText;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +46,7 @@ pub const CODES: &[CodeInfo] = &[
 
 /// Adds the generic pass command, `pass.run`. It reads an IR text, runs the pipeline of its
 /// `pipeline` param through `sc_synth::host` and prints the canonical text.
-pub fn add_pass_commands(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub fn add_pass_commands(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(PassCmd));
 }
 
@@ -234,7 +234,7 @@ impl Command<Ctx> for PassCmd {
 fn names_a_pass_of_opt(pipeline: &str) -> bool {
     PipelineText::parse(pipeline).is_ok_and(|p| {
         p.items.iter().any(|i| {
-            matches!(i, sc_pass::Item::Pass(s)
+            matches!(i, craft_pass::Item::Pass(s)
                 if sc_opt::host::NETLIST_PASSES.iter().any(|m| m.name == s.name))
         })
     })
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn missing_file_is_pcm0001() {
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let err = PassCmd
             .run(&mut ctx, params("/nonexistent/x.sw", "word(width_reduce)"))
             .expect_err("no such file");
@@ -281,7 +281,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("a.sn");
         std::fs::write(&path, &text).expect("write");
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let p = params(path.to_str().expect("utf8"), "netlist(repair_design)");
         let out = PassCmd.run(&mut ctx, p).expect("runs");
         let notes: Vec<String> = ctx
@@ -326,7 +326,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let bad = dir.join("a.txt");
         std::fs::write(&bad, "hello\n").expect("write");
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let err = PassCmd
             .run(
                 &mut ctx,
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn a_bit_pass_that_needs_the_library_set_gets_the_one_of_the_session() {
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let err = PassCmd
             .run(
                 &mut ctx,
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn netlist_example_runs() {
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let ran = PassCmd
             .run(
                 &mut ctx,
@@ -395,7 +395,7 @@ mod tests {
             ),
         )
         .expect("write");
-        let mut ctx = Ctx::new(sc_db::Db::new());
+        let mut ctx = Ctx::new(craft_db::Db::new());
         let err = PassCmd
             .run(
                 &mut ctx,

@@ -6,22 +6,24 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     DelayKind, Footprint, Function, Library, Master, MasterClass, MasterPin, PinDirection, PinUse,
     SeqKind, Sequential, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
-use sc_kernel::Ctx;
-use sc_pass::run_pass;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
+use craft_kernel::Ctx;
+use craft_pass::run_pass;
 use sc_synth::insert_ties::pick_from;
 use sc_synth::{DontUse, InsertTies, NetlistRefinement, TieKnobs, with_subject};
 use serde_json::json;
 
 fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,
@@ -37,16 +39,16 @@ fn pin(name: &str, dir: PinDirection, function: Option<bool>, cap_ff: f64) -> Ma
             bits: u64::from(v),
         }),
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -74,10 +76,10 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -106,15 +108,17 @@ fn library(mut masters: Vec<Master>) -> Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -252,7 +256,7 @@ fn built(masters: Vec<Master>) -> Built {
     t.set_libs(libset(masters)).unwrap();
     let top = t.add_module("top");
     let sub = t.add_module("sub");
-    t.add_inst(sc_db::ROOT_SCOPE, "u_sub", top, MasterRef::Module(sub))
+    t.add_inst(craft_db::ROOT_SCOPE, "u_sub", top, MasterRef::Module(sub))
         .unwrap();
     let _ = t.commit("built");
     let libs = ctx.db.snapshot().design.libs.clone().unwrap();
@@ -277,19 +281,19 @@ impl Built {
         let net = t.add_const_net(module, value).unwrap();
         // A cell is made in the scope whose path its flat name starts with.
         let d = t.design().clone();
-        let (scope, local) = sc_core::hier_name::scopes(name)
+        let (scope, local) = craft_core::hier_name::scopes(name)
             .find_map(|(prefix, local)| {
                 (0..d.scopes.len())
-                    .map(|i| sc_core::id::ScopeId::new(i + 1))
+                    .map(|i| craft_core::id::ScopeId::new(i + 1))
                     .find(|&s| {
                         d.scopes.owner_of(s) == Some(module)
-                            && d.scopes
-                                .path_of(s)
-                                .is_some_and(|p| sc_core::names::NameLookup::name(&d, p) == prefix)
+                            && d.scopes.path_of(s).is_some_and(|p| {
+                                craft_core::names::NameLookup::name(&d, p) == prefix
+                            })
                     })
                     .map(|s| (s, local))
             })
-            .unwrap_or((sc_core::id::ScopeId::ROOT, name));
+            .unwrap_or((craft_core::id::ScopeId::ROOT, name));
         let inst = t
             .add_inst(scope, local, module, MasterRef::LibCell(cell))
             .unwrap();
@@ -298,14 +302,14 @@ impl Built {
         let _ = t.commit("load");
     }
 
-    fn run(&mut self) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
+    fn run(&mut self) -> Result<serde_json::Value, craft_api::diag::Diagnostic> {
         self.run_with(None)
     }
 
     fn run_with(
         &mut self,
         fault: Option<sc_synth::TieFault>,
-    ) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
+    ) -> Result<serde_json::Value, craft_api::diag::Diagnostic> {
         let mut pass = InsertTies {
             fault,
             ..InsertTies::default()
@@ -333,7 +337,7 @@ impl Built {
         let id = (0..d.insts.len())
             .find(|&i| d.inst_name(i) == inst)
             .unwrap();
-        let pins = d.pins_of(sc_core::id::InstId::new(id));
+        let pins = d.pins_of(craft_core::id::InstId::new(id));
         d.pins.net.get(pins[0].raw()).unwrap()
     }
 
@@ -396,7 +400,7 @@ fn the_tie_output_capacitance_limit_splits_the_loads() {
         let net = t.add_const_net(top, true).unwrap();
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("l{i}"),
                 top,
                 MasterRef::LibCell(cell),
@@ -450,13 +454,13 @@ fn supply_cell(name: &str) -> Master {
 
 impl Built {
     /// Adds an instance of `supply` whose pin `VPWR` is on the constant net of `module`.
-    fn supply(&mut self, module: ModuleId, name: &str, value: bool) -> sc_core::id::PinId {
+    fn supply(&mut self, module: ModuleId, name: &str, value: bool) -> craft_core::id::PinId {
         let cell = self.libs.cell("supply").unwrap();
         let mut t = self.ctx.db.begin();
         let net = t.add_const_net(module, value).unwrap();
         let inst = t
             .add_inst(
-                sc_core::id::ScopeId::ROOT,
+                craft_core::id::ScopeId::ROOT,
                 name,
                 module,
                 MasterRef::LibCell(cell),
@@ -510,7 +514,7 @@ fn a_pin_the_master_lacks_on_a_constant_net_is_still_tied() {
     let net = t.add_const_net(top, true).unwrap();
     let inst = t
         .add_inst(
-            sc_core::id::ScopeId::ROOT,
+            craft_core::id::ScopeId::ROOT,
             "odd",
             top,
             MasterRef::LibCell(cell),
@@ -1013,7 +1017,7 @@ fn a_named_tie_cell_wins_over_the_liberty_flag_but_not_over_the_knob() {
     let notes: Vec<_> = events.into_iter().map(|(_, _, d)| d).collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].code().as_str(), "APP0905");
-    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
+    assert_eq!(notes[0].severity(), craft_api::diag::Severity::Note);
     assert!(
         notes[0].message.contains("tie2") && notes[0].message.contains("Liberty"),
         "{}",
@@ -1038,7 +1042,7 @@ fn run_text(
     cells: &[(&str, &str)],
     dont_use: &[&str],
 ) -> (
-    Result<serde_json::Value, sc_api::diag::Diagnostic>,
+    Result<serde_json::Value, craft_api::diag::Diagnostic>,
     Vec<String>,
 ) {
     let text = format!(
@@ -1103,17 +1107,20 @@ fn a_named_cell_that_a_dont_use_pattern_excludes_is_app0906_on_the_text_library(
 /// Adds the scopes `paths` (parents first) to the top module, and a hierarchy record about them.
 fn record_scopes(b: &mut Built, paths: &[&str]) {
     let mut t = b.ctx.db.begin();
-    let mut ids: std::collections::HashMap<&str, sc_core::id::ScopeId> =
+    let mut ids: std::collections::HashMap<&str, craft_core::id::ScopeId> =
         std::collections::HashMap::new();
     for path in paths {
         let (up, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let parent = ids.get(up).copied().unwrap_or(sc_core::id::ScopeId::ROOT);
+        let parent = ids
+            .get(up)
+            .copied()
+            .unwrap_or(craft_core::id::ScopeId::ROOT);
         let id = t
-            .add_scope(parent, b.top, name, &sc_db::ScopeInfo::default())
+            .add_scope(parent, b.top, name, &craft_db::ScopeInfo::default())
             .unwrap();
         ids.insert(path, id);
     }
-    t.set_extension(Arc::new(sc_db::HierRecord::default().with_rooted(true)))
+    t.set_extension(Arc::new(craft_db::HierRecord::default().with_rooted(true)))
         .unwrap();
     let _ = t.commit("record");
 }
@@ -1185,14 +1192,14 @@ fn nested_blocks_are_one_copy_and_the_cells_are_counted_by_occurrence() {
         let mut t = b.ctx.db.begin();
         for k in 0..2 {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u_mid{k}"),
                 top,
                 MasterRef::Module(mid),
             )
             .unwrap();
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u_in{k}"),
                 mid,
                 MasterRef::Module(inner),
@@ -1200,8 +1207,8 @@ fn nested_blocks_are_one_copy_and_the_cells_are_counted_by_occurrence() {
             .unwrap();
         }
         t.set_top(Some(top)).unwrap();
-        sc_db::set_block(&mut t, "mid").unwrap();
-        sc_db::set_block(&mut t, "inner").unwrap();
+        craft_db::set_block(&mut t, "mid").unwrap();
+        craft_db::set_block(&mut t, "inner").unwrap();
         let _ = t.commit("nest");
     }
     let out = b.run().unwrap();
@@ -1220,7 +1227,7 @@ fn on_constant_net(b: &mut Built, cell: &str, name: &str, pin: &str) {
     let net = t.add_const_net(top, true).unwrap();
     let inst = t
         .add_inst(
-            sc_core::id::ScopeId::ROOT,
+            craft_core::id::ScopeId::ROOT,
             name,
             top,
             MasterRef::LibCell(cell),

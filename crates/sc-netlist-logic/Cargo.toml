@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
-sc-sat = { path = "../sc-sat" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
+craft-sat = { path = "../craft-sat" }

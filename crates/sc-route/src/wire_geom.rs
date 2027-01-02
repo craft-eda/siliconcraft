@@ -23,15 +23,16 @@
 //!
 //! The length in each `GCell` is cut at the `GCell` edges and priced at the rate of its layer
 //! there ([`sc_grid::rates::RateField`]); a run is its width longer than its centre line, as
-//! the extraction takes it. Vias add the resistance of their stack and no capacitance.
+//! the extraction takes it. Vias add the resistance of their stack, and the capacitance of the ends of
+//! the wires and of the landings where the wire data has one ([`sc_grid::rates::ViaCap`]).
 //!
 //! Work: one task per chunk of nets, each net sorted by its own wires; the result is in net
 //! order and the same at any thread count.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_kernel::try_map;
 use sc_grid::rates::RateField;
-use sc_kernel::try_map;
 use sc_steiner::{Lut, SteinerKnobs, steiner};
 
 use crate::grid::RouteGrid;
@@ -192,6 +193,7 @@ fn tree_net(
         .collect();
     for _ in at {
         rc.r_kohm += pin_stack(field, h_layer(grid));
+        rc.c_ff += field.pin_stack_ff(h_layer(grid));
     }
     let tree = steiner(&pts, knobs, lut);
     let [h, v] = grid.lowest();
@@ -211,6 +213,7 @@ fn tree_net(
             add_segment(rc, field, v, false, bx, (ay, by));
         }
         if ax != bx && ay != by {
+            rc.c_ff += field.stack_ff(h, v, [true; 2]);
             let (lo, hi) = (h.min(v), h.max(v));
             for l in lo..hi {
                 rc.r_kohm += field.layers()[l].via_up_kohm;
@@ -578,6 +581,7 @@ fn sum_stacks(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut Net
         {
             if k < q {
                 rc.r_kohm += stack(field, runs[k].layer, runs[q].layer);
+                rc.c_ff += field.stack_ff(runs[k].layer, runs[q].layer, [true; 2]);
                 let (h, v) = if runs[k].horizontal { (k, q) } else { (q, k) };
                 let at = if runs[k].horizontal == runs[q].horizontal {
                     (runs[k].across, runs[k].span.0)
@@ -589,6 +593,7 @@ fn sum_stacks(layout: &Layout, grid: &RouteGrid, field: &RateField, rc: &mut Net
         }
         for p in &runs[k].pins {
             rc.r_kohm += pin_stack(field, runs[k].layer);
+            rc.c_ff += field.pin_stack_ff(runs[k].layer);
             let (x, y) = if runs[k].horizontal {
                 (p.0, p.1)
             } else {

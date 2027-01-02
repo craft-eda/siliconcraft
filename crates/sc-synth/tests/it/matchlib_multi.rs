@@ -10,9 +10,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{
     ArcKind, FnVar, Function, Master, MasterClass, MasterPin, Nldm, PinDirection, PinUse, Sense,
     TimingArc,
 };

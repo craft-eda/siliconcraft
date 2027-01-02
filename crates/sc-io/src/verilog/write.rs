@@ -30,10 +30,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::{BusKind, Design, MasterRef, PortDir};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::{BusKind, Design, MasterRef, PortDir};
 
 use super::constructs::CONSTRUCTS;
 use super::scan::ends_escaped;
@@ -42,7 +42,7 @@ use crate::codes::{
 };
 use crate::coverage::lookup;
 
-/// The Supported rows of [`sc_verilog::CONSTRUCTS`] that the writer emits.
+/// The Supported rows of [`craft_verilog::CONSTRUCTS`] that the writer emits.
 pub const WRITTEN: &[(&str, &str)] = &[
     ("keyword", "module"),
     ("keyword", "endmodule"),
@@ -85,7 +85,7 @@ fn is_simple(name: &str) -> bool {
 
 /// The name as a Verilog identifier: plain, or escaped with a trailing space. The whole flat
 /// name of an instance is one escaped identifier (`\r/b `): the separator of the flat form is
-/// defined by `sc_core::hier_name` and is not written or split here (design page "Names and
+/// defined by `craft_core::hier_name` and is not written or split here (design page "Names and
 /// buses", `design/platform/names-and-buses.mdx`).
 pub(super) fn ident(name: &str) -> Res<String> {
     if name.is_empty() || name.bytes().any(ends_escaped) {
@@ -164,7 +164,7 @@ fn module_order(d: &Design, top: ModuleId, rows: &[Rows]) -> Vec<ModuleId> {
             .collect()
     };
     let roots = std::iter::once(top).chain((0..d.modules.len()).map(ModuleId::new));
-    sc_db::occurrence::callee_first(roots.filter(|&m| d.modules.is_alive(m)).collect(), children)
+    craft_db::occurrence::callee_first(roots.filter(|&m| d.modules.is_alive(m)).collect(), children)
 }
 
 /// A port name with its rows: a scalar or one vector.
@@ -201,7 +201,7 @@ struct ModView<'a> {
     inferred: HashMap<std::borrow::Cow<'a, str>, (i32, i32)>,
 }
 
-fn port_err(code: sc_api::diag::Code, m: &str, name: &str, why: &str) -> Diagnostic {
+fn port_err(code: craft_api::diag::Code, m: &str, name: &str, why: &str) -> Diagnostic {
     Diagnostic::new(code, format!("port `{name}` of module `{m}`: {why}"))
 }
 
@@ -387,7 +387,7 @@ impl<'a> ModView<'a> {
                     parts.push(if first == msb && last == lsb {
                         id
                     } else if first == last {
-                        sc_core::names::bus_bit_name(&id, first)
+                        craft_core::names::bus_bit_name(&id, first)
                     } else {
                         format!("{id}[{first}:{last}]")
                     });
@@ -484,7 +484,7 @@ fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
 }
 
 /// The master of a library cell of the design, or `VLG0204`.
-fn lib_master(d: &Design, c: LibCellId) -> Res<&sc_db::library::Master> {
+fn lib_master(d: &Design, c: LibCellId) -> Res<&craft_db::library::Master> {
     match &d.libs {
         Some(l) if c.raw() < l.cell_count() => Ok(l.master(c)),
         Some(_) => Err(Diagnostic::new(
@@ -723,7 +723,7 @@ impl LibBuses {
         Ok(buses.as_slice())
     }
 
-    fn build(master: &sc_db::library::Master) -> Vec<(String, Vec<String>)> {
+    fn build(master: &craft_db::library::Master) -> Vec<(String, Vec<String>)> {
         let pin = |ix: usize| master.pins[ix].name.clone();
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         let mut held: HashSet<usize> = HashSet::new();
@@ -883,8 +883,8 @@ fn write_inst(
 mod tests {
     use std::collections::BTreeSet;
 
+    use craft_db::{Db, Design, PortDir};
     use proptest::prelude::*;
-    use sc_db::{Db, Design, PortDir};
 
     use super::*;
     use crate::verilog::load::tests::{db_with_libs, netlists};
@@ -1138,7 +1138,7 @@ endmodule";
         let name = "a\u{a0}b";
         let d = txn_design(|t| {
             let m = t.add_module("m");
-            t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
+            t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap();
             t.set_top(Some(m)).unwrap();
         });
         let text = write(&d).unwrap();
@@ -1155,7 +1155,7 @@ endmodule";
         let top = t.add_module("top");
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "u",
                 top,
                 MasterRef::LibCell(LibCellId::new(0)),
@@ -1173,16 +1173,16 @@ endmodule";
 
     /// A design with modules `top` and `other` and an instance of `other` in `top`. Its pin is
     /// connected to a net of `top` when `own`, otherwise to a net of `other`.
-    fn pin_net_design(own: bool) -> (Design, sc_core::id::NetId) {
+    fn pin_net_design(own: bool) -> (Design, craft_core::id::NetId) {
         let mut db = Db::new();
         let mut t = db.begin();
         let top = t.add_module("top");
         let other = t.add_module("other");
         let net = t
-            .add_net(sc_db::ROOT_SCOPE, "n", if own { top } else { other })
+            .add_net(craft_db::ROOT_SCOPE, "n", if own { top } else { other })
             .unwrap();
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(other))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(other))
             .unwrap();
         let pin = t.add_pin(inst, "a").unwrap();
         t.connect(pin, Some(net)).unwrap();
@@ -1246,7 +1246,7 @@ endmodule";
         );
         let d = db.snapshot().design;
         let id = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.net_name(n) == "<const0>")
             .unwrap();
         let mut t = db.begin();
@@ -1264,7 +1264,7 @@ endmodule";
         );
         let d = db.snapshot().design;
         let port = (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
+            .map(craft_core::id::PortId::new)
             .find(|&p| d.name(*d.ports.name.get(p.raw())) == "y")
             .unwrap();
         let own = d.ports.net_of(port).unwrap();
@@ -1272,7 +1272,7 @@ endmodule";
         let module = *d.nets.parent.get(own.raw());
         // The port is bound to a net of another name; the net `y` stays with the driver.
         let mut t = db.begin();
-        let n = t.add_net(sc_db::ROOT_SCOPE, "n", module).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "n", module).unwrap();
         t.connect_port(port, Some(n)).unwrap();
         let _ = t.commit("move the port");
         let err = write(&db.snapshot().design).unwrap_err();
@@ -1287,7 +1287,7 @@ endmodule";
         );
         let d = db.snapshot().design;
         let port = (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
+            .map(craft_core::id::PortId::new)
             .find(|&p| d.name(*d.ports.name.get(p.raw())) == "y")
             .unwrap();
         let n = (0..d.nets.len())
@@ -1321,11 +1321,14 @@ endmodule";
                 .unwrap();
             let top = t.add_module("top");
             let nets: Vec<_> = (0..4)
-                .map(|b| t.add_net_bit(sc_db::ROOT_SCOPE, "a", Some(b), top).unwrap())
+                .map(|b| {
+                    t.add_net_bit(craft_db::ROOT_SCOPE, "a", Some(b), top)
+                        .unwrap()
+                })
                 .collect();
             t.add_bus(top, "a", range.0, range.1, BusKind::Net).unwrap();
             let u = t
-                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+                .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
                 .unwrap();
             for b in order {
                 let pin = t.add_pin_bit(u, "x", Some(b)).unwrap();
@@ -1368,11 +1371,14 @@ endmodule";
             t.add_bus(leaf, "x", 3, 1, BusKind::Port).unwrap();
             let top = t.add_module("top");
             let n: Vec<_> = (0..4)
-                .map(|b| t.add_net_bit(sc_db::ROOT_SCOPE, "a", Some(b), top).unwrap())
+                .map(|b| {
+                    t.add_net_bit(craft_db::ROOT_SCOPE, "a", Some(b), top)
+                        .unwrap()
+                })
                 .collect();
             t.add_bus(top, "a", 3, 0, BusKind::Net).unwrap();
             let u = t
-                .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+                .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
                 .unwrap();
             for b in [1i32, 3, 2] {
                 let p = t.add_pin_bit(u, "x", Some(b)).unwrap();
@@ -1383,7 +1389,7 @@ endmodule";
         assert!(write(&d).unwrap().contains(".x(a[3:1])"));
     }
 
-    fn txn_design(f: impl FnOnce(&mut sc_db::Txn)) -> Design {
+    fn txn_design(f: impl FnOnce(&mut craft_db::Txn)) -> Design {
         let mut db = Db::new();
         let mut t = db.begin();
         f(&mut t);
@@ -1395,7 +1401,7 @@ endmodule";
     fn whitespace_name_rejected() {
         let d = txn_design(|t| {
             let m = t.add_module("m");
-            t.add_net(sc_db::ROOT_SCOPE, "a b", m).unwrap();
+            t.add_net(craft_db::ROOT_SCOPE, "a b", m).unwrap();
             t.set_top(Some(m)).unwrap();
         });
         assert_eq!(write(&d).unwrap_err().code().as_str(), VLG0202.as_str());
@@ -1558,7 +1564,7 @@ endmodule";
         assert!(
             notes
                 .iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{notes:?}"
         );
         let want: BTreeSet<_> = WRITTEN.iter().copied().collect();
@@ -1622,7 +1628,7 @@ endmodule";
     fn has_partial_bus(d: &Design) -> bool {
         (0..d.nets.len())
             .filter(|&i| *d.nets.alive.get(i))
-            .filter(|&i| d.nets.bit_of(sc_core::id::NetId::new(i)).is_some())
+            .filter(|&i| d.nets.bit_of(craft_core::id::NetId::new(i)).is_some())
             .any(|i| {
                 !(0..d.buses.len()).any(|b| {
                     *d.buses.alive.get(b)

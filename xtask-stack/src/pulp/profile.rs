@@ -145,7 +145,7 @@ fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
             "build",
             "--release",
             "-p",
-            "sc-cli",
+            "siliconcraft",
             "--features",
             if alloc { "tracy-alloc" } else { "tracy" },
             "--locked",

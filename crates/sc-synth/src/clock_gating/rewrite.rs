@@ -32,10 +32,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId};
+use craft_kernel::{Job, try_map, try_map_costed};
 use sc_check::CheckOpts;
-use sc_kernel::{Job, try_map, try_map_costed};
 
 use super::ClockGateFault;
 use super::prove::{Verdict, cone_cost, prove};

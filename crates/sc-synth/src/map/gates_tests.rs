@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
 
 use super::read_gates_as_enables;
 

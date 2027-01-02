@@ -34,12 +34,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
+use craft_kernel::{Cx, fail_in};
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{Cx, fail_in};
 use sc_synth::DontUse;
 use sc_timing::stage::StageWire;
 use sc_timing::types::El;
@@ -68,7 +68,7 @@ use crate::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 use sc_timing::{Path, Rules, Timing, TimingKey};
 
 use crate::engine::read::pins;
-use sc_kernel::try_map;
+use craft_kernel::try_map;
 
 /// One buffer inserted by the command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -282,11 +282,11 @@ struct Planner<'a> {
     tr: TimingReady<'a>,
     drc: sc_timing::drc::DrcReady<'a>,
     ix: &'a sc_timing::drc::DrcIndex<'a>,
-    design: &'a sc_db::Design,
-    libs: &'a sc_db::LibSet,
+    design: &'a craft_db::Design,
+    libs: &'a craft_db::LibSet,
     /// The hierarchy index: a net with a terminal of no known direction gets no buffer.
     hier: &'a crate::Hier<'a>,
-    at: &'a dyn sc_db::PlacementView,
+    at: &'a dyn craft_db::PlacementView,
     /// The stage model on the late side: the limits of a stage (load and slews).
     model: &'a sc_timing::stage::StageCalc<'a>,
     /// The same on the early side: the delay a buffer adds to an early path.
@@ -344,30 +344,30 @@ fn final_stop(code: &'static str, left: usize) -> &'static str {
     }
 }
 
-fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
+fn pin_name(d: &craft_db::Design, p: craft_core::id::PinId) -> String {
     let inst = *d.pins.inst.get(p.raw());
     let inst_name = d.inst_name(inst);
-    let port_name = sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
-    if let Ok(s) = sc_core::hier_name::seg(port_name) {
+    let port_name = craft_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()));
+    if let Ok(s) = craft_core::hier_name::seg(port_name) {
         let mut out = String::with_capacity(inst_name.len() + 1 + port_name.len());
-        sc_core::hier_name::pin(&mut out, &inst_name, s);
+        craft_core::hier_name::pin(&mut out, &inst_name, s);
         out
     } else {
-        sc_core::hier_name::object_parts(&inst_name, port_name).concat()
+        craft_core::hier_name::object_parts(&inst_name, port_name).concat()
     }
 }
 
-fn mid(a: sc_core::geom::Point, b: sc_core::geom::Point) -> sc_core::geom::Point {
+fn mid(a: craft_core::geom::Point, b: craft_core::geom::Point) -> craft_core::geom::Point {
     let m =
         |p: i32, q: i32| i32::try_from((i64::from(p) + i64::from(q)).div_euclid(2)).unwrap_or(p);
-    sc_core::geom::Point {
+    craft_core::geom::Point {
         x: m(a.x, b.x),
         y: m(a.y, b.y),
     }
 }
 
 impl Planner<'_> {
-    fn leaf_inst(&self, p: sc_core::id::PinId) -> InstId {
+    fn leaf_inst(&self, p: craft_core::id::PinId) -> InstId {
         *self.design.pins.inst.get(p.raw())
     }
 
@@ -438,9 +438,9 @@ impl Planner<'_> {
     fn estimate(
         &self,
         b: &HoldBuf,
-        at: sc_core::geom::Point,
+        at: craft_core::geom::Point,
         sink: sc_timing::stage::LeafPin,
-        sink_at: sc_core::geom::Point,
+        sink_at: craft_core::geom::Point,
         in_slew: f64,
     ) -> Option<sc_buffer::StageEst> {
         let s = [sc_buffer::StageSink {
@@ -639,7 +639,7 @@ impl Planner<'_> {
         cur: &HoldBuf,
         binst: InstId,
         sink: sc_timing::stage::LeafPin,
-        sink_at: sc_core::geom::Point,
+        sink_at: craft_core::geom::Point,
         deficit: f64,
     ) -> Option<(Size, Claim)> {
         let n = pv.len();
@@ -907,7 +907,7 @@ fn edit_hold(
     let mut plans: Vec<BufferPlan> = m.inserts.iter().map(|i| i.plan.clone()).collect();
     plans.sort_by_key(|p| p.net);
     let sizes: Vec<ResizePlan> = m.sizes.iter().map(|s| s.plan).collect();
-    let mut touched: Vec<sc_core::id::ModuleId> =
+    let mut touched: Vec<craft_core::id::ModuleId> =
         plans.iter().flat_map(|p| p.nets.iter().copied()).collect();
     touched.sort_unstable();
     touched.dedup();
@@ -929,7 +929,7 @@ fn edit_hold(
         }
     };
     for &(inst, at) in &applied.buffers {
-        if let Err(e) = txn.place(inst, at, sc_core::geom::Orient::N, PlaceStatus::Placed) {
+        if let Err(e) = txn.place(inst, at, craft_core::geom::Orient::N, PlaceStatus::Placed) {
             drop(txn);
             return Err(Diagnostic::from(e));
         }
@@ -966,7 +966,7 @@ fn harmed(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> Vec<usize
 /// when no endpoint was harmed.
 fn worst_harmed(
     tr: TimingReady<'_>,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     harmed: &[usize],
     hold: (HoldHarm, &[(usize, f64)]),
     setup: (HoldHarm, &[(usize, f64)]),
@@ -1219,7 +1219,7 @@ impl HoldRun<'_> {
 }
 
 /// The buffers marked `Hold` in block `b` of the instance table.
-fn hold_inserted(d: &sc_db::Design, b: u32) -> Vec<InstId> {
+fn hold_inserted(d: &craft_db::Design, b: u32) -> Vec<InstId> {
     let len = d.insts.len();
     let lo = b.saturating_mul(remove::BLOCK).min(len);
     (lo..lo.saturating_add(remove::BLOCK).min(len))
@@ -1238,7 +1238,7 @@ fn surplus(
     cx: &mut Cx<'_>,
     tr: TimingReady<'_>,
     snap: &Snapshot,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
 ) -> Result<Vec<InstId>, Diagnostic> {
     let d = &snap.design;
     let Some(libs) = d.libs.as_deref() else {
@@ -1263,40 +1263,39 @@ fn surplus(
         .stage_calc(sc_timing::Scenario(0), StageWire::of(!tr.has_wire_model()))?
         .with_inputs(&inputs)
         .on_side(El::Early);
-    let picked = try_map(&all, |_, &i| {
-        let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
-            return Ok(None);
-        };
-        let Some((_, out)) = buffer_pins(libs.master(c)) else {
-            return Ok(None);
-        };
-        let Some(zp) = d
-            .pins_of(i)
-            .into_iter()
-            .find(|&p| sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw())) == out)
-        else {
-            return Ok(None);
-        };
-        let (Some(v), Some(lp)) = (
-            tr.timer().pin_vertex(zp),
-            tr.leaf_pin(sc_timing::Scenario(0), zp, at),
-        ) else {
-            return Ok(None);
-        };
-        let Some(s) = tr.slack(v, El::Early).map(|s| s[0].min(s[1])) else {
-            return Ok(None);
-        };
-        let (Some(flat), Some(place)) = (tr.vertex_net(v), lp.at) else {
-            return Ok(None);
-        };
-        let Some(ns) = drc.net_stage(flat, at) else {
-            return Ok(None);
-        };
-        let Ok(e) = model.driver_stage_estimate(c, lp.lib_pin, v.0, place, &ns.sinks) else {
-            return Ok(None);
-        };
-        Ok((e.delay_ps.is_finite() && s >= e.delay_ps).then_some(i))
-    })?;
+    let picked =
+        try_map(&all, |_, &i| {
+            let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+                return Ok(None);
+            };
+            let Some((_, out)) = buffer_pins(libs.master(c)) else {
+                return Ok(None);
+            };
+            let Some(zp) = d.pins_of(i).into_iter().find(|&p| {
+                craft_core::names::NameLookup::name(d, *d.pins.port.get(p.raw())) == out
+            }) else {
+                return Ok(None);
+            };
+            let (Some(v), Some(lp)) = (
+                tr.timer().pin_vertex(zp),
+                tr.leaf_pin(sc_timing::Scenario(0), zp, at),
+            ) else {
+                return Ok(None);
+            };
+            let Some(s) = tr.slack(v, El::Early).map(|s| s[0].min(s[1])) else {
+                return Ok(None);
+            };
+            let (Some(flat), Some(place)) = (tr.vertex_net(v), lp.at) else {
+                return Ok(None);
+            };
+            let Some(ns) = drc.net_stage(flat, at) else {
+                return Ok(None);
+            };
+            let Ok(e) = model.driver_stage_estimate(c, lp.lib_pin, v.0, place, &ns.sinks) else {
+                return Ok(None);
+            };
+            Ok((e.delay_ps.is_finite() && s >= e.delay_ps).then_some(i))
+        })?;
     Ok(picked.into_iter().flatten().collect())
 }
 
@@ -1433,7 +1432,7 @@ fn remove_surplus(
 )]
 pub fn body(
     cx: &mut Cx<'_>,
-    an: &mut sc_kernel::Analyses,
+    an: &mut craft_kernel::Analyses,
     p: &HoldParams,
     commits: &mut u32,
 ) -> Result<RepairTimingOut, Diagnostic> {
@@ -1488,7 +1487,7 @@ pub fn body(
             wk: wk.clone(),
             bound: u32::try_from(hk.threshold).unwrap_or(u32::MAX),
             per_call: false,
-            self_check: sc_kernel::self_check_requested(&cx.env.knobs)?,
+            self_check: craft_kernel::self_check_requested(&cx.env.knobs)?,
             unit: None,
         },
     )?;
@@ -1533,7 +1532,7 @@ pub fn body(
     let mut start = None;
     let mut hold0: Vec<(usize, f64)> = Vec::new();
     let mut setup0: Vec<(usize, f64)> = Vec::new();
-    let mut rows = Rows::new(sc_api::progress::timing_repair_hold_iter(), rounds);
+    let mut rows = Rows::new(craft_api::progress::timing_repair_hold_iter(), rounds);
     let mut stop_code: &'static str;
     let mut area_run = 0.0_f64;
     let round_late = crate::hooks::armed(crate::hooks::HoldFault::RoundLimitLate);
@@ -2132,7 +2131,7 @@ pub fn body(
     for k in &kept {
         for (ins, &inst) in k.moves.inserts.iter().zip(&k.new) {
             extra.inserted.push(InsertedBuffer {
-                name: sc_core::names::NameLookup::name(
+                name: craft_core::names::NameLookup::name(
                     &snap.design,
                     snap.design.inst_local_id(inst.raw()),
                 )

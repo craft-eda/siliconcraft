@@ -1,4 +1,4 @@
-//! Bit-parallel simulation of a cut: 64 patterns per word, on the shared kernel `sc-sim`.
+//! Bit-parallel simulation of a cut: 64 patterns per word, on the shared kernel `craft-sim`.
 #![allow(
     clippy::many_single_char_names,
     reason = "literals and nodes read best as a, b, n, x, y"
@@ -9,10 +9,10 @@ use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use sc_kernel::TASK_COST;
+use craft_kernel::TASK_COST;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 
 use crate::codes::{CHK0102, CHK0103, CHK0105, CHK0106};
 use crate::cut::Cut;
@@ -35,7 +35,7 @@ pub struct Values {
     index: Arc<LocalIndex>,
     /// The row of local number `k` in `rows`.
     slots: Arc<[u32]>,
-    rows: sc_sim::Values,
+    rows: craft_sim::Values,
 }
 
 impl Values {
@@ -190,7 +190,7 @@ fn topo_ascending(ir: &BitIr, ix: &LocalIndex) -> Result<Option<Topo>, Diagnosti
     }))
 }
 
-/// [`topo_in`] by the walk of [`sc_bit::post_order`], for a module where a gate reads a higher
+/// [`topo_in`] by the walk of [`craft_bit::post_order`], for a module where a gate reads a higher
 /// number. The first fanin that is deleted or in another module is the error, unless the walk
 /// found a loop before it.
 fn topo_walk(ir: &BitIr, ix: &LocalIndex) -> Result<Topo, Diagnostic> {
@@ -223,7 +223,7 @@ fn topo_walk(ir: &BitIr, ix: &LocalIndex) -> Result<Topo, Diagnostic> {
         }
         kc
     };
-    let walked = sc_bit::post_order(ix.len(), |k| k >= 1, dep);
+    let walked = craft_bit::post_order(ix.len(), |k| k >= 1, dep);
     if let Some(d) = first.take() {
         return Err(d);
     }
@@ -380,11 +380,11 @@ pub(crate) fn cut_order(ir: &BitIr, ix: &LocalIndex, cut: &Cut) -> Result<Topo, 
 const SERIAL_NODES: usize = (TASK_COST / 32) as usize;
 
 /// The graph of a module's logic between the points of a cut, built once and run on any
-/// number of pattern sets. The evaluation is the shared kernel (`sc-sim`): the nodes by level,
+/// number of pattern sets. The evaluation is the shared kernel (`craft-sim`): the nodes by level,
 /// the levels in order, a wide level in parallel. It borrows the circuit, so the circuit
 /// cannot change while the graph is in use.
 pub(crate) struct SimGraph<'ir> {
-    graph: sc_sim::Graph,
+    graph: craft_sim::Graph,
     index: Arc<LocalIndex>,
     /// The kernel row of each local number.
     slots: Arc<[u32]>,
@@ -446,8 +446,8 @@ impl<'ir> SimGraph<'ir> {
         inputs: &[Lit],
         ordered: bool,
     ) -> Result<SimGraph<'ir>, Diagnostic> {
-        let refused = |e: sc_sim::BuildError| match e {
-            sc_sim::BuildError::TooManyNodes => {
+        let refused = |e: craft_sim::BuildError| match e {
+            craft_sim::BuildError::TooManyNodes => {
                 Diagnostic::new(CHK0103, "the simulation has more nodes than it can index")
             }
             e => Diagnostic::new(CHK0103, format!("the simulation graph is wrong: {e}")),
@@ -501,23 +501,23 @@ impl<'ir> SimGraph<'ir> {
         let edge = |e: u32| {
             // The fanins are local numbers of the index (node 0 is row 0).
             let at = slot[(e >> 1) as usize];
-            sc_sim::Edge::new(sc_sim::Id::of_slot(at as usize), e & 1 == 1)
+            craft_sim::Edge::new(craft_sim::Id::of_slot(at as usize), e & 1 == 1)
         };
         let spec = |at: usize| {
             if at == 0 {
-                return sc_sim::Spec::Zero;
+                return craft_sim::Spec::Zero;
             }
             let [e0, e1] = topo.edges[by_slot[at] as usize];
             match e0 {
-                SRC => sc_sim::Spec::Input,
-                _ if e1 & XOR_BIT != 0 => sc_sim::Spec::Xor(edge(e0), edge(e1 & !XOR_BIT)),
-                _ => sc_sim::Spec::And(edge(e0), edge(e1)),
+                SRC => craft_sim::Spec::Input,
+                _ if e1 & XOR_BIT != 0 => craft_sim::Spec::Xor(edge(e0), edge(e1 & !XOR_BIT)),
+                _ => craft_sim::Spec::And(edge(e0), edge(e1)),
             }
         };
         let graph = if ordered {
-            sc_sim::Graph::ordered(by_slot.len(), spec)
+            craft_sim::Graph::ordered(by_slot.len(), spec)
         } else {
-            sc_sim::Graph::placed(&topo.counts, spec)
+            craft_sim::Graph::placed(&topo.counts, spec)
         }
         .map_err(refused)?;
         Ok(SimGraph {
@@ -547,7 +547,7 @@ impl<'ir> SimGraph<'ir> {
         );
         let words = pats.words();
         let w = words as usize;
-        let mut rows = sc_sim::Values::new(&self.graph, w).ok_or_else(|| {
+        let mut rows = craft_sim::Values::new(&self.graph, w).ok_or_else(|| {
             Diagnostic::new(CHK0103, "the simulation has more values than it can index")
         })?;
         for &(slot, i, flip) in &self.sources {
@@ -657,7 +657,7 @@ impl<'ir> ConeSim<'ir> {
     reason = "a test: a seeded generator with small numbers"
 )]
 mod tests {
-    use sc_bit::BitIr;
+    use craft_bit::BitIr;
 
     use super::*;
     use crate::cut::comb_cut;
@@ -669,7 +669,7 @@ mod tests {
 
     /// `n` inputs, then `gates` AND and XOR gates over the last 8 nodes, so that the module is
     /// deep, with the last gate as the output.
-    fn module(n: u32, gates: usize) -> (BitIr, sc_bit::BModuleId) {
+    fn module(n: u32, gates: usize) -> (BitIr, craft_bit::BModuleId) {
         let mut ir = BitIr::new();
         let m = ir.add_module("m");
         let mut all: Vec<Lit> = (0..n).map(|i| ir.add_input(m, "x", i).unwrap()).collect();

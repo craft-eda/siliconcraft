@@ -1,6 +1,6 @@
 //! `upf_version` (6.58).
 
-use sc_tclcore::{MoltResult, Value};
+use craft_tclcore::{MoltResult, Value};
 
 use crate::cmd::{Spec, parse};
 use crate::codes::{UPF0003, UPF0139, UPF0140};
@@ -67,7 +67,7 @@ pub(super) fn ignored_save_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
 }
 
 /// An ignored command is still a command after a query: 11.1.1 allows only a few there.
-fn after_query(interp: &mut I, name: &str) -> Option<sc_tclcore::Exception> {
+fn after_query(interp: &mut I, name: &str) -> Option<craft_tclcore::Exception> {
     let h = host(interp);
     if h.phase5 && !crate::cmd::query::PHASE5.contains(&name) {
         let msg = format!(

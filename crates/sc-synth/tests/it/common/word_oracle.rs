@@ -10,20 +10,20 @@
     reason = "tests; a, b are operands, s a select, w a width"
 )]
 
-use sc_bit::name_key;
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
-use sc_synth::{LowerOpts, lower};
-use sc_word::{
+use craft_bit::name_key;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr,
     refines,
 };
+use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
+use sc_synth::{LowerOpts, lower};
 
 use super::fixture::{libs, match_lib};
 
-pub fn regions() -> sc_db::DpRegionTable {
-    let mut db = sc_db::Db::new();
+pub fn regions() -> craft_db::DpRegionTable {
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.add_dp_region("r0");
     let _ = t.commit("regions");
@@ -199,20 +199,20 @@ fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
     let name = ir.str(StrId::new(ir.op_attr(r)[1])).to_owned();
     let w = GRIDS.with(|g| g.borrow().get(&name).copied())?;
     let total = ir.value_width(value(ir, r));
-    if let sc_word::Ty::Array { .. } = ir.value_ty(value(ir, r)) {
+    if let craft_word::Ty::Array { .. } = ir.value_ty(value(ir, r)) {
         // An array register that a pass regrouped (`flatten_array_reg`): modelled by the
         // elements of the grid, named as the array register of that grid names them.
-        let sc_word::Ty::Array { len, elem } = ir.value_ty(value(ir, r)) else {
+        let craft_word::Ty::Array { len, elem } = ir.value_ty(value(ir, r)) else {
             return None;
         };
         if elem == w || !elem.is_multiple_of(w) {
             return None;
         }
         // The slots carry the names they had as bits of their row.
-        let composite = sc_word::slot_array_name(&name, len, elem / w, w)?;
+        let composite = craft_word::slot_array_name(&name, len, elem / w, w)?;
         let names = (0..total / w)
             .map(|k| {
-                sc_word::array_element_name(&composite, total / w, w, k)
+                craft_word::array_element_name(&composite, total / w, w, k)
                     .map(|n| sanitise(&n))
                     .unwrap_or_default()
             })
@@ -221,7 +221,7 @@ fn flat_rows(ir: &WordIr, r: OpId) -> Option<(Vec<String>, u32)> {
     }
     let names = (0..total / w)
         .map(|k| {
-            sc_word::element_name(&name, k * w, w)
+            craft_word::element_name(&name, k * w, w)
                 .map(|n| sanitise(&n))
                 .unwrap_or_default()
         })
@@ -237,7 +237,7 @@ fn sanitise(n: &str) -> String {
 }
 
 /// A register is a free input `reg_<name>` (its output) with the output `next_<name>`, its next
-/// state as `sc_word::reg_next` has it: the data, held by the enable, under a synchronous reset
+/// state as `craft_word::reg_next` has it: the data, held by the enable, under a synchronous reset
 /// (which acts only while the enable is 1 for a reset under the enable). An asynchronous reset
 /// is not part of the next state: its signal and value are the outputs `arst_<name>` and
 /// `arstv_<name>`. So a case with state is compared as its next-state function and its
@@ -272,7 +272,7 @@ fn reg_inputs(
             reg_name(ir, *r)
         );
         match ir.value_ty(value(ir, *r)) {
-            sc_word::Ty::Array { len, elem } => {
+            craft_word::Ty::Array { len, elem } => {
                 if let Some((names, w)) = flat_rows(ir, *r) {
                     for (k, n) in names.into_iter().enumerate() {
                         inputs.push((format!("reg_{n}"), w, i, k as u32));
@@ -283,7 +283,7 @@ fn reg_inputs(
                     }
                 }
             }
-            sc_word::Ty::Int(w) => {
+            craft_word::Ty::Int(w) => {
                 if let Some((names, elem)) = flat_rows(ir, *r) {
                     for (k, n) in names.into_iter().enumerate() {
                         inputs.push((format!("reg_{n}"), elem, i, k as u32));
@@ -336,7 +336,7 @@ fn row_names(ir: &WordIr, r: OpId, len: u32, elem: u32) -> Vec<String> {
     (0..len)
         .map(|k| {
             sanitise(
-                &sc_word::array_element_name(&name, len, elem, k)
+                &craft_word::array_element_name(&name, len, elem, k)
                     .unwrap_or_else(|| panic!("register {name:?} has no name for element {k}")),
             )
         })
@@ -385,10 +385,10 @@ fn reg_outputs(
             }
         };
         let rows: Vec<String> = match ir.value_ty(value(ir, *r)) {
-            sc_word::Ty::Array { len, elem } => {
+            craft_word::Ty::Array { len, elem } => {
                 flat_rows(ir, *r).map_or_else(|| row_names(ir, *r, len, elem), |(n, _)| n)
             }
-            sc_word::Ty::Int(_) => flat_rows(ir, *r).map(|(n, _)| n).unwrap_or_default(),
+            craft_word::Ty::Int(_) => flat_rows(ir, *r).map(|(n, _)| n).unwrap_or_default(),
         };
         let flat_elem = flat_rows(ir, *r).map(|(_, w)| w);
         // One output for the register, or for each element of an array register.
@@ -399,7 +399,7 @@ fn reg_outputs(
                 let v = if ir.value_ty(value(ir, *r)).is_array() {
                     b.op(OpSpec::Bitcast {
                         a: v,
-                        to: sc_word::Ty::Int(ir.value_width(value(ir, *r))),
+                        to: craft_word::Ty::Int(ir.value_width(value(ir, *r))),
                     })
                 } else {
                     v
@@ -556,13 +556,13 @@ pub fn copy(ir: &WordIr, free: Free, probe: Option<(ValueId, u64)>) -> Copy {
 /// A `macc` with the operands that the copy made, in term order.
 fn copy_macc(b: &mut B, ir: &WordIr, op: OpId, args: &[ValueId], w: u32) -> ValueId {
     let mut next = args.iter().copied();
-    let terms: Vec<sc_word::MaccTerm> = ir
+    let terms: Vec<craft_word::MaccTerm> = ir
         .macc_terms(op)
         .into_iter()
         .map(|t| {
             let a = next.next().unwrap();
             let b2 = t.b.map(|_| next.next().unwrap());
-            sc_word::MaccTerm { a, b: b2, ..t }
+            craft_word::MaccTerm { a, b: b2, ..t }
         })
         .collect();
     b.op(OpSpec::Macc {
@@ -580,7 +580,7 @@ fn past_end(
     dcs: &mut Vec<(ValueId, u32)>,
 ) -> ValueId {
     let args = ir.op_args(op);
-    let sc_word::Ty::Array { len, .. } = ir.value_ty(args[0]) else {
+    let craft_word::Ty::Array { len, .. } = ir.value_ty(args[0]) else {
         panic!("the array operand of a read is an array");
     };
     let iw = ir.value_width(args[1]);
@@ -711,7 +711,7 @@ fn reference_get(
     let idx = map[&args[1].raw()];
     let w = ir.value_width(value(ir, op));
     let iw = ir.value_width(args[1]);
-    let sc_word::Ty::Array { len: n, .. } = ir.value_ty(args[0]) else {
+    let craft_word::Ty::Array { len: n, .. } = ir.value_ty(args[0]) else {
         panic!("the array operand of an array_get is an array");
     };
     let elems: Vec<ValueId> = match ir.op_kind(src) {
@@ -771,8 +771,10 @@ fn copy_typed_op(b: &mut B, ir: &WordIr, op: OpId, args: &[ValueId]) -> ValueId 
         OpKind::Const => {
             let bits = ir.const_bits(op);
             match ty {
-                sc_word::Ty::Array { elem, .. } => b.op(OpSpec::ConstArray { bits: &bits, elem }),
-                sc_word::Ty::Int(_) => b.op(OpSpec::Const(&bits)),
+                craft_word::Ty::Array { elem, .. } => {
+                    b.op(OpSpec::ConstArray { bits: &bits, elem })
+                }
+                craft_word::Ty::Int(_) => b.op(OpSpec::Const(&bits)),
             }
         }
         OpKind::ArrayCreate => b.op(OpSpec::ArrayCreate { args }),
@@ -997,9 +999,13 @@ fn assemble(list: &[Slot], mut bits_of: impl FnMut(&Slot) -> Bits) -> Vec<(Value
 /// copy are outputs `next_<name>`) and the next contents of each row of each memory as
 /// `next_<row name>`, as the array register that replaces the memory has them. The names, not
 /// the order of the ops, pair the two sides.
-fn observed(ir: &WordIr, _outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) -> Vec<sc_word::Val> {
+fn observed(
+    ir: &WordIr,
+    _outs: &[ValueId],
+    vals: &[(ValueId, craft_word::Val)],
+) -> Vec<craft_word::Val> {
     let get = |v: ValueId| vals.iter().find(|(id, _)| *id == v).unwrap().1.clone();
-    let mut named: Vec<(String, sc_word::Val)> = ir
+    let mut named: Vec<(String, craft_word::Val)> = ir
         .ops_of(ir.modules()[0])
         .into_iter()
         .filter(|o| ir.op_kind(*o) == OpKind::Output)
@@ -1011,7 +1017,7 @@ fn observed(ir: &WordIr, _outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) ->
         })
         .collect();
     for (_, op, _, _, ports) in memories(ir) {
-        let next = sc_word::memory_next(ir, op, &ports, vals).unwrap();
+        let next = craft_word::memory_next(ir, op, &ports, vals).unwrap();
         let (n, w) = ir.memory_shape(op).unwrap();
         for (name, lo, width) in memory_rows(ir, op, n, w) {
             let cut = |b: &Bits| {
@@ -1025,7 +1031,7 @@ fn observed(ir: &WordIr, _outs: &[ValueId], vals: &[(ValueId, sc_word::Val)]) ->
             };
             named.push((
                 format!("next_{name}"),
-                sc_word::Val {
+                craft_word::Val {
                     bits: cut(&next.bits),
                     care: cut(&next.care),
                 },
@@ -1251,12 +1257,12 @@ pub fn try_proved_equal(before: &WordIr, after: &WordIr) -> Result<(), String> {
 }
 
 pub fn verified(ir: &WordIr) {
-    let report = sc_word::verify(ir, &regions(), &sc_word::VerifyOptions::structural(1000));
+    let report = craft_word::verify(ir, &regions(), &craft_word::VerifyOptions::structural(1000));
     assert!(
         !report
             .diags
             .iter()
-            .any(|d| d.severity() == sc_api::diag::Severity::Error),
+            .any(|d| d.severity() == craft_api::diag::Severity::Error),
         "{:#?}",
         report.diags
     );

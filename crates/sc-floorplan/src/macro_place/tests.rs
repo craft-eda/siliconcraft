@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Orient, Point};
-use sc_db::library::{Library, Symmetry};
-use sc_db::{Db, MasterRef, PlaceStatus};
+use craft_core::geom::{Orient, Point};
+use craft_db::library::{Library, Symmetry};
+use craft_db::{Db, MasterRef, PlaceStatus};
 
 use super::*;
 use crate::init::tests::{design_on, library, unit};
@@ -80,7 +80,7 @@ fn design(grid: i32, rows: bool, macros: &[(&str, &str)]) -> Db {
     }
     for (name, master) in macros {
         let c = libs.cell(master).unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
+        t.add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(c))
             .unwrap();
     }
     let _ = t.commit("design");

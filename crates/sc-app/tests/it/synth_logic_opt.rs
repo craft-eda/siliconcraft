@@ -11,14 +11,14 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::pipeline::{PassPlan, PipelinePlan};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_api::pipeline::{PassPlan, PipelinePlan};
+use craft_bit::{BIT, BModuleId, BitIr, NodeKind};
+use craft_cmd_base::BuildId;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_bit::{BIT, BModuleId, BitIr, NodeKind};
-use sc_cmd_base::BuildId;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
 
@@ -37,7 +37,7 @@ fn file(path: &Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -214,9 +214,9 @@ fn commits_the_smaller_bit_ir() {
 
 /// `a + 0 + c` on two bits as an adder region `r0` with its record and roles: the operand `B` is
 /// all constant.
-fn adder_with_a_constant_operand() -> (BitIr, sc_db::ArithRecord) {
-    use sc_core::id::DpRegionId;
-    use sc_db::Role;
+fn adder_with_a_constant_operand() -> (BitIr, craft_db::ArithRecord) {
+    use craft_core::id::DpRegionId;
+    use craft_db::Role;
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a0 = ir.add_input(m, "a", 0).unwrap();
@@ -228,7 +228,7 @@ fn adder_with_a_constant_operand() -> (BitIr, sc_db::ArithRecord) {
     let s1 = ir.xor(m, a1, k, r).unwrap();
     ir.add_output(m, "y", 0, s0).unwrap();
     ir.add_output(m, "y", 1, s1).unwrap();
-    let f = sc_bit::Lit::FALSE;
+    let f = craft_bit::Lit::FALSE;
     ir.set_arith_ports(
         m,
         DpRegionId::new(0),
@@ -242,8 +242,8 @@ fn adder_with_a_constant_operand() -> (BitIr, sc_db::ArithRecord) {
             (Role::Sum(1), s1),
         ],
     );
-    let rec = sc_db::ArithRecord {
-        kind: sc_db::ArithKind::Add,
+    let rec = craft_db::ArithRecord {
+        kind: craft_db::ArithKind::Add,
         width: 2,
         parent: None,
         arch: 0,
@@ -276,7 +276,7 @@ fn period_constraints(c: &mut Ctx, period: f64) {
 /// `logic_opt.relax_area` off, or with no constraints (`SYN0938`, no clock), it stays.
 #[test]
 fn an_adder_with_a_constant_operand_ends_in_the_stage_where_the_trial_shows_slack() {
-    use sc_core::id::DpRegionId;
+    use craft_core::id::DpRegionId;
     let reg = registry();
     for (on, constrained, ends, note) in [
         (true, true, true, "SYN0935"),
@@ -330,7 +330,7 @@ fn an_adder_with_a_constant_operand_ends_in_the_stage_where_the_trial_shows_slac
 /// second run, so no second trial map is made.
 #[test]
 fn relax_area_after_late_cofactor_refuses_on_a_design_that_misses() {
-    use sc_core::id::DpRegionId;
+    use craft_core::id::DpRegionId;
     let reg = registry();
     let mut results = Vec::new();
     for relax in [true, false] {
@@ -357,7 +357,7 @@ fn relax_area_after_late_cofactor_refuses_on_a_design_that_misses() {
         assert_eq!(notes.contains(&"SYN0934".to_owned()), relax, "{notes:?}");
         assert!(!notes.contains(&"SYN0935".to_owned()), "{notes:?}");
         assert!(c.db.snapshot().design.dp_regions.is_alive(r));
-        let text = sc_bit::text::print(&bit_of(&c).unwrap(), &c.db.snapshot().design);
+        let text = craft_bit::text::print(&bit_of(&c).unwrap(), &c.db.snapshot().design);
         results.push((text, out["passes"].clone()));
     }
     let (on, off) = (&results[0], &results[1]);
@@ -470,7 +470,7 @@ fn an_error_leaves_the_design_as_it_was() {
 fn a_spent_budget_leaves_the_design_as_it_was() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(duplicated()));
-    c.env.job = sc_kernel::Job::new(Some(1));
+    c.env.job = craft_kernel::Job::new(Some(1));
     let before = c.db.snapshot().epoch;
     let e = call(&reg, &mut c).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0002");
@@ -701,11 +701,11 @@ fn random_module(seed: u64, inputs: u32, gates: u32) -> BitIr {
     };
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
-    let mut pool: Vec<sc_bit::Lit> = (0..inputs)
+    let mut pool: Vec<craft_bit::Lit> = (0..inputs)
         .map(|i| ir.add_input(m, &format!("i{i}"), 0).unwrap())
         .collect();
     for _ in 0..gates {
-        let pick = |n: u64, pool: &[sc_bit::Lit]| pool[(n % pool.len() as u64) as usize];
+        let pick = |n: u64, pool: &[craft_bit::Lit]| pool[(n % pool.len() as u64) as usize];
         let (mut a, mut b) = (pick(next(), &pool), pick(next(), &pool));
         if next() & 1 == 1 {
             a = a.not();
@@ -731,9 +731,9 @@ fn random_module(seed: u64, inputs: u32, gates: u32) -> BitIr {
 }
 
 /// The module `top` of `ir` as an AIG in the order of its stored rows.
-fn aig_of(ir: &BitIr) -> sc_aiger::Aig {
+fn aig_of(ir: &BitIr) -> craft_aiger::Aig {
     let m = ir.modules()[0];
-    sc_bit::aiger::module_to_aig(ir, m).unwrap()
+    craft_bit::aiger::module_to_aig(ir, m).unwrap()
 }
 
 /// The default plan runs the commands of the script of ABC with their options (`rewrite -z` on
@@ -778,7 +778,7 @@ fn the_default_plan_runs_the_script_with_its_options() {
             kept: Vec::new(),
         };
         let mut x = ExpandXor::default();
-        sc_pass::run_pass(
+        craft_pass::run_pass(
             &mut env,
             &mut x,
             &mut s,

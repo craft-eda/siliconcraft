@@ -1,6 +1,6 @@
 //! `cargo xtask bench timing-correlate --stages`: the stage bench.
 //!
-//! Generated stage nets (`sc_testdata::stage_nets`: one driver, its wire and 1 to 64 sinks, in
+//! Generated stage nets (`craft_testdata::stage_nets`: one driver, its wire and 1 to 64 sinks, in
 //! sky130, 288 nets of a fixed seed) are placed as a DEF and timed by each side:
 //!
 //! - the judge: `OpenROAD` on the DEF with the platform RC and `estimate_parasitics -placement`
@@ -28,10 +28,10 @@ use std::process::Command;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use sc_core::geom::Point;
-use sc_db::{Db, LibSet};
-use sc_kernel::Job;
-use sc_testdata::stage_nets::{self, DriverKind, StageNet};
+use craft_core::geom::Point;
+use craft_db::{Db, LibSet};
+use craft_kernel::Job;
+use craft_testdata::stage_nets::{self, DriverKind, StageNet};
 use sc_timing::stage::{StageDetail, StageWire};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 use serde::{Deserialize, Serialize};
@@ -268,7 +268,7 @@ fn timer_pins(t: &mut Timer, n: &StageNet) -> Result<Pins> {
 fn caller_terms(t: &mut Timer, db: &Db, n: &StageNet, in_slew: [f64; 2]) -> Result<(Terms, f64)> {
     let sc = Scenario(0);
     let snap = db.snapshot();
-    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let placement = craft_db::DesignPlacement::of(db.id(), &snap);
     let out = t.vertex(&out_name(n)).context("no driver pin")?;
     let flat = t.vertex_net(out).context("the driver pin has no net")?;
     let guard = t
@@ -278,7 +278,7 @@ fn caller_terms(t: &mut Timer, db: &Db, n: &StageNet, in_slew: [f64; 2]) -> Resu
     let st = ready.net_stage(flat, &placement).context("no stage")?;
     let inputs = ready.driver_inputs();
     let at = st.at.unwrap_or(Point { x: 0, y: 0 });
-    let d = |e: sc_api::diag::Diagnostic| anyhow::anyhow!("{}", e.message);
+    let d = |e: craft_api::diag::Diagnostic| anyhow::anyhow!("{}", e.message);
     let detail = if let Some((pin, cell, out_pin)) = st.driver {
         let calc = guard
             .stage_calc(sc, StageWire::Signal)
@@ -307,7 +307,7 @@ fn caller_terms(t: &mut Timer, db: &Db, n: &StageNet, in_slew: [f64; 2]) -> Resu
             None,
         ),
         None => (
-            sc_core::id::LibCellId::new(0),
+            craft_core::id::LibCellId::new(0),
             0,
             sc_buffer::NO_DRIVER,
             Some(guard.net_driver_port(flat).context("no driver port")?.raw()),
@@ -392,7 +392,7 @@ fn libset(hd: &Path, tech: &Path, cells: &Path) -> Result<LibSet> {
             d.first().map_or("", |x| x.message.as_str())
         )
     })?;
-    let lib = sc_db::LoadedLib {
+    let lib = craft_db::LoadedLib {
         path: "sky130".to_owned(),
         digest: [0; 32],
         library: std::sync::Arc::new(built.library),
@@ -554,11 +554,11 @@ fn judge(
 /// runs in this process (the registry of `sc-app`), so the wires are those the timer uses.
 fn our_spef(t: &Tools, work: &Path, wire: &crate::pulp::kit_wire::WireRc) -> Result<PathBuf> {
     use crate::corpus::step_text;
+    use craft_cmd_base::BuildId;
     use sc_app::Registry;
     use sc_app::flow::Flow;
     use sc_app::prepare::{RunOptions, prepare};
     use sc_app::session::Session;
-    use sc_cmd_base::BuildId;
     use serde_json::json;
     let sclib = work.join("sky130_fd_sc_hd.sclib");
     sc_libbuild::build_files(
@@ -608,7 +608,7 @@ fn our_spef(t: &Tools, work: &Path, wire: &crate::pulp::kit_wire::WireRc) -> Res
         Registry::standard(&build).map_err(|d| anyhow::anyhow!("registry: {}", d.message))?,
     );
     let workers =
-        sc_worker::Workers::from_env().map_err(|d| anyhow::anyhow!("workers: {}", d.message))?;
+        craft_worker::Workers::from_env().map_err(|d| anyhow::anyhow!("workers: {}", d.message))?;
     let parsed = Flow::parse(&flow, "spef.toml", &reg)
         .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
     let opts = RunOptions {

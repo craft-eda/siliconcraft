@@ -1,6 +1,6 @@
 //! The knobs of the buffering stage.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the design-rule stage.
     pub struct OptKnobs in "opt" {
         /// The buffers the stage `buffer` may insert, as library cell names. Empty takes every
@@ -21,7 +21,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the stage `buffer`.
     pub struct OptBufferKnobs in "opt.buffer" {
         /// Which nets get a tree: `drc` the nets that break a design rule, `threshold` the
@@ -86,7 +86,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `opt.rebuffer` (those of the trees are the stage `buffer`).
     pub struct OptRebufferKnobs in "opt.rebuffer" {
         /// The root of a tree with more leaves than `opt.buffer.dp_sinks` is planned with its
@@ -106,7 +106,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the design-rule repair `repair_design`.
     pub struct OptRepairDesignKnobs in "opt.repair_design" {
         /// The longest wire in um from a driver or a repeater to a load; a longer one gets
@@ -115,7 +115,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `opt.repair_timing`.
     pub struct OptRepairTimingKnobs in "opt.repair_timing" {
         /// The slack in ps that every endpoint of a setup repair step is repaired to: the
@@ -199,7 +199,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `opt.remap_timing`.
     pub struct OptRemapTimingKnobs in "opt.remap_timing" {
         /// Whether the command remaps. On by default. Off: the command changes nothing and says
@@ -233,7 +233,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the phase `restructure` of `optimize`.
     pub struct OptRestructureKnobs in "opt.restructure" {
         /// Whether the preset of the stage `placed` of `optimize` has the phase `restructure`
@@ -315,7 +315,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the phase `recovery` of `optimize`.
     pub struct OptRecoveryKnobs in "opt.recovery" {
         /// Whether the presets of the stages of `optimize` have the phase `recovery` as their
@@ -342,7 +342,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the sizing steps of the placed optimisation: the band sizing before the setup
     /// search and the setup sizing after it.
     pub struct OptSizingKnobs in "opt.sizing" {
@@ -435,7 +435,7 @@ sc_api::knobs! {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobValue, Knobs};
+    use craft_api::knob::{KnobValue, Knobs};
 
     use super::*;
 

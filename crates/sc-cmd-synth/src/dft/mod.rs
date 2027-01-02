@@ -2,8 +2,8 @@
 //! `scan` stage of `synthesize` (`insert.rs`) and the test-ready mapping that the `map` stage reads
 //! from the knobs `dft.*` when `scan` is on. The knobs are declared in `sc-synth`.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
 use sc_synth::{DftKnobs, NoScanTwin, ScanMap};
 
 mod check;
@@ -13,8 +13,8 @@ mod report;
 mod stil;
 
 /// Adds the knobs of the design for test to `reg`.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, DftKnobs::defs());
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, DftKnobs::defs());
     check::add(reg);
     reorder::add(reg);
     report::add(reg);

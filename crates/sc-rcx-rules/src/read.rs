@@ -22,8 +22,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::coverage::{Support, times};
-use sc_api::diag::{Code, Diagnostic, Location};
+use craft_api::coverage::{Support, times};
+use craft_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     RCX0101, RCX0102, RCX0103, RCX0104, RCX0105, RCX0106, RCX0107, RCX0108, RCX0109, RCX0110,
@@ -137,7 +137,7 @@ impl Reader<'_> {
     }
 
     /// Skips a construct the table marks as ignored, counting it for one note per construct.
-    fn skip(&mut self, c: &'static sc_api::coverage::Construct, l: Line) {
+    fn skip(&mut self, c: &'static craft_api::coverage::Construct, l: Line) {
         let e = self
             .ignored
             .entry((c.context, c.name))
@@ -519,7 +519,7 @@ fn sub_section(kind: Kind, t: &[&str]) -> Kind {
 /// The diagnostics of the file, in the order of their line, when it has any error. Reading
 /// stops after [`MAX_ERRORS`] errors.
 pub fn read(data: &[u8], file: &str) -> Result<(Rules, Vec<Diagnostic>), Vec<Diagnostic>> {
-    sc_format::check_len(data, file).map_err(|d| vec![d])?;
+    craft_format::check_len(data, file).map_err(|d| vec![d])?;
     let text = match std::str::from_utf8(data) {
         Ok(t) => t,
         Err(e) => {

@@ -1,20 +1,20 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hashbrown::HashMap;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, LibCellId, ModuleId, NetId, PortId, SiteId};
-use sc_core::names::NameLookup;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, LibCellId, ModuleId, NetId, PortId, SiteId};
+use craft_core::names::NameLookup;
+use craft_db::library::{
     DelayKind, Footprint, Library, Master, MasterClass, MasterPin, PinDirection, PinUse, Site,
     SiteClass, Symmetry,
 };
-use sc_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
+use craft_db::{BusKind, Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
+use hashbrown::HashMap;
 
 use super::{
-    Body, Ctx, Head, LoadSummary, MAX_NET_BITS, Text, TextModules, load, load_from, load_texts, load_with,
-    row_bound, text_bytes,
+    Body, Ctx, Head, LoadSummary, MAX_NET_BITS, Text, TextModules, load, load_from, load_texts,
+    load_with, row_bound, text_bytes,
 };
 use crate::verilog::Netlist;
 use crate::verilog::read;
@@ -23,6 +23,8 @@ type Loaded = Result<(LoadSummary, Vec<Diagnostic>), Vec<Diagnostic>>;
 
 fn pin(name: &str, dir: PinDirection) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.to_owned(),
         direction: dir,
         use_: PinUse::Signal,
@@ -35,37 +37,25 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
         fanout_load: None,
         function: None,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: vec![],
-pad: None,
-antenna: sc_db::library::PinAntenna::default(),
-internal: Vec::new(),
-supply: None,
-related: sc_db::library::RelatedPins::default(),
-power_down: None,
-low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
-}
+        pad: None,
+        antenna: craft_db::library::PinAntenna::default(),
+        internal: Vec::new(),
+        supply: None,
+        related: craft_db::library::RelatedPins::default(),
+        power_down: None,
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
+    }
 }
 
-/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
-/// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
-/// significant bit. `OBUS(A, Q[0], Q[1])` and `SPARSE(D[0], D[2], Q)` have no Liberty and
-/// `LIBBIT(A[0], A[1], Y)` has Liberty and no bus group.
-pub(crate) fn libset() -> LibSet {
-    let cells: [(&str, &[&str]); 8] = [
-        ("BUS2", &["D[0]", "D[1]", "Q"]),
-        ("INV", &["A", "Y"]),
-        ("LIBBIT", &["A[0]", "A[1]", "Y"]),
-        ("NAND2", &["A", "B", "Y"]),
-        ("OBUS", &["A", "Q[0]", "Q[1]"]),
-        ("SPARSE", &["D[0]", "D[2]", "Q"]),
-        ("TIEH", &["Y"]),
-        ("XBUS", &["D[0]", "D[1]", "Q"]),
-    ];
-    let masters: Vec<Master> = cells
+fn masters_of(cells: &[(&str, &[&str])]) -> Vec<Master> {
+    cells
         .iter()
-        .map(|(n, pins)| Master { fixed_mask: false, mask_shift: Vec::new(), 
+        .map(|(n, pins)| Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: (*n).to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -79,7 +69,7 @@ pub(crate) fn libset() -> LibSet {
             vt_class: None,
             estimated: false,
             buses: if *n == "XBUS" {
-                vec![sc_db::library::MasterBus {
+                vec![craft_db::library::MasterBus {
                     name: "D".to_owned(),
                     pins: vec![0, 1],
                 }]
@@ -88,30 +78,47 @@ pub(crate) fn libset() -> LibSet {
             },
             pins: pins
                 .iter()
-                .map(|p| pin(p, if *p == "Y" || p.starts_with('Q') { PinDirection::Output } else { PinDirection::Input }))
+                .map(|p| {
+                    pin(
+                        p,
+                        if *p == "Y" || p.starts_with('Q') {
+                            PinDirection::Output
+                        } else {
+                            PinDirection::Input
+                        },
+                    )
+                })
                 .collect(),
             obstructions: vec![],
             seq: None,
             arcs: vec![],
             family: None,
             footprint: FootprintId::new(0),
-io: None,
-            frame: sc_db::library::MasterFrame::default(),
+            io: None,
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
-            low_power: sc_db::library::MasterLowPower::default(),
+            low_power: craft_db::library::MasterLowPower::default(),
         })
-        .collect();
-    let lib = Library { fixed_mask: false, mask_shift: Vec::new(), rcx_rules: None, 
-        route: sc_db::library::RouteRules::default(),
+        .collect()
+}
+
+fn library(masters: Vec<Master>) -> Library {
+    Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
+        rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "t".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -129,7 +136,25 @@ io: None,
         footprints: vec![Footprint {
             members: (0..8).map(LibCellId::new).collect(),
         }],
-    };
+    }
+}
+
+/// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
+/// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
+/// significant bit. `OBUS(A, Q[0], Q[1])` and `SPARSE(D[0], D[2], Q)` have no Liberty and
+/// `LIBBIT(A[0], A[1], Y)` has Liberty and no bus group.
+pub(crate) fn libset() -> LibSet {
+    let cells: [(&str, &[&str]); 8] = [
+        ("BUS2", &["D[0]", "D[1]", "Q"]),
+        ("INV", &["A", "Y"]),
+        ("LIBBIT", &["A[0]", "A[1]", "Y"]),
+        ("NAND2", &["A", "B", "Y"]),
+        ("OBUS", &["A", "Q[0]", "Q[1]"]),
+        ("SPARSE", &["D[0]", "D[2]", "Q"]),
+        ("TIEH", &["Y"]),
+        ("XBUS", &["D[0]", "D[1]", "Q"]),
+    ];
+    let lib = library(masters_of(&cells));
     LibSet::from_libraries(
         "tt",
         vec![LoadedLib {
@@ -203,12 +228,7 @@ fn module_names(d: &Design) -> Vec<String> {
 
 fn net_names(d: &Design) -> Vec<(String, Option<i32>)> {
     (0..d.nets.len())
-        .map(|i| {
-            (
-                d.net_name(i).into_owned(),
-                d.nets.bit_of(NetId::new(i)),
-            )
-        })
+        .map(|i| (d.net_name(i).into_owned(), d.nets.bit_of(NetId::new(i))))
         .collect()
 }
 
@@ -228,7 +248,7 @@ fn inst_pins(d: &Design, inst: &str) -> Vec<(String, Option<i32>, Option<NetId>)
     let i = (0..d.insts.len())
         .find(|&i| d.inst_name(i) == inst)
         .unwrap();
-    let mut pins = d.pins_of(sc_core::id::InstId::new(i));
+    let mut pins = d.pins_of(craft_core::id::InstId::new(i));
     pins.sort_by_key(|p| p.raw());
     pins.iter()
         .map(|p| {
@@ -290,7 +310,8 @@ fn loads_hierarchy_in_canonical_order() {
 
 #[test]
 fn modules_after_the_top_subtree_follow_file_order() {
-    let src = "module z; endmodule module a; endmodule module top; z u (); endmodule module b; endmodule";
+    let src =
+        "module z; endmodule module a; endmodule module top; z u (); endmodule module b; endmodule";
     let (db, res) = run(&[src], Some("top"));
     res.unwrap();
     assert_eq!(module_names(&db.snapshot().design), ["z", "top", "a", "b"]);
@@ -303,7 +324,9 @@ module sub (input [1:0] a, output y); NAND2 u (.A(a[1]), .B(a[0]), .Y(y)); endmo
 module top (input [1:0] i, output o); sub s (.a(i), .y(o)); endmodule";
     let (d, _, notes) = ok(&[src]);
     assert!(notes.is_empty(), "{notes:?}");
-    let bits: Vec<Option<i32>> = (0..d.ports.len()).map(|i| d.ports.bit_of(PortId::new(i))).collect();
+    let bits: Vec<Option<i32>> = (0..d.ports.len())
+        .map(|i| d.ports.bit_of(PortId::new(i)))
+        .collect();
     assert_eq!(bits, [Some(1), Some(0), None, Some(1), Some(0), None]);
     assert_eq!(*d.ports.dir.get(2), PortDir::Output);
     assert_eq!(d.buses.len(), 2);
@@ -464,7 +487,10 @@ fn x_in_an_assign_is_a_note() {
 
 #[test]
 fn constant_conflicts_and_bad_assign_sides() {
-    let d = fail(&["module m (output z); assign z = 1'b0; assign z = 1'b1; endmodule"], None);
+    let d = fail(
+        &["module m (output z); assign z = 1'b0; assign z = 1'b1; endmodule"],
+        None,
+    );
     assert_eq!(codes(&d), ["VLG0119"]);
     let d = fail(&["module m; supply0 g; assign g = 1'b1; endmodule"], None);
     assert_eq!(codes(&d), ["VLG0119"]);
@@ -476,11 +502,20 @@ fn constant_conflicts_and_bad_assign_sides() {
 
 #[test]
 fn width_mismatch() {
-    let d = fail(&["module m (input [3:0] a, output y); INV u (.A(a), .Y(y)); endmodule"], None);
+    let d = fail(
+        &["module m (input [3:0] a, output y); INV u (.A(a), .Y(y)); endmodule"],
+        None,
+    );
     assert_eq!(codes(&d), ["VLG0104"]);
-    let d = fail(&["module m (input a, output y); INV u (.A({1000000{1'b0}}), .Y(y)); endmodule"], None);
+    let d = fail(
+        &["module m (input a, output y); INV u (.A({1000000{1'b0}}), .Y(y)); endmodule"],
+        None,
+    );
     assert_eq!(codes(&d), ["VLG0104"]);
-    let d = fail(&["module m (input [3:0] a, input b); wire [1:0] w; assign w = a; endmodule"], None);
+    let d = fail(
+        &["module m (input [3:0] a, input b); wire [1:0] w; assign w = a; endmodule"],
+        None,
+    );
     assert_eq!(codes(&d), ["VLG0104"]);
     let src = "module s (input [3:0] p); endmodule module m (input a); s u (.p(1'b0)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0104"]);
@@ -492,7 +527,11 @@ fn implicit_net_note() {
     let (d, _, notes) = ok(&[src]);
     assert_eq!(
         net_names(&d),
-        [("a".to_owned(), None), ("y".to_owned(), None), ("w".to_owned(), None)]
+        [
+            ("a".to_owned(), None),
+            ("y".to_owned(), None),
+            ("w".to_owned(), None)
+        ]
     );
     assert_eq!(codes(&notes), ["VLG0112"]);
     assert_eq!(inst_pins(&d, "u")[1].2, inst_pins(&d, "v")[0].2);
@@ -500,7 +539,8 @@ fn implicit_net_note() {
 
 #[test]
 fn nettype_none_rejects() {
-    let src = "`default_nettype none\nmodule m (input a, output y); INV u (.A(a), .Y(w)); endmodule";
+    let src =
+        "`default_nettype none\nmodule m (input a, output y); INV u (.A(a), .Y(w)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0103"]);
     let src = "module m (input a, output y); wire [1:0] v; INV u (.A(v[2]), .Y(y)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0115"]);
@@ -556,7 +596,11 @@ fn duplicate_names() {
 fn top_is_ambiguous() {
     let d = fail(&["module a; endmodule module b; endmodule"], None);
     assert_eq!(codes(&d), ["VLG0106"]);
-    assert!(d[0].message.contains("`a`") && d[0].message.contains("`b`"), "{}", d[0].message);
+    assert!(
+        d[0].message.contains("`a`") && d[0].message.contains("`b`"),
+        "{}",
+        d[0].message
+    );
     let d = fail(&["module a; endmodule"], Some("nope"));
     assert_eq!(codes(&d), ["VLG0106"]);
     let (db, res) = run(&["module a; endmodule module b; endmodule"], Some("b"));
@@ -570,7 +614,10 @@ fn top_is_ambiguous() {
 fn self_instantiation() {
     let d = fail(&["module a; a u (); endmodule"], Some("a"));
     assert_eq!(codes(&d), ["VLG0108"]);
-    let d = fail(&["module a; b u (); endmodule module b; a v (); endmodule"], None);
+    let d = fail(
+        &["module a; b u (); endmodule module b; a v (); endmodule"],
+        None,
+    );
     assert!(codes(&d).contains(&"VLG0108"), "{d:?}");
 }
 
@@ -586,7 +633,10 @@ fn unknown_master_and_pin() {
 
 #[test]
 fn ordered_connections() {
-    let d = fail(&["module m (input a, output y); INV u (a, y); endmodule"], None);
+    let d = fail(
+        &["module m (input a, output y); INV u (a, y); endmodule"],
+        None,
+    );
     assert_eq!(codes(&d), ["VLG0105"]);
     let src = "
 module s (input p, output q); endmodule
@@ -685,16 +735,22 @@ fn a_load_of_texts_a_module_at_a_time_is_the_load_of_the_parse_models() {
                  (* keep *) module top (input i, output o); leaf l (.a(i), .y(n)); \
                  INV b (.A(n), .Y(o)); INV z (.A(1'b0), .Y()); endmodule\n\
                  module INV (input A, output Y); endmodule\n";
-    from_text(&[notes, "module spare (input s); INV q (.A(s)); endmodule"], Some("top"))
-        .1
-        .unwrap();
+    from_text(
+        &[notes, "module spare (input s); INV q (.A(s)); endmodule"],
+        Some("top"),
+    )
+    .1
+    .unwrap();
     let errors = "module a (input x, output x); INV u (.A(x), .Q(x)); endmodule\n\
                   module b (input p); NOPE n (.A(p)); a i (.z(p)); wire [1:0] q = 3'b0; endmodule\n\
                   module c (input [3:0] w); INV u (.A(w), .Y()); INV u (.A(w[0])); endmodule\n\
                   module a; endmodule\nmodule INV (input A, output Y); BUF b (); endmodule\n";
     assert!(from_text(&[errors], None).1.unwrap_err().len() >= 6);
     let cycle = "module p; q u (); endmodule\nmodule q; p v (); endmodule\n";
-    assert_eq!(codes(&from_text(&[cycle], None).1.unwrap_err()), ["VLG0108"]);
+    assert_eq!(
+        codes(&from_text(&[cycle], None).1.unwrap_err()),
+        ["VLG0108"]
+    );
     from_text(&[HIER], Some("nope")).1.unwrap_err();
 }
 
@@ -756,7 +812,12 @@ fn modules_checked_at_a_time_share_the_bound() {
 #[test]
 fn a_second_module_of_a_name_takes_no_rows_from_the_first() {
     // The second `m` is past the bound alone and is the heavier text, so it is checked first.
-    let nets = |n: usize| (0..n).map(|i| format!("b{i}")).collect::<Vec<_>>().join(", ");
+    let nets = |n: usize| {
+        (0..n)
+            .map(|i| format!("b{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let light = "module m (input a); wire [99:0] w; endmodule\n";
     let heavy = format!("module m (input a); wire [99:0] {}; endmodule\n", nets(40));
     // Two copies of which each fits and both together do not.
@@ -808,7 +869,10 @@ fn the_row_bound_follows_the_size_of_the_text() {
     assert_eq!(row_bound(1 << 29), MAX_NET_BITS);
     assert_eq!(row_bound(u64::MAX), MAX_NET_BITS);
     // The text of a file counts once, whatever the number of its modules.
-    let (a, b) = ("module a; endmodule module b; endmodule", "module c; endmodule");
+    let (a, b) = (
+        "module a; endmodule module b; endmodule",
+        "module c; endmodule",
+    );
     assert_eq!(text_bytes(&netlists(&[a, b])), (a.len() + b.len()) as u64);
 }
 
@@ -818,16 +882,22 @@ fn each_repeated_connection_of_a_bus_pin_is_one_error() {
     let src = format!("module m (input [1:0] d, output q); BUS2 u ({conns}.Q(q)); endmodule");
     let d = fail(&[&src], None);
     assert_eq!(codes(&d), ["VLG0120"; 3]);
-    assert!(d.iter().all(|e| e.message == "a pin of instance `u` is connected twice"));
+    assert!(
+        d.iter()
+            .all(|e| e.message == "a pin of instance `u` is connected twice")
+    );
     // The same pin by the name of its bus and by the name of one bit.
-    let src = "module m (input [1:0] d, output q); BUS2 u (.D(d), .\\D[1] (d[0]), .Q(q)); endmodule";
+    let src =
+        "module m (input [1:0] d, output q); BUS2 u (.D(d), .\\D[1] (d[0]), .Q(q)); endmodule";
     assert_eq!(codes(&fail(&[src], None)), ["VLG0120"]);
 }
 
 #[test]
 fn many_assign_bits_count_against_the_bound() {
     let mut db = db_with_libs();
-    let nl = netlists(&["module m; wire [99:0] a; wire [99:0] b; assign a = b; assign b = a; endmodule"]);
+    let nl = netlists(&[
+        "module m; wire [99:0] a; wire [99:0] b; assign a = b; assign b = a; endmodule",
+    ]);
     let mut t = db.begin();
     let e = load_with(&nl, None, &mut t, 300).unwrap_err();
     assert_eq!(codes(&e), ["VLG0006"]);
@@ -873,7 +943,8 @@ fn reserved_net_names() {
 
 #[test]
 fn escaped_names_load_verbatim() {
-    let (d, _, _) = ok(&["module m (input \\a[0] , output y); INV u (.A(\\a[0] ), .Y(y)); endmodule"]);
+    let (d, _, _) =
+        ok(&["module m (input \\a[0] , output y); INV u (.A(\\a[0] ), .Y(y)); endmodule"]);
     assert_eq!(net_names(&d)[0], ("a[0]".to_owned(), None));
 }
 
@@ -893,7 +964,7 @@ fn diagnostics_point_at_the_expression() {
     let d = fail(&[src], None);
     assert_eq!(codes(&d), ["VLG0110"]);
     let at = src.find("{2{a}}").unwrap() as u64 + 3;
-    let sc_api::diag::Location::Span { start, .. } = &d[0].locations[0] else {
+    let craft_api::diag::Location::Span { start, .. } = &d[0].locations[0] else {
         panic!()
     };
     assert_eq!(*start, at);
@@ -904,7 +975,11 @@ fn joined_note_counts_net_bits() {
     let src = "module m (input a); wire x, y; assign x = a; assign y = a; endmodule";
     let (_, _, notes) = ok(&[src]);
     assert_eq!(count(&notes, "VLG0113"), 1);
-    assert!(notes[0].message.starts_with("2 net bits"), "{}", notes[0].message);
+    assert!(
+        notes[0].message.starts_with("2 net bits"),
+        "{}",
+        notes[0].message
+    );
 }
 
 #[test]
@@ -919,9 +994,7 @@ fn a_bus_port_of_a_library_cell_takes_its_bit_pins_most_significant_first() {
     let top = d.top.unwrap();
     let port_net = |bit: i32| {
         let p = (0..d.ports.len())
-            .find(|&i| {
-                *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit)
-            })
+            .find(|&i| *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit))
             .unwrap();
         Some(NetId::new(*d.ports.net.get(p)))
     };
@@ -960,9 +1033,7 @@ fn a_bus_with_an_ascending_type_takes_its_most_significant_bit_first() {
     let top = d.top.unwrap();
     let port_net = |bit: i32| {
         let p = (0..d.ports.len())
-            .find(|&i| {
-                *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit)
-            })
+            .find(|&i| *d.ports.module.get(i) == top && d.ports.bit_of(PortId::new(i)) == Some(bit))
             .unwrap();
         Some(NetId::new(*d.ports.net.get(p)))
     };

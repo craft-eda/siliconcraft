@@ -12,16 +12,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{build, flow_of, main_flow, opts, registry};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::event::{Event, EventBody, Metric, StepStatus};
-use sc_api::fact::{Fact, FactSet};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::event::{Event, EventBody, Metric, StepStatus};
+use craft_api::fact::{Fact, FactSet};
+use craft_db::Db;
+use craft_db::checkpoint::CheckpointHash;
 use sc_app::flow::{Flow, StepPath};
 use sc_app::prepare::prepare;
 use sc_app::session::{RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
 use sc_app::store::{CheckpointStore, Loaded, StepStore};
-use sc_db::Db;
-use sc_db::checkpoint::CheckpointHash;
 
 /// A sink that shares its records, so the test can read them after the run.
 #[derive(Clone, Default)]
@@ -84,7 +84,7 @@ fn spy() -> (Box<dyn StepStore>, Probe) {
         alter: Arc::default(),
     };
     let store = Spy {
-        inner: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
+        inner: CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap(),
         loads: probe.loads.clone(),
         saved: probe.saved.clone(),
         alter: probe.alter.clone(),
@@ -103,7 +103,7 @@ impl StepStore for Spy {
         db: &Db,
     ) -> Result<(), Diagnostic> {
         if self.fail_save.lock().unwrap().as_deref() == Some(step.as_str()) {
-            return Err(Diagnostic::new(sc_format::IO0002, "disk full"));
+            return Err(Diagnostic::new(craft_format::IO0002, "disk full"));
         }
         self.saved
             .lock()
@@ -115,7 +115,7 @@ impl StepStore for Spy {
     fn load(&self, step: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         if self.fail_load.load(Ordering::SeqCst) {
-            return Err(Diagnostic::new(sc_format::IO0002, "cannot read"));
+            return Err(Diagnostic::new(craft_format::IO0002, "cannot read"));
         }
         let mut l = self.inner.load(step, hash)?;
         if self.alter.load(Ordering::SeqCst) {
@@ -130,7 +130,7 @@ fn flow(text: &str) -> Flow {
 }
 
 fn session() -> Session {
-    Session::new(registry(), build(), &sc_worker::Workers::default()).unwrap()
+    Session::new(registry(), build(), &craft_worker::Workers::default()).unwrap()
 }
 
 /// Runs `text` in a fresh session and returns the report, events and metrics.
@@ -600,14 +600,14 @@ fn work_budget_zero_is_unlimited() {
 }
 
 /// A worker set with one pinned worker `sat`.
-fn pinned(dir: &std::path::Path) -> sc_worker::Workers {
+fn pinned(dir: &std::path::Path) -> craft_worker::Workers {
     let manifest = dir.join("workers.json");
     let text = serde_json::json!({
         "format": 1,
         "workers": {"sat": {"path": "/opt/sat", "version": "3", "blake3": "ab".repeat(32)}}
     });
     std::fs::write(&manifest, text.to_string()).unwrap();
-    sc_worker::Workers::from_manifest(&manifest).unwrap()
+    craft_worker::Workers::from_manifest(&manifest).unwrap()
 }
 
 #[test]

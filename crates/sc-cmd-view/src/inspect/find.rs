@@ -39,15 +39,15 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use craft_core::fuzzy::Fuzzy;
+use craft_db::Design;
+use craft_text::glob::{Pattern, push_regex_escaped};
 use fst::{Automaton, IntoStreamer, Streamer};
 use rayon::prelude::*;
 use regex_automata::Input;
 use regex_automata::dfa::Automaton as _;
 use regex_automata::dfa::dense::{Config, DFA};
 use regex_automata::util::syntax;
-use sc_core::fuzzy::Fuzzy;
-use sc_db::Design;
-use sc_text::glob::{Pattern, push_regex_escaped};
 
 use super::ctree;
 use super::model::{KINDS, parse_ref, ref_text};
@@ -350,7 +350,7 @@ fn keep_best(heap: &mut BinaryHeap<Cand>, k: usize, cand: Cand) {
 struct TopK {
     k: usize,
     heap: BinaryHeap<Cand>,
-    /// The one matcher of names (`sc_core::fuzzy`), a clone per range.
+    /// The one matcher of names (`craft_core::fuzzy`), a clone per range.
     fuzzy: Fuzzy,
 }
 

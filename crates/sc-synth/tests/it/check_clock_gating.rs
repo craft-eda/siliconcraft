@@ -12,14 +12,14 @@
     reason = "tests; the fixtures are long designs"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
-use sc_db::Db;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
+use craft_db::Db;
+use craft_kernel::Job;
+use craft_word::{OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 use sc_synth::{
     Checked, LowerOpts, Lowered, check_golden, lower, map_design, propagate_port_constants,
 };
-use sc_word::{OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 use crate::check::{input, nary, opts, output, value};
 use crate::common::fixture::{libs, match_lib, new_db};
@@ -34,7 +34,7 @@ struct Ids {
 }
 
 fn zero4(ir: &mut WordIr, m: WModuleId) -> ValueId {
-    let bits = sc_word::Bits::from_u64(4, 0).unwrap();
+    let bits = craft_word::Bits::from_u64(4, 0).unwrap();
     let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
     value(ir, op)
 }
@@ -350,7 +350,7 @@ fn sync_ir(ones: bool) -> (WordIr, Ids, ValueId) {
     let id = inputs(&mut ir, m);
     let rst = input(&mut ir, m, "rst", 1);
     let d = input(&mut ir, m, "d", 4);
-    let bits = sc_word::Bits::from_u64(4, if ones { 15 } else { 0 }).unwrap();
+    let bits = craft_word::Bits::from_u64(4, if ones { 15 } else { 0 }).unwrap();
     let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
     let value_of_reset = value(&ir, op);
     let reset = Reset {
@@ -372,9 +372,9 @@ fn sync_gated(ones: bool, with_reset_term: bool) -> (WordIr, Db) {
     let m = l.bit.modules()[0];
     let fl = flops(&l.bit, m);
     let kind = if ones {
-        sc_bit::SetReset::Set
+        craft_bit::SetReset::Set
     } else {
-        sc_bit::SetReset::Reset
+        craft_bit::SetReset::Reset
     };
     assert!(
         fl.iter()

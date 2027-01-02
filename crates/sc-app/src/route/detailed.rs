@@ -10,27 +10,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::API0003;
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValue, KnobValues, Knobs as _};
-use sc_core::id::{InstId, LayerId, NetId};
-use sc_db::library::PinUse;
-use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::API0003;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValue, KnobValues, Knobs as _};
+use craft_core::id::{InstId, LayerId, NetId};
+use craft_db::library::PinUse;
+use craft_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_floorplan::pdn::supply::SupplyPins;
-use sc_format::IO0002;
 use sc_io::def::{DEF_USE, DefUse, UseClass};
-use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
-use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, PORT_NO_ACCESS, WIRED_ALREADY};
 use sc_route::codes::{REPAIR_CANCELLED, REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, Effort, NetClass,
-    Terminal, route_rows, saved::RowIo,
+    Terminal, ViaOnlyPin, route_rows, saved::RowIo,
 };
 use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
@@ -42,7 +42,7 @@ use super::check::{
 use super::pin_access::{Built, build, inst_name};
 use sc_route::groute::{GROUTE, Groute};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add_knobs(RouteDetailedKnobs::defs());
     reg.add(Box::new(RouteDetailedCmd));
 }
@@ -246,6 +246,9 @@ pub(super) fn net_row_name(d: &Design, row: u32) -> String {
 pub(super) struct Missing {
     pub count: u64,
     first: Vec<String>,
+    /// Those of them that are ports of a pin that must be joined, and the names of the first.
+    ports: u64,
+    first_ports: Vec<String>,
 }
 
 /// How many names of open nets or pins the note of `RTE0023` gives.
@@ -258,6 +261,29 @@ impl Missing {
         if self.first.len() < OPEN_FIRST {
             self.first.push(name());
         }
+    }
+
+    /// Counts one port of a pin that must be joined.
+    fn add_port(&mut self, name: impl Fn() -> String) {
+        self.add(&name);
+        self.ports += 1;
+        if self.first_ports.len() < OPEN_FIRST {
+            self.first_ports.push(name());
+        }
+    }
+
+    /// The warning `RTE0089` of the ports without access.
+    fn ports_note(&self) -> Option<Diagnostic> {
+        (self.ports > 0).then(|| {
+            Diagnostic::new(
+                PORT_NO_ACCESS,
+                format!(
+                    "{} ports of pins that must be joined have no access and get no wire; first: {}",
+                    self.ports,
+                    self.first_ports.join(", ")
+                ),
+            )
+        })
     }
 }
 
@@ -337,7 +363,7 @@ pub(super) fn supply_rows(d: &Design, supplies: &[SupplyPins]) -> BTreeSet<u32> 
         }
     }
     for p in 0..d.ports.len() {
-        let port = sc_core::id::PortId::new(p);
+        let port = craft_core::id::PortId::new(p);
         if *d.ports.alive.get(p)
             && is_supply(uses.port(port))
             && let Some(n) = d.ports.net_of(port)
@@ -350,12 +376,12 @@ pub(super) fn supply_rows(d: &Design, supplies: &[SupplyPins]) -> BTreeSet<u32> 
 
 /// The pins of `pins` that are signal pins of a library cell (the master pin is not power or
 /// ground).
-fn signal_pins_of(d: &Design, libs: &LibSet, pins: &[sc_core::id::PinId]) -> usize {
+fn signal_pins_of(d: &Design, libs: &LibSet, pins: &[craft_core::id::PinId]) -> usize {
     pins.iter()
         .filter(|p| {
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
-            let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+            let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
                 return false;
             };
             let name = d.names.get(d.pins.port.get(q).raw());
@@ -467,9 +493,11 @@ fn input_of(
             tracks,
         });
     }
-    let as_terminal = |c: &sc_route::access::PlacedPoint| -> Option<Terminal> {
-        let at = sc_core::geom::Point { x: c.x, y: c.y };
-        if let Some(&layer) = route_of.get(&c.point.layer) {
+    // `via_only`: a pin on a layer of the range is reached by the via of its point all the
+    // same, never on its layer.
+    let as_terminal = |c: &sc_route::access::PlacedPoint, via_only: bool| -> Option<Terminal> {
+        let at = craft_core::geom::Point { x: c.x, y: c.y };
+        if !via_only && let Some(&layer) = route_of.get(&c.point.layer) {
             return Some(Terminal {
                 at,
                 layer,
@@ -489,11 +517,15 @@ fn input_of(
     };
     let terminal = |k: u32, pin: u16| -> Option<(Terminal, Vec<Terminal>)> {
         let c = access.data.chosen(k, pin)?;
-        let first = as_terminal(&c)?;
+        let via_only = built.input.cells[built.input.insts[k as usize].cell as usize]
+            .pins
+            .get(usize::from(pin))
+            .is_some_and(|p| p.via_only);
+        let first = as_terminal(&c, via_only)?;
         // The other points of the pin, best first: the route may end at any of them.
         let mut alts: Vec<Terminal> = Vec::new();
         for q in access.data.points_of(k, pin) {
-            if let Some(t) = as_terminal(&q)
+            if let Some(t) = as_terminal(&q, via_only)
                 && t != first
                 && !alts.contains(&t)
             {
@@ -505,7 +537,7 @@ fn input_of(
     let net_pins = d.net_pins();
     let mut io_of_net: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&k, &port) in &built.io_port {
-        if let Some(n) = d.ports.net_of(sc_core::id::PortId::new(port)) {
+        if let Some(n) = d.ports.net_of(craft_core::id::PortId::new(port)) {
             io_of_net.entry(n.raw()).or_default().push(k);
         }
     }
@@ -516,7 +548,7 @@ fn input_of(
         .map(sc_ctree::ClockTreeRecord::clock_nets)
         .unwrap_or_default()
         .into_iter()
-        .map(sc_core::id::NetId::raw)
+        .map(craft_core::id::NetId::raw)
         .collect();
     let mut nets = Vec::new();
     // A port on a net with no placed I/O pin has no access either.
@@ -527,7 +559,7 @@ fn input_of(
             && !placed_ports.contains(&p)
             && let Some(n) = d
                 .ports
-                .net_of(sc_core::id::PortId::new(p))
+                .net_of(craft_core::id::PortId::new(p))
                 .filter(|n| !supply.contains(&n.raw()))
         {
             missing.add(|| format!("the port of net {}", net_row_name(d, n.raw())));
@@ -544,19 +576,21 @@ fn input_of(
             continue;
         }
         let mut terminals: Vec<(Terminal, Vec<Terminal>)> = Vec::new();
+        // The shapes of the pins on the layers of the range that only a via may reach.
+        let mut via_only: Vec<ViaOnlyPin> = Vec::new();
         // The pins of the net that need access: the signal pins and the I/O pins.
         let mut real = 0usize;
         for &p in net_pins.row(row as usize) {
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
             let name = d.names.get(d.pins.port.get(q).raw());
-            let pin_name = || sc_core::hier_name::object(&d.inst_name(i), name);
+            let pin_name = || craft_core::hier_name::object(&d.inst_name(i), name);
             let Some(&k) = entry.get(&i.raw()) else {
                 real += 1;
                 missing.add(pin_name);
                 continue;
             };
-            let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+            let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
                 real += 1;
                 missing.add(pin_name);
                 continue;
@@ -574,10 +608,23 @@ fn input_of(
             if matches!(master.pins[pin].use_, PinUse::Power | PinUse::Ground) {
                 continue;
             }
-            real += 1;
-            match terminal(k, u16::try_from(pin).unwrap_or(u16::MAX)) {
-                Some(t) => terminals.push(t),
-                None => missing.add(pin_name),
+            // A pin that must be joined is one terminal per port: the tree of the net
+            // reaches each on its own.
+            let cell = &built.input.cells[built.input.insts[k as usize].cell as usize];
+            let pin16 = u16::try_from(pin).unwrap_or(u16::MAX);
+            for p in cell.ports_of(pin16, master.pins.len()) {
+                real += 1;
+                let found = terminal(k, p);
+                via_only.extend(via_only_pins(built, &route_of, k, p, found.as_ref()));
+                match found {
+                    Some(t) => terminals.push(t),
+                    None => match cell.pins.get(usize::from(p)).and_then(|a| a.port) {
+                        Some(port) => missing.add_port(|| {
+                            format!("{} (port {} of {})", pin_name(), port.index + 1, port.count)
+                        }),
+                        None => missing.add(pin_name),
+                    },
+                }
             }
         }
         for &k in io_of_net.get(&row).map_or(&[][..], Vec::as_slice) {
@@ -597,8 +644,12 @@ fn input_of(
             continue;
         }
         // A net with one pin in all, a cell pin, is not routed: its access via would be a lone
-        // pad under the minimum area of its layer. An I/O pin keeps its via and its metal.
-        if net_pins.row(row as usize).len() == 1 && !io_of_net.contains_key(&row) {
+        // pad under the minimum area of its layer. An I/O pin keeps its via and its metal. A
+        // lone pin that must be joined has a terminal per port, so its ports are routed.
+        if net_pins.row(row as usize).len() == 1
+            && !io_of_net.contains_key(&row)
+            && terminals.len() < 2
+        {
             continue;
         }
         terminals.sort_by_key(|t| (t.0.layer, t.0.at.x, t.0.at.y));
@@ -619,6 +670,7 @@ fn input_of(
                 clock: clock_nets.contains(&row),
                 ndr: false,
             },
+            via_only,
         });
     }
     let bounds = |v: &[i64]| -> Vec<i32> {
@@ -643,13 +695,74 @@ fn input_of(
     ))
 }
 
+/// Pin `pin` of the placed cell `k`, once per layer of the range it has shapes on, when only a
+/// via may reach it.
+fn via_only_pins(
+    built: &Built,
+    route_of: &BTreeMap<u16, u8>,
+    k: u32,
+    pin: u16,
+    points: Option<&(Terminal, Vec<Terminal>)>,
+) -> Vec<ViaOnlyPin> {
+    let inst = &built.input.insts[k as usize];
+    let cell = &built.input.cells[inst.cell as usize];
+    let Some(p) = cell.pins.get(usize::from(pin)).filter(|p| p.via_only) else {
+        return Vec::new();
+    };
+    let shapes: Vec<(u16, craft_core::geom::Rect)> = p
+        .pieces
+        .iter()
+        .filter_map(|x| {
+            let r = craft_core::geom::place_rect(x.rect, cell.size, inst.orient, inst.at)?;
+            Some((x.layer, r))
+        })
+        .collect();
+    let on: BTreeSet<u8> = shapes
+        .iter()
+        .filter_map(|s| route_of.get(&s.0).copied())
+        .collect();
+    // The pads the vias of its points leave on a layer.
+    let pads = |layer: u8| -> Vec<craft_core::geom::Rect> {
+        let lib = route_of.iter().find(|x| *x.1 == layer).map(|x| *x.0);
+        let mut out = Vec::new();
+        let all = points
+            .into_iter()
+            .flat_map(|(first, more)| std::iter::once(first).chain(more));
+        for t in all {
+            let Some(v) = t.via.and_then(|v| built.input.vias.get(v as usize)) else {
+                continue;
+            };
+            out.extend(v.pieces.iter().filter(|p| Some(p.layer) == lib).map(|p| {
+                craft_core::geom::Rect {
+                    lo: craft_core::geom::Point {
+                        x: p.rect.lo.x + t.at.x,
+                        y: p.rect.lo.y + t.at.y,
+                    },
+                    hi: craft_core::geom::Point {
+                        x: p.rect.hi.x + t.at.x,
+                        y: p.rect.hi.y + t.at.y,
+                    },
+                }
+            }));
+        }
+        out
+    };
+    on.into_iter()
+        .map(|layer| ViaOnlyPin {
+            layer,
+            shapes: shapes.clone(),
+            pads: pads(layer),
+        })
+        .collect()
+}
+
 /// The supply nets that have a placed I/O pin.
 fn supply_with_io_pins(built: &Built, d: &Design, supply: &BTreeSet<u32>) -> u64 {
     built
         .io_port
         .values()
-        .filter_map(|&p| d.ports.net_of(sc_core::id::PortId::new(p)))
-        .map(sc_core::id::NetId::raw)
+        .filter_map(|&p| d.ports.net_of(craft_core::id::PortId::new(p)))
+        .map(craft_core::id::NetId::raw)
         .filter(|n| supply.contains(n))
         .collect::<BTreeSet<u32>>()
         .len() as u64
@@ -684,12 +797,12 @@ fn access_shapes(input: &DetailedInput, out: &mut Vec<Shape>) {
                 out.push(Shape {
                     layer: p.layer,
                     owner: Owner::Net(n.id),
-                    rect: sc_core::geom::Rect {
-                        lo: sc_core::geom::Point {
+                    rect: craft_core::geom::Rect {
+                        lo: craft_core::geom::Point {
                             x: p.rect.lo.x + t.at.x,
                             y: p.rect.lo.y + t.at.y,
                         },
-                        hi: sc_core::geom::Point {
+                        hi: craft_core::geom::Point {
                             x: p.rect.hi.x + t.at.x,
                             y: p.rect.hi.y + t.at.y,
                         },
@@ -738,7 +851,7 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// the layer below their cut).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
 pub(super) fn emit_iteration(
-    ev: &mut sc_api::event::EventBuf,
+    ev: &mut craft_api::event::EventBuf,
     d: &IterDone<'_>,
     layers: &[String],
 ) {
@@ -801,7 +914,7 @@ pub(super) fn emit_iteration(
 /// over the threads; the only values that differ between thread counts).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
 fn emit_row_counters(
-    ev: &mut sc_api::event::EventBuf,
+    ev: &mut craft_api::event::EventBuf,
     iteration: u32,
     c: &sc_route::detailed::counters::Counters,
 ) {
@@ -838,7 +951,7 @@ fn emit_row_counters(
 /// percentiles of a histogram are the low end of their bucket, within an eighth above 16).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
 pub(super) fn emit_counters(
-    ev: &mut sc_api::event::EventBuf,
+    ev: &mut craft_api::event::EventBuf,
     phase: &str,
     c: &sc_route::detailed::counters::Counters,
 ) {
@@ -952,11 +1065,11 @@ pub(super) fn commit(
         .collect();
     if let Some(x) = replace {
         for &r in &x.segs {
-            t.delete_seg(sc_core::id::SegId::new(r))
+            t.delete_seg(craft_core::id::SegId::new(r))
                 .map_err(Diagnostic::from)?;
         }
         for &r in &x.vias {
-            t.delete_via(sc_core::id::ViaId::new(r))
+            t.delete_via(craft_core::id::ViaId::new(r))
                 .map_err(Diagnostic::from)?;
         }
     }
@@ -992,7 +1105,7 @@ pub(super) fn commit(
                         .pieces
                         .iter()
                         .map(|p| {
-                            sc_db::library::Shape::unmasked(
+                            craft_db::library::Shape::unmasked(
                                 LayerId::new(u32::from(p.layer)),
                                 p.rect,
                             )
@@ -1021,7 +1134,7 @@ pub(super) fn commit(
                 net,
                 via,
                 at: v.at,
-                orient: sc_core::geom::Orient::N,
+                orient: craft_core::geom::Orient::N,
                 kind: RouteKind::Regular,
                 status: RouteStatus::Routed,
                 shape: RouteShape::None,
@@ -1122,6 +1235,9 @@ pub(super) fn prepare(
         );
     }
     let masked = super::masks::masked_tracks(d, libs)?;
+    if let Some(n) = missing.ports_note() {
+        ctx.env.emit(n);
+    }
     for n in super::masks::unmasked_layers(libs, &input, &masked) {
         ctx.env.emit(n);
     }
@@ -1225,7 +1341,7 @@ route.detailed -label detailed
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "RTE0086", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "RTE0085", "RTE0086", "RTE0089", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0021", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106", "DRC0022", "DRC0108", "DRC0023", "DRC0109", "DRC0024",
         ])
         .with_summary(&[
@@ -1350,7 +1466,7 @@ route.detailed -label detailed
         // one check, bounded by the design), and the job of the step goes back before it ends,
         // so the session sees the cancel and ends the run after this step.
         let cancelled = (r.repair.stop == RepairStop::Cancelled)
-            .then(|| std::mem::replace(&mut ctx.env.job, sc_kernel::Job::new(None)));
+            .then(|| std::mem::replace(&mut ctx.env.job, craft_kernel::Job::new(None)));
         if cancelled.is_some() {
             let kept = r.repair.best;
             let violations = r

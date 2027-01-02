@@ -112,11 +112,7 @@ impl Lit {
     /// ```
     #[inline(always)]
     pub fn apply_sign(&self, sign: bool) -> Lit {
-        if sign {
-            *self
-        } else {
-            !*self
-        }
+        if sign { *self } else { !*self }
     }
 }
 
@@ -286,11 +282,7 @@ impl ops::BitOrAssign for lbool {
 
 impl From<bool> for lbool {
     fn from(x: bool) -> Self {
-        if x {
-            lbool::TRUE
-        } else {
-            lbool::FALSE
-        }
+        if x { lbool::TRUE } else { lbool::FALSE }
     }
 }
 

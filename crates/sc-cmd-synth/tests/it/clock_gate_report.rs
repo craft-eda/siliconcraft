@@ -8,14 +8,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{FootprintId, InstId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     ClockGate, DelayKind, FnVar, Footprint, Function, GateEdge, GateTest, Library, Master,
     MasterClass, MasterPin, PinDirection, PinUse, SeqKind, Sequential, Symmetry,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Ctx;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Ctx;
 use sc_synth::{ClassCount, ClockGateRecord, GateClass, GateReport};
 use serde_json::{Value, json};
 
@@ -23,6 +23,8 @@ use crate::collect::Collect;
 
 fn pin(name: &str, dir: PinDirection, use_: PinUse, function: Option<Function>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
         use_,
@@ -35,16 +37,16 @@ fn pin(name: &str, dir: PinDirection, use_: PinUse, function: Option<Function>) 
         fanout_load: None,
         function,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -71,10 +73,10 @@ fn master(name: &str, mut pins: Vec<MasterPin>, seq: Option<Sequential>) -> Mast
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
         fixed_mask: false,
         mask_shift: Vec::new(),
     }
@@ -159,13 +161,13 @@ fn buffer() -> Master {
         pin("Y", PinDirection::Output, PinUse::Signal, Some(f)),
     ];
     let mut m = master("buf_1", pins, None);
-    m.arcs.push(sc_db::library::TimingArc {
+    m.arcs.push(craft_db::library::TimingArc {
         from: 0,
         to: 1,
-        kind: sc_db::library::ArcKind::Combinational,
-        sense: sc_db::library::Sense::Positive,
+        kind: craft_db::library::ArcKind::Combinational,
+        sense: craft_db::library::Sense::Positive,
         when: None,
-        tables: Arc::new(sc_db::library::Nldm::default()),
+        tables: Arc::new(craft_db::library::Nldm::default()),
         fit: None,
         sdf: None,
     });
@@ -195,15 +197,15 @@ fn libset() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
-        route: sc_db::library::RouteRules::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "gating".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -217,6 +219,8 @@ fn libset() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
     };
     LibSet::from_libraries(
         "tt",
@@ -243,7 +247,7 @@ impl World {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         for n in ["clk", "en1", "en2", "d"] {
-            let net = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+            let net = t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
             let p = t.add_port(top, n, None, PortDir::Input).unwrap();
             t.connect_port(p, Some(net)).unwrap();
         }
@@ -253,7 +257,7 @@ impl World {
 
     fn net(&mut self, name: &str) -> NetId {
         let mut t = self.db.begin();
-        let n = t.add_net(sc_db::ROOT_SCOPE, name, self.top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, name, self.top).unwrap();
         let _ = t.commit("net");
         n
     }
@@ -274,7 +278,7 @@ impl World {
         let mut t = self.db.begin();
         let c = t.design().libs.as_deref().unwrap().cell(master).unwrap();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, self.top, MasterRef::LibCell(c))
+            .add_inst(craft_db::ROOT_SCOPE, name, self.top, MasterRef::LibCell(c))
             .unwrap();
         for (p, n) in &nets {
             let pin = t.add_pin(i, p).unwrap();
@@ -323,7 +327,7 @@ fn record(no_enable: u64, falling_edge: u64) -> ClockGateRecord {
 fn run(
     mut w: World,
     rec: Option<ClockGateRecord>,
-) -> (Ctx, Result<Value, sc_api::diag::Diagnostic>) {
+) -> (Ctx, Result<Value, craft_api::diag::Diagnostic>) {
     if let Some(rec) = rec {
         let mut t = w.db.begin();
         t.set_extension(Arc::new(rec)).unwrap();
@@ -333,7 +337,7 @@ fn run(
 }
 
 /// Runs `synth.report_clock_gating` on `db`.
-fn run_db(db: Db) -> (Ctx, Result<Value, sc_api::diag::Diagnostic>) {
+fn run_db(db: Db) -> (Ctx, Result<Value, craft_api::diag::Diagnostic>) {
     let reg = Collect::standard();
     let mut ctx = reg.ctx(db);
     let out = reg.commands["synth.report_clock_gating"].run_json(&mut ctx, json!({}));
@@ -466,10 +470,10 @@ fn diags_of(ctx: &mut Ctx, code: &str) -> Vec<String> {
 }
 
 /// The module `name` with the ports `clk` and `d` and `flops` flops on `clk`; returns its id.
-fn leaf_module(t: &mut sc_db::Txn<'_>, name: &str, flops: usize) -> ModuleId {
+fn leaf_module(t: &mut craft_db::Txn<'_>, name: &str, flops: usize) -> ModuleId {
     let m = t.add_module(name);
     for n in ["clk", "d"] {
-        let net = t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, n, m).unwrap();
         let p = t.add_port(m, n, None, PortDir::Input).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
@@ -477,7 +481,7 @@ fn leaf_module(t: &mut sc_db::Txn<'_>, name: &str, flops: usize) -> ModuleId {
     m
 }
 
-fn net_of(t: &sc_db::Txn<'_>, m: ModuleId, name: &str) -> NetId {
+fn net_of(t: &craft_db::Txn<'_>, m: ModuleId, name: &str) -> NetId {
     let d = t.design();
     (0..d.nets.len())
         .map(NetId::new)
@@ -486,7 +490,7 @@ fn net_of(t: &sc_db::Txn<'_>, m: ModuleId, name: &str) -> NetId {
 }
 
 fn add_flops(
-    t: &mut sc_db::Txn<'_>,
+    t: &mut craft_db::Txn<'_>,
     m: ModuleId,
     prefix: &str,
     master: &str,
@@ -498,11 +502,11 @@ fn add_flops(
     let d = net_of(t, m, "d");
     for i in 0..n {
         let q = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("{prefix}_q{i}"), m)
+            .add_net(craft_db::ROOT_SCOPE, &format!("{prefix}_q{i}"), m)
             .unwrap();
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("{prefix}{i}"),
                 m,
                 MasterRef::LibCell(c),
@@ -518,11 +522,16 @@ fn add_flops(
 }
 
 /// An instance `name` of `module` in `parent`, its `clk` and `d` on the nets of those names.
-fn add_module_inst(t: &mut sc_db::Txn<'_>, parent: ModuleId, name: &str, module: ModuleId) {
+fn add_module_inst(t: &mut craft_db::Txn<'_>, parent: ModuleId, name: &str, module: ModuleId) {
     let clk = net_of(t, parent, "clk");
     let d = net_of(t, parent, "d");
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, parent, MasterRef::Module(module))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            name,
+            parent,
+            MasterRef::Module(module),
+        )
         .unwrap();
     for (p, net) in [("clk", clk), ("d", d)] {
         let pin = t.add_pin(i, p).unwrap();
@@ -623,7 +632,7 @@ fn big() -> World {
 
 #[test]
 fn the_report_of_a_flat_design_is_the_same_at_one_and_eight_threads() {
-    let at = |threads| sc_kernel::run_at(threads, || run(big(), None).1.unwrap()).unwrap();
+    let at = |threads| craft_kernel::run_at(threads, || run(big(), None).1.unwrap()).unwrap();
     let one = at(1);
     assert_eq!(one["flop_bits"], 5107, "{one}");
     assert_eq!(one["gated_bits"], 2600, "{one}");
@@ -638,7 +647,7 @@ fn the_report_of_a_flat_design_is_the_same_at_one_and_eight_threads() {
 
 // The clock roots of the constraints.
 
-use sc_db::constraints::{Cmd, Constraint, ObjSpec, Query, QueryKind, SrcSpan};
+use craft_db::constraints::{Cmd, Constraint, ObjSpec, Query, QueryKind, SrcSpan};
 
 /// A `create_clock` on the objects of `kind` named `names`, as a stored command.
 fn clock_on(name: &str, kind: QueryKind, names: &[&str]) -> Constraint {
@@ -760,16 +769,16 @@ fn block() -> World {
         ("out", PortDir::Output),
         ("d", PortDir::Input),
     ] {
-        let net = t.add_net(sc_db::ROOT_SCOPE, n, sub).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, n, sub).unwrap();
         let p = t.add_port(sub, n, None, dir).unwrap();
         t.connect_port(p, Some(net)).unwrap();
     }
-    let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+    let m = t.add_net(craft_db::ROOT_SCOPE, "m", sub).unwrap();
     let c = t.design().libs.as_deref().unwrap().cell("buf_1").unwrap();
     for (name, a, y) in [("ib", "in", m), ("ob", "m", net_of(&t, sub, "out"))] {
         let a = if a == "in" { net_of(&t, sub, "in") } else { m };
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, sub, MasterRef::LibCell(c))
+            .add_inst(craft_db::ROOT_SCOPE, name, sub, MasterRef::LibCell(c))
             .unwrap();
         for (p, net) in [("A", a), ("Y", y)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -778,7 +787,7 @@ fn block() -> World {
     }
     add_flops(&mut t, sub, "fi", "dff_1", "m", 1);
     let blk = t
-        .add_inst(sc_db::ROOT_SCOPE, "blk", w.top, MasterRef::Module(sub))
+        .add_inst(craft_db::ROOT_SCOPE, "blk", w.top, MasterRef::Module(sub))
         .unwrap();
     for (p, n) in [("in", "gclk1"), ("out", "bclk"), ("d", "d")] {
         let net = net_of(&t, w.top, n);
@@ -904,7 +913,7 @@ fn a_source_on_an_output_port_is_a_note_and_no_root() {
     let mut w = rooted();
     {
         let mut t = w.db.begin();
-        let n = t.add_net(sc_db::ROOT_SCOPE, "qout", w.top).unwrap();
+        let n = t.add_net(craft_db::ROOT_SCOPE, "qout", w.top).unwrap();
         let p = t.add_port(w.top, "q", None, PortDir::Output).unwrap();
         t.connect_port(p, Some(n)).unwrap();
         let _ = t.commit("q");

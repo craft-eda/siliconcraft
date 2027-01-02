@@ -4,10 +4,10 @@
 //! the driver and those loads. The copy is the cell of the footprint whose output capacitance
 //! limit is nearest half the limit of the gate.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LibCellId, ModuleId, NetId, PinId};
+use craft_db::Design;
 
 use super::family::{CloneEdit, Edit};
 use super::moves::{MoveEnv, Target, ranked_sinks, swappable};

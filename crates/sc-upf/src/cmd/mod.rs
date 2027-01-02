@@ -18,7 +18,7 @@ pub(crate) mod supply;
 pub(crate) mod switch;
 mod utility;
 
-use sc_tclcore::{HostCommand, Value};
+use craft_tclcore::{HostCommand, Value};
 
 use crate::codes::{UPF0010, UPF0011, UPF0012, UPF0045, UPF0144};
 use crate::interp::{Host, I, host};
@@ -137,7 +137,7 @@ pub(crate) fn parse(
     interp: &mut I,
     argv: &[Value],
     spec: &Spec,
-) -> Result<Args, sc_tclcore::Exception> {
+) -> Result<Args, craft_tclcore::Exception> {
     let h = host(interp);
     if h.phase5 && !query::PHASE5.contains(&spec.name) {
         return Err(h.raise(

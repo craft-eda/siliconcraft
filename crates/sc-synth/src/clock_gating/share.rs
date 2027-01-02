@@ -60,12 +60,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_kernel::{Job, for_ranges_mut, sort_by, try_map, try_map_costed};
+use craft_sat::Budget;
+use craft_sim::{GOLDEN, mix};
 use sc_check::{CheckOpts, ConeSim, LocalIndex, Patterns, keyed};
-use sc_kernel::{Job, for_ranges_mut, sort_by, try_map, try_map_costed};
-use sc_sat::Budget;
-use sc_sim::{GOLDEN, mix};
 
 use super::prove::{Probe, SatCone, Verdict, cone_cost, prove};
 use super::record::{RelKind, Relation};
@@ -646,22 +646,22 @@ fn biased_patterns(cone: &ConeSim<'_>, seed: u64) -> Patterns {
     let mut tmp = [0u64; 4];
     for n in leaves {
         let key = u64::from(n.raw());
-        sc_sim::keyed_row(seed ^ BIASED_SALT, key, &mut buf[0..8]);
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 1, key, &mut buf[8..12]);
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 2, key, &mut tmp);
+        craft_sim::keyed_row(seed ^ BIASED_SALT, key, &mut buf[0..8]);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 1, key, &mut buf[8..12]);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 2, key, &mut tmp);
         for (d, &t) in buf[8..12].iter_mut().zip(&tmp) {
             *d &= t;
         }
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 3, key, &mut tmp);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 3, key, &mut tmp);
         for (d, &t) in buf[8..12].iter_mut().zip(&tmp) {
             *d &= t;
         }
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 4, key, &mut buf[12..16]);
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 5, key, &mut tmp);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 4, key, &mut buf[12..16]);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 5, key, &mut tmp);
         for (d, &t) in buf[12..16].iter_mut().zip(&tmp) {
             *d |= t;
         }
-        sc_sim::keyed_row(seed ^ BIASED_SALT ^ 6, key, &mut tmp);
+        craft_sim::keyed_row(seed ^ BIASED_SALT ^ 6, key, &mut tmp);
         for (d, &t) in buf[12..16].iter_mut().zip(&tmp) {
             *d |= t;
         }
@@ -1479,7 +1479,7 @@ fn implied(
     reason = "tests; literals read best as a, b, c, m"
 )]
 mod tests {
-    use sc_bit::DffSpec;
+    use craft_bit::DffSpec;
 
     use super::*;
     use crate::clock_gating::Key;

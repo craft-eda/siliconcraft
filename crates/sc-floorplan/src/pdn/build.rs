@@ -16,14 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_core::geom::{Dbu, Orient, Point, Rect, turn_rect};
+use craft_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
+use craft_core::names::NameLookup;
+use craft_db::library::{LayerKind, ViaParams, ViaRule, enclosure_choices};
+use craft_db::{
+    Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef,
+};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_core::geom::{Dbu, Orient, Point, Rect, turn_rect};
-use sc_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
-use sc_core::names::NameLookup;
-use sc_db::library::{LayerKind, ViaParams, ViaRule, enclosure_choices};
-use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 use sc_drc::Tech;
 use sc_drc::rules::{Axis as GapAxis, SpacingPair};
 
@@ -208,12 +210,12 @@ fn rule_layers<'a>(
     libs: &LibSet,
     rule: &'a ViaRule,
 ) -> Option<(
-    &'a sc_db::library::ViaRuleLayer,
-    &'a sc_db::library::ViaRuleLayer,
-    &'a sc_db::library::ViaRuleLayer,
+    &'a craft_db::library::ViaRuleLayer,
+    &'a craft_db::library::ViaRuleLayer,
+    &'a craft_db::library::ViaRuleLayer,
 )> {
     let kind =
-        |l: &sc_db::library::ViaRuleLayer| libs.layers().get(l.layer.index()).map(|x| x.kind);
+        |l: &craft_db::library::ViaRuleLayer| libs.layers().get(l.layer.index()).map(|x| x.kind);
     let mut routing: Vec<_> = rule
         .layers
         .iter()
@@ -351,7 +353,7 @@ fn spacing_for(tech: &Tech, libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> 
 /// `PARALLELRUNLENGTH` row of a width equal to `wide`, which the grid takes and the query, whose
 /// widths must be exceeded, does not.
 fn unqueried_spacing(libs: &LibSet, layer: usize, wide: Dbu) -> Dbu {
-    use sc_db::library::{RangeThen, SpacingRule, SpacingTable};
+    use craft_db::library::{RangeThen, SpacingRule, SpacingTable};
     let Some(r) = libs.layer_rules().get(layer) else {
         return 0;
     };
@@ -715,7 +717,7 @@ fn rail_pins(
         for p in m.pins.iter().filter(|p| {
             matches!(
                 p.use_,
-                sc_db::library::PinUse::Power | sc_db::library::PinUse::Ground
+                craft_db::library::PinUse::Power | craft_db::library::PinUse::Ground
             )
         }) {
             let Some(net) = data
@@ -1185,7 +1187,7 @@ fn design_shapes(d: &Design, data: &PdnData, skip: &HashSet<SegId>) -> Vec<Shape
         {
             continue;
         }
-        let s = t.row(sc_core::id::SegId::new(i));
+        let s = t.row(craft_core::id::SegId::new(i));
         if s.net.raw() >= d.nets.len() || !d.nets.is_alive(s.net) {
             continue;
         }
@@ -1425,7 +1427,7 @@ pub fn build_replace(
         if !*d.vias.alive.get(i) || skip_vias.contains(&ViaId::new(i)) {
             continue;
         }
-        let v = d.vias.row(sc_core::id::ViaId::new(i));
+        let v = d.vias.row(craft_core::id::ViaId::new(i));
         if let Some((b, t)) = via_layers(d, libs, v.via) {
             let name = match v.via {
                 ViaRef::Design(id) => Some(d.name(*d.via_defs.name.get(id.raw())).to_owned()),
@@ -2651,7 +2653,7 @@ fn resolve_def(
                     (None, None) => row.rects.iter().copied().eq(want
                         .rects
                         .iter()
-                        .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))),
+                        .map(|&(l, r)| craft_db::library::Shape::unmasked(l, r))),
                     _ => false,
                 };
                 if same_params

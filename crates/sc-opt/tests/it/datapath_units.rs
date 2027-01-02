@@ -62,7 +62,7 @@ set_load 2 [get_ports {y0* y1*}]\n";
 
 fn run(top: &str, sdc: &str, line: &str, threads: usize) -> Datapathed {
     let text = WordText::read(&format!("{BLOCK}{top}"), "t.sw").unwrap();
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         run_datapath(&text, line, Some((sdc, "t.sdc")), lib_set())
     })
     .unwrap()

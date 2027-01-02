@@ -7,12 +7,12 @@
 //! detailed placement keeps them out, as for any hard blockage. The step is serial: it touches
 //! each macro once, and a design has few macros next to its cells.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect, place_rect};
-use sc_core::id::InstId;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::MasterClass;
-use sc_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect, place_rect};
+use craft_core::id::InstId;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::MasterClass;
+use craft_db::{BlockageKind, MasterRef, PlaceStatus, Snapshot};
 
 use crate::codes;
 
@@ -108,7 +108,11 @@ pub fn macro_halos(snap: &Snapshot, halo_um: f64) -> Result<HaloPlan, Diagnostic
 /// with the narrowest site width and the lowest site height of the rows. The macros are few;
 /// the work is the instances and blockages of the design once.
 #[must_use]
-pub fn pin_covers(d: &sc_db::Design, libs: &sc_db::LibSet, boundary: Rect) -> sc_pins::Covers {
+pub fn pin_covers(
+    d: &craft_db::Design,
+    libs: &craft_db::LibSet,
+    boundary: Rect,
+) -> sc_pins::Covers {
     let rows = crate::pdn::build::rows(d, libs);
     let core = rows
         .iter()
@@ -192,7 +196,7 @@ pub fn pin_covers(d: &sc_db::Design, libs: &sc_db::LibSet, boundary: Rect) -> sc
 fn halo_rect(
     name: &str,
     size: Point,
-    orient: sc_core::geom::Orient,
+    orient: craft_core::geom::Orient,
     at: Point,
     h: i64,
     die: Option<Rect>,
@@ -240,8 +244,8 @@ fn halo_rect(
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::Orient;
-    use sc_db::Db;
+    use craft_core::geom::Orient;
+    use craft_db::Db;
 
     use super::*;
     use crate::init::tests::{design_on, library, unit};
@@ -266,7 +270,7 @@ mod tests {
         for (k, (p, o, s)) in at.iter().enumerate() {
             let id = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("m{k}"),
                     top,
                     MasterRef::LibCell(blk),

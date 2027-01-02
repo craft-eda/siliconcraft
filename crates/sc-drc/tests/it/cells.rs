@@ -1,8 +1,8 @@
 //! The shapes of cells under the scope `all`: the cuts of an obstruction take the net of the
 //! metal they land on, and a neck of cell shapes alone is not non-sufficient metal.
 
-use sc_core::geom::Rect;
-use sc_db::library::{CutClass, Enclosure, EnclosureSide};
+use craft_core::geom::Rect;
+use craft_db::library::{CutClass, Enclosure, EnclosureSide};
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
 

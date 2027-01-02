@@ -13,17 +13,17 @@
 
 use std::fmt::Write as _;
 
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_pass::run_pass;
-use sc_pass::{Check as _, Pass as _};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_pass::run_pass;
+use craft_pass::{Check as _, Pass as _};
+use craft_word::select_form::decoded_is_smaller;
+use craft_word::{
+    Anchor, Bits, Evaluator, Leaf, OpKind, OpSpec, TermBuilder, UndefValue, ValueId, WordIr,
+};
 use sc_synth::expand_array_get::fold_opts;
 use sc_synth::host::{Mutation, WordText, host_env, run_word};
 use sc_synth::rewrite::read_item;
 use sc_synth::{ExpandArrayGet, ExpandRefinement, MechOpts, MechShape, WordSubject, mech};
-use sc_word::select_form::decoded_is_smaller;
-use sc_word::{
-    Anchor, Bits, Evaluator, Leaf, OpKind, OpSpec, TermBuilder, UndefValue, ValueId, WordIr,
-};
 
 /// `ceil(log2 n)`.
 fn ceil_log2(n: u32) -> u32 {
@@ -287,7 +287,7 @@ fn many_reads(count: u32) -> String {
 /// The text of the module of `many_reads(count)` through the pass with chunks of `chunk` entry
 /// bits at `threads`, with the number of chunks, the reads and the records.
 fn expand_at(text: &str, chunk: u64, threads: usize) -> (String, u32, u32, u32) {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let t = WordText::read(text, "case").unwrap();
         let mut env = host_env("test");
         let mut cfg = ExpandArrayGet::from_knobs(&env.knobs).unwrap().cfg;
@@ -295,7 +295,7 @@ fn expand_at(text: &str, chunk: u64, threads: usize) -> (String, u32, u32, u32) 
         let mut pass = ExpandArrayGet::with(cfg);
         let mut s = subject(&t);
         pass.run(&mut s, &mut env).unwrap();
-        let mut out = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+        let mut out = craft_word::text::print(&s.ir, &t.db().snapshot().design);
         for r in &pass.records {
             let _ = writeln!(out, "// {} {} {:?}", r.module, r.anchor, r.value);
         }
@@ -435,7 +435,7 @@ fn a_constant_index_is_checked_too() {
     check.check(&before, &after, &ev, &env, 0).unwrap();
     // The padding of the tree is the output (a free value, anchored), not an element.
     assert!(
-        sc_word::text::print(&after.ir, &t.db().snapshot().design)
+        craft_word::text::print(&after.ir, &t.db().snapshot().design)
             .contains("undef : i2 anchor 0 pad 0")
     );
     let item = &mut ev.items[0];
@@ -526,7 +526,7 @@ fn a_free_value_of_two_widths_is_refused() {
 fn subject(text: &WordText) -> WordSubject {
     WordSubject {
         ir: text.ir.clone(),
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     }
 }
@@ -584,7 +584,7 @@ fn expand_with(text: &str, set: &[(&str, KnobValue)]) -> String {
     let check = ExpandRefinement::default();
     let mut s = subject(&t);
     run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
-    sc_word::text::print(&s.ir, &t.db().snapshot().design)
+    craft_word::text::print(&s.ir, &t.db().snapshot().design)
 }
 
 #[test]
@@ -612,10 +612,10 @@ fn a_decoded_read_of_16_rows_is_marked_and_one_of_15_is_not() {
 #[test]
 fn the_marked_read_has_no_one_hot_assumption_note() {
     let t = run(&read_text(16, 2, 4), "word(expand_array_get)");
-    let report = sc_word::verify(
+    let report = craft_word::verify(
         &t.ir,
-        &sc_db::DpRegionTable::default(),
-        &sc_word::VerifyOptions::structural(1000),
+        &craft_db::DpRegionTable::default(),
+        &craft_word::VerifyOptions::structural(1000),
     );
     assert!(
         report.diags.iter().all(|d| d.code().as_str() != "WRD0110"),
@@ -685,7 +685,7 @@ fn two_reads_one_anchor(n: u32, ws: [u32; 2]) -> WordSubject {
     }
     WordSubject {
         ir,
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     }
 }
@@ -744,9 +744,12 @@ module \"top\" {
     let mut s = subject(&t);
     let ran = run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
     assert!(!ran.skipped, "pass must run on unread array values");
-    assert_eq!(sc_word::check_stage(&s.ir, sc_word::Stage::Expand), vec![]);
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
-    let printed = sc_word::text::print(&s.ir, &t.db().snapshot().design);
+    assert_eq!(
+        craft_word::check_stage(&s.ir, craft_word::Stage::Expand),
+        vec![]
+    );
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
+    let printed = craft_word::text::print(&s.ir, &t.db().snapshot().design);
     assert!(!printed.contains("!array"), "{printed}");
     assert!(!printed.contains("bitcast"), "{printed}");
     assert!(!printed.contains("array_create"), "{printed}");
@@ -771,7 +774,7 @@ module \"top\" {
     let mut t = WordText::read(text, "case").unwrap();
     run_word(&mut t, "word(expand_array_get, expand_shiftx)", None).unwrap();
     assert_eq!(
-        sc_word::check_stage(&t.ir, sc_word::Stage::ExpandShiftx),
+        craft_word::check_stage(&t.ir, craft_word::Stage::ExpandShiftx),
         vec![]
     );
     let printed = t.print();
@@ -805,7 +808,7 @@ module \"top\" {
     )
     .unwrap();
     assert_eq!(
-        sc_word::check_stage(&t.ir, sc_word::Stage::ExpandShiftx),
+        craft_word::check_stage(&t.ir, craft_word::Stage::ExpandShiftx),
         vec![]
     );
 }
@@ -831,7 +834,7 @@ fn unread_array_scan_does_not_probe_scalar_operands() {
             m,
             OpSpec::Bitcast {
                 a: cur,
-                to: sc_word::Ty::array(2, 4).unwrap(),
+                to: craft_word::Ty::array(2, 4).unwrap(),
             },
             None,
             None,
@@ -856,7 +859,7 @@ fn unread_array_scan_does_not_probe_scalar_operands() {
             m,
             OpSpec::Bitcast {
                 a: cur,
-                to: sc_word::Ty::array(2, 4).unwrap(),
+                to: craft_word::Ty::array(2, 4).unwrap(),
             },
             None,
             None,
@@ -878,7 +881,7 @@ fn unread_array_scan_does_not_probe_scalar_operands() {
     let check = ExpandRefinement::default();
     let mut s = WordSubject {
         ir,
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     };
     let ran = run_pass(&mut env, &mut pass, &mut s, &check).unwrap();
@@ -895,7 +898,7 @@ fn unread_array_scan_does_not_probe_scalar_operands() {
 fn a_large_decoded_array_read_is_checked_in_units_with_the_same_answer_at_any_thread_count() {
     let text = read_text(2047, 10, 12);
     let run_one = |threads: usize, drop_record: bool| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let t = WordText::read(&text, "case").unwrap();
             let mut env = host_env("test");
             let mut pass = ExpandArrayGet::from_knobs(&env.knobs).unwrap();

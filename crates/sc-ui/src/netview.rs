@@ -93,7 +93,7 @@ impl Pin {
     #[must_use]
     pub fn from_row(r: &PointRow) -> Pin {
         Pin {
-            label: sc_core::hier_name::object(&r.owner.name, &r.pin.name),
+            label: craft_core::hier_name::object(&r.owner.name, &r.pin.name),
             owner_name: r.owner.name.clone(),
             name: r.pin.name.clone(),
             owner: r.owner.id,
@@ -621,7 +621,7 @@ pub fn star(pins: &[Pin], limit: usize) -> Option<Star> {
     if loads.is_empty() {
         return None;
     }
-    loads.sort_by_key(|p| sc_core::geom::manhattan2(from.map(i64::from), p.map(i64::from)));
+    loads.sort_by_key(|p| craft_core::geom::manhattan2(from.map(i64::from), p.map(i64::from)));
     let more = loads.len().saturating_sub(limit);
     let bbox = (more > 0).then(|| {
         let mut b = [from[0], from[1], from[0], from[1]];
@@ -670,7 +670,7 @@ impl NetClass {
 #[must_use]
 pub fn net_class(name: &str) -> Option<NetClass> {
     let leaf = name
-        .rsplit(|c| sc_core::hier_name::is_sep(c) || c == '\\')
+        .rsplit(|c| craft_core::hier_name::is_sep(c) || c == '\\')
         .next()
         .unwrap_or(name);
     let mut class = None;

@@ -8,8 +8,8 @@
 //! out-of-range rule of the Word IR: an amount at or above the width gives 0, or the sign
 //! fill for `shrs`.
 
-use sc_bit::Lit;
-use sc_word::{OpId, OpKind};
+use craft_bit::Lit;
+use craft_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
 

@@ -18,9 +18,10 @@ use std::fmt::Write as _;
 use crate::common;
 
 use common::{design, model, synthetic};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_core::id::LayerId;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::id::LayerId;
+use craft_kernel::{Env, Job, run_at};
 use sc_grid::TileGrid;
 use sc_grid::capacity::{CapacityMap, LayerMap};
 use sc_grid::congestion::{
@@ -29,7 +30,6 @@ use sc_grid::congestion::{
 };
 use sc_grid::resource::ResourceModel;
 use sc_grid::rudy::RudyEstimator;
-use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
 use sc_place::gp::routability::{
     HOT_TARGET, HOT_USE, Inflation, Measured, Rationed, Sizing, TARGET_CAP, Verdict, apply,
@@ -90,7 +90,7 @@ impl CongestionEstimator for TwoLayers {
         dirty: DirtySet<'_>,
         res: &ResourceModel,
         job: &Job,
-    ) -> Result<Changed, sc_api::diag::Diagnostic> {
+    ) -> Result<Changed, craft_api::diag::Diagnostic> {
         self.rudy.update(view, dirty, res, job)?;
         let whole = self.rudy.demand().slice(0).into_owned();
         let up = |v: u64| (v + (1 << (DEMAND_FRAC_BITS - 1))) >> DEMAND_FRAC_BITS;
@@ -145,7 +145,7 @@ fn util_of(
     x: &[f64],
     y: &[f64],
     map: &ResourceModel,
-) -> Result<Vec<f64>, sc_api::diag::Diagnostic> {
+) -> Result<Vec<f64>, craft_api::diag::Diagnostic> {
     let mut est = TwoLayers::default();
     let mut prov = fixed(map, &mut est);
     let mut route = Route::new(&mut prov)?;
@@ -158,7 +158,7 @@ fn take_of(
     x: &[f64],
     y: &[f64],
     map: &ResourceModel,
-) -> Result<Measured, sc_api::diag::Diagnostic> {
+) -> Result<Measured, craft_api::diag::Diagnostic> {
     let mut est = TwoLayers::default();
     let mut prov = fixed(map, &mut est);
     let mut route = Route::new(&mut prov)?;
@@ -172,8 +172,8 @@ fn routable(
     k: &GlobalKnobs,
     w: Option<&mut dyn NetWeigher>,
     map: &ResourceModel,
-    env: &mut sc_kernel::Env,
-) -> Result<sc_place::GpResult, sc_api::diag::Diagnostic> {
+    env: &mut craft_kernel::Env,
+) -> Result<sc_place::GpResult, craft_api::diag::Diagnostic> {
     let mut est = TwoLayers::default();
     let mut prov = fixed(map, &mut est);
     let mut route = Route::new(&mut prov)?;
@@ -607,7 +607,7 @@ fn the_routing_cost_is_the_overflow_of_every_layer_edge_times_the_wire_width() {
     let pos: Vec<_> = (0..m.objs.len())
         .map(|i| {
             if m.objs.movable[i] {
-                sc_core::geom::Point {
+                craft_core::geom::Point {
                     x: s.x[i].round() as i32,
                     y: s.y[i].round() as i32,
                 }
@@ -662,9 +662,9 @@ fn rc_is_the_mean_of_the_four_ace_shares() {
     let m = synth(200);
     // 200 tiles with free tracks: the 0.5 percent is 1 tile, the 1 percent is 2 tiles.
     let g = TileGrid::new(
-        sc_core::geom::Rect::new(
-            sc_core::geom::Point { x: 0, y: 0 },
-            sc_core::geom::Point { x: 200, y: 1 },
+        craft_core::geom::Rect::new(
+            craft_core::geom::Point { x: 0, y: 0 },
+            craft_core::geom::Point { x: 200, y: 1 },
         ),
         1,
         1,
@@ -699,7 +699,7 @@ fn utilisation_is_the_demand_of_the_layers_over_the_edge_capacity() {
     let pos: Vec<_> = (0..m.objs.len())
         .map(|i| {
             if m.objs.movable[i] {
-                sc_core::geom::Point {
+                craft_core::geom::Point {
                     x: sx[i].round() as i32,
                     y: sy[i].round() as i32,
                 }
@@ -808,7 +808,7 @@ fn calibrated(m: &PlaceModel, tile: i32, level: f64) -> RouteMap {
     let pos: Vec<_> = (0..m.objs.len())
         .map(|i| {
             if m.objs.movable[i] {
-                sc_core::geom::Point {
+                craft_core::geom::Point {
                     x: r.x[i].round() as i32,
                     y: r.y[i].round() as i32,
                 }
@@ -1056,8 +1056,8 @@ fn the_defaults_are_those_of_gpl() {
             .find(|d| d.name == format!("place.routability.{name}"))
             .unwrap();
         let reg = match def.default.clone() {
-            sc_api::knob::KnobValue::Float(v) => v,
-            sc_api::knob::KnobValue::Int(v) => v as f64,
+            craft_api::knob::KnobValue::Float(v) => v,
+            craft_api::knob::KnobValue::Int(v) => v as f64,
             other => panic!("{other:?}"),
         };
         assert_eq!(reg, want, "registry default of {name}");
@@ -1093,7 +1093,11 @@ fn the_momentum_defaults_are_those_of_the_paper_and_the_pass_area_is_that_of_cri
             .iter()
             .find(|d| d.name == format!("place.routability.{name}"))
             .unwrap();
-        assert_eq!(def.default, sc_api::knob::KnobValue::Float(want), "{name}");
+        assert_eq!(
+            def.default,
+            craft_api::knob::KnobValue::Float(want),
+            "{name}"
+        );
     }
 }
 
@@ -1588,7 +1592,7 @@ fn rows_of_run(
     m: &PlaceModel,
     map: &RouteMap,
     k: &GlobalKnobs,
-) -> (Vec<sc_api::live::testing::Logged>, sc_place::GpResult) {
+) -> (Vec<craft_api::live::testing::Logged>, sc_place::GpResult) {
     rows_of_run_as(m, map, &GlobalKnobs { rows: true, ..*k })
 }
 
@@ -1597,9 +1601,9 @@ fn rows_of_run_as(
     m: &PlaceModel,
     map: &RouteMap,
     k: &GlobalKnobs,
-) -> (Vec<sc_api::live::testing::Logged>, sc_place::GpResult) {
-    use sc_api::live::Live;
-    use sc_api::live::testing::RowLog;
+) -> (Vec<craft_api::live::testing::Logged>, sc_place::GpResult) {
+    use craft_api::live::Live;
+    use craft_api::live::testing::RowLog;
     let log = RowLog::default();
     let r = log.record(|| {
         let mut env = Env {
@@ -1621,8 +1625,8 @@ fn rows_of_run_as(
 }
 
 /// The iterations, overflows and wirelengths (um) of the rows, and the stops.
-fn split(items: &[sc_api::live::testing::Logged]) -> (Vec<(u64, f64, f64)>, Vec<String>) {
-    use sc_api::live::testing::Logged;
+fn split(items: &[craft_api::live::testing::Logged]) -> (Vec<(u64, f64, f64)>, Vec<String>) {
+    use craft_api::live::testing::Logged;
     let (mut rows, mut stops) = (Vec::new(), Vec::new());
     for i in items {
         match i {
@@ -1698,7 +1702,7 @@ fn ratios_of(diags: &[Diagnostic]) -> (String, Vec<f64>) {
         .iter()
         .find(|d| d.code().as_str() == "PLC0416")
         .unwrap();
-    assert_eq!(note.severity(), sc_api::diag::Severity::Note);
+    assert_eq!(note.severity(), craft_api::diag::Severity::Note);
     let (head, tail) = note.message.rsplit_once("by pass ").unwrap();
     (
         head.to_owned(),
@@ -1758,7 +1762,7 @@ impl sc_grid::congestion::CongestionEstimator for Stub {
         _: sc_grid::congestion::DirtySet<'_>,
         _: &ResourceModel,
         _: &Job,
-    ) -> Result<sc_grid::congestion::Changed, sc_api::diag::Diagnostic> {
+    ) -> Result<sc_grid::congestion::Changed, craft_api::diag::Diagnostic> {
         unreachable!("refused before any update")
     }
     fn demand(&self) -> &dyn sc_grid::congestion::DemandView {
@@ -1813,9 +1817,9 @@ fn a_pin_outside_the_grid_is_plc0904_with_its_object_through_the_passes() {
     let m = synth(300);
     // A grid over the lower-left quarter of the die: pins lie outside it.
     let r = m.region;
-    let part = sc_core::geom::Rect::new(
+    let part = craft_core::geom::Rect::new(
         r.lo,
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: r.lo.x + (r.hi.x - r.lo.x) / 4,
             y: r.lo.y + (r.hi.y - r.lo.y) / 4,
         },

@@ -13,8 +13,8 @@
 //! computed in parallel with `for_chunks_mut` and the results are placed at the barrier of the
 //! level, in vertex order. See the design page `timing-graph`, section "Propagation".
 
-use sc_core::id::LibCellId;
-use sc_db::library::Sense;
+use craft_core::id::LibCellId;
+use craft_db::library::Sense;
 
 use crate::cons::Resolved;
 use crate::cons::clocks::ClockNet;

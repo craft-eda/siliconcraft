@@ -1,6 +1,6 @@
 //! Owning tests can inspect prepared arrays without exposing a source API.
 use super::*;
-use sc_db::hier::module_prefixes_with_storage;
+use craft_db::hier::module_prefixes_with_storage;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ impl Drop for Credit<'_> {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert_eq!(
-                sc_alloc_probe::current_live_bytes(),
+                craft_alloc_probe::current_live_bytes(),
                 Some(0),
                 "source payload outlived credit"
             );
@@ -52,7 +52,7 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
         for i in 0..depth {
             let sub = t.add_module(&format!("module_{i}"));
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("层級_{}_{i}", "long".repeat(32)),
                 parent,
                 MasterRef::Module(sub),
@@ -60,13 +60,13 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
             .unwrap();
             parent = sub;
         }
-        let first_net = t.add_net(sc_db::ROOT_SCOPE, "root", parent).unwrap();
+        let first_net = t.add_net(craft_db::ROOT_SCOPE, "root", parent).unwrap();
         for i in 0..width {
             crate::testdb::leaf(t, parent, &format!("leaf_{i}"), cell, &[("A", first_net)]);
         }
         for i in 0..port_count {
             let p = t
-                .add_port(parent, &format!("p_{i}"), None, sc_db::PortDir::Input)
+                .add_port(parent, &format!("p_{i}"), None, craft_db::PortDir::Input)
                 .unwrap();
             t.connect_port(p, Some(first_net)).unwrap();
         }
@@ -74,7 +74,7 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
         for i in 0..dead {
             let inst = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     &format!("unused_{i}"),
                     unused,
                     MasterRef::LibCell(cell),
@@ -85,24 +85,29 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
                 t.delete_inst(inst).unwrap();
             }
             let p = t
-                .add_port(unused, &format!("unused_{i}"), None, sc_db::PortDir::Output)
+                .add_port(
+                    unused,
+                    &format!("unused_{i}"),
+                    None,
+                    craft_db::PortDir::Output,
+                )
                 .unwrap();
             if i % 2 == 0 {
                 t.delete_port(p).unwrap();
             }
-            t.add_net(sc_db::ROOT_SCOPE, &format!("unused_{i}"), unused)
+            t.add_net(craft_db::ROOT_SCOPE, &format!("unused_{i}"), unused)
                 .unwrap();
         }
         if shared {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "again",
                 parent,
                 MasterRef::Module(parent),
             )
             .unwrap();
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "third",
                 parent,
                 MasterRef::Module(parent),
@@ -115,12 +120,12 @@ fn snapshot(depth: usize, width: usize, port_count: usize, dead: usize, shared: 
 
 #[test]
 fn prepared_fields_equal_the_shared_legacy_materializer() {
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut tx = db.begin();
     let top = tx.add_module("top");
     let sub = tx.add_module("sub");
     tx.set_top(Some(top)).unwrap();
-    tx.add_inst(sc_db::ROOT_SCOPE, "child", top, MasterRef::Module(sub))
+    tx.add_inst(craft_db::ROOT_SCOPE, "child", top, MasterRef::Module(sub))
         .unwrap();
     let _ = tx.commit("source");
     let snapshot = db.snapshot();
@@ -142,8 +147,8 @@ fn prepared_fields_equal_the_shared_legacy_materializer() {
 
 #[test]
 fn every_flat_field_preserves_hierarchy_gaps_leaf_ports_and_first_placed_io() {
-    use sc_core::geom::{Orient, Point};
-    use sc_db::PlaceStatus;
+    use craft_core::geom::{Orient, Point};
+    use craft_db::PlaceStatus;
     for inner_first in [false, true] {
         let (mut fx, sub) = super::super::netlist_tests::hierarchy(inner_first);
         let top = fx.top;
@@ -154,7 +159,7 @@ fn every_flat_field_preserves_hierarchy_gaps_leaf_ports_and_first_placed_io() {
             t.delete_inst(dead).unwrap();
             crate::testdb::leaf(t, unused, "unreached", cell, &[]);
             let p = t
-                .add_port(top, "extra", None, sc_db::PortDir::Input)
+                .add_port(top, "extra", None, craft_db::PortDir::Input)
                 .unwrap();
             let first = t.add_io_pin(p).unwrap();
             let placed = t.add_io_pin(p).unwrap();
@@ -197,14 +202,14 @@ fn admitted_errors_preserve_complete_legacy_diagnostics() {
     no_library.design.libs = None;
     let (mut shared, sub) = super::super::netlist_tests::hierarchy(false);
     shared.edit(|t| {
-        t.add_inst(sc_db::ROOT_SCOPE, "again", sub, MasterRef::Module(sub))
+        t.add_inst(craft_db::ROOT_SCOPE, "again", sub, MasterRef::Module(sub))
             .unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, "third", sub, MasterRef::Module(sub))
+        t.add_inst(craft_db::ROOT_SCOPE, "third", sub, MasterRef::Module(sub))
             .unwrap();
     });
     let cases = [
         (
-            sc_db::Db::new().snapshot(),
+            craft_db::Db::new().snapshot(),
             "TIM0102",
             "the design has no top module".to_owned(),
         ),
@@ -249,7 +254,7 @@ fn inspection_and_real_constructor_peaks_fit_the_named_ledger() {
         let snap = snapshot(depth, width, ports, dead, shared);
         let job = Job::default();
         let (plan, inspection) =
-            sc_alloc_probe::measure_peak(|| SourceBuildPlan::inspect(&snap, &job).unwrap());
+            craft_alloc_probe::measure_peak(|| SourceBuildPlan::inspect(&snap, &job).unwrap());
         assert!(inspection.valid);
         assert_eq!(inspection.peak_bytes, 0);
         assert_eq!(inspection.live_bytes, 0);
@@ -258,7 +263,7 @@ fn inspection_and_real_constructor_peaks_fit_the_named_ledger() {
         let mut capacities = [0; 7];
         let mut prefix_bytes = 0;
         let mut retained = 0;
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let prepared = plan
                 .materialize(&job, |n| {
                     used.set(n);
@@ -315,7 +320,7 @@ fn every_fresh_reservation_failure_drops_partial_payload_before_credit() {
         let mut finished = false;
         for event in 0..100 {
             FAIL_AT.with(|f| f.set(Some(event)));
-            let (site, seen) = sc_alloc_probe::measure_peak(|| {
+            let (site, seen) = craft_alloc_probe::measure_peak(|| {
                 let prepared = SourceBuildPlan::inspect(&snap, &job)
                     .unwrap()
                     .materialize(&job, |n| {
@@ -385,7 +390,9 @@ fn interior_hierarchy_parent_and_late_source_cancellation_keep_exact_diagnostics
         let (mut fx, _) = super::super::netlist_tests::hierarchy(false);
         let top = fx.top;
         fx.edit(|t| {
-            let p = t.add_port(top, "io", None, sc_db::PortDir::Input).unwrap();
+            let p = t
+                .add_port(top, "io", None, craft_db::PortDir::Input)
+                .unwrap();
             t.add_io_pin(p).unwrap();
             t.add_io_pin(p).unwrap();
         });
@@ -428,10 +435,10 @@ fn original_library_and_constraint_arcs_stay_borrowed() {
     let constraints = Arc::make_mut(&mut snap.design.constraints);
     constraints.files.push("source.sdc".to_owned());
     constraints.file_modes.push("default".to_owned());
-    constraints.cmds.push(sc_db::constraints::Constraint {
+    constraints.cmds.push(craft_db::constraints::Constraint {
         file: 0,
-        at: sc_db::constraints::SrcSpan { start: 0, end: 18 },
-        cmd: sc_db::constraints::Cmd::CurrentDesign {
+        at: craft_db::constraints::SrcSpan { start: 0, end: 18 },
+        cmd: craft_db::constraints::Cmd::CurrentDesign {
             name: "top".to_owned(),
         },
     });
@@ -461,7 +468,7 @@ fn original_library_and_constraint_arcs_stay_borrowed() {
         ),
         before
     );
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let copied = snap.design.clone();
         assert_eq!(Arc::strong_count(extension), before.2 + 1);
         std::hint::black_box(&copied);
@@ -479,33 +486,35 @@ fn original_library_and_constraint_arcs_stay_borrowed() {
 
 #[derive(Debug)]
 struct TestExtension;
-static EXTENSION: sc_db::ext::ExtensionDef = sc_db::ext::ExtensionDef {
+static EXTENSION: craft_db::ext::ExtensionDef = craft_db::ext::ExtensionDef {
     name: "source.test",
     about: "Source admission fixture.",
     sections: &[],
     load: |_| Ok(Arc::new(TestExtension)),
 };
-impl sc_db::ext::Extension for TestExtension {
-    fn def(&self) -> &'static sc_db::ext::ExtensionDef {
+impl craft_db::ext::Extension for TestExtension {
+    fn def(&self) -> &'static craft_db::ext::ExtensionDef {
         &EXTENSION
     }
     fn sections(
         &self,
-    ) -> Result<Vec<sc_db::checkpoint::sections::RawSection<'_>>, sc_db::checkpoint::CheckpointError>
-    {
+    ) -> Result<
+        Vec<craft_db::checkpoint::sections::RawSection<'_>>,
+        craft_db::checkpoint::CheckpointError,
+    > {
         Ok(Vec::new())
     }
-    fn content_eq(&self, other: &dyn sc_db::ext::Extension) -> bool {
+    fn content_eq(&self, other: &dyn craft_db::ext::Extension) -> bool {
         other.downcast_ref::<Self>().is_some()
     }
     fn retag(
         &self,
-        _: sc_core::id::DpRegionId,
-        _: Option<sc_core::id::DpRegionId>,
-    ) -> Option<Arc<dyn sc_db::ext::Extension>> {
+        _: craft_core::id::DpRegionId,
+        _: Option<craft_core::id::DpRegionId>,
+    ) -> Option<Arc<dyn craft_db::ext::Extension>> {
         None
     }
-    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+    fn dp_region_modules(&self, _: craft_core::id::DpRegionId) -> Vec<u32> {
         Vec::new()
     }
     fn dp_region_tag_end(&self) -> u32 {
@@ -522,7 +531,7 @@ fn isolated_prefix_backing_is_charged_without_other_ledger_slack() {
         bounds: Some(bounds),
     };
     let text = "x".repeat(bounds.counts.path);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         drop(
             allocation
                 .text(&[&text], "hierarchy.prefix_text")
@@ -545,7 +554,7 @@ fn isolated_adjacency_backing_is_charged_without_other_ledger_slack() {
     let allocation = Allocation {
         bounds: Some(bounds),
     };
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         drop(
             allocation
                 .vector::<u32>(bounds.counts.instances, "hierarchy.children")
@@ -568,7 +577,7 @@ fn isolated_boundary_control_storage_is_charged_without_other_ledger_slack() {
     let allocation = Allocation {
         bounds: Some(bounds),
     };
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let mut map = HashMap::new();
         allocation.boundary_map(&mut map, 3).ok().unwrap();
         for i in 0..3 {
@@ -594,7 +603,7 @@ fn isolated_shared_and_final_error_overlap_is_charged_without_other_slack() {
     let instance = "i".repeat(bounds.counts.path);
     let module = "m".repeat(bounds.counts.module_name);
     let expected = shared_message_len(&instance, &module, u32::MAX).unwrap();
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let inst = allocation
             .text(&[&instance], "hierarchy.shared_instance")
             .ok()
@@ -604,10 +613,10 @@ fn isolated_shared_and_final_error_overlap_is_charged_without_other_slack() {
             .ok()
             .unwrap();
         let failure = allocation.failure(
-            sc_db::error::DB0225,
+            craft_db::error::DB0225,
             format_args!(
                 "{}",
-                sc_db::hier::SharedText {
+                craft_db::hier::SharedText {
                     inst: &inst,
                     module: &name,
                     count: u32::MAX
@@ -634,7 +643,7 @@ fn prepared_payload_and_error_drop_before_credit_during_unwind() {
     struct UnwindCredit<'a>(&'a Cell<Option<usize>>);
     impl Drop for UnwindCredit<'_> {
         fn drop(&mut self) {
-            self.0.set(sc_alloc_probe::current_live_bytes());
+            self.0.set(craft_alloc_probe::current_live_bytes());
         }
     }
     for shared in [false, true] {
@@ -645,7 +654,7 @@ fn prepared_payload_and_error_drop_before_credit_during_unwind() {
             let live = Cell::new(None);
             let payload: Box<dyn std::any::Any + Send> = Box::new(1u8);
             let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sc_alloc_probe::measure_peak(|| {
+                craft_alloc_probe::measure_peak(|| {
                     let guard = UnwindCredit(&live);
                     if prepared {
                         let value = SourceBuildPlan::inspect(&snap, &job)
@@ -685,7 +694,7 @@ fn planned_capacity_failure_precedes_any_string_growth() {
     let allocation = Allocation {
         bounds: Some(bounds),
     };
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         assert!(matches!(
             allocation.text(&["abc"], "hierarchy.prefix_text"),
             Err(BuildFailure::Storage(SourceStorageError::Capacity(
@@ -715,7 +724,7 @@ fn measured_late_cancellation_retains_error_credit_through_destruction() {
     let top = fx.top;
     fx.edit(|t| {
         let p = t
-            .add_port(top, "extra", None, sc_db::PortDir::Input)
+            .add_port(top, "extra", None, craft_db::PortDir::Input)
             .unwrap();
         t.add_io_pin(p).unwrap();
     });
@@ -725,7 +734,7 @@ fn measured_late_cancellation_retains_error_credit_through_destruction() {
     let bounds = plan.bounds();
     let used = Cell::new(0);
     CANCEL_ON.with(|value| *value.borrow_mut() = Some(("source.port_io", job.clone())));
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let prepared = plan
             .materialize(&job, |n| {
                 used.set(n);
@@ -788,7 +797,7 @@ fn underreserved_nested_adjacency_fails_before_automatic_growth() {
     let policy = Underreserve(Allocation {
         bounds: Some(bounds),
     });
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let outcome = module_prefixes_with_storage(&snap.design, || Ok(()), &policy);
         assert!(matches!(
             outcome,

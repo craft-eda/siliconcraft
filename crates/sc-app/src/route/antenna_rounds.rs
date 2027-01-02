@@ -10,13 +10,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::{Design, LibSet, MasterRef, RouteKind, SegForm};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::{Design, LibSet, MasterRef, RouteKind, SegForm};
+use craft_kernel::Ctx;
 use sc_drc::Scope;
 use sc_drc::antenna;
-use sc_kernel::Ctx;
 use sc_route::codes::{
     ANTENNA_FALLBACK, ANTENNA_HOLD_RELEASED, ANTENNA_NO_WIRING, ANTENNA_ROUND_BACK, ANTENNA_ROUNDS,
     ANTENNA_ROUNDS_PARAM, ANTENNA_ROUNDS_REMAIN, ECO_BAD_WIRING, ECO_NO_WIRING, NO_GUIDES,
@@ -30,7 +30,7 @@ use super::diodes::{DiodesCmd, DiodesOut, DiodesParams, FillersParam};
 use super::eco::{self, RouteEcoParams, run_held};
 use sc_route::antenna::{Conflicts, HeldHops, Options, join_held};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(RepairAntennasCmd));
 }
 
@@ -372,7 +372,7 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
             "RTE0074", "RTE0075", "RTE0076", "RTE0077", "RTE0056", "RTE0058", "RTE0059",
             "RTE0055", "RTE0057", "RTE0060", "RTE0061", "RTE0062", "RTE0063", "RTE0064",
             "RTE0065", "RTE0066", "RTE0067", "RTE0068", "RTE0069", "RTE0070", "RTE0071",
-            "RTE0072", "RTE0073", "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0079", "RTE0080", "IO0002", "KRN0002", "KRN0003",
+            "RTE0072", "RTE0073", "RTE0023", "RTE0041", "RTE0078", "RTE0085", "RTE0089", "RTE0079", "RTE0080", "IO0002", "KRN0002", "KRN0003",
         ])
         .with_summary(&[
             "route.repair_antennas.violations_before",
@@ -912,7 +912,7 @@ fn note_released(ctx: &mut Ctx, round: u32, released: &[u32]) {
     };
     let name = {
         let snap = ctx.db.snapshot();
-        sc_io::def::write::net_name(&snap.design, sc_core::id::NetId::new(first))
+        sc_io::def::write::net_name(&snap.design, craft_core::id::NetId::new(first))
             .unwrap_or_else(|_| format!("net#{first}"))
     };
     ctx.env.emit(Diagnostic::new(
@@ -970,7 +970,7 @@ fn run_round(
     eco: &mut EcoStep<'_>,
     (round, before): (u32, &Before<'_>),
     (conflicts, (avoid, carried)): (&mut Conflicts, (&[u32], &[HeldHops])),
-) -> Result<Option<(sc_db::Mark, Attempt)>, Diagnostic> {
+) -> Result<Option<(craft_db::Mark, Attempt)>, Diagnostic> {
     loop {
         let mark = ctx.db.mark();
         let a = attempt(ctx, p, eco, before, (*conflicts, avoid, carried));
@@ -1135,7 +1135,7 @@ mod tests {
         fresh: &[u32],
         mut figures: impl FnMut(usize, &[u32]) -> EcoFigures,
     ) -> (Vec<Vec<u32>>, EcoRan, Vec<u32>) {
-        let mut ctx = sc_kernel::Ctx::new(sc_db::Db::new());
+        let mut ctx = craft_kernel::Ctx::new(craft_db::Db::new());
         let mut hops: Vec<HeldHops> = nets
             .iter()
             .map(|&net| HeldHops {
@@ -1265,7 +1265,7 @@ mod tests {
         // held with the hop it keeps, and the failed hold is released with a run after it.
         let via = |x| sc_route::antenna::NewVia {
             lib: 0,
-            at: sc_core::geom::Point { x, y: 0 },
+            at: craft_core::geom::Point { x, y: 0 },
             shapes: Vec::new(),
         };
         let both = HeldHops {
@@ -1277,7 +1277,7 @@ mod tests {
             vias: vec![via(2)],
             ..both.clone()
         };
-        let mut ctx = sc_kernel::Ctx::new(sc_db::Db::new());
+        let mut ctx = craft_kernel::Ctx::new(craft_db::Db::new());
         let mut hops = vec![both];
         let mut seen: Vec<Vec<HeldHops>> = Vec::new();
         let ran = eco_passes(

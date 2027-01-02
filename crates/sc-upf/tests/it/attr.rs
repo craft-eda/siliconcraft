@@ -2,8 +2,8 @@
 //! are equivalent to an attribute, the rules of the clauses, and the immediate effect on the
 //! leaf test of `find_objects` (8.3.2 a 2, 4).
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
 use sc_upf::CommandKind;
 use sc_upf::model::{DesignAttrs, Direction, PortAttrs, PortDir, PortName};
 

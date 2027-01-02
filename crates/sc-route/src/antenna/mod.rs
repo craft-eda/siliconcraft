@@ -19,14 +19,14 @@
 //! beyond the store: per running task one net (its wires, vias and pins), the elements and
 //! adjacency of its search and one local engine of a window around a hop.
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_kernel::{Job, try_map_costed};
 use rstar::{AABB, RTree, RTreeObject};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, Rect};
 use sc_drc::antenna::net::Row;
 use sc_drc::antenna::{AntennaTech, Kind};
 use sc_drc::shape::{Class, Owner};
 use sc_drc::{Shape, Store, Tech};
-use sc_kernel::{Job, try_map_costed};
 
 pub mod model;
 pub mod plan;
@@ -503,7 +503,7 @@ pub fn repair_with<S: Source>(
         }
         pending = waiting;
     }
-    sc_kernel::sort_by_key(&mut out.nets, |r| r.net);
+    craft_kernel::sort_by_key(&mut out.nets, |r| r.net);
     Ok(out)
 }
 

@@ -1,9 +1,9 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use sc_core::geom::Point;
-use sc_core::id::{NetId, PinId};
-use sc_db::{RcNet, RcNode};
+use craft_core::geom::Point;
+use craft_core::id::{NetId, PinId};
+use craft_db::{RcNet, RcNode};
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_grid::tiles::TileGrid;
 use sc_rcx_rules::{Expect, MetalGeom};
@@ -47,6 +47,7 @@ fn field() -> Arc<RateField> {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.01,
             via_down_kohm: 0.02,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
         LayerRate {
             metal: 3,
@@ -54,6 +55,7 @@ fn field() -> Arc<RateField> {
             r_kohm_per_um: 0.002,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
     ];
     let tiles = grid.len();

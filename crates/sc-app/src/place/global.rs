@@ -1,15 +1,15 @@
 //! `place.global`: electrostatic global placement with Nesterov's method, and mixed-size
 //! placement with macro legalisation for a design with movable macros.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Point;
-use sc_db::PlaceStatus;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_db::PlaceStatus;
+use craft_kernel::{Backend, Ctx, round_dbu};
 use sc_grid::capacity::{CapacityMap, Demand, overflow_stats};
 use sc_grid::usable::UsableBase;
-use sc_kernel::{Backend, Ctx, round_dbu};
 use sc_place::codes::{ROUTABILITY_DEFAULT_OFF, ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 use super::provision::PatternProvision;
 use super::timing_weights::{self, TimerWeigher};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, PlaceMlgKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, PlaceTimingKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, PlaceRoutabilityKnobs::defs());
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, PlaceGlobalKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, PlaceMlgKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, PlaceTimingKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, PlaceRoutabilityKnobs::defs());
     reg.add(Box::new(PlaceGlobalCmd));
 }
 
@@ -345,7 +345,7 @@ fn commit(ctx: &mut Ctx, model: &PlaceModel, pos: &[Point]) -> Result<(), Diagno
                 t.place(*inst, pos[i], model.objs.orient[i], PlaceStatus::Placed)?;
             }
         }
-        Ok::<(), sc_db::DbError>(())
+        Ok::<(), craft_db::DbError>(())
     })();
     applied.map_err(Diagnostic::from)?;
     let _ = t.commit("place.global");
@@ -355,7 +355,7 @@ fn commit(ctx: &mut Ctx, model: &PlaceModel, pos: &[Point]) -> Result<(), Diagno
 /// The overflow of the result `pos` against the usable capacity of its pins: the capacity of
 /// the provision of the passes, else of the base of the blockers; `None` without either.
 fn result_overflow(
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     model: &PlaceModel,
     pos: &[Point],
     (provision, base): (Option<&PatternProvision>, Option<&UsableBase>),
@@ -373,7 +373,7 @@ fn result_overflow(
 /// `overflow_um` of `place.congestion`). RUDY is parallel per net and the stats per tile, both
 /// sized by the design.
 fn congestion_overflow(
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     model: &PlaceModel,
     pos: &[Point],
     grid: &sc_grid::TileGrid,
@@ -412,7 +412,7 @@ fn start_of(init: GlobalInit, knobs: &mut sc_place::knobs::GlobalKnobs) -> Init 
 fn default_routability(
     ctx: &mut Ctx,
     p: &PlaceGlobalParams,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     model: &PlaceModel,
     knobs: &mut sc_place::knobs::GlobalKnobs,
 ) {
@@ -442,10 +442,10 @@ fn default_routability(
 /// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the
 /// errors of the grid, the layers and the capacity.
 fn capacity(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     model: &PlaceModel,
     p: &PlaceGlobalParams,
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
 ) -> Result<UsableBase, Diagnostic> {
     let (Some(tile_um), Some(min), Some(max)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
         return Err(Diagnostic::new(
@@ -484,19 +484,19 @@ fn weighted_phases(r: &GpResult) -> Vec<(&'static str, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::CommandKind;
-    use sc_api::diag::Diagnostic;
-    use sc_api::fact::Fact;
-    use sc_api::knob::Knobs;
-    use sc_db::{Db, PlaceStatus};
-    use sc_kernel::Ctx;
+    use craft_api::command::CommandKind;
+    use craft_api::diag::Diagnostic;
+    use craft_api::fact::Fact;
+    use craft_api::knob::Knobs;
+    use craft_db::{Db, PlaceStatus};
+    use craft_kernel::Ctx;
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
     use sc_timing::{TimingKnobs, WireKnobs};
     use serde_json::{Value, json};
 
     use crate::Registry;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -515,8 +515,8 @@ mod tests {
             .chain(WireKnobs::defs())
             .chain(sc_timing::HfnKnobs::defs())
             .chain([
-                sc_kernel::backend_knob("place"),
-                sc_kernel::backend_knob("sta"),
+                craft_kernel::backend_knob("place"),
+                craft_kernel::backend_knob("sta"),
             ])
         {
             ctx.env.knobs.insert(d.name, d.default);
@@ -534,7 +534,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let f = |ext: &str| {
-            sc_testdata::bookshelf_tiny()
+            craft_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()
@@ -553,7 +553,7 @@ mod tests {
         (ctx, dir)
     }
 
-    fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<sc_api::event::Metric>) {
+    fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<craft_api::event::Metric>) {
         let (d, m) = ctx.env.events.take_sorted();
         (d.into_iter().map(|(_, _, d)| d).collect(), m)
     }
@@ -640,7 +640,7 @@ mod tests {
                 assert!((0..=10).contains(d.insts.y.get(i)), "{name}");
             }
             if name == "a5" {
-                assert_eq!(*d.insts.orient.get(i), sc_core::geom::Orient::FS);
+                assert_eq!(*d.insts.orient.get(i), craft_core::geom::Orient::FS);
             }
         }
     }
@@ -699,7 +699,7 @@ mod tests {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
         // One full run gives the work of one iteration.
-        ctx.env.job = sc_kernel::Job::new(None);
+        ctx.env.job = craft_kernel::Job::new(None);
         let out = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
         let iters = out["iters"].as_u64().unwrap();
         assert!(iters >= 3, "{iters}");
@@ -708,7 +708,7 @@ mod tests {
         let _ = events(&mut ctx);
         let before = ctx.db.snapshot();
         // A budget of two iterations stops in the third.
-        ctx.env.job = sc_kernel::Job::new(Some(2 * per));
+        ctx.env.job = craft_kernel::Job::new(Some(2 * per));
         let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
         assert_eq!(e.code().as_str(), "KRN0002");
         assert_eq!(ctx.env.job.progress().done, 3 * per);
@@ -743,7 +743,7 @@ mod tests {
         let (mut ctx, _dir) = loaded(&reg);
         ctx.env.knobs.insert(
             "place.routability.enabled".into(),
-            sc_api::knob::KnobValue::Bool(true),
+            craft_api::knob::KnobValue::Bool(true),
         );
         ctx.env.knobs.mark_given("place.routability.enabled");
         let before = ctx.db.snapshot();
@@ -756,7 +756,7 @@ mod tests {
         // With the stop above the check overflow the rounds cannot run, and no grid is needed.
         ctx.env.knobs.insert(
             "place.global.overflow_stop".into(),
-            sc_api::knob::KnobValue::Float(0.5),
+            craft_api::knob::KnobValue::Float(0.5),
         );
         run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
     }
@@ -765,24 +765,24 @@ mod tests {
     fn routability_knobs_are_checked_when_on_even_without_rounds() {
         let reg = standard();
         let (mut ctx, _dir) = loaded(&reg);
-        let set = |ctx: &mut Ctx, k: &str, v: sc_api::knob::KnobValue| {
+        let set = |ctx: &mut Ctx, k: &str, v: craft_api::knob::KnobValue| {
             ctx.env.knobs.insert(k.into(), v);
         };
         set(
             &mut ctx,
             "place.routability.enabled",
-            sc_api::knob::KnobValue::Bool(true),
+            craft_api::knob::KnobValue::Bool(true),
         );
         set(
             &mut ctx,
             "place.routability.budget",
-            sc_api::knob::KnobValue::Float(0.0),
+            craft_api::knob::KnobValue::Float(0.0),
         );
         // The stop is above the check overflow: no rounds and no grid needed, still PLC0409.
         set(
             &mut ctx,
             "place.global.overflow_stop",
-            sc_api::knob::KnobValue::Float(0.5),
+            craft_api::knob::KnobValue::Float(0.5),
         );
         let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0409");
@@ -802,7 +802,7 @@ mod tests {
             min_layer: Some("met1".into()),
             max_layer: Some("met4".into()),
         };
-        let mut env = sc_kernel::Env::default();
+        let mut env = craft_kernel::Env::default();
         let e = super::capacity(&snap, &model, &p, &mut env).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0413");
         assert!(e.message.contains("no library"), "{}", e.message);
@@ -817,7 +817,7 @@ mod tests {
         let (mut ctx, _dir) = loaded(&reg);
         ctx.env.knobs.insert(
             "place.routability.enabled".into(),
-            sc_api::knob::KnobValue::Bool(true),
+            craft_api::knob::KnobValue::Bool(true),
         );
         ctx.env.knobs.mark_given("place.routability.enabled");
         let before = ctx.db.snapshot();

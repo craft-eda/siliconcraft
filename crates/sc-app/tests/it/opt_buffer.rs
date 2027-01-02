@@ -11,11 +11,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_core::names::NameLookup;
-use sc_db::MasterRef;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_core::names::NameLookup;
+use craft_db::MasterRef;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::synth_check::{call, ctx, emitted, registry};
@@ -150,7 +150,7 @@ fn upward_net_with_3000_sinks_in_the_parent_is_clean_after() {
     assert!(new_buffers(&c, "top") > 0);
     assert_eq!(new_buffers(&c, "child"), 1);
     // No port is rebound.
-    let ports = |s: &sc_db::Snapshot| -> Vec<u32> {
+    let ports = |s: &craft_db::Snapshot| -> Vec<u32> {
         (0..s.design.ports.len())
             .map(|p| *s.design.ports.net.get(p))
             .collect()
@@ -263,7 +263,7 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
         "run.threads".into(),
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
+    let out = craft_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -276,9 +276,9 @@ fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
     .unwrap();
     let ck = dir.join("c.sckpt");
     let _ = std::fs::remove_file(&ck);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     (
         std::fs::read_to_string(&v).unwrap(),
         std::fs::read(&ck).unwrap(),
@@ -370,9 +370,9 @@ fn reached(c: &Ctx) -> usize {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let pins = d.net_pins();
-    let named = |p: sc_core::id::PinId| d.inst_name(d.pins.inst.get(p.raw()).raw()).into_owned();
+    let named = |p: craft_core::id::PinId| d.inst_name(d.pins.inst.get(p.raw()).raw()).into_owned();
     let drv = (0..d.pins.len())
-        .map(sc_core::id::PinId::new)
+        .map(craft_core::id::PinId::new)
         .find(|&p| {
             d.pins.is_alive(p) && named(p) == "d" && d.name(*d.pins.port.get(p.raw())) == "X"
         })
@@ -443,7 +443,7 @@ fn at_threads_with(
     for (k, v) in knobs {
         c.env.knobs.insert((*k).to_owned(), v.clone());
     }
-    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
+    let out = craft_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = dir.join("out.v");
@@ -456,9 +456,9 @@ fn at_threads_with(
     .unwrap();
     let ck = dir.join("c.sckpt");
     let _ = std::fs::remove_file(&ck);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     (
         std::fs::read_to_string(&v).unwrap(),
         std::fs::read(&ck).unwrap(),
@@ -623,15 +623,15 @@ fn many_at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>) {
         "run.threads".into(),
         KnobValue::Int(i64::try_from(threads).unwrap()),
     );
-    sc_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
+    craft_kernel::run_at(threads, || call(&reg, &mut c, "buffer", json!({})))
         .unwrap()
         .unwrap();
     let v = written(&reg, &mut c, &dir.join("out.v"));
     let ck = dir.join("c.sckpt");
     let _ = std::fs::remove_file(&ck);
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
-    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    craft_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
     (v, std::fs::read(&ck).unwrap())
 }
 
@@ -709,8 +709,8 @@ fn same_signal_copies(ports: usize, n: usize, copies: usize) -> String {
 }
 
 /// The Word IR of `same_signal_copies`: every `y` is `a`, every `z` is `!y`.
-fn same_signal_golden_copies(ports: usize, copies: usize) -> sc_word::WordIr {
-    use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+fn same_signal_golden_copies(ports: usize, copies: usize) -> craft_word::WordIr {
+    use craft_word::{OpKind, OpSpec, ValueId, WordIr};
     let value = |ir: &WordIr, op| ValueId::new(ir.op_results(op).start);
     let mut ir = WordIr::new();
     let leaf = ir.add_module("child").unwrap();
@@ -843,12 +843,12 @@ fn a_block_keeps_its_ports(copies: usize) {
     let d = c.db.snapshot().design;
     let mut seen = 0;
     for m in 0..d.modules.len() {
-        let m = sc_core::id::ModuleId::new(m);
+        let m = craft_core::id::ModuleId::new(m);
         if !d.modules.is_alive(m) || !d.name(*d.modules.name.get(m.raw())).starts_with("child") {
             continue;
         }
         let ports = (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
+            .map(craft_core::id::PortId::new)
             .filter(|&p| d.ports.is_alive(p) && *d.ports.module.get(p.raw()) == m)
             .count();
         assert_eq!(ports, 31, "{}", d.name(*d.modules.name.get(m.raw())));
@@ -1058,8 +1058,8 @@ fn a_full_adder_with_two_loaded_outputs_is_buffered_on_both_outputs_and_timed() 
 fn an_option_of_the_pipeline_entry_reaches_the_stage_buffer() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut c) = setup_with(dir.path(), &upward(3000), 1000, "");
-    c.env.pipeline = Some(std::sync::Arc::new(sc_api::pipeline::PipelinePlan {
-        passes: vec![sc_api::pipeline::PassPlan {
+    c.env.pipeline = Some(std::sync::Arc::new(craft_api::pipeline::PipelinePlan {
+        passes: vec![craft_api::pipeline::PassPlan {
             name: "buffer_trial".to_owned(),
             options: vec![("timing.hfn.threshold".to_owned(), KnobValue::Int(100_000))],
             defaults: Vec::new(),

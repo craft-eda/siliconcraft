@@ -9,18 +9,18 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_format::IO0002;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use sc_power::annotation::{Class, Flag, Report, SourceKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadSaifCmd));
 }
 

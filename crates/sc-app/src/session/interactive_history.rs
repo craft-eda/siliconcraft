@@ -1,11 +1,11 @@
 //! Bounded accepted replay owners and exact journal evidence.
 
 use super::super::{codes, flow::Step};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
-use sc_api::knob::KnobValue;
-use sc_db::checkpoint::CheckpointHash;
-use sc_db::{Db, DbSourceIdentity};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_api::knob::KnobValue;
+use craft_db::checkpoint::CheckpointHash;
+use craft_db::{Db, DbSourceIdentity};
 use serde::{Deserialize, Serialize};
 
 /// Transient decoded replay description. Accepted records retain only encoded backing.
@@ -42,7 +42,7 @@ pub(super) fn normalized_settings(
     set.iter()
         .map(|(name, value)| {
             let value = if let KnobValue::Float(value) = value {
-                sc_cmd_base::knob_value(name, &toml::Value::Float(*value))?;
+                craft_cmd_base::knob_value(name, &toml::Value::Float(*value))?;
                 KnobValue::Float(if *value == 0.0 { 0.0 } else { *value })
             } else {
                 value.clone()
@@ -261,7 +261,7 @@ impl SessionHistory {
 }
 
 pub(crate) fn encode(envelope: &ReplayEnvelope) -> Option<Box<[u8]>> {
-    let value = sc_api::json::sorted(&serde_json::to_value(envelope).ok()?);
+    let value = craft_api::json::sorted(&serde_json::to_value(envelope).ok()?);
     serde_json::to_vec(&value).ok().map(Vec::into_boxed_slice)
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn evidence(
     certify_groups(db.history(), entry, issued.0)
 }
 
-fn certify_groups(groups: &[sc_db::journal::Group], entry: u64, exit: u64) -> UndoEvidence {
+fn certify_groups(groups: &[craft_db::journal::Group], entry: u64, exit: u64) -> UndoEvidence {
     let mut expected = entry.checked_add(1);
     for group in groups.iter().filter(|group| group.epoch.0 > entry) {
         if expected != Some(group.epoch.0) {
@@ -313,7 +313,7 @@ mod tests {
             UndoEvidence::DenseEpochSpan { entry: 0, exit: 3 }
         );
         let mut groups = db.history().to_vec();
-        groups[1].epoch = sc_core::id::Epoch(1);
+        groups[1].epoch = craft_core::id::Epoch(1);
         assert_eq!(groups.len(), 3);
         assert_eq!(
             certify_groups(&groups, 0, 3),

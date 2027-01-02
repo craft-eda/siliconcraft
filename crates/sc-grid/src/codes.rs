@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `GRD000x` tile grid and track capacity,
 //! `GRD001x` routing layers and tracks from the design, `GRD002x` the resource model and RUDY.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// There is no area to lay a tile grid on.
 pub const NO_TILE_AREA: Code = Code::error("GRD0001");

@@ -13,13 +13,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use sc_api::event::Metric;
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_core::geom::Orient;
-use sc_core::id::InstId;
-use sc_db::{MasterRef, PlaceStatus};
+use craft_api::event::Metric;
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_core::geom::Orient;
+use craft_core::id::InstId;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_def::{NetConn, Placement};
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, setup_with, sinks};
@@ -43,7 +43,7 @@ struct Run {
     out: Value,
     diags: Vec<String>,
     metrics: Vec<(Option<u32>, String, u64)>,
-    seed: sc_db::checkpoint::CheckpointHash,
+    seed: craft_db::checkpoint::CheckpointHash,
     c: Ctx,
 }
 
@@ -61,7 +61,8 @@ fn run(dir: &Path, def_out: Option<&Path>) -> Run {
         .iter()
         .map(|m: &Metric| (m.iter, m.name.clone(), m.value.to_bits()))
         .collect();
-    let seed = sc_db::checkpoint::state_seed(&c.db, sc_api::fact::FactSet::default()).unwrap();
+    let seed =
+        craft_db::checkpoint::state_seed(&c.db, craft_api::fact::FactSet::default()).unwrap();
     Run {
         out,
         diags,
@@ -299,9 +300,9 @@ fn the_trial_placement_file_needs_the_trial_and_an_unplaced_design() {
     // A design with a die.
     let (reg, mut c) = setup_with(dir.path(), &design(10), 1000, "");
     let mut t = c.db.begin();
-    t.set_die(Some(sc_core::geom::Rect {
-        lo: sc_core::geom::Point { x: 0, y: 0 },
-        hi: sc_core::geom::Point { x: 1000, y: 1000 },
+    t.set_die(Some(craft_core::geom::Rect {
+        lo: craft_core::geom::Point { x: 0, y: 0 },
+        hi: craft_core::geom::Point { x: 1000, y: 1000 },
     }))
     .unwrap();
     let _ = t.commit("die");

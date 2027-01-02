@@ -17,11 +17,11 @@
 use crate::hooks::{RemoveFault, armed};
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, NetId, PinId, SegId, ViaId};
-use sc_core::names::NameLookup;
-use sc_db::library::{Master, PinDirection};
-use sc_db::{Design, InstOrigin, LibSet, MasterRef, Op, PlaceStatus, Txn};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::{InstId, NetId, PinId, SegId, ViaId};
+use craft_core::names::NameLookup;
+use craft_db::library::{Master, PinDirection};
+use craft_db::{Design, InstOrigin, LibSet, MasterRef, Op, PlaceStatus, Txn};
 
 use crate::codes::{REMOVAL_CHECK, REMOVAL_CHECK_ALL};
 use crate::edit::buffer_pins;
@@ -193,7 +193,10 @@ impl RemovePlan {
 ///
 /// # Errors
 /// A failed worker.
-pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<InstId>, Diagnostic> {
+pub fn candidates_of(
+    snap: &craft_db::Snapshot,
+    scope: Scope<'_>,
+) -> Result<Vec<InstId>, Diagnostic> {
     let d = &snap.design;
     let Some(libs) = d.libs.as_deref() else {
         return Ok(Vec::new());
@@ -201,7 +204,7 @@ pub fn candidates_of(snap: &sc_db::Snapshot, scope: Scope<'_>) -> Result<Vec<Ins
     let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
     // The fault is read here: the blocks run on pool threads, which do not see it.
     let cand = Cand::read();
-    let parts = sc_kernel::try_map(&blocks, |_, &b| {
+    let parts = craft_kernel::try_map(&blocks, |_, &b| {
         Ok(candidates_with(d, libs, b, scope, cand))
     })?;
     Ok(parts.into_iter().flatten().collect())
@@ -250,7 +253,7 @@ fn allowed(d: &Design, libs: &LibSet, i: InstId, scope: Scope<'_>, cand: Cand) -
 }
 
 /// Whether the cell of instance `i` has the Liberty `dont_touch`, as far as the library keeps
-/// it: it keeps the flag for the cells it keeps I/O data of ([`sc_db::library::MasterIo`]).
+/// it: it keeps the flag for the cells it keeps I/O data of ([`craft_db::library::MasterIo`]).
 fn dont_touch(d: &Design, libs: &LibSet, i: InstId) -> bool {
     match *d.insts.master.get(i.raw()) {
         MasterRef::LibCell(c) => libs.master(c).io.as_ref().is_some_and(|io| io.dont_touch),
@@ -1025,7 +1028,7 @@ fn check(
     for (&pin, &prev) in &moved {
         let inst = *before.pins.inst.get(pin.raw());
         let label = || {
-            sc_core::hier_name::object(
+            craft_core::hier_name::object(
                 &before.inst_name(inst),
                 before.name(*before.pins.port.get(pin.raw())),
             )

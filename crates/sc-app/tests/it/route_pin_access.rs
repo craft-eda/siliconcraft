@@ -3,13 +3,13 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::KnobValue;
-use sc_api::knob::Knobs as _;
+use craft_api::knob::KnobValue;
+use craft_api::knob::Knobs as _;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-fn placed(selection: &str) -> sc_kernel::Ctx {
+fn placed(selection: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RoutePinAccessKnobs::defs() {
@@ -39,7 +39,7 @@ fn placed(selection: &str) -> sc_kernel::Ctx {
     ctx
 }
 
-fn access(ctx: &mut sc_kernel::Ctx, params: Value) -> Value {
+fn access(ctx: &mut craft_kernel::Ctx, params: Value) -> Value {
     run(&standard(), "route.pin_access", ctx, params).unwrap()
 }
 
@@ -128,7 +128,7 @@ fn the_data_are_the_same_at_any_thread_count() {
     let once = |t: usize| {
         let data = dir.path().join(format!("access{t}.bin"));
         let mut ctx = placed("sat");
-        let out = sc_kernel::run_at(t, || {
+        let out = craft_kernel::run_at(t, || {
             access(
                 &mut ctx,
                 json!({

@@ -487,7 +487,7 @@ pub struct Work {
     bin: Option<PathBuf>,
 }
 
-/// The `siliconcraft` that `cargo build -p sc-cli` wrote: below `CARGO_TARGET_DIR` (relative to
+/// The `siliconcraft` that `cargo build -p siliconcraft` wrote: below `CARGO_TARGET_DIR` (relative to
 /// the root) when it is set, else below `<root>/target`.
 #[must_use]
 pub fn built_binary(root: &Path) -> PathBuf {
@@ -789,7 +789,7 @@ pub fn run(root: &Path, bless: bool, only: Option<&str>) -> Result<()> {
     if std::env::var_os("SC_SKY130_HD").is_none() {
         bail!("SC_SKY130_HD is not set: run inside `nix develop`");
     }
-    cmd::run("cargo", &["build", "-p", "sc-cli", "--locked"])?;
+    cmd::run("cargo", &["build", "-p", "siliconcraft", "--locked"])?;
     let work = Work::kit(root, "examples", &built_binary(root))?;
     let mut failures = Vec::new();
     let mut ran = 0;

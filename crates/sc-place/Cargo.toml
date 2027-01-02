@@ -10,17 +10,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
 sc-grid = { path = "../sc-grid" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
 libm = { workspace = true }
 rustfft = "=6.4.1"
 pathfinding = "=4.16.0"
 
 [dev-dependencies]
-sc-api = { path = "../sc-api", features = ["testing"] }
+craft-api = { path = "../craft-api", features = ["testing"] }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }

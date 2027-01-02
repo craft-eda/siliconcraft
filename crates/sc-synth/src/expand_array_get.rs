@@ -4,7 +4,7 @@
 //! array type or `bitcast` of an integer and is read by `array_get` only, and leaves no array op
 //! and no array type (`Stage::Expand`), removing pre-existing unread array ops and their unread
 //! dependencies too. Each `array_get` becomes one of two equal forms, the
-//! choice being [`sc_word::select_form::decoded_is_smaller`] (the count of AND nodes of each):
+//! choice being [`craft_word::select_form::decoded_is_smaller`] (the count of AND nodes of each):
 //!
 //! - the tree ([`mech`]): a balanced tree of `mux` on the low bits of the index, from the least
 //!   significant, `l = ceil(log2 n)` of them. An odd chunk is padded with a free value (`undef`):
@@ -22,7 +22,7 @@
 //! keeps its padding as `undef` ops, anchored by `(anchor of the op, Pad(d))`.
 //!
 //! Every op the pass makes for an `array_get` carries its region tag, the padding its anchor. The
-//! terms are built with the constructor of the fold graph (`sc_word::TermBuilder`) with
+//! terms are built with the constructor of the fold graph (`craft_word::TermBuilder`) with
 //! `NoUndefArm`, in parallel by chunks of ops costed by entries times width, and interned
 //! against the module in the serial splice (`rewrite/word.rs`), so the output is a fixpoint of
 //! `canonicalize{undef=false}`. A constant index is the mechanical form at that index, folded: an
@@ -49,24 +49,24 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_bit::name_key;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_bit::name_key;
+use craft_core::id::DpRegionId;
+use craft_db::LibSet;
+use craft_kernel::{Env, Job, try_map_costed};
+use craft_pass::rewrite::{RoundCfg, run_round};
+use craft_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
+use craft_sat::{BatSolver, SatKnobs};
+use craft_word::select_form::decoded_is_smaller;
+use craft_word::{
+    Anchor, Bits, Built, FoldFlag, FoldOpts, Leaf, Node, OpId, OpKind, OpSpec, Pred, Stage,
+    TermBuilder, UndefRecord, UndefValue, ValueId, WModuleId, WordIr, check_stage,
+};
 use sc_check::{
     CheckKnobs, CheckOpts, CheckReport, OutStatus, PairIndex, Pairs, check_comb,
     check_comb_outputs, comb_cut, pair,
-};
-use sc_core::id::DpRegionId;
-use sc_db::LibSet;
-use sc_kernel::{Env, Job, try_map_costed};
-use sc_pass::rewrite::{RoundCfg, run_round};
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
-use sc_sat::{BatSolver, SatKnobs};
-use sc_word::select_form::decoded_is_smaller;
-use sc_word::{
-    Anchor, Bits, Built, FoldFlag, FoldOpts, Leaf, Node, OpId, OpKind, OpSpec, Pred, Stage,
-    TermBuilder, UndefRecord, UndefValue, ValueId, WModuleId, WordIr, check_stage,
 };
 
 use crate::codes::{SYN1704, SYN1706, SYN1730};
@@ -686,7 +686,7 @@ impl ExpandArrayGet {
     ///
     /// # Errors
     /// `API0003` for a knob that is missing or has a bad value.
-    pub fn from_knobs(knobs: &sc_api::knob::KnobValues) -> Result<ExpandArrayGet, Diagnostic> {
+    pub fn from_knobs(knobs: &craft_api::knob::KnobValues) -> Result<ExpandArrayGet, Diagnostic> {
         let own = crate::knobs::ExpandArrayGetKnobs::from_values(knobs)?;
         Ok(ExpandArrayGet::with(ExpandCfg {
             decoded: own.decoded,

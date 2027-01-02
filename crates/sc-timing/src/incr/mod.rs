@@ -35,9 +35,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::{Db, PlacementView, Snapshot};
-use sc_kernel::{Job, for_chunks_mut};
+use craft_api::diag::Diagnostic;
+use craft_db::{Db, PlacementView, Snapshot};
+use craft_kernel::{Job, for_chunks_mut};
 
 use crate::checks::flop::{CheckEnv, required_at};
 use crate::checks::latch::{Seeds, behind, changed, initial};
@@ -1868,7 +1868,7 @@ impl Timer {
 
     /// The vertices of the pins of instance `inst` in `snap`.
     /// An instance whose row an undo took away has none.
-    fn inst_vertices(&self, snap: &Snapshot, inst: sc_core::id::InstId) -> Vec<u32> {
+    fn inst_vertices(&self, snap: &Snapshot, inst: craft_core::id::InstId) -> Vec<u32> {
         if inst.raw() >= snap.design.insts.len() {
             return Vec::new();
         }
@@ -2028,13 +2028,13 @@ impl Timer {
     /// Whether the edit gives an instance a cell that the corner of a scenario lacks: a resize
     /// to such a cell or an added instance of one. Work in the size of the edit.
     fn uses_missing_cell(&self, snap: &Snapshot, local: &Local) -> bool {
-        use sc_db::MasterRef;
-        let corners: Vec<&sc_db::Corner> = self
+        use craft_db::MasterRef;
+        let corners: Vec<&craft_db::Corner> = self
             .scenarios
             .iter()
             .filter_map(|s| snap.design.corners.iter().find(|c| c.name == s.corner))
             .collect();
-        let lacks = |c: sc_core::id::LibCellId| {
+        let lacks = |c: craft_core::id::LibCellId| {
             corners
                 .iter()
                 .any(|k| k.map.get(c.raw() as usize).is_none_or(Option::is_none))
@@ -3129,7 +3129,7 @@ impl Timer {
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let mut p = Estimator::new();
         let r = Timer::from_db(db, &at, &mut p, knobs, wire, job);
         Self::put_para(p);
@@ -3140,7 +3140,7 @@ impl Timer {
     /// timer.
     pub(crate) fn sync_db(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let mut p = self.take_para();
         let r = self.sync(db, &at, &mut p, job);
         Self::put_para(p);
@@ -3151,7 +3151,7 @@ impl Timer {
     /// the timer.
     pub(crate) fn check_patched_db(&mut self, db: &Db, job: &Job) -> Result<(), Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let p = self.take_para();
         let r = self.check_patched(&snap, &at, &p, job);
         Self::put_para(p);
@@ -3162,7 +3162,7 @@ impl Timer {
     /// estimator of the timer.
     pub(crate) fn locations_changed_db(&mut self, db: &Db) -> Result<(), Diagnostic> {
         let snap = db.snapshot();
-        let at = sc_db::DesignPlacement::of(db.id(), &snap);
+        let at = craft_db::DesignPlacement::of(db.id(), &snap);
         let mut p = self.take_para();
         let r = self.locations_changed(&at, &mut p);
         Self::put_para(p);
@@ -3197,9 +3197,9 @@ impl Timer {
             .ok_or_else(|| invariant("a timer whose source is not a netlist"))?;
         let snap = Snapshot {
             design: nl.design().clone(),
-            epoch: sc_db::Epoch(version),
+            epoch: craft_db::Epoch(version),
         };
-        let at = sc_db::DesignPlacement::of(id & !(1 << 63), &snap);
+        let at = craft_db::DesignPlacement::of(id & !(1 << 63), &snap);
         let mut p = self.take_para();
         let r = self.evaluate(mv, sc, cone_limit, &at, &mut p, job);
         Self::put_para(p);
@@ -3210,7 +3210,7 @@ impl Timer {
     /// to, with its estimator.
     pub(crate) fn evaluate_resizes_here(
         &mut self,
-        resizes: &[(sc_core::id::InstId, sc_core::id::LibCellId)],
+        resizes: &[(craft_core::id::InstId, craft_core::id::LibCellId)],
         cone_limit: u32,
         job: &Job,
         stop: Option<&mut crate::incr::cone::StopAt<'_>>,
@@ -3224,9 +3224,9 @@ impl Timer {
             .ok_or_else(|| invariant("a timer whose source is not a netlist"))?;
         let snap = Snapshot {
             design: nl.design().clone(),
-            epoch: sc_db::Epoch(version),
+            epoch: craft_db::Epoch(version),
         };
-        let at = sc_db::DesignPlacement::of(id & !(1 << 63), &snap);
+        let at = craft_db::DesignPlacement::of(id & !(1 << 63), &snap);
         let mut p = self.take_para();
         let r = self.evaluate_resizes(
             resizes,

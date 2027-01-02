@@ -1,4 +1,4 @@
-# The worker manifest `workers.json` (format 1) that `sc_worker::Workers::from_manifest`
+# The worker manifest `workers.json` (format 1) that `craft_worker::Workers::from_manifest`
 # reads: the path, version and blake3 digest of each pinned worker. `SC_WORKERS` points at it.
 #
 # - `slang`: the slang worker of this repository.

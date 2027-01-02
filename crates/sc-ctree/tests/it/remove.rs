@@ -4,15 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use craft_core::id::{NetId, PinId};
+use craft_db::Db;
 use proptest::prelude::*;
-use sc_core::id::{NetId, PinId};
 use sc_ctree::{ClockSource, ClockTreeRecord, Obj, State, UserData};
-use sc_db::Db;
 
 use crate::common::{World, cell, pin_of, view};
 use crate::sample::{adopted, record};
 
-fn remove(db: &mut Db) -> Result<(), sc_api::diag::Diagnostic> {
+fn remove(db: &mut Db) -> Result<(), craft_api::diag::Diagnostic> {
     let d = db.snapshot().design;
     let rec = ClockTreeRecord::of(&d).unwrap().clone();
     let plan = sc_ctree::remove::plan(&d, &rec)?;
@@ -114,9 +114,9 @@ fn pre_cts(regs: usize, gate: bool) -> (World, BTreeMap<NetId, Vec<PinId>>) {
     let top = w.top;
     let mut loads: BTreeMap<NetId, Vec<PinId>> = BTreeMap::new();
     let mut t = w.db.begin();
-    let d = t.add_net(sc_db::ROOT_SCOPE, "d", top).unwrap();
-    let en = t.add_net(sc_db::ROOT_SCOPE, "en", top).unwrap();
-    let gclk = t.add_net(sc_db::ROOT_SCOPE, "gclk", top).unwrap();
+    let d = t.add_net(craft_db::ROOT_SCOPE, "d", top).unwrap();
+    let en = t.add_net(craft_db::ROOT_SCOPE, "en", top).unwrap();
+    let gclk = t.add_net(craft_db::ROOT_SCOPE, "gclk", top).unwrap();
     if gate {
         cell(
             &mut t,
@@ -164,7 +164,7 @@ fn pre_cts(regs: usize, gate: bool) -> (World, BTreeMap<NetId, Vec<PinId>>) {
 
 /// Applies edit `io` of [`Insert`] to the I/O pins of the clock port, in one transaction.
 fn io_edit(w: &mut World, k: usize, io: u8) {
-    use sc_core::geom::{Orient, Point, Rect};
+    use craft_core::geom::{Orient, Point, Rect};
     let first = {
         let d = w.db.snapshot().design;
         d.io_pins_of(w.clk_port).first().copied()
@@ -177,11 +177,11 @@ fn io_edit(w: &mut World, k: usize, io: u8) {
     match (io, first) {
         (0, _) => {
             let p = t.add_io_pin(w.clk_port).unwrap();
-            t.place_io_pin(p, at(k), Orient::N, sc_db::PlaceStatus::Placed)
+            t.place_io_pin(p, at(k), Orient::N, craft_db::PlaceStatus::Placed)
                 .unwrap();
         }
         (1, Some(p)) => t
-            .place_io_pin(p, at(k + 1), Orient::S, sc_db::PlaceStatus::Fixed)
+            .place_io_pin(p, at(k + 1), Orient::S, craft_db::PlaceStatus::Fixed)
             .unwrap(),
         (2, Some(p)) => t
             .set_io_pin_shape(
@@ -228,12 +228,12 @@ fn insert_checked(
         }
         let mut t = w.db.begin();
         let out = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("cts_n{k}"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("cts_n{k}"), top)
             .unwrap();
         let x = i32::try_from(k).unwrap() * 10;
         let first_in = if i.pair {
             let mid = t
-                .add_net(sc_db::ROOT_SCOPE, &format!("cts_m{k}"), top)
+                .add_net(craft_db::ROOT_SCOPE, &format!("cts_m{k}"), top)
                 .unwrap();
             let a = cell(
                 &mut t,
@@ -364,8 +364,8 @@ fn a_sample_with_pairs_of_inverters_is_restored() {
 
 #[test]
 fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
-    use sc_core::geom::{Orient, Point, Rect};
-    use sc_core::id::LayerId;
+    use craft_core::geom::{Orient, Point, Rect};
+    use craft_core::id::LayerId;
     let pt = |x, y| Point { x, y };
     let (mut s, _) = adopted();
     // Keep the inverter, so only b0 and its net n0 go.
@@ -380,10 +380,10 @@ fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
     let mut t = s.db.begin();
     t.set_extension(Arc::new(rec)).unwrap();
     let gone = t
-        .add_seg(sc_db::Seg::wire(s.n0, l0, pt(0, 0), pt(0, 8), 2))
+        .add_seg(craft_db::Seg::wire(s.n0, l0, pt(0, 0), pt(0, 8), 2))
         .unwrap();
     let kept = t
-        .add_seg(sc_db::Seg::wire(s.clk, l2, pt(0, 0), pt(8, 0), 2))
+        .add_seg(craft_db::Seg::wire(s.clk, l2, pt(0, 0), pt(8, 0), 2))
         .unwrap();
     let def = t
         .add_via_def(
@@ -391,7 +391,7 @@ fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
             l0,
             l1,
             l2,
-            vec![sc_db::library::Shape::unmasked(
+            vec![craft_db::library::Shape::unmasked(
                 l1,
                 Rect::new(pt(-1, -1), pt(1, 1)),
             )],
@@ -399,15 +399,15 @@ fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
         )
         .unwrap();
     let via = t
-        .add_via(sc_db::Via {
-            mask: sc_core::mask::ViaMask::NONE,
+        .add_via(craft_db::Via {
+            mask: craft_core::mask::ViaMask::NONE,
             net: s.n0,
-            via: sc_db::ViaRef::Design(def),
+            via: craft_db::ViaRef::Design(def),
             at: pt(0, 8),
             orient: Orient::N,
-            kind: sc_db::RouteKind::Regular,
-            status: sc_db::RouteStatus::Routed,
-            shape: sc_db::RouteShape::None,
+            kind: craft_db::RouteKind::Regular,
+            status: craft_db::RouteStatus::Routed,
+            shape: craft_db::RouteShape::None,
         })
         .unwrap();
     let _ = t.commit("route");

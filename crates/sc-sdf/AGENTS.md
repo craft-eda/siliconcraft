@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The model of a Standard Delay Format file (`model.rs`: header, cells, delays, timing checks) and the SDF 3.0 writer (`write.rs`), without the database. A test-only parser of the written subset (`testing.rs`) is behind the feature `testing`.
 
-- Depends on `sc-api` only (for the diagnostic codes); never on `sc-db`, `sc-timing` or `sc-app`. `sc-timing` maps the timer to the model.
+- Depends on `craft-api` only (for the diagnostic codes); never on `craft-db`, `sc-timing` or `sc-app`. `sc-timing` maps the timer to the model.
 - The standard is IEEE Std 1497-2001. Each construct of the model names its clause and printed page in its doc comment. No clause number is written that was not read in the standard text.
 - Units inside the model: picoseconds for every delay and check value. The writer writes them in the unit of the header `TIMESCALE`, by moving the decimal point in the shortest exact text of the value, never by a float division.
 - Names (instances, ports, cell types) and conditions are written as given: the caller escapes them as `io.write_verilog` does. The writer only checks that the text holds together (no unescaped white space or parenthesis in a name, balanced parentheses in a condition).

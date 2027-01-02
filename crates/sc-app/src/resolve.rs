@@ -5,15 +5,15 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
 use serde_json::Value;
 
 use crate::codes;
 use crate::flow::{Flow, Hook};
 use crate::registry::Registry;
 
-use sc_cmd_base::knob_value;
+use craft_cmd_base::knob_value;
 
 /// Knobs that are set once for a whole run. A step's `knobs` may not set them.
 pub const RUN_SCOPED: &[&str] = &["run.threads"];
@@ -129,7 +129,7 @@ pub(crate) fn phase_hidden(step: &crate::flow::Step, name: &str) -> bool {
     };
     PHASE_READERS
         .iter()
-        .find(|(ns, _)| sc_api::knob::in_namespace(name, ns))
+        .find(|(ns, _)| craft_api::knob::in_namespace(name, ns))
         .is_some_and(|(_, readers)| {
             !list
                 .iter()
@@ -149,7 +149,7 @@ pub(crate) fn readable(name: &str, namespaces: &[&str]) -> bool {
         || name.starts_with("diag.")
         || namespaces
             .iter()
-            .any(|ns| sc_api::knob::in_namespace(name, ns))
+            .any(|ns| craft_api::knob::in_namespace(name, ns))
 }
 
 fn in_step(d: Diagnostic, step: &str) -> Diagnostic {
@@ -368,15 +368,15 @@ impl Resolution {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_api::knob::Knobs;
-    use sc_cmd_base::parse_set;
-    use sc_kernel::Ctx;
+    use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use craft_api::knob::Knobs;
+    use craft_cmd_base::parse_set;
+    use craft_kernel::Ctx;
 
     use super::*;
     use crate::knobs::{DiagKnobs, RunKnobs};
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Demo knobs.
         pub struct DemoKnobs in "demo" {
             /// Density.
@@ -388,7 +388,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Other knobs.
         pub struct OtherKnobs in "other" {
             /// X.

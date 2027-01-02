@@ -5,13 +5,13 @@
 //! (`close::balance`). Nothing here edits the design: the trees are in memory, with the latency
 //! of every sink at its planned place, and the caller commits them or only reads them.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_core::id::PinId;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::id::PinId;
+use craft_db::Snapshot;
+use craft_kernel::Ctx;
 use sc_ctree::Adopted;
 use sc_cts::{BuildLimits, CtsKnobs};
-use sc_db::Snapshot;
-use sc_kernel::Ctx;
 use sc_timing::Timer;
 
 use super::build::Cells;
@@ -32,7 +32,7 @@ pub(super) struct Trial<'a> {
     pub planned: Vec<Vec<f64>>,
     pub timer: &'a Timer,
     pub model: &'a Timed<'a>,
-    pub marks: &'a sc_db::dont_touch::DontTouch,
+    pub marks: &'a craft_db::dont_touch::DontTouch,
 }
 
 /// Builds the trees of `a` in memory and calls `then` with them.

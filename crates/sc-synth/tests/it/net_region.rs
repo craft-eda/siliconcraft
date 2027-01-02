@@ -11,13 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, Lit, NodeKind};
+use craft_core::id::{InstId, ModuleId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, MasterRef};
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_core::id::{InstId, ModuleId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, MasterRef};
-use sc_sat::Budget;
 use sc_synth::codes::{SYN0428, SYN0429, SYN0431, SYN0432, SYN0433};
 use sc_synth::fs_of_ps;
 use sc_synth::net_region::{
@@ -72,7 +72,7 @@ fn mapped(ir: &BitIr, opts: &MapOpts) -> Db {
 fn flat() -> Db {
     let mut db = mapped(&two_leaves(), &MapOpts::default());
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
     db
 }
@@ -101,7 +101,7 @@ fn driver_of_port(d: &Design, port: &str) -> InstId {
     let p = (0..d.ports.len())
         .find(|&p| d.name(*d.ports.name.get(p)) == port)
         .unwrap();
-    let net = d.ports.net_of(sc_core::id::PortId::new(p)).unwrap();
+    let net = d.ports.net_of(craft_core::id::PortId::new(p)).unwrap();
     let gates = region_gates(d, top(d), &none()).unwrap();
     gates
         .iter()
@@ -171,10 +171,10 @@ fn add_non_gates(db: &mut Db, g: InstId) -> (InstId, InstId, InstId) {
         .outputs[0];
     let mut t = db.begin();
     let m = top(d);
-    let out = t.add_net(sc_db::ROOT_SCOPE, "buf_out", m).unwrap();
+    let out = t.add_net(craft_db::ROOT_SCOPE, "buf_out", m).unwrap();
     let buf = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "buf0",
             m,
             MasterRef::LibCell(cell("buf_1")),
@@ -187,11 +187,11 @@ fn add_non_gates(db: &mut Db, g: InstId) -> (InstId, InstId, InstId) {
     let mut keep = Vec::new();
     for name in ["u_keep", "g99"] {
         let o = t
-            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_o"), m)
+            .add_net(craft_db::ROOT_SCOPE, &format!("{name}_o"), m)
             .unwrap();
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 m,
                 MasterRef::LibCell(cell("and2_1")),
@@ -346,10 +346,10 @@ fn with_any_name_a_cell_is_a_gate_by_what_it_is_and_the_cells_left_out_are_count
         let d = &snap.design;
         let (m, a) = (top(d), net_by_name(d, "u_keep_o"));
         let mut t = db.begin();
-        let o = t.add_net(sc_db::ROOT_SCOPE, "u_open_o", m).unwrap();
+        let o = t.add_net(craft_db::ROOT_SCOPE, "u_open_o", m).unwrap();
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "u_open",
                 m,
                 MasterRef::LibCell(cell("and2_1")),
@@ -380,7 +380,7 @@ fn fanin_gates(d: &Design, g: InstId) -> BTreeSet<u32> {
     for p in d.pins_of(g) {
         let name = d.name(*d.pins.port.get(p.raw()));
         let dir = m.pins.iter().find(|q| q.name == name).unwrap().direction;
-        if dir != sc_db::library::PinDirection::Input {
+        if dir != craft_db::library::PinDirection::Input {
             continue;
         }
         let n = d.pins.net.get(p.raw()).unwrap();
@@ -667,7 +667,7 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
     let mut t = db.begin();
     let one = t.add_const_net(m, true).unwrap();
     // `nand2(1, b)`: an inverter of `b`, on a constant net.
-    let out = t.add_net(sc_db::ROOT_SCOPE, "inv_o", m).unwrap();
+    let out = t.add_net(craft_db::ROOT_SCOPE, "inv_o", m).unwrap();
     let b = {
         let d = t.design();
         (0..d.nets.len())
@@ -677,7 +677,7 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
     };
     let g1 = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g500",
             m,
             MasterRef::LibCell(cell("nand2_1")),
@@ -688,10 +688,10 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
         t.connect(p, Some(n)).unwrap();
     }
     // A tie cell and an `and2` that reads it: the tie output is a leaf, never a constant.
-    let hi = t.add_net(sc_db::ROOT_SCOPE, "tie_hi", m).unwrap();
+    let hi = t.add_net(craft_db::ROOT_SCOPE, "tie_hi", m).unwrap();
     let tie = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "tie0",
             m,
             MasterRef::LibCell(cell("conb_1")),
@@ -699,10 +699,10 @@ fn a_constant_net_and_a_tie_cell_read_as_constants_and_leaves() {
         .unwrap();
     let p = t.add_pin(tie, "HI").unwrap();
     t.connect(p, Some(hi)).unwrap();
-    let out2 = t.add_net(sc_db::ROOT_SCOPE, "and_o", m).unwrap();
+    let out2 = t.add_net(craft_db::ROOT_SCOPE, "and_o", m).unwrap();
     let g2 = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g501",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -757,10 +757,10 @@ fn a_region_of_constant_gates_only_is_syn0432_and_is_not_read() {
     let m = top(&snap.design);
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let out = t.add_net(sc_db::ROOT_SCOPE, "z_o", m).unwrap();
+    let out = t.add_net(craft_db::ROOT_SCOPE, "z_o", m).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g600",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -797,10 +797,10 @@ fn a_gate_with_a_tied_input_is_cut_out_and_the_region_is_read() {
         .unwrap();
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let out = t.add_net(sc_db::ROOT_SCOPE, "z_o", m).unwrap();
+    let out = t.add_net(craft_db::ROOT_SCOPE, "z_o", m).unwrap();
     let c = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g600",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -847,11 +847,11 @@ fn a_gate_that_reads_a_cut_gate_folds_the_constant_and_the_region_is_remapped() 
     let (y, a) = (pin_net("X"), pin_net("A"));
     let mut t = db.begin();
     let zero = t.add_const_net(m, false).unwrap();
-    let z = t.add_net(sc_db::ROOT_SCOPE, "z_c", m).unwrap();
-    let h_out = t.add_net(sc_db::ROOT_SCOPE, "h_o", m).unwrap();
+    let z = t.add_net(craft_db::ROOT_SCOPE, "z_c", m).unwrap();
+    let h_out = t.add_net(craft_db::ROOT_SCOPE, "h_o", m).unwrap();
     let c = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g600",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -863,7 +863,7 @@ fn a_gate_that_reads_a_cut_gate_folds_the_constant_and_the_region_is_remapped() 
     }
     let h = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g601",
             m,
             MasterRef::LibCell(cell("or2_1")),
@@ -1133,7 +1133,7 @@ fn the_remap_is_the_same_at_any_thread_count() {
                 groups: false,
                 group_margin: None,
             };
-            sc_kernel::try_map(&rs, |_, r| {
+            craft_kernel::try_map(&rs, |_, r| {
                 cover_region(
                     &r.ir,
                     r.module,
@@ -1162,7 +1162,7 @@ fn the_remap_is_the_same_at_any_thread_count() {
             })
             .collect()
         };
-        sc_kernel::pool(threads).unwrap().install(run_all)
+        craft_kernel::pool(threads).unwrap().install(run_all)
     };
     assert_eq!(cover_all(1), cover_all(4));
 }
@@ -1260,10 +1260,10 @@ fn absorbed_by(cell_name: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
     let and = gates[0].inst;
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
-    let z = t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap();
+    let z = t.add_net(craft_db::ROOT_SCOPE, "z", m).unwrap();
     let or = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g700",
             m,
             MasterRef::LibCell(cell(cell_name)),
@@ -1273,10 +1273,10 @@ fn absorbed_by(cell_name: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
         let p = t.add_pin(or, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
-    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
+    let w = t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap();
     let inv = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g701",
             m,
             MasterRef::LibCell(cell("inv_1")),
@@ -1317,10 +1317,10 @@ fn contradiction() -> (Db, Vec<InstId>, NetId) {
     let and = gates[0].inst;
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
-    let z = t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap();
+    let z = t.add_net(craft_db::ROOT_SCOPE, "z", m).unwrap();
     let g = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g700",
             m,
             MasterRef::LibCell(cell("and2b_1")),
@@ -1330,10 +1330,10 @@ fn contradiction() -> (Db, Vec<InstId>, NetId) {
         let p = t.add_pin(g, pin).unwrap();
         t.connect(p, Some(n)).unwrap();
     }
-    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
+    let w = t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap();
     let inv = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "g701",
             m,
             MasterRef::LibCell(cell("inv_1")),
@@ -1446,13 +1446,13 @@ fn over_a_root(last: &str, out_pin: &str) -> (Db, Vec<InstId>, NetId) {
     let (a, y) = (net_by_name(d, "a"), net_by_name(d, "y"));
     let mut t = db.begin();
     let (w, z, o) = (
-        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "z", m).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "o", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "z", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "o", m).unwrap(),
     );
     let mut add = |name: &str, c: &str, pins: &[(&str, NetId)]| {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(cell(c)))
+            .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(cell(c)))
             .unwrap();
         for &(pin, n) in pins {
             let p = t.add_pin(i, pin).unwrap();
@@ -1532,7 +1532,7 @@ fn a_dont_use_pattern_on_the_smallest_buffer_picks_another_buffer() {
 #[test]
 fn a_splice_without_a_usable_buffer_refuses_a_cover_that_needs_one_and_changes_nothing() {
     let names: Vec<String> = (0..libs().cell_count())
-        .map(sc_core::id::LibCellId::new)
+        .map(craft_core::id::LibCellId::new)
         .filter(|&c| is_buffer(libs().master(c)))
         .map(|c| libs().master(c).name.clone())
         .collect();
@@ -1571,10 +1571,10 @@ fn duplicated() -> (Db, Vec<InstId>, NetId, NetId) {
     let mut region = vec![and];
     let mut zs = Vec::new();
     for (k, name) in ["z1", "z2"].into_iter().enumerate() {
-        let z = t.add_net(sc_db::ROOT_SCOPE, name, m).unwrap();
+        let z = t.add_net(craft_db::ROOT_SCOPE, name, m).unwrap();
         let g = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("g{}", 700 + k),
                 m,
                 MasterRef::LibCell(cell("inv_1")),
@@ -1587,10 +1587,10 @@ fn duplicated() -> (Db, Vec<InstId>, NetId, NetId) {
         region.push(g);
         zs.push(z);
     }
-    let w = t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap();
+    let w = t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap();
     let keep = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u_keep",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -1639,15 +1639,15 @@ fn series() -> (Db, Vec<InstId>, NetId) {
     let a = net_by_name(&snap.design, "a");
     let mut t = db.begin();
     let (p, q, w) = (
-        t.add_net(sc_db::ROOT_SCOPE, "p", m).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "q", m).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "w", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "p", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "q", m).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "w", m).unwrap(),
     );
     let mut region = Vec::new();
     for (k, (i, o)) in [(a, p), (p, q)].into_iter().enumerate() {
         let g = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("g{}", 700 + k),
                 m,
                 MasterRef::LibCell(cell("inv_1")),
@@ -1661,7 +1661,7 @@ fn series() -> (Db, Vec<InstId>, NetId) {
     }
     let keep = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u_keep",
             m,
             MasterRef::LibCell(cell("and2_1")),
@@ -1693,7 +1693,7 @@ fn a_root_net_with_the_literal_of_a_leaf_is_read_apart_and_fed_from_the_leaf() {
 
 #[test]
 fn critical_remap_keeps_role_nets_as_region_outputs() {
-    use sc_db::{ArithKind, ArithRecord, Role};
+    use craft_db::{ArithKind, ArithRecord, Role};
     let mut db = flat();
     let (seed, internal_inst, internal_net, plain_outputs) = {
         let snap = db.snapshot();
@@ -1744,7 +1744,7 @@ fn critical_remap_keeps_role_nets_as_region_outputs() {
 /// reuse or leave floating a net that the record names.
 #[test]
 fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_output() {
-    use sc_db::{Addend, ArithKind, ArithRecord, Ext, Role};
+    use craft_db::{Addend, ArithKind, ArithRecord, Ext, Role};
     let mut db = flat();
     let (seed, internal_net, plain_outputs) = {
         let snap = db.snapshot();
@@ -1807,7 +1807,7 @@ fn a_fuse_role_net_with_an_untagged_driver_and_untagged_readers_is_a_region_outp
 /// net and the mark. Mutation: `marked_boundary` that tests only the adder kinds fails it.
 #[test]
 fn a_net_from_a_sum_region_gate_to_other_logic_is_a_region_output() {
-    use sc_db::{ArithKind, ArithRecord};
+    use craft_db::{ArithKind, ArithRecord};
     let mut db = flat();
     let (seed, internal_inst, internal_net, plain_outputs) = {
         let snap = db.snapshot();
@@ -1849,7 +1849,7 @@ fn a_net_from_a_sum_region_gate_to_other_logic_is_a_region_output() {
 
 /// The scope part of a flat instance name (`u0` of `u0/g3`), empty for a bare name.
 fn scope_of(name: &str) -> String {
-    sc_core::hier_name::split_leaf(name)
+    craft_core::hier_name::split_leaf(name)
         .0
         .unwrap_or_default()
         .to_owned()
@@ -1884,7 +1884,7 @@ fn a_region_under_a_scope_is_spliced_into_that_scope() {
         let name = inst_name(d, *i);
         assert_eq!(scope_of(&name), scope, "{name}");
         assert!(
-            sc_core::hier_name::split_leaf(&name).1.starts_with('g'),
+            craft_core::hier_name::split_leaf(&name).1.starts_with('g'),
             "{name}"
         );
     }
@@ -1897,7 +1897,7 @@ fn a_region_under_a_scope_is_spliced_into_that_scope() {
     // The numbers are unique over the module whatever the scope.
     let locals: Vec<&str> = all
         .iter()
-        .map(|n| sc_core::hier_name::split_leaf(n).1)
+        .map(|n| craft_core::hier_name::split_leaf(n).1)
         .filter(|l| l.starts_with('g'))
         .collect();
     let distinct: BTreeSet<&&str> = locals.iter().collect();

@@ -3,24 +3,24 @@ title: Certificates and traces
 description: Which checker decides a verdict, the AIGER 1.9 files and traces of the equivalence check, and the two checkers of witness circuits that the tests compare it with.
 ---
 
-The equivalence check writes what it claims to files, and a checker that shares no code with the search reads them. This page says which checker decides and describes the AIGER files, the traces and the waveforms of `sc-equiv-aig`. The form of the certificate itself is on the page [One check for each cone](/design/equivalence-check/cones/#the-certificate).
+The equivalence check writes what it claims to files, and a checker that shares no code with the search reads them. This page says which checker decides and describes the AIGER files, the traces and the waveforms of `craft-model-aig`. The form of the certificate itself is on the page [One check for each cone](/design/equivalence-check/cones/#the-certificate).
 
 ## Which checker decides
 
 | Checker | Code | Role |
 |---|---|---|
-| Certificate checker | `sc_equiv_cert::cones` | Decides every proved bit. It makes the claims itself and repeats each step of the proof. |
-| Trace check | `sc_equiv_aig::check_trace` | Decides, with the gold start check, every bit that is `different`, and every run that shows that gold defines a bit. |
-| Split checker | `sc_equiv_cert::check` | An oracle of the tests: decides whether a witness circuit proves a model, one claim at a time. |
+| Certificate checker | `fc_cert::cones` | Decides every proved bit. It makes the claims itself and repeats each step of the proof. |
+| Trace check | `craft_model_aig::check_trace` | Decides, with the gold start check, every bit that is `different`, and every run that shows that gold defines a bit. |
+| Split checker | `fc_cert::check` | An oracle of the tests: decides whether a witness circuit proves a model, one claim at a time. |
 | certifaiger | the pinned tool, unmodified | An oracle of the tests: decides the same question with code that is not ours. |
 
-The certificate checker and the split checker run CaDiCaL for each question to a solver, the binary beside the pinned certifaiger ([Equivalence tools](/design/equivalence-check/tools/)), and the formally proved checker [sc-lrat](/design/equivalence-check/lrat/) checks its proof in the same process. certifaiger runs the same CaDiCaL with lrat-trim. No knob chooses a checker.
+The certificate checker and the split checker run CaDiCaL for each question to a solver, the binary beside the pinned certifaiger ([Equivalence tools](/design/equivalence-check/tools/)), and the formally proved checker [craft-lrat](/design/equivalence-check/lrat/) checks its proof in the same process. certifaiger runs the same CaDiCaL with lrat-trim. No knob chooses a checker.
 
 The two oracles judge a witness circuit, a joint invariant of the whole design. The tests turn a register map that the certificate checker accepted into such a witness for small designs, so an error in the argument for claims of one step shows there ([The certificate](/design/equivalence-check/cones/#the-certificate), "certifaiger as the oracle").
 
 ## Codes of the certificate check
 
-`sc_equiv::cert::check_cones` runs the certificate checker and maps its answer:
+`fc_equiv::cert::check_cones` runs the certificate checker and maps its answer:
 
 | Result | Code |
 |---|---|
@@ -48,7 +48,7 @@ The writer is `flussab-aiger` (0BSD, binary and ASCII, reader and writer, versio
 | `aiger` (C library of the format authors) | MIT | Not Rust; it is part of the trusted checker already, so it must not also be our oracle. |
 | own writer | n/a | Would be checked only against itself. |
 
-The trace check does not read a model with `flussab-aiger`. It reads with `sc_aiger::read`, so the reader is independent of the library that wrote the file. The tests use the `flussab-aiger` reader as a control: every file the writer produces is read back in both forms and compared field by field with the expected numbering.
+The trace check does not read a model with `flussab-aiger`. It reads with `craft_aiger::read`, so the reader is independent of the library that wrote the file. The tests use the `flussab-aiger` reader as a control: every file the writer produces is read back in both forms and compared field by field with the expected numbering.
 
 ## Writer guarantees
 
@@ -77,7 +77,7 @@ The first line is `1`, the second lists the violated bad properties, the third g
 
 ## Trace check
 
-`check_trace(model, trace, claim)` in `sc-equiv-aig` confirms a counterexample or cover trace that a search produced. The caller picks the model file: the miter `model.aig` for `Claim::Bad(i)`, the cover model `cover.aig` for `Claim::Cover(i)`; both name a bad-state property of that file. The checker reads the model with `sc_aiger::read` (ASCII or binary) and the witness with `read_witness`, and replays the trace with the evaluator of `sc-equiv-aig`. The reader is `sc_aiger`'s and not the writer's library, so a defect of `flussab-aiger` that writes a wrong file is not shared by the check that reads it back.
+`check_trace(model, trace, claim)` in `craft-model-aig` confirms a counterexample or cover trace that a search produced. The caller picks the model file: the miter `model.aig` for `Claim::Bad(i)`, the cover model `cover.aig` for `Claim::Cover(i)`; both name a bad-state property of that file. The checker reads the model with `craft_aiger::read` (ASCII or binary) and the witness with `read_witness`, and replays the trace with the evaluator of `craft-model-aig`. The reader is `craft_aiger`'s and not the writer's library, so a defect of `flussab-aiger` that writes a wrong file is not shared by the check that reads it back.
 
 - A file with a constraint, justice or fairness section is refused (`Unsupported`). A model without a bad-state section has no property: the claim gives `NoSuchProperty`, outputs are not read as bad states.
 - The property line of the trace has to name `b<i>` (`ClaimNotNamed`). A trace of another shape than the model, or with a start value that contradicts a latch reset, gives a `Shape` error; a free latch starts at the trace value. A trace without a step gives `NoSteps`.
@@ -91,7 +91,7 @@ The first line is `1`, the second lists the violated bad properties, the third g
 
 ## Witness circuits
 
-A witness is a circuit in the certifaiger form [@certifaiger-repo] [@yu-cav21] that holds an inductive invariant for a model with one bad per property. The pair is two AIGER files. The checker accepts only a witness that simulates the model and whose invariant is inductive and safe. The check of a design makes no witness; the sample pairs are test data (`crates/sc-equiv-cert/tests/fixtures/` and `nix/certifaiger-test/`), and `cones_oracle.rs` of `sc-equiv` makes new ones from register maps.
+A witness is a circuit in the certifaiger form [@certifaiger-repo] [@yu-cav21] that holds an inductive invariant for a model with one bad per property. The pair is two AIGER files. The checker accepts only a witness that simulates the model and whose invariant is inductive and safe. The check of a design makes no witness; the sample pairs are test data (`crates/fc-cert/tests/fixtures/` and `nix/certifaiger-test/`), and `cones_oracle.rs` of `fc-equiv` makes new ones from register maps.
 
 ## The checks
 
@@ -115,7 +115,7 @@ The checker is the code of its authors at a pinned revision, built from nix inpu
 
 ## The judge
 
-`sc_equiv_cert::certifaiger::judge` is a pure function of the accept pattern, the exit status and the two output streams. It reads the output of the pinned build only:
+`fc_cert::certifaiger::judge` is a pure function of the accept pattern, the exit status and the two output streams. It reads the output of the pinned build only:
 
 - Accepted: exit status 0, the lines `safe` and `Certificate check passed`, a last line `valid witness`, exactly the nine checks above each with a solver result and a verified proof, nine `UNSATISFIABLE` and nine `VERIFIED` lines, no `SATISFIABLE` line and no failure line.
 - Rejected: exit status 1 and a failure line of the script (`Error: <check> check failed` or `Error: <check> proof check failed`). The script prints the first form for every solver exit other than 20, a crash or a kill included, so the run also needs at least as many `s SATISFIABLE` lines as failed checks; otherwise it is not recognised. The same holds for `Error: <check> proof check failed`, which the script prints for every exit of lrat-trim other than 20: it is a rejection only if lrat-trim printed its own verdict (`lrat-trim: error: ...` or `lrat-trim: parse error in ...` on standard error, from `die` and the parse errors of the pinned lrat-trim), at least once for each failed proof. A crash or a kill of lrat-trim is not recognised. The checks named are the ones that failed. A forged witness fails with `Safety check failed`.
@@ -137,7 +137,7 @@ At one million latches the front end alone (building the check circuit, 226 MB) 
 
 ## The split checker
 
-`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The tests and other crates use it (`tests/it/sweep_cert.rs` of `sc-logic` checks the merges of three sweeps with it); no equivalence run does. It uses the `CaDiCaL` of the pinned certifaiger (the link in its `bin/` directory) and checks the proofs with [sc-lrat](/design/equivalence-check/lrat/), not with lrat-trim, so the two checkers share no proof checker.
+`fc_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The tests and other crates use it (`tests/it/sweep_cert.rs` of `craft-logic` checks the merges of three sweeps with it); no equivalence run does. It uses the `CaDiCaL` of the pinned certifaiger (the link in its `bin/` directory) and checks the proofs with [craft-lrat](/design/equivalence-check/lrat/), not with lrat-trim, so the two checkers share no proof checker.
 
 The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` comment and the `n` lines `<witness literal> <model literal>` after it, else the `=<n>` names of its inputs and latches, else its first inputs and latches are the model's, in order. A malformed `MAPPING` comment, a pair that is not a positive input or latch literal of each side, or a literal mapped twice is refused, and so is an intervention mapping (an `INTERVENTION ` comment or `<n>` in a name); certifaiger reads some of these differently, and our witnesses have none. A property is a bad state, or an output of a file without bad states. With `K` the witness latches that the mapping shares:
 
@@ -149,9 +149,9 @@ The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` co
 | `Base` | per witness property: it holds when every witness latch has its reset value | SAT |
 | `Inductive` | per witness property: it holds after one step from a state where every property holds | SAT with the cut hypothesis |
 
-Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and sc-lrat refutes the clauses of the claim with its LRAT proof [@lrat17]. The proof goes through a pipe from the solver to the checker, so it is never held in memory or on disk.
+Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and craft-lrat refutes the clauses of the claim with its LRAT proof [@lrat17]. The proof goes through a pipe from the solver to the checker, so it is never held in memory or on disk.
 
-The process solver, which the certificate checker uses too, starts CaDiCaL with a pipe as its standard error output and `/dev/fd/2` as the name of the proof, so the proof needs no file and no named pipe. The assignment of a satisfiable question goes to a file, so the process reads one pipe and neither side can wait for the other. The clauses of the question go to [sc-lrat](/design/equivalence-check/lrat/) from memory. The CNF file is for CaDiCaL only.
+The process solver, which the certificate checker uses too, starts CaDiCaL with a pipe as its standard error output and `/dev/fd/2` as the name of the proof, so the proof needs no file and no named pipe. The assignment of a satisfiable question goes to a file, so the process reads one pipe and neither side can wait for the other. The clauses of the question go to [craft-lrat](/design/equivalence-check/lrat/) from memory. The CNF file is for CaDiCaL only.
 
 Extensions beyond certifaiger, which are logic outside any machine proof:
 
@@ -168,7 +168,7 @@ Work runs on the threads that the caller gives: the planning walks (the chunk ke
 
 ### Its AIGER reader
 
-`sc_equiv_cert::aiger::read` reads both forms of AIGER 1.9 [@aiger11] as the certificates use them. It refuses constraint, justice and fairness sections, a reset other than 0, 1 or the latch itself, and a file that is not reencoded (inputs, then latches, then gates numbered in order, $M = I + L + A$) or whose gates read a variable that is not smaller. Of the symbols and comments it keeps only the mappings. A symbol index is checked per kind, a second symbol for one index is refused, and a symbol or comment line is read whole or refused (longer than 64 KiB, or without a final newline), so no mapping is ever read from part of a line. It never panics on its input and allocates only for values it has read (a mutation test runs 20,000 mutated fixtures in both forms). The crate-first check: `flussab-aiger` (0BSD) is the writer of the models and the test reference reader of `sc-equiv-aig`, and the aiger C library is certifaiger's reader; the checker keeps its own reader (owner decision 20), so no defect of the writer's library or of certifaiger's reader is shared with the checkers of this crate. The certificate checker reads `step.aig` with it.
+`fc_cert::aiger::read` reads both forms of AIGER 1.9 [@aiger11] as the certificates use them. It refuses constraint, justice and fairness sections, a reset other than 0, 1 or the latch itself, and a file that is not reencoded (inputs, then latches, then gates numbered in order, $M = I + L + A$) or whose gates read a variable that is not smaller. Of the symbols and comments it keeps only the mappings. A symbol index is checked per kind, a second symbol for one index is refused, and a symbol or comment line is read whole or refused (longer than 64 KiB, or without a final newline), so no mapping is ever read from part of a line. It never panics on its input and allocates only for values it has read (a mutation test runs 20,000 mutated fixtures in both forms). The crate-first check: `flussab-aiger` (0BSD) is the writer of the models and the test reference reader of `craft-model-aig`, and the aiger C library is certifaiger's reader; the checker keeps its own reader (owner decision 20), so no defect of the writer's library or of certifaiger's reader is shared with the checkers of this crate. The certificate checker reads `step.aig` with it.
 
 ### Extra gates in the witness
 
@@ -176,7 +176,7 @@ A witness is a circuit of its own over the shared inputs and latches, so it may 
 
 ### Agreement with certifaiger
 
-certifaiger is the independent oracle of the split checker. The test `agree` of `sc-equiv-cert` (real tools, `nix develop .#synth`) runs both on 27 sample pairs (14 of them rejected; the pairs of the sweep tests also with their hints), on the witnesses of registers that hold their reset value, of held inputs and of a register that stores an x, on 12 register maps of the check (6 right, 6 wrong), and on seeded wrong witnesses of four of the pairs (each lemma dropped in turn, each witness latch with a negated next state, each constant witness reset flipped). Both give the same verdict and the same failed checks, at 1 and 4 threads. The tests of the checker without the tools use an in-process DPLL solver and the verdicts certifaiger gave on the same pairs. Each check of the checker is proved by a mutation that one of these tests catches: ignoring `Reset`, dropping `Transition` by an always-true shortcut, dropping `Safety`, `Base` or `Inductive`, a closure or a chunk recheck that always holds.
+certifaiger is the independent oracle of the split checker. The test `agree` of `fc-cert` (real tools, `nix develop .#synth`) runs both on 27 sample pairs (14 of them rejected; the pairs of the sweep tests also with their hints), on the witnesses of registers that hold their reset value, of held inputs and of a register that stores an x, on 12 register maps of the check (6 right, 6 wrong), and on seeded wrong witnesses of four of the pairs (each lemma dropped in turn, each witness latch with a negated next state, each constant witness reset flipped). Both give the same verdict and the same failed checks, at 1 and 4 threads. The tests of the checker without the tools use an in-process DPLL solver and the verdicts certifaiger gave on the same pairs. Each check of the checker is proved by a mutation that one of these tests catches: ignoring `Reset`, dropping `Transition` by an always-true shortcut, dropping `Safety`, `Base` or `Inductive`, a closure or a chunk recheck that always holds.
 
 ### Measurements
 

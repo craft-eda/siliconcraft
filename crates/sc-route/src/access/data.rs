@@ -8,8 +8,8 @@
 //! never panics on file content and checks every index its accessors read
 //! ([`AccessData::decode`]).
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
 use serde::{Deserialize, Serialize};
 
 use super::points::Reason;

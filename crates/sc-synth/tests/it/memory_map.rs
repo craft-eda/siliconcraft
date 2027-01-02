@@ -9,14 +9,14 @@
     reason = "tests; n rows of w bits, a the address"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::run_at;
-use sc_pass::{Check as _, Pass as _, Subject as _, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_kernel::run_at;
+use craft_pass::{Check as _, Pass as _, Subject as _, run_pass};
+use craft_word::OpKind;
 use sc_synth::host::{WordText, host_env};
 use sc_synth::{
     MemoryMap, MemoryMapCfg, MemoryMapFault, MemoryMapRefinement, RowHooks, WordSubject,
 };
-use sc_word::OpKind;
 
 /// A memory of `n` rows of `w` bits with `ports` write ports (a full mask, a byte mask and a
 /// computed mask in turn) and two read ports.
@@ -408,11 +408,11 @@ module \"top\" {
     let s = run_with(text, None, &check).unwrap();
     assert_eq!(check.take_rest(), vec![]);
     assert_eq!(
-        sc_word::check_stage(&s.ir, sc_word::Stage::MemoryMap),
+        craft_word::check_stage(&s.ir, craft_word::Stage::MemoryMap),
         vec![]
     );
     // The free address is read twice (the inject and the read of the row): one `freeze`.
-    assert_eq!(sc_word::check_undef_single_use(&s.ir), vec![]);
+    assert_eq!(craft_word::check_undef_single_use(&s.ir), vec![]);
     let m = s.ir.modules()[0];
     let freezes =
         s.ir.ops_of(m)
@@ -460,7 +460,7 @@ fn at_threads(text: &str, threads: usize) -> (String, sc_synth::MemoryMapCounts,
         assert!(rest.is_empty(), "{rest:?}");
         let units = check.take_units();
         (
-            sc_word::text::print(&s.ir, &t.db().snapshot().design),
+            craft_word::text::print(&s.ir, &t.db().snapshot().design),
             pass.counts,
             units,
         )
@@ -576,7 +576,7 @@ fn measure_the_pass_and_its_check_on_1024_rows_of_32_bits() {
                     evidence: false,
                 });
                 let mut s = subject(&t);
-                sc_pass::Pass::run(&mut pass, &mut s, &mut env).unwrap();
+                craft_pass::Pass::run(&mut pass, &mut s, &mut env).unwrap();
             })
         })
         .unwrap();

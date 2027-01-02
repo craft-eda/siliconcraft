@@ -16,12 +16,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, NetId, PinId};
-use sc_core::names::NameLookup;
-use sc_db::{BlockageKind, Design, InstOrigin, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::{BlockageKind, Design, InstOrigin, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use super::cts_build::{CELLS, flow_util, run, step};
@@ -109,10 +109,10 @@ fn insert_cell(c: &mut Ctx, master: &str, name: &str, sink_of: usize, where_: Po
     let old: NetId = d.pins.net.get(sink.raw()).unwrap();
     let mut t = c.db.begin();
     let net = t
-        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_n"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("{name}_n"), top)
         .unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+        .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
         .unwrap();
     let a = t.add_pin(i, "A").unwrap();
     let x = t.add_pin(i, "X").unwrap();
@@ -164,7 +164,7 @@ fn place_at(
     Places,
 ) {
     let _ = emitted(c);
-    let r = sc_kernel::run_at(threads, || {
+    let r = craft_kernel::run_at(threads, || {
         sc_cmd_timing::place_changed_cells(&mut c.cx(), changed)
     })
     .unwrap();

@@ -2,7 +2,7 @@
 //! path (`datatest-stable`, its own process because of the harness). Page "Writing pass tests".
 //!
 //! A case file (`.sw` for the Word IR, `.sb` for the Bit IR, `.sn` for a netlist) holds a `RUN:` line, the input text
-//! and `CHECK` lines (`sc-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
+//! and `CHECK` lines (`craft-lit`). A `.sw` case whose `RUN:` line has `lower` runs across IRs
 //! (`sc_synth::host::run_text`, with the sky130 library set, built only for a case that needs
 //! it) and prints the Bit IR; a `.sb` case with `clock_gating` runs with the same library set, and
 //! one with `techmap` maps the Bit IR to a netlist of that library set (`run_techmap`) and prints
@@ -10,11 +10,11 @@
 //! The runner
 //!
 //! 1. reads the input and runs the pipeline of the `RUN:` line (`sc_synth::host`, through the
-//!    runner of `sc-pass` with its self-check);
+//!    runner of `craft-pass` with its self-check);
 //! 2. checks the printed result against the `CHECK` lines, or, with `EXPECT-DIAG:`, the code of
 //!    the failure;
 //! 3. checks the function of the result against the input: the reference evaluator
-//!    (`sc_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
+//!    (`craft_word::Evaluator`, `refines`; every free value an input) for the Word IR, exhaustive
 //!    up to 20 free bits and a SAT proof on the lowered circuits above; for `lower`, the
 //!    simulation of the Bit IR on every input pattern (at most 20 input bits) against the
 //!    evaluator on the care bits, paired by port name (a module with state, an instance or a
@@ -49,9 +49,9 @@ use case_checks::{
 };
 use std::fmt::Write as _;
 
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datatest_stable::Utf8Path;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::{
     BitText, IrText, Mutation, WordText, run_netlist, run_techmap_with, run_text, run_word,
 };
@@ -233,7 +233,8 @@ fn netlist_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outco
         .filter_map(|w| w.strip_prefix("block="))
     {
         let mut t = text.db_mut().begin();
-        sc_db::set_block(&mut t, name).map_err(|e| failure(&sc_api::diag::Diagnostic::from(e)))?;
+        craft_db::set_block(&mut t, name)
+            .map_err(|e| failure(&craft_api::diag::Diagnostic::from(e)))?;
         let _ = t.commit("block");
     }
     run_netlist(text.db_mut(), pipeline, mutation).map_err(|d| failure(&d))?;

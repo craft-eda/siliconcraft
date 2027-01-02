@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::{
     DelayKind, DesignRules, LayerRules, Library, RightWayOnGridOnly, RouteRules, Thresholds,
     WireLoads,
 };
-use sc_db::tracks::TrackPattern;
-use sc_db::{Db, Design, LibSet, LoadedLib, RouteKind, Seg, SegForm, TrackDir};
+use craft_db::tracks::TrackPattern;
+use craft_db::{Db, Design, LibSet, LoadedLib, RouteKind, Seg, SegForm, TrackDir};
 use sc_drc::right_way::Wire;
 use sc_drc::shape::rect;
 use sc_drc::{OnGrid, Owner, Rule};
@@ -172,6 +172,8 @@ fn libs() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -219,7 +221,7 @@ fn design(
     let mut db = Db::new();
     let mut t = db.begin();
     let m = t.add_module("top");
-    let net = t.add_net(sc_db::ROOT_SCOPE, "n", m).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "n", m).unwrap();
     t.set_die(die).unwrap();
     if let Some((start, count, step)) = tracks {
         t.add_track(LayerId::new(0), TrackDir::Y, start, count, step)
@@ -285,8 +287,8 @@ fn the_tracks_of_the_design_win_over_the_default_rule_and_a_layer_without_tracks
     // passes.
     let d = design(die, None, &[]);
     let layer = &libs().layers()[0].clone();
-    let first = match sc_db::tracks::tracks_of(&d, LayerId::new(0), layer, TrackDir::Y, area) {
-        sc_db::tracks::Tracks::Default(tracks) => tracks[0].start,
+    let first = match craft_db::tracks::tracks_of(&d, LayerId::new(0), layer, TrackDir::Y, area) {
+        craft_db::tracks::Tracks::Default(tracks) => tracks[0].start,
         other => panic!("no default tracks: {other:?}"),
     };
     let d = design(
@@ -360,7 +362,7 @@ fn only_live_regular_path_segments_are_checked_and_the_result_is_the_same_at_any
         ],
     );
     let (g, _) = OnGrid::of_design(&d, &libs(), &t);
-    let v = sc_kernel::determinism_check(|| g.check_design(&d).unwrap());
+    let v = craft_kernel::determinism_check(|| g.check_design(&d).unwrap());
     // Only the live regular path segment is a violation: not the special wire, the rectangle
     // or the deleted wire.
     assert_eq!(v.len(), 1);

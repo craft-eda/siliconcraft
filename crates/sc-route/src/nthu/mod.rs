@@ -45,11 +45,11 @@ pub mod assign;
 mod par;
 pub mod plane;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_core::dsu::Dsu;
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_core::dsu::Dsu;
+use craft_kernel::{Job, try_map};
 use sc_grid::capacity::TRACK_FRAC_BITS;
-use sc_kernel::{Job, try_map};
 
 use crate::codes::NET_COUNT;
 use crate::grid::{DemandMap, GIdx};

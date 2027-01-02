@@ -2,10 +2,10 @@
 //!
 //! The driver (`slang` of `SC_EQUIV_TOOLS`) runs with the flags of the page
 //! `design/equivalence-check/slang-settings`, the worker with the bundle of the case. Both JSON
-//! outputs are read by the reader of `sc-equiv-rtl` and their canonical dumps must be equal, so
+//! outputs are read by the reader of `fc-rtl` and their canonical dumps must be equal, so
 //! the settings of the page are the settings of the worker as far as the AST shows. The cases
-//! are the RTL cases of the frontend (`crates/sc-frontend/tests/rtl`) and the reader cases
-//! (`crates/sc-equiv-rtl/tests/rtl`); a case with a header or other slang options than the
+//! are the RTL cases of the frontend (`crates/craft-frontend/tests/rtl`) and the reader cases
+//! (`crates/fc-rtl/tests/rtl`); a case with a header or other slang options than the
 //! defaults cannot be read by the driver from the flags and is left out.
 
 use std::path::Path;

@@ -32,14 +32,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU32;
 
+use craft_api::diag::Diagnostic;
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect, turn_rect};
+use craft_core::id::{NetId, SegId, ViaId};
+use craft_db::library::{LayerKind, MasterClass, PinUse};
+use craft_db::union_find::{find, union};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect, turn_rect};
-use sc_core::id::{NetId, SegId, ViaId};
-use sc_db::library::{LayerKind, MasterClass, PinUse};
-use sc_db::union_find::{find, union};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 
 use super::build::via_layers;
 use super::geom::{Bins, Index, blocked, layer_blockers, overlap, place_rect, seg_rect, touch};
@@ -413,7 +413,7 @@ struct CrossCounts {
 /// # Errors
 /// `FLP0009`, `FLP0010` without a library or top module, `FLP0023` without supply nets.
 pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
-    check_with(snap, &sc_kernel::Job::default())
+    check_with(snap, &craft_kernel::Job::default())
 }
 
 /// [`check`] on the job of the command: the short check charges it and stops when it is
@@ -426,7 +426,7 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
     clippy::many_single_char_names,
     reason = "the checks over one set of shapes; coordinates and indices"
 )]
-pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, Diagnostic> {
+pub fn check_with(snap: &Snapshot, job: &craft_kernel::Job) -> Result<CheckReport, Diagnostic> {
     let (d, libs, top) = super::context(snap)?;
     let data = super::data_of(d)
         .filter(|x| !x.supplies.is_empty())
@@ -557,8 +557,8 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     }
                     // The stack the build left out at a pin of a macro of another net.
                     let at = Point {
-                        x: x.lo.x + sc_core::geom::Dbu::try_from(x.width() / 2).unwrap_or(0),
-                        y: x.lo.y + sc_core::geom::Dbu::try_from(x.height() / 2).unwrap_or(0),
+                        x: x.lo.x + craft_core::geom::Dbu::try_from(x.width() / 2).unwrap_or(0),
+                        y: x.lo.y + craft_core::geom::Dbu::try_from(x.height() / 2).unwrap_or(0),
                     };
                     if left_out.contains(&(net.raw(), at, lo, hi)) {
                         o.left_out += 1;
@@ -732,7 +732,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
     // wires of other pieces. The supplies of each master first, once per master.
     let mut rule = PinSupplies::new(data);
     let cells = top_cells(d, top);
-    let mut supplies: BTreeMap<sc_core::id::LibCellId, Vec<Option<usize>>> = BTreeMap::new();
+    let mut supplies: BTreeMap<craft_core::id::LibCellId, Vec<Option<usize>>> = BTreeMap::new();
     for &(_, c) in &cells {
         supplies
             .entry(c)
@@ -763,7 +763,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
                         continue;
                     }
-                    let on_routing = |s: &&sc_db::library::Shape| {
+                    let on_routing = |s: &&craft_db::library::Shape| {
                         libs.layers().get(s.layer.index()).map(|l| l.kind)
                             == Some(LayerKind::Routing)
                     };
@@ -795,7 +795,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                         }
                         (touches, false)
                     });
-                    let name = || sc_core::hier_name::object(&d.inst_name(inst), &p.name);
+                    let name = || craft_core::hier_name::object(&d.inst_name(inst), &p.name);
                     if !touches {
                         o.unreached += 1;
                         if o.first.len() < LISTED {
@@ -861,12 +861,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
         }
     };
     // The notes of the technology are about rules the short check does not use.
-    let (tech, _) = sc_drc::Tech::new(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, _) = sc_drc::Tech::for_checker(libs);
     let (kept, mut notes) = sc_drc::extract::shapes_where(d, libs, &supply, &keep)?;
     let drc = sc_drc::check_tiled_shorts(tech, kept, sc_drc::Scope::Wiring, job)?;
     notes.extend(drc.warnings);
@@ -924,7 +919,7 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
 fn core_ring_checks(
     d: &Design,
     libs: &LibSet,
-    top: sc_core::id::ModuleId,
+    top: craft_core::id::ModuleId,
     data: &super::PdnData,
     shapes: &[(SegId, NetId, u32, Rect)],
     roots: &[usize],

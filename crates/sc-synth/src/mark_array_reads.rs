@@ -31,11 +31,11 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{OpId, OpKind, Pred, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{OpId, OpKind, Pred, ValueId, WModuleId, WordIr};
 
 use crate::codes::SYN1728;
 use crate::word::WordSubject;
@@ -156,8 +156,8 @@ fn hits_decode_one_index(ir: &WordIr, hits: &[ValueId], fault: Option<MarkFault>
         }
         let args = ir.op_args(op);
         let (x, c) = match (
-            sc_word::affine::const_of(ir, args[0]),
-            sc_word::affine::const_of(ir, args[1]),
+            craft_word::affine::const_of(ir, args[0]),
+            craft_word::affine::const_of(ir, args[1]),
         ) {
             (None, Some(c)) => (args[0], c),
             (Some(c), None) => (args[1], c),

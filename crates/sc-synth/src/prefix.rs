@@ -34,7 +34,7 @@
 //! are both sinks, so an adder is built the same way in both.
 
 use crate::prefix_min::LevelRule;
-use sc_bit::Lit;
+use craft_bit::Lit;
 
 /// A prefix graph over `m` positions: `combs[k]` is the cell `m + k` and combines the cell `hi`
 /// (the more significant group) with the cell `lo`. `top[i]` is the cell that holds the prefix
@@ -234,7 +234,7 @@ impl AdderArch {
     }
 
     /// The code the architecture is stored as in the record of a datapath region
-    /// (`sc_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
+    /// (`craft_db::ArithRecord::arch`): 0 Brent-Kung, 1 ripple, 2 Sklansky, 3 Kogge-Stone, and for a
     /// taxonomy point `0x10000 + 256 l + f`, for a sparse tree `0x20000 + s` and for a
     /// minimum-size graph `0x30000 + 256 bitwise + fanout`; 4 is a graph built for the arrival
     /// profile of the region ([`AdderArch::Profile`]).

@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::{Db, MasterRef};
-use sc_kernel::{Ctx, Cx};
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::{Db, MasterRef};
+use craft_kernel::{Ctx, Cx};
+use craft_pass::{NoCheck, run_pass};
 use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::engine::RepairSetup;
-use sc_pass::{NoCheck, run_pass};
 
 use crate::netlist_host::print_at;
 
@@ -29,8 +29,8 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(sc_timing::WireKnobs::defs());
     k.extend(sc_timing::HfnKnobs::defs());
     k.extend(sc_check::CheckKnobs::defs());
-    k.extend(sc_sat::SatKnobs::defs());
-    k.push(sc_kernel::backend_knob("sta"));
+    k.extend(craft_sat::SatKnobs::defs());
+    k.push(craft_kernel::backend_knob("sta"));
     k
 }
 
@@ -40,7 +40,7 @@ fn cells(db: &Db) -> BTreeMap<String, String> {
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
     (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .filter(|&i| d.insts.is_alive(i))
         .filter_map(|i| match *d.insts.master.get(i.raw()) {
             MasterRef::LibCell(c) => {

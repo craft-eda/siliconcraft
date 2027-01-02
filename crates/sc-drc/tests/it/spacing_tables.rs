@@ -7,7 +7,7 @@
     reason = "test code"
 )]
 
-use sc_db::library::{
+use craft_db::library::{
     ExactSpanLength, LayerRules, RoutingSpacingTable, RoutingTableKind, Spacing, SpacingRule,
     SpanAllowance, SpanLengthRow, SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
@@ -447,7 +447,7 @@ fn a_table_with_a_mask_clause_is_named_and_not_checked() {
 /// The query against a second reading of the tables, written here from the reference and the
 /// design page with none of the code of the crate.
 mod naive {
-    use sc_db::library::{
+    use craft_db::library::{
         ExactSpanLength, LayerRules, RoutingSpacingTable, RoutingTableKind, Spacing, SpacingRule,
         SpacingTable, SpanAllowance, SpanLengthTable, SpanRowEol,
     };

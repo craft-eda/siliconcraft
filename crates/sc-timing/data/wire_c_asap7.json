@@ -1,6 +1,6 @@
 {
   "library": "asap7sc7p5t",
-  "unit": "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets",
+  "unit": "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets; clock: fF per um of Steiner length, clock nets",
   "extraction": "bench corpus pnr routed (7 and 17 violations left), route.extract with the OpenRCX rules of the asap7 platform of OpenROAD-flow-scripts; the extraction is not checked against a reference extractor on this kit",
   "detour": [
     {
@@ -250,5 +250,28 @@
         }
       ]
     }
-  ]
+  ],
+  "clock": {
+    "c_ff_per_um": 0.18085776982110413,
+    "nets": 484.0,
+    "steiner_um": 13503.548999999992,
+    "extracted_c_ff": 2442.2217568099995,
+    "extraction": "the clock nets of the corpus flow (bench corpus pnr), built at the commit of each run with the change of the resistance per segment, clock wires planned at the platform values, routed; route.extract with the OpenRCX rules of the asap7 platform of OpenROAD-flow-scripts; the extraction is not checked against a reference extractor on this kit",
+    "runs": [
+      {
+        "design": "ibex.minimal",
+        "commit": "0aa9c7881",
+        "nets": 233.0,
+        "steiner_um": 6518.436999999998,
+        "extracted_c_ff": 1187.8244605099997
+      },
+      {
+        "design": "cv32e40p.default",
+        "commit": "0aa9c7881",
+        "nets": 251.0,
+        "steiner_um": 6985.111999999995,
+        "extracted_c_ff": 1254.3972962999997
+      }
+    ]
+  }
 }

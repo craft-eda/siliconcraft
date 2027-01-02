@@ -1,8 +1,8 @@
 //! One command of the logic optimisation script as a pass on the stored body.
 //!
 //! [`LogicCommand`] runs one command (`balance`, `rewrite [-z]`, `refactor [-z]`,
-//! `resub -K 6 -N 2`, `&get -n; &fraig -x`, `&dc2`) of the script of [`sc_logic::recipe`] on a
-//! session of each module of the stored Bit IR (`sc_logic::BitNet`), and ends with one commit
+//! `resub -K 6 -N 2`, `&get -n; &fraig -x`, `&dc2`) of the script of [`craft_logic::recipe`] on a
+//! session of each module of the stored Bit IR (`craft_logic::BitNet`), and ends with one commit
 //! that compacts the module: the dead rows go and the live rows are numbered in session order.
 //!
 //! The serial reference mode of the optimisation stays one session for the whole script
@@ -10,11 +10,11 @@
 //! a session are in the order of the edits, a reopen builds them again by the id of the reader),
 //! and `Aux::ghosts` and the `abc_id` numbers of ABC are lost, so a chain of per-command passes
 //! gives the same answer as one session on every recorded row (the test
-//! `reopen_chain_equals_one_session_on_every_recorded_row` of `sc-logic`) and not the same
+//! `reopen_chain_equals_one_session_on_every_recorded_row` of `craft-logic`) and not the same
 //! network node for node.
 //!
 //! **Which `balance`.** The command `balance` of this pass is the port of ABC's `Abc_NtkBalance`
-//! (`sc_logic::balance_in`, AND-tree balancing that keeps the sharing), the `balance` of the script
+//! (`craft_logic::balance_in`, AND-tree balancing that keeps the sharing), the `balance` of the script
 //! that the recorded rows come from. `LogicCommand` and `LogicCommand::serial` run the same
 //! decision code for it. It is the one serial pass of the pipeline: one walk over the network, and
 //! its cost grows with the design; the parallel ABC balance of the `dar` package replaces it later.
@@ -30,7 +30,7 @@
 //! [`StepReport::lost`]: [`run_script`] returns both to its caller, and the stage `logic_opt` does
 //! it once, at the end of its pipeline, in its transaction.
 //!
-//! **The check.** The evidence of a run is the `sc_bit::NodeMap` of each module, in module
+//! **The check.** The evidence of a run is the `craft_bit::NodeMap` of each module, in module
 //! order; the check [`CompactionRefinement`] pairs the leaves of the cut through it.
 //!
 //! **Cost.** Flat is the only supported mode, so the stored body is one module and the pass is
@@ -38,7 +38,7 @@
 //! (`KernelPar`) and the result is the same at any thread count. `balance` is serial (ABC's
 //! `balance_in`, one walk over the network); `rewrite`, `refactor` and `resub`
 //! run on the driver host, `fraig` runs the parallel sweep and `dc2` runs per unit of region tag
-//! and connected component (`sc_logic::dc2_units`; the serial write back and the largest unit are
+//! and connected component (`craft_logic::dc2_units`; the serial write back and the largest unit are
 //! its serial part). A design with several modules (a hierarchical
 //! block, later) is done module after module: a stated departure from "parallel by default",
 //! whose cost grows with the module count; the memory is that of the largest module, never of
@@ -46,28 +46,28 @@
 //! runner keeps for the undo, the compaction lists, the cut store of `rewrite`) are measured on
 //! the page "Logic optimisation" (`logic_command_parts`).
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, Job};
-use sc_logic::area_extract::{AreaExtractParams, AreaExtractStats, par_area_extract_in};
-use sc_logic::dar::Dc2Params;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, Job};
+use craft_logic::area_extract::{AreaExtractParams, AreaExtractStats, par_area_extract_in};
+use craft_logic::dar::Dc2Params;
 #[cfg(feature = "testing")]
-use sc_logic::dar::dc2_in;
-use sc_logic::dc_resub::DcParams;
-use sc_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
-use sc_logic::frozen::{ACTIVE_SWEEP, EDIT, SWEEP};
+use craft_logic::dar::dc2_in;
+use craft_logic::dc_resub::DcParams;
+use craft_logic::dc2_units::{Dc2Error, Dc2Stats, par_dc2_in};
+use craft_logic::frozen::{ACTIVE_SWEEP, EDIT, SWEEP};
 #[cfg(feature = "testing")]
-use sc_logic::recipe::fraig_script_in;
+use craft_logic::recipe::fraig_script_in;
 #[cfg(feature = "testing")]
-use sc_logic::recipe::par_fraig_script_with;
-use sc_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, par_fraig_script_in};
-use sc_logic::refactor::RefactorParams;
-use sc_logic::resub::ResubParams;
-use sc_logic::rwr::RewriteParams;
-use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
+use craft_logic::recipe::par_fraig_script_with;
+use craft_logic::recipe::{RECIPE_A_COMMANDS, ScriptError, command_in, par_fraig_script_in};
+use craft_logic::refactor::RefactorParams;
+use craft_logic::resub::ResubParams;
+use craft_logic::rwr::RewriteParams;
+use craft_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
 use crate::codes::{SYN0924, SYN0925, SYN0927, SYN0930, SYN0932};
@@ -77,7 +77,7 @@ use crate::rewrite::{
     BitCfg, BitFaults, BitTarget, CompactionRefinement, RefactorGen, Renumbering, ResubGen,
     RewriteGen,
 };
-use sc_pass::rewrite::{RoundCfg, run_round};
+use craft_pass::rewrite::{RoundCfg, run_round};
 
 /// A command of the script: its name in a pipeline text and its port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,10 +111,10 @@ pub enum ScriptCommand {
         /// cover, or `None` for rounds without it.
         dc_conflicts: Option<u64>,
     },
-    /// Cofactor the late roots of the body on their late signal (`sc_logic::late_cofactor_in`),
+    /// Cofactor the late roots of the body on their late signal (`craft_logic::late_cofactor_in`),
     /// on the times of [`LogicCommand::late_times`]: the body of the pass `late_cofactor` of
     /// `sc-opt`, which makes the times from a trial map. Not a command of a pipeline text.
-    LateCofactor(sc_logic::LateParams),
+    LateCofactor(craft_logic::LateParams),
 }
 
 impl ScriptCommand {
@@ -659,9 +659,9 @@ pub struct StepFaults {
     pub map_not_kept: bool,
     /// `resub` runs with `-K 3`, which the port refuses (`SYN0925`).
     pub bad_resub: bool,
-    /// The faults of the session (`sc_logic::Faults`), on from the open of each module.
+    /// The faults of the session (`craft_logic::Faults`), on from the open of each module.
     pub session: Faults,
-    /// No node is frozen (the guards of `sc_logic::frozen` are off).
+    /// No node is frozen (the guards of `craft_logic::frozen` are off).
     pub thaw: bool,
     /// The faults of the splice of the driver host (`rewrite`).
     pub host: BitFaults,
@@ -795,16 +795,16 @@ struct CommandStats {
     /// The rounds of `fx`.
     area: Option<AreaExtractStats>,
     /// What the parallel sweep of `fraig` counted.
-    sweep: Option<sc_logic::par_sweep::ParStats>,
+    sweep: Option<craft_logic::par_sweep::ParStats>,
     /// What the late cofactoring did.
-    late: Option<sc_logic::LateStats>,
+    late: Option<craft_logic::LateStats>,
 }
 
 /// What a run of the pass did, summed over the modules.
 #[derive(Clone, Debug, Default)]
 pub struct StepReport {
-    /// What the late cofactoring did, summed over the modules (`sc_logic::LateStats::plus`).
-    pub late: sc_logic::LateStats,
+    /// What the late cofactoring did, summed over the modules (`craft_logic::LateStats::plus`).
+    pub late: craft_logic::LateStats,
     /// The modules done.
     pub modules: u32,
     /// The notes of the roles, in module order: `SYN0918`, `SYN0921`, `SYN0923` and `SYN0924`.
@@ -914,7 +914,7 @@ pub struct StepReport {
 
 impl StepReport {
     /// Adds the counters of a cut bank at the end of a round.
-    pub fn add_bank(&mut self, st: sc_logic::cut_bank::BankStats) {
+    pub fn add_bank(&mut self, st: craft_logic::cut_bank::BankStats) {
         self.cut_sets_made += st.made;
         self.cut_sets_made_again += st.made_again;
         self.cut_sets_made_after_free += st.made_after_free;
@@ -929,14 +929,16 @@ impl StepReport {
 /// by tag: a region with an `RData` role (the read of an array) is [`EDIT`], any other [`SWEEP`].
 /// A command of the script makes both classes active; `expand_xor` only [`EDIT`], so it expands
 /// the XOR rows of an arithmetic region. The cost follows the regions of the module.
-pub(crate) fn mark_classes(ir: &sc_bit::BitIr, m: sc_bit::BModuleId) -> Vec<(u32, u8)> {
+pub(crate) fn mark_classes(ir: &craft_bit::BitIr, m: craft_bit::BModuleId) -> Vec<(u32, u8)> {
     let mut v: Vec<(u32, u8)> = ir
         .arith_regions_of(m)
         .filter(|(_, ports)| !ports.is_empty())
         .map(|(r, ports)| {
-            let array = ports.iter().any(|p| matches!(p.0, sc_db::Role::RData(_)));
+            let array = ports
+                .iter()
+                .any(|p| matches!(p.0, craft_db::Role::RData(_)));
             (
-                sc_bit::hash::tag_of(Some(r)),
+                craft_bit::hash::tag_of(Some(r)),
                 if array { EDIT } else { SWEEP },
             )
         })
@@ -978,13 +980,13 @@ pub struct LateTimes {
     /// of the module as the pass opens it.
     pub budget_milli_pct: u64,
     /// The times of each module that has a root, ascending by module.
-    pub modules: Vec<(sc_bit::BModuleId, LateModule)>,
+    pub modules: Vec<(craft_bit::BModuleId, LateModule)>,
 }
 
 impl LateTimes {
     /// The times of module `m`, none when it has no root.
     #[must_use]
-    pub fn module(&self, m: sc_bit::BModuleId) -> Option<&LateModule> {
+    pub fn module(&self, m: craft_bit::BModuleId) -> Option<&LateModule> {
         self.modules
             .binary_search_by_key(&m.raw(), |e| e.0.raw())
             .ok()
@@ -993,7 +995,7 @@ impl LateTimes {
 
     /// The levels that a select signal with `readers` readers is later for the buffer tree in
     /// front of them: the stages of the ideal tree of the gain regime
-    /// (`sc_db::library::ideal_tree_stages`, the count the timer and the fanout term of the
+    /// (`craft_db::library::ideal_tree_stages`, the count the timer and the fanout term of the
     /// mapper use) for a gain of `readers` (each reader stands for one input pin of the size
     /// of the pin the signal drives), times the stage delay, in gate units rounded to the
     /// nearest.
@@ -1002,7 +1004,7 @@ impl LateTimes {
         if self.tree_gain.is_nan() || self.tree_gain <= 1.0 || self.unit_fs <= 0 {
             return 0;
         }
-        let stages = sc_db::library::ideal_tree_stages(f64::from(readers), self.tree_gain);
+        let stages = craft_db::library::ideal_tree_stages(f64::from(readers), self.tree_gain);
         let fs = i64::from(stages).saturating_mul(self.stage_fs.max(0));
         u32::try_from(fs.saturating_add(self.unit_fs / 2) / self.unit_fs).unwrap_or(u32::MAX)
     }
@@ -1017,21 +1019,21 @@ impl LateTimes {
 /// not open is `SYN0932`, naming module `name`.
 fn late_in_module<B>(
     net: &mut BitNet<B>,
-    params: sc_logic::LateParams,
+    params: craft_logic::LateParams,
     all: &LateTimes,
     times: &LateModule,
     name: &str,
     job: &Job,
-) -> Result<sc_logic::LateStats, Diagnostic>
+) -> Result<craft_logic::LateStats, Diagnostic>
 where
-    B: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
+    B: std::borrow::BorrowMut<craft_bit::BitIr> + Sync,
 {
-    use sc_logic::Network as _;
+    use craft_logic::Network as _;
     let ids = net.num_ids();
     let ands = u64::try_from((0..ids).filter(|&l| net.and_fanins(l).is_some()).count())
         .unwrap_or(u64::MAX);
     let budget = ands.saturating_mul(all.budget_milli_pct) / 100_000;
-    let params = sc_logic::LateParams {
+    let params = craft_logic::LateParams {
         unit_fs: all.unit_fs,
         budget: u32::try_from(budget).unwrap_or(u32::MAX),
         ..params
@@ -1048,20 +1050,20 @@ where
             })
         })
         .collect();
-    let roots: Vec<sc_logic::LateRoot> = (0..net.num_outputs())
+    let roots: Vec<craft_logic::LateRoot> = (0..net.num_outputs())
         .filter_map(|slot| {
             let row = row_of(net.output(slot).node())?;
             let at = times.slack_fs.binary_search_by_key(&row, |e| e.0).ok()?;
-            Some(sc_logic::LateRoot {
+            Some(craft_logic::LateRoot {
                 slot,
                 slack_fs: times.slack_fs[at].1,
             })
         })
         .collect();
-    sc_logic::late_cofactor_in(net, &params, &roots, &fixed, &|n| all.select_charge(n), job)
+    craft_logic::late_cofactor_in(net, &params, &roots, &fixed, &|n| all.select_charge(n), job)
         .map_err(|e| match e {
-            sc_logic::LateError::Job(d) => d,
-            e @ sc_logic::LateError::Trial { .. } => Diagnostic::new(
+            craft_logic::LateError::Job(d) => d,
+            e @ craft_logic::LateError::Trial { .. } => Diagnostic::new(
                 SYN0932,
                 format!("the pass `late_cofactor` in module `{name}`: {e}"),
             ),
@@ -1069,7 +1071,7 @@ where
 }
 
 /// The note `SYN0930` of the late cofactoring of module `name`.
-fn late_note(name: &str, l: &sc_logic::LateStats) -> Diagnostic {
+fn late_note(name: &str, l: &craft_logic::LateStats) -> Diagnostic {
     Diagnostic::new(
         SYN0930,
         format!(
@@ -1296,13 +1298,13 @@ impl LogicCommand {
     /// order the driver resolves them. Gives back the session, checked for loops.
     fn run_host<'a>(
         &mut self,
-        net: sc_logic::BitNet<&'a mut sc_bit::BitIr>,
-        module: sc_bit::BModuleId,
-        opened: sc_logic::OpenReport,
+        net: craft_logic::BitNet<&'a mut craft_bit::BitIr>,
+        module: craft_bit::BModuleId,
+        opened: craft_logic::OpenReport,
         hosted: Hosted,
         name: &str,
         env: &Env,
-    ) -> Result<sc_logic::BitNet<&'a mut sc_bit::BitIr>, Diagnostic> {
+    ) -> Result<craft_logic::BitNet<&'a mut craft_bit::BitIr>, Diagnostic> {
         let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
         // `Abc_AigCleanup`, the first step of the command: the gates nothing reads go with their
         // cones (what a role holds stays). The scan of the ids is parallel; the deletions are serial
@@ -1370,16 +1372,16 @@ impl LogicCommand {
     /// One round of `generator` on `target`. The fault `completion_order` runs the waves on the
     /// calling thread, where the order the decisions finish is the order of the wave, so a case is
     /// the same at any thread count.
-    fn round<'a, G: sc_pass::rewrite::Generator<BitTarget<'a>>>(
+    fn round<'a, G: craft_pass::rewrite::Generator<BitTarget<'a>>>(
         target: &mut BitTarget<'a>,
         generator: &G,
         completion_order: bool,
         env: &Env,
-    ) -> Result<sc_pass::rewrite::RoundOut<u32>, Diagnostic> {
+    ) -> Result<craft_pass::rewrite::RoundOut<u32>, Diagnostic> {
         let first = |mut f: Vec<Diagnostic>| f.swap_remove(0);
         let cfg = RoundCfg::default();
         if completion_order {
-            sc_kernel::serial(|| run_round(target, generator, &env.live, None, &cfg))
+            craft_kernel::serial(|| run_round(target, generator, &env.live, None, &cfg))
         } else {
             run_round(target, generator, &env.live, None, &cfg)
         }
@@ -1393,7 +1395,7 @@ impl LogicCommand {
         self
     }
 
-    /// Freezes the nodes of the session that the command must leave alone (`sc_logic::frozen`).
+    /// Freezes the nodes of the session that the command must leave alone (`craft_logic::frozen`).
     /// The gates of every region that has roles (arrays and arithmetic) and, with a library for
     /// `keep_mux`, the four-way multiplexer shapes are frozen for every command: the level rule
     /// of `rewrite`, `refactor` and `resub` is the one of ABC, the largest level of the whole
@@ -1409,7 +1411,7 @@ impl LogicCommand {
     /// only when the caller gives the library to [`LogicCommand::with_keep_mux`].
     fn freeze<B>(&self, net: &mut BitNet<B>) -> Result<(), Diagnostic>
     where
-        B: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
+        B: std::borrow::BorrowMut<craft_bit::BitIr> + Sync,
     {
         net.set_frozen_active(ACTIVE_SWEEP);
         if !self.faults.thaw {

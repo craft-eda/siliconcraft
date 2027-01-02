@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit};
 
 use crate::codes::SYN0140;
 
@@ -82,7 +82,7 @@ fn input_name(ir: &BitIr, m: BModuleId, index: u32) -> String {
         .nth(index as usize)
         .map_or_else(
             || format!("input {index}"),
-            |p| sc_core::names::bus_bit_name(ir.str(p.name), p.bit),
+            |p| craft_core::names::bus_bit_name(ir.str(p.name), p.bit),
         )
 }
 

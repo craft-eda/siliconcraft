@@ -7,15 +7,15 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody, Metric};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, EventBody, Metric};
+use craft_cmd_base::BuildId;
+use craft_db::Design;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::session::Session;
 use sc_app::sink::{MemorySink, Sink};
-use sc_cmd_base::BuildId;
 use sc_ctree::{ClockTreeRecord, Obj, Role};
-use sc_db::Design;
 use sc_timing::stage::StageWire;
 
 use crate::timing_driven::generated;
@@ -44,7 +44,7 @@ pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> Str
 }
 
 fn lib_params(out: &Path) -> serde_json::Value {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -134,6 +134,14 @@ pub(super) fn flow_util(
 
 pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n\"place.global.target_density\" = 1.0\n";
 
+/// [`CELLS`] with the clock wire given, for a test whose numbers hold on one tree: the tree then
+/// does not follow a new fit of the clock row of the kit.
+fn cells_on_a_given_wire() -> String {
+    format!(
+        "{CELLS}\"wire.clock_r_kohm_per_um\" = 0.000892857\n\"wire.clock_c_ff_per_um\" = 0.0832827\n"
+    )
+}
+
 /// Runs the flow; the session, whether it passed and the sink.
 pub(super) fn run(text: &str) -> (Session, bool, Memory) {
     let (s, r, sink) = run_report(text);
@@ -144,7 +152,12 @@ pub(super) fn run(text: &str) -> (Session, bool, Memory) {
 fn run_report(text: &str) -> (Session, sc_app::session::RunReport, Memory) {
     let build = BuildId::from_parts("0.0.0", None, false);
     let reg = Arc::new(Registry::standard(&build).unwrap());
-    let mut s = Session::new(reg.clone(), build.clone(), &sc_worker::Workers::default()).unwrap();
+    let mut s = Session::new(
+        reg.clone(),
+        build.clone(),
+        &craft_worker::Workers::default(),
+    )
+    .unwrap();
     let flow = Flow::parse(text, "flow.toml", &reg).unwrap();
     let opts = sc_app::prepare::RunOptions {
         from: None,
@@ -153,7 +166,7 @@ fn run_report(text: &str) -> (Session, sc_app::session::RunReport, Memory) {
         hermetic: false,
         python: false,
         build,
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     };
     let sink = Memory::default();
     let r = s
@@ -184,17 +197,17 @@ fn metric(sink: &Memory, name: &str) -> f64 {
 }
 
 /// The clock pins of the registers of `d`, by name.
-fn register_clock_pins(d: &Design) -> Vec<sc_core::id::PinId> {
-    use sc_core::names::NameLookup;
+fn register_clock_pins(d: &Design) -> Vec<craft_core::id::PinId> {
+    use craft_core::names::NameLookup;
     let libs = d.libs.as_deref().unwrap();
     let mut out = Vec::new();
     for p in 0..d.pins.len() {
-        let pin = sc_core::id::PinId::new(p);
+        let pin = craft_core::id::PinId::new(p);
         if !d.pins.is_alive(pin) {
             continue;
         }
         let inst = *d.pins.inst.get(p);
-        let sc_db::MasterRef::LibCell(c) = d.insts.master.get(inst.raw()).to_owned() else {
+        let craft_db::MasterRef::LibCell(c) = d.insts.master.get(inst.raw()).to_owned() else {
             continue;
         };
         let m = libs.master(c);
@@ -274,7 +287,7 @@ fn build_reaches_every_register_once_and_keeps_the_placement_legal() {
     reason = "the design, the snapshot and the cells of the test"
 )]
 fn legalising_the_illegal_cells_keeps_the_clock_tree_cells() {
-    use sc_db::{MasterRef, PlaceStatus};
+    use craft_db::{MasterRef, PlaceStatus};
     let dir = tempfile::tempdir().unwrap();
     let tail = [
         step("check", "cts.check", &serde_json::json!({})),
@@ -303,7 +316,7 @@ fn legalising_the_illegal_cells_keeps_the_clock_tree_cells() {
         .collect();
     // Two small movable cells that are no part of the tree.
     let others: Vec<_> = (0..d.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .filter(|&i| {
             d.insts.is_alive(i)
                 && !clock_cells.contains(&i)
@@ -316,12 +329,12 @@ fn legalising_the_illegal_cells_keeps_the_clock_tree_cells() {
     let reg = crate::synth_check::registry();
     let mut c = crate::synth_check::ctx(&reg, None, false);
     c.db = s.db().fork();
-    let place_of = |d: &Design, i: sc_core::id::InstId| sc_core::geom::Point {
+    let place_of = |d: &Design, i: craft_core::id::InstId| craft_core::geom::Point {
         x: *d.insts.x.get(i.raw()),
         y: *d.insts.y.get(i.raw()),
     };
-    let at = |i: sc_core::id::InstId| place_of(d, i);
-    let orient = |i: sc_core::id::InstId| *d.insts.orient.get(i.raw());
+    let at = |i: craft_core::id::InstId| place_of(d, i);
+    let orient = |i: craft_core::id::InstId| *d.insts.orient.get(i.raw());
     let mut t = c.db.begin();
     t.place(
         others[0],
@@ -391,10 +404,10 @@ fn the_buffers_keep_their_points_and_the_cells_they_land_on_move() {
     let before = places(&before);
     let dir = tempfile::tempdir().unwrap();
     let tail = step("cts", "cts.build", &serde_json::json!({}));
-    let (after, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    let (after, ok, sink) = run(&flow_text(dir.path(), &cells_on_a_given_wire(), &tail));
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = after.db().snapshot();
-    let (m, _) = sc_place::PlaceModel::build(&snap, &sc_kernel::Job::new(None)).unwrap();
+    let (m, _) = sc_place::PlaceModel::build(&snap, &craft_kernel::Job::new(None)).unwrap();
     assert!(sc_place::check(&m, &m.objs.at, &m.objs.orient).is_legal());
     let after = places(&after);
     assert!(after.len() > before.len());
@@ -459,7 +472,7 @@ fn at_threads(threads: u32) -> Built {
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = s.db().snapshot();
     let d = &snap.design;
-    let view = sc_db::view::view(d, sc_db::view::ViewOpts::default());
+    let view = craft_db::view::view(d, craft_db::view::ViewOpts::default());
     let places = (0..d.insts.len())
         .map(|i| (*d.insts.x.get(i), *d.insts.y.get(i)))
         .collect();
@@ -482,7 +495,10 @@ fn a_failing_check_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (s0, ok0, _) = run(&flow_text(dir.path(), "", ""));
     assert!(ok0);
-    let before = sc_db::view::view(&s0.db().snapshot().design, sc_db::view::ViewOpts::default());
+    let before = craft_db::view::view(
+        &s0.db().snapshot().design,
+        craft_db::view::ViewOpts::default(),
+    );
     let dir = tempfile::tempdir().unwrap();
     let (s, ok, sink) = run(&flow_text(
         dir.path(),
@@ -494,7 +510,7 @@ fn a_failing_check_changes_nothing() {
     assert!(c.contains(&"CTS0001".to_owned()), "{c:?}");
     let snap = s.db().snapshot();
     assert!(ClockTreeRecord::of(&snap.design).is_none());
-    let after = sc_db::view::view(&snap.design, sc_db::view::ViewOpts::default());
+    let after = craft_db::view::view(&snap.design, craft_db::view::ViewOpts::default());
     assert!(before == after, "the failed build changed the netlist");
 }
 
@@ -656,15 +672,16 @@ fn no_target() -> String {
 /// (#1791). On the tree of this design: with no target or one of 5 % the tree keeps its area
 /// (with 5 % the passes for area are tried and none is kept), with one of 10 % it gets smaller,
 /// the error stays below the target and the skew within the bound. The result is the same at 1
-/// and 8 threads. The design is one of the generated ones whose tree behaves so (seeds 3, 4 and
-/// 6 of the first 16); on the tree of seed 7 no pass for area is proposed with a target of 5 %,
-/// so the test would not see one refused.
+/// and 8 threads. The design is one of the generated ones whose tree behaves so on the given
+/// clock wire (seeds 4 and 6 of the first 16); on the tree of most others no pass for area is
+/// proposed with a target of 5 %, so the test would not see one refused.
 #[test]
 fn refine_saves_area_below_the_tracking_target() {
     let refine = |pct: f64, threads: u32| {
         let dir = tempfile::tempdir().unwrap();
         let knobs = format!(
-            "{CELLS}\"cts.refine.track_target_pct\" = {pct:?}\n\"run.threads\" = {threads}\n"
+            "{}\"cts.refine.track_target_pct\" = {pct:?}\n\"run.threads\" = {threads}\n",
+            cells_on_a_given_wire()
         );
         let tail = [
             step("cts", "cts.build", &serde_json::json!({})),
@@ -679,7 +696,7 @@ fn refine_saves_area_below_the_tracking_target() {
         .concat();
         let text = flow_on(
             dir.path(),
-            &generated::verilog(5000, 3),
+            &generated::verilog(5000, 6),
             &generated::sdc(2000),
             &knobs,
             &tail,
@@ -769,7 +786,7 @@ fn refined_at(threads: u32) -> Built {
     assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = s.db().snapshot();
     let d = &snap.design;
-    let view = sc_db::view::view(d, sc_db::view::ViewOpts::default());
+    let view = craft_db::view::view(d, craft_db::view::ViewOpts::default());
     let places = (0..d.insts.len())
         .map(|i| (*d.insts.x.get(i), *d.insts.y.get(i)))
         .collect();
@@ -801,14 +818,20 @@ fn refine_of_a_dropped_record_changes_nothing() {
     .concat();
     let (s0, ok0, _) = run(&flow_text(dir.path(), CELLS, &head));
     assert!(ok0);
-    let before = sc_db::view::view(&s0.db().snapshot().design, sc_db::view::ViewOpts::default());
+    let before = craft_db::view::view(
+        &s0.db().snapshot().design,
+        craft_db::view::ViewOpts::default(),
+    );
     let dir = tempfile::tempdir().unwrap();
     let tail = [head, step("refine", "cts.refine", &serde_json::json!({}))].concat();
     let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
     assert!(!ok);
     let c = codes(&sink);
     assert!(c.contains(&"CTR0201".to_owned()), "{c:?}");
-    let after = sc_db::view::view(&s.db().snapshot().design, sc_db::view::ViewOpts::default());
+    let after = craft_db::view::view(
+        &s.db().snapshot().design,
+        craft_db::view::ViewOpts::default(),
+    );
     assert!(before == after, "the failed refinement changed the netlist");
 }
 
@@ -845,9 +868,9 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
         clock_c_ff_per_um: 0.4,
         ..sc_timing::WireKnobs::default()
     };
-    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let place = craft_db::DesignPlacement::of(s.db().id(), &snap);
     let mut para = sc_timing::Estimator::new();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
     // A buffer that drives registers: its sinks at their pins.
     let tree = &rec.trees()[0];
@@ -877,7 +900,7 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
         panic!("a buffer node is a pin")
     };
     let inst = *d.pins.inst.get(inp.raw());
-    let sc_db::MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+    let craft_db::MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
         panic!("a buffer is a cell")
     };
     let out = d
@@ -988,6 +1011,132 @@ fn the_stage_detail_has_the_wire_of_each_sink() {
     );
 }
 
+/// With no `wire.*` value set a net of a built clock tree has one capacitance everywhere: the
+/// clock row of the kit times its Steiner length in the trees of the timer, in the file of
+/// `io.write_spef` and in the stage of the clock wire that `cts.build` and `cts.refine` plan
+/// with, and `cts.build` states the same rate for its model (`CTS0010`).
+#[test]
+fn a_built_clock_net_has_the_clock_row_in_the_timer_the_spef_and_the_stage_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let spef = dir.path().join("out.spef");
+    let tail = [
+        step("cts", "cts.build", &serde_json::json!({})),
+        step("spef", "io.write_spef", &serde_json::json!({"path": spef})),
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let row = sc_timing::wire::c_table::clock_c_for_library("sky130_fd_sc_hd__tt_025C_1v80")
+        .unwrap()
+        .unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b.abs();
+
+    let snap = s.db().snapshot();
+    let tk = sc_timing::TimingKnobs {
+        wire: "steiner".to_owned(),
+        clocks: "propagated".to_owned(),
+        ..sc_timing::TimingKnobs::default()
+    };
+    let wk = sc_timing::WireKnobs::default();
+    let place = craft_db::DesignPlacement::of(s.db().id(), &snap);
+    let mut para = sc_timing::Estimator::new();
+    let job = craft_kernel::Job::new(None);
+    let (t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
+
+    // The stage model on the clock wire.
+    let (_, c) = t
+        .stage_calc(sc_timing::Scenario(0), StageWire::Clock)
+        .unwrap()
+        .wire_rc_per_dbu()
+        .unwrap();
+    assert!(close(c * t.dbu_per_um().unwrap(), row), "{c}");
+
+    // The model of the builder, as its note states it.
+    let said: f64 = sink
+        .0
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "CTS0010" => {
+                let m = &diagnostic.message;
+                let (head, _) = m.split_once(" fF per um")?;
+                head.rsplit(' ').next()?.parse().ok()
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(close(said, row), "{said}");
+
+    // The timer and the file, net by net.
+    let text = std::fs::read(&spef).unwrap();
+    let (file, _) = sc_spef::read(&text, "out.spef").unwrap();
+    let written: std::collections::BTreeMap<String, f64> = file
+        .nets
+        .iter()
+        .map(|n| (n.name.replace('\\', ""), n.caps.iter().map(|c| c.ff).sum()))
+        .collect();
+    let p = t.net_parasitics(&place).unwrap().unwrap();
+    let mut nets = 0;
+    for n in &p.nets {
+        if !t.clock_net().is_member(n.pins[0]) || n.tree.length() == 0 {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a length in DBU")]
+        let want = row * n.tree.length() as f64 / p.dbu_per_um;
+        let name = t.net_name(n.net);
+        let timed: f64 = n.rc.edge_c.iter().sum();
+        assert!(close(timed, want), "{name}: {timed} {want}");
+        assert!(
+            close(written[&name], want),
+            "{name}: {} {want}",
+            written[&name]
+        );
+        nets += 1;
+    }
+    assert!(nets > 3, "{nets} clock nets");
+    assert!(!codes(&sink).contains(&"TIM0463".to_owned()));
+}
+
+/// A kit without a clock row: the builder takes the rates of the signal wires for its clock
+/// wire and says so, once per command. The library is the one of the kit under another name.
+#[test]
+fn the_builder_says_that_the_clock_takes_the_signal_rates() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = "sky130_fd_sc_hd__tt_025C_1v80";
+    let text =
+        std::fs::read_to_string(craft_testdata::sky130_hd().join(format!("{lib}.lib"))).unwrap();
+    let other = dir.path().join("other.lib");
+    std::fs::write(&other, text.replacen(lib, "other_kit", 1)).unwrap();
+    let tail = step("check", "cts.check", &serde_json::json!({}));
+    let flow = flow_text(dir.path(), CELLS, &tail);
+    let path = craft_testdata::sky130_hd().join(format!("{lib}.lib"));
+    let flow = flow.replace(&path.display().to_string(), &other.display().to_string());
+    let (_, ok, sink) = run(&flow);
+    let g = sink.0.lock().unwrap();
+    assert!(ok, "{:#?}", g.events);
+    let notes: Vec<&str> = g
+        .events
+        .iter()
+        .filter_map(|e| match &e.body {
+            EventBody::Diagnostic { diagnostic, .. } if diagnostic.code().as_str() == "TIM0463" => {
+                Some(diagnostic.message.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with(
+            "library `other_kit` has no capacitance of clock nets and no `wire.clock_*` knob is \
+             set; clock nets take the rates per um of signal wires: "
+        ),
+        "{}",
+        notes[0]
+    );
+}
+
 /// The three clock tree steps, as the corpus flow runs them.
 fn check_build_report() -> String {
     [
@@ -1036,9 +1185,9 @@ fn senses(s: &Session) -> Vec<(String, sc_timing::types::Rf, f64)> {
     "steiner".clone_into(&mut tk.wire);
     "propagated".clone_into(&mut tk.clocks);
     let wk = sc_timing::WireKnobs::default();
-    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let place = craft_db::DesignPlacement::of(s.db().id(), &snap);
     let mut para = sc_timing::Estimator::new();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
     let sinks = t.clock_latency(sc_timing::Scenario(0), &job).unwrap();
     let mut out: Vec<_> = sinks
@@ -1152,7 +1301,10 @@ fn the_inverted_case_is_the_same_at_1_and_8_threads() {
         assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
         let d = s.db().snapshot().design;
         let rec = ClockTreeRecord::of(&d).unwrap().clone();
-        (sc_db::view::view(&d, sc_db::view::ViewOpts::default()), rec)
+        (
+            craft_db::view::view(&d, craft_db::view::ViewOpts::default()),
+            rec,
+        )
     };
     let (a, b) = (at(1), at(8));
     assert!(a.0 == b.0, "the netlist differs");
@@ -1298,7 +1450,7 @@ set_output_delay 0.2 -clock clk [get_ports q*]
     let d = s.db().snapshot().design;
     let mut drivers = 0;
     for p in 0..d.pins.len() {
-        let pin = sc_core::id::PinId::new(p);
+        let pin = craft_core::id::PinId::new(p);
         if d.pins.is_alive(pin)
             && sc_ctree::netlist::obj_name(&d, Obj::Pin(pin)) == "fs/Q"
             && (*d.pins.net.get(p)).is_some()
@@ -1435,9 +1587,9 @@ fn refine_takes_a_gate_that_the_clock_enters_through_two_pins() {
     "steiner".clone_into(&mut tk.wire);
     "propagated".clone_into(&mut tk.clocks);
     let wk = sc_timing::WireKnobs::default();
-    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let place = craft_db::DesignPlacement::of(s.db().id(), &snap);
     let mut para = sc_timing::Estimator::new();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
     let pins: Vec<_> = (0..24)
         .map(|i| t.vertex(&format!("f{i}/CLK")).unwrap())
@@ -1530,13 +1682,13 @@ fn a_gate_that_leads_to_no_clock_pin_ends_the_tree() {
     let mut on_mux: Vec<String> = Vec::new();
     let pin = |want: &str| {
         (0..d.pins.len())
-            .map(sc_core::id::PinId::new)
+            .map(craft_core::id::PinId::new)
             .find(|&p| d.pins.is_alive(p) && name(Obj::Pin(p)) == want)
             .unwrap()
     };
     let net = *d.pins.net.get(pin("mx/X").raw());
     for p in 0..d.pins.len() {
-        let p = sc_core::id::PinId::new(p);
+        let p = craft_core::id::PinId::new(p);
         if d.pins.is_alive(p) && *d.pins.net.get(p.raw()) == net {
             on_mux.push(name(Obj::Pin(p)));
         }
@@ -1583,9 +1735,9 @@ fn slew_after_gate(s: &Session, gate: &str) -> f64 {
     "steiner".clone_into(&mut tk.wire);
     "propagated".clone_into(&mut tk.clocks);
     let wk = sc_timing::WireKnobs::default();
-    let place = sc_db::DesignPlacement::of(s.db().id(), &snap);
+    let place = craft_db::DesignPlacement::of(s.db().id(), &snap);
     let mut para = sc_timing::Estimator::new();
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) = sc_timing::Timer::from_db(s.db(), &place, &mut para, &tk, &wk, &job).unwrap();
     let d = &snap.design;
     let rec = ClockTreeRecord::of(d).unwrap();

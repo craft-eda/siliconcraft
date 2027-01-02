@@ -17,8 +17,8 @@ pub(crate) mod wire_ratio;
 
 /// Adds the placement commands to `reg`. The knob `kernel.backend.place` is registered here,
 /// once for every placement command that selects a backend, so no command registers it twice.
-pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("place")]);
+pub(crate) fn add_all(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, vec![craft_kernel::backend_knob("place")]);
     check::add(reg);
     rudy::add(reg);
     congestion::add(reg);

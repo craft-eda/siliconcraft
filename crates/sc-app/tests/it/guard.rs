@@ -4,12 +4,12 @@
 
 use std::path::Path;
 
-use sc_api::command::CommandKind;
-use sc_api::event::StepStatus;
+use craft_api::command::CommandKind;
+use craft_api::event::StepStatus;
+use craft_cmd_base::BuildId;
+use craft_db::Design;
 use sc_app::Registry;
 use sc_app::session::{Session, guard_command};
-use sc_cmd_base::BuildId;
-use sc_db::Design;
 
 use crate::upf::{diagnostics, netlist, run, step, upf_file};
 
@@ -66,7 +66,7 @@ fn design(s: &Session) -> Design {
     s.db().snapshot().design
 }
 
-fn refusal(reg: &Registry, d: &Design, id: &str) -> Result<(), sc_api::diag::Diagnostic> {
+fn refusal(reg: &Registry, d: &Design, id: &str) -> Result<(), craft_api::diag::Diagnostic> {
     guard_command(&reg.command(id).unwrap().meta(), d)
 }
 

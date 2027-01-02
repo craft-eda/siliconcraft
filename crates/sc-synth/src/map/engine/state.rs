@@ -20,11 +20,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::{Live, PhaseGuard};
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
-use sc_core::id::LibCellId;
-use sc_kernel::threads;
+use craft_api::diag::Diagnostic;
+use craft_api::live::{Live, PhaseGuard};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_core::id::LibCellId;
+use craft_kernel::threads;
 
 use super::cands::{Cand, Candidates, CellSet, Kind, Packed, reduce};
 use super::ledger::{Global, Imp, Ledger};
@@ -670,7 +670,7 @@ impl<'a, O: Objective> State<'a, O> {
             cuts.index(n).is_some() && !cuts.mappable(n).is_empty()
         };
         let logic: Vec<bool> = if parallel {
-            sc_kernel::map_range(n, is_logic)
+            craft_kernel::map_range(n, is_logic)
         } else {
             (0..n).map(is_logic).collect()
         };
@@ -2501,7 +2501,7 @@ pub(in crate::map) fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
     let dep = |i: usize, k: usize| cuts.index(ir.fanins(node(i))[k].node());
     // The IR has no loop; a loop gives no order, and the cover then finds no implementation
     // for the nodes on it.
-    sc_bit::post_order(ids.len(), logic, dep)
+    craft_bit::post_order(ids.len(), logic, dep)
         .unwrap_or_default()
         .into_iter()
         .map(|i| ids[i])

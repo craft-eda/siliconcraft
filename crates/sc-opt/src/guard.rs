@@ -17,11 +17,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::Design;
-use sc_db::dont_touch::DontTouch;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::Design;
+use craft_db::dont_touch::DontTouch;
 use sc_synth::rewrite::EngineState;
 
 use crate::codes::{DONT_TOUCH_BLOCKED, DONT_TOUCH_REBUILD};
@@ -50,10 +50,10 @@ pub fn refuse_block_instance(d: &Design, inst: InstId, what: &str) -> Result<(),
 
 /// Whether the master of `inst` is a module that the design marks as a block.
 fn is_block_instance(d: &Design, inst: InstId) -> bool {
-    let sc_db::MasterRef::Module(m) = *d.insts.master.get(inst.raw()) else {
+    let craft_db::MasterRef::Module(m) = *d.insts.master.get(inst.raw()) else {
         return false;
     };
-    d.ext::<sc_db::HierRecord>(&sc_db::HIER)
+    d.ext::<craft_db::HierRecord>(&craft_db::HIER)
         .is_some_and(|rec| rec.is_block(d.names.get(d.modules.name.get(m.raw()).raw())))
 }
 

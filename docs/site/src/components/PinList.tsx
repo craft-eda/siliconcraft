@@ -1,4 +1,4 @@
-// The pin list of an instance in `sc-db`: `InstTable.last_pin` holds the newest pin of each
+// The pin list of an instance in `craft-db`: `InstTable.last_pin` holds the newest pin of each
 // instance and `PinTable.prev_in_inst` the pin added to the same instance before it
 // (`u32::MAX` for none). `Design::pins_of` starts at `last_pin`, follows `prev_in_inst`, skips
 // dead pins and returns the pins in ascending ID order. `Txn::delete_inst` kills the pins on the

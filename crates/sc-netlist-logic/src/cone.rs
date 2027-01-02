@@ -12,10 +12,10 @@
 
 use std::collections::HashMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::{FnVar, MasterClass};
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
+use craft_api::diag::Diagnostic;
+use craft_db::library::{FnVar, MasterClass};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
 
 use crate::function::{self, Read};
 use crate::model::{Drv, Model};

@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_grid::capacity::TRACK_FRAC_BITS;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::try_map;
+use craft_api::diag::Diagnostic;
+use craft_kernel::try_map;
 
 use crate::grid::{DemandMap, GIdx, RouteGrid};
 use crate::maze::GVia;

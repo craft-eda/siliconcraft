@@ -1,5 +1,5 @@
 # Tokens of the Word IR text form for `cargo xtask fuzz word-text`.
-# A test (sc-word, tests/text_page.rs) requires every op, every predicate and the
+# A test (craft-word, tests/text_page.rs) requires every op, every predicate and the
 # structural tokens below.
 "sc.word 1\x0a"
 "sc.word 2\x0a"

@@ -10,20 +10,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
 sc-power = { path = "../sc-power" }
-sc-sim = { path = "../sc-sim" }
-sc-wave = { path = "../sc-wave" }
+craft-sim = { path = "../craft-sim" }
+craft-wave = { path = "../craft-wave" }
 
 [dev-dependencies]
 rayon = "1.12.0"
 sc-io = { path = "../sc-io" }
 sc-libbuild = { path = "../sc-libbuild" }
-sc-testdata = { path = "../sc-testdata" }
-sc-verilog = { path = "../sc-verilog" }
+craft-testdata = { path = "../craft-testdata" }
+craft-verilog = { path = "../craft-verilog" }
 
 [[test]]
 name = "it"

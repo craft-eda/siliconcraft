@@ -16,16 +16,16 @@ testing = []
 [dependencies]
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
 memchr = "2.8"
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-format = { path = "../sc-format" }
-sc-mmap = { path = "../sc-mmap" }
-sc-text = { path = "../sc-text" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-format = { path = "../craft-format" }
+craft-mmap = { path = "../craft-mmap" }
+craft-text = { path = "../craft-text" }
 
 [dev-dependencies]
-sc-format = { path = "../sc-format", features = ["testing"] }
+craft-format = { path = "../craft-format", features = ["testing"] }
 proptest = "1.12.0"
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 tempfile = "3.27.0"
 
 [[test]]

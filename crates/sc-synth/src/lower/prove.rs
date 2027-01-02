@@ -44,12 +44,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit, NodeKind};
-use sc_kernel::Job;
-use sc_prove::linear::{Coef as Co, Form};
-use sc_sat::{BatSolver, Budget, Circuit, SatResult, SatSolver};
-use sc_word::{OpId, OpKind, ValueId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, Lit, NodeKind};
+use craft_kernel::Job;
+use craft_prove::linear::{Coef as Co, Form};
+use craft_sat::{BatSolver, Budget, Circuit, SatResult, SatSolver};
+use craft_word::{OpId, OpKind, ValueId, WordIr};
 
 use super::{Lowerer, R};
 use crate::codes::{SYN0132, SYN0133, SYN1736};
@@ -69,7 +69,7 @@ pub struct TreeProof {
 impl TreeProof {
     /// The budgets of the knobs `sat.inproc_conflicts` and `check.escalation_conflicts`.
     #[must_use]
-    pub fn from_knobs(sat: &sc_sat::SatKnobs, check: &sc_check::CheckKnobs) -> TreeProof {
+    pub fn from_knobs(sat: &craft_sat::SatKnobs, check: &sc_check::CheckKnobs) -> TreeProof {
         TreeProof {
             conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
             escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
@@ -81,7 +81,7 @@ impl Default for TreeProof {
     /// The defaults of the two knobs.
     fn default() -> TreeProof {
         TreeProof::from_knobs(
-            &sc_sat::SatKnobs::default(),
+            &craft_sat::SatKnobs::default(),
             &sc_check::CheckKnobs::default(),
         )
     }
@@ -134,7 +134,7 @@ pub struct TreeLog {
     pub sum: Vec<Lit>,
     /// The region of the plan of the record `tree_arrival` whose counters the tree has
     /// (`lower::replay`); `None` for the Dadda tree of the lowering.
-    pub plan: Option<sc_core::id::DpRegionId>,
+    pub plan: Option<craft_core::id::DpRegionId>,
     /// The columns of the matrix of a tree with a product whose counters come from a plan, the
     /// constant placed (`Matrix::into_columns`): the spec its proof reads. Empty otherwise.
     pub columns: Vec<Vec<Lit>>,
@@ -205,9 +205,9 @@ impl Lowerer<'_> {
     /// of which is wanted.
     pub(crate) fn sum_logged(
         &mut self,
-        m: sc_bit::BModuleId,
+        m: craft_bit::BModuleId,
         cols: Vec<Vec<Lit>>,
-        dp: Option<sc_core::id::DpRegionId>,
+        dp: Option<craft_core::id::DpRegionId>,
     ) -> R<(Vec<Lit>, Option<Logged>)> {
         self.begin_cells();
         let sum = self.sum_columns(m, cols, dp);
@@ -274,8 +274,8 @@ fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form<u32>, String> {
         let n = lits.len();
         let w = t.width;
         match term.ext {
-            sc_word::Ext::None if n != w => return Err("the width of a term".into()),
-            sc_word::Ext::Zext | sc_word::Ext::Sext if n >= w => {
+            craft_word::Ext::None if n != w => return Err("the width of a term".into()),
+            craft_word::Ext::Zext | craft_word::Ext::Sext if n >= w => {
                 return Err("the width of an extension".into());
             }
             _ => {}
@@ -286,7 +286,7 @@ fn spec_of(word: &WordIr, t: &TreeLog) -> Result<Form<u32>, String> {
         }
         let scale = sign.wrapping_shl(term.shift);
         for (i, l) in (0u32..).zip(lits.iter()) {
-            let c = if term.ext == sc_word::Ext::Sext && i as usize + 1 == n {
+            let c = if term.ext == craft_word::Ext::Sext && i as usize + 1 == n {
                 scale.wrapping_neg().wrapping_shl(i)
             } else {
                 scale.wrapping_shl(i)
@@ -408,10 +408,10 @@ fn rewrite(t: &TreeLog) -> Form<u32> {
 fn lit_of(
     bit: &BitIr,
     c: &mut Circuit,
-    map: &mut HashMap<u32, sc_sat::Lit>,
+    map: &mut HashMap<u32, craft_sat::Lit>,
     free: &HashSet<u32>,
     l: Lit,
-) -> Result<sc_sat::Lit, String> {
+) -> Result<craft_sat::Lit, String> {
     let mut stack = vec![l.node()];
     // The nodes whose fanins are being built: a fanin that is one of them closes a loop.
     let mut open: HashSet<u32> = HashSet::new();
@@ -468,7 +468,7 @@ fn lit_of(
 /// nodes of `a` and `b`, which are free variables.
 fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdict {
     let mut c = Circuit::new(BatSolver::new());
-    let mut map: HashMap<u32, sc_sat::Lit> = HashMap::new();
+    let mut map: HashMap<u32, craft_sat::Lit> = HashMap::new();
     let free: HashSet<u32> = t.a.iter().chain(&t.b).map(|l| l.node().raw()).collect();
     let mut sums = Vec::with_capacity(t.width);
     let mut ripple = Vec::with_capacity(t.width);
@@ -491,7 +491,7 @@ fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdic
     }
     c.any_differs(&sums, &ripple);
     let s = c.solver_mut();
-    let mut ladder = sc_sat::Ladder::new(budget.conflicts, budget.escalation);
+    let mut ladder = craft_sat::Ladder::new(budget.conflicts, budget.escalation);
     let mut call = budget.conflicts;
     let mut spent = 0;
     loop {
@@ -587,7 +587,7 @@ pub struct Proofs {
     pub unproved: Vec<(OpId, Diagnostic)>,
     /// The regions of the plans whose trees are among `unproved` (`TreeLog::plan`), in the same
     /// order.
-    pub unproved_plans: Vec<sc_core::id::DpRegionId>,
+    pub unproved_plans: Vec<craft_core::id::DpRegionId>,
 }
 
 /// Proves every tree of `lowered` (`Lowered::tree_log`) in parallel, in tree order, so the
@@ -602,7 +602,7 @@ pub fn prove_lowered(
     job: &Job,
 ) -> Proofs {
     let logs = &lowered.tree_log;
-    let verdicts = sc_kernel::map_range(logs.len(), |i| {
+    let verdicts = craft_kernel::map_range(logs.len(), |i| {
         prove_tree(word, &lowered.bit, &logs[i], budget, &job.child(None))
     });
     let named = |t: &TreeLog, v: &Verdict| {
@@ -687,11 +687,11 @@ pub(crate) fn walk_reads(width: u32) -> bool {
 }
 const _: () = assert!(MAX_WALK_WIDTH == Co::BITS);
 
-fn ext_code(e: sc_word::Ext) -> u8 {
+fn ext_code(e: craft_word::Ext) -> u8 {
     match e {
-        sc_word::Ext::None => 0,
-        sc_word::Ext::Zext => 1,
-        sc_word::Ext::Sext => 2,
+        craft_word::Ext::None => 0,
+        craft_word::Ext::Zext => 1,
+        craft_word::Ext::Sext => 2,
     }
 }
 
@@ -1167,7 +1167,7 @@ fn terms_poly(
         }
         let c: Co = if t.sub { Co::MAX } else { Co::ONE };
         let coef = c.wrapping_shl(t.shift) & mask;
-        if t.ext == sc_word::Ext::None {
+        if t.ext == craft_word::Ext::None {
             let mut vars = vec![(t.a.raw(), 0)];
             if let Some(b) = t.b {
                 vars.push((b.raw(), 0));
@@ -1224,7 +1224,7 @@ fn prove_root(snapshot: &WordIr, merged: &WordIr, root: OpId) -> Result<BTreeSet
     let stop: BTreeSet<u32> = merged
         .macc_terms_checked(root)?
         .iter()
-        .filter(|t| t.ext == sc_word::Ext::None)
+        .filter(|t| t.ext == craft_word::Ext::None)
         .flat_map(|t| std::iter::once(t.a.raw()).chain(t.b.map(ValueId::raw)))
         .collect();
     let mut walk = SnapWalk {
@@ -1279,7 +1279,7 @@ pub struct MaccProofs {
 /// monomials for each thread.
 #[must_use]
 pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccProofs {
-    let verdicts = sc_kernel::map_range(roots.len(), |i| prove_root(snapshot, merged, roots[i]));
+    let verdicts = craft_kernel::map_range(roots.len(), |i| prove_root(snapshot, merged, roots[i]));
     let mut out = MaccProofs::default();
     for (root, v) in roots.iter().zip(verdicts) {
         match v {
@@ -1296,20 +1296,20 @@ pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccPro
 #[cfg(test)]
 mod tests {
     use super::{lit_of, walk_reads};
-    use sc_bit::BitIr;
-    use sc_sat::Circuit;
+    use craft_bit::BitIr;
+    use craft_sat::Circuit;
     use std::collections::{HashMap, HashSet};
 
     /// The literal of `l` and the leaf `a` of a one-input module `m`, with `a` free.
     fn built(
-        build: impl FnOnce(&mut BitIr, sc_bit::BModuleId, sc_bit::Lit) -> sc_bit::Lit,
-    ) -> (Circuit, sc_sat::Lit, sc_sat::Lit) {
+        build: impl FnOnce(&mut BitIr, craft_bit::BModuleId, craft_bit::Lit) -> craft_bit::Lit,
+    ) -> (Circuit, craft_sat::Lit, craft_sat::Lit) {
         let mut bit = BitIr::new();
         let m = bit.add_module("m");
         let a = bit.add_input(m, "a", 0).unwrap();
         let l = build(&mut bit, m, a);
         let free: HashSet<u32> = [a.node().raw()].into();
-        let mut c = Circuit::new(sc_sat::BatSolver::new());
+        let mut c = Circuit::new(craft_sat::BatSolver::new());
         let mut map = HashMap::new();
         let r = lit_of(&bit, &mut c, &mut map, &free, l).unwrap();
         let leaf = map[&a.node().raw()];
@@ -1317,11 +1317,11 @@ mod tests {
     }
 
     /// Whether the circuit allows all of `assume` at once.
-    fn possible(c: &mut Circuit, assume: &[sc_sat::Lit]) -> bool {
-        use sc_sat::{Budget, SatResult, SatSolver};
+    fn possible(c: &mut Circuit, assume: &[craft_sat::Lit]) -> bool {
+        use craft_sat::{Budget, SatResult, SatSolver};
         match c
             .solver_mut()
-            .solve(assume, Budget::UNLIMITED, &sc_kernel::Job::default())
+            .solve(assume, Budget::UNLIMITED, &craft_kernel::Job::default())
             .unwrap()
         {
             SatResult::Sat(_) => true,
@@ -1334,7 +1334,7 @@ mod tests {
     /// (folds of the circuit builder, on the cones that the proof of a counter tree reads).
     #[test]
     fn the_folds_of_the_builder_give_the_function_of_the_cone() {
-        let (mut c, r, a) = built(|bit, m, a| bit.and(m, a, sc_bit::Lit::TRUE, None).unwrap());
+        let (mut c, r, a) = built(|bit, m, a| bit.and(m, a, craft_bit::Lit::TRUE, None).unwrap());
         assert!(!possible(&mut c, &[r, !a]), "a & 1 is 1 only when a is");
         assert!(!possible(&mut c, &[!r, a]), "a & 1 is 0 only when a is");
         let (mut c, r, _) = built(|bit, m, a| bit.xor(m, a, a, None).unwrap());
@@ -1351,7 +1351,7 @@ mod tests {
         let h = bit.and(m, g, a, None).unwrap();
         bit.set_fanin(g.node(), 1, h).unwrap();
         let free: HashSet<u32> = [a.node().raw()].into();
-        let mut c = Circuit::new(sc_sat::BatSolver::new());
+        let mut c = Circuit::new(craft_sat::BatSolver::new());
         let r = lit_of(&bit, &mut c, &mut HashMap::new(), &free, h);
         assert_eq!(r, Err("the sum reaches a loop".to_string()));
     }

@@ -37,10 +37,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use craft_cmd_base::BuildId;
+use craft_db::LibSet;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::LibSet;
-use sc_kernel::Ctx;
 
 use crate::drc_compare::{
     Kit, Sampler, env_dir, kit_files_of, libset, load, load_average, peak_mib, timed,
@@ -267,7 +267,7 @@ pub(crate) fn run_ours(libs: &LibSet, text: &str, threads: usize, dir: &Path) ->
     });
     let start = Instant::now();
     let sampler = Sampler::start(start);
-    let (res, p) = sc_kernel::run_at(threads, || timed(|| cmd.run_json(&mut ctx, params)))
+    let (res, p) = craft_kernel::run_at(threads, || timed(|| cmd.run_json(&mut ctx, params)))
         .map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let taken = sampler.finish();
     let output = res.map_err(|d| anyhow::anyhow!("route.antenna_check: {}", d.message))?;
@@ -660,7 +660,7 @@ mod tests {
                 .unwrap();
         // The LEF files of the PDK package (`nix develop` sets it); the report was written from
         // the platform copy of the same cells.
-        let hd = sc_testdata::sky130_hd();
+        let hd = craft_testdata::sky130_hd();
         let mut cells: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

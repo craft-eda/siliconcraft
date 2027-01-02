@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_bit::{BIT, BitIr, DffSpec, Lit};
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, DffSpec, Lit};
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -57,7 +57,10 @@ fn ctx(reg: &Registry, bit: Option<BitIr>) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     // These tests build the Bit IR by hand: the register correspondence needs the frozen Word IR
     // that `elaborate` makes (`SYN1116`), and has its own tests.
     knobs.insert("synth.scorr".into(), KnobValue::Bool(false));
@@ -112,7 +115,7 @@ fn removes_and_reports_one_note_for_each_module() {
     );
     let bit = c.db.snapshot().design.ext::<BitIr>(&BIT).cloned().unwrap();
     assert!(
-        sc_bit::verify(&bit, &c.db.snapshot().design.dp_regions)
+        craft_bit::verify(&bit, &c.db.snapshot().design.dp_regions)
             .diags
             .is_empty()
     );

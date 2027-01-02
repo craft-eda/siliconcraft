@@ -7,28 +7,28 @@ pub mod sarif;
 
 use std::path::Path;
 
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, Metric};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, Metric};
 
 /// An `IO0002` error for a file that cannot be created, read or written.
 pub(crate) fn io_error(what: &str, path: &Path, e: &std::io::Error) -> Diagnostic {
     Diagnostic::new(
-        sc_format::IO0002,
+        craft_format::IO0002,
         format!("cannot {what} `{}`: {e}", path.display()),
     )
 }
 
 /// The RTL files of the design (logical path and text), for sinks that draw source snippets.
 #[derive(Clone, Debug)]
-pub struct RtlText(sc_frontend::rtl::Rtl);
+pub struct RtlText(craft_frontend::rtl::Rtl);
 
 impl RtlText {
     /// The RTL of the latest design of `db`, if it holds any.
     #[must_use]
-    pub fn of(db: &sc_db::Db) -> Option<RtlText> {
+    pub fn of(db: &craft_db::Db) -> Option<RtlText> {
         let snap = db.snapshot();
         snap.design
-            .ext::<sc_frontend::rtl::Rtl>(&sc_frontend::rtl::RTL)
+            .ext::<craft_frontend::rtl::Rtl>(&craft_frontend::rtl::RTL)
             .map(|r| RtlText(r.clone()))
     }
 
@@ -36,12 +36,12 @@ impl RtlText {
     /// logical path.
     #[must_use]
     pub fn from_files(files: Vec<(String, String)>) -> Option<RtlText> {
-        sc_frontend::rtl::Rtl::new(sc_frontend::rtl::RtlInput {
+        craft_frontend::rtl::Rtl::new(craft_frontend::rtl::RtlInput {
             sources: files,
             headers: Vec::new(),
             include_dirs: Vec::new(),
             defines: Vec::new(),
-            unit: sc_frontend::exchange::bundle::CompilationUnit::Single,
+            unit: craft_frontend::exchange::bundle::CompilationUnit::Single,
         })
         .ok()
         .map(RtlText)
@@ -62,12 +62,12 @@ impl RtlText {
 
 /// Hands the RTL of `db` to every sink, if a diagnostic of `events` has a span. The look-up
 /// is per batch, never per diagnostic.
-pub(crate) fn offer_rtl(db: &sc_db::Db, events: &[Event], sinks: &mut [Box<dyn Sink>]) {
+pub(crate) fn offer_rtl(db: &craft_db::Db, events: &[Event], sinks: &mut [Box<dyn Sink>]) {
     let spans = events.iter().any(|e| match &e.body {
-        sc_api::event::EventBody::Diagnostic { diagnostic, .. } => diagnostic
+        craft_api::event::EventBody::Diagnostic { diagnostic, .. } => diagnostic
             .locations
             .iter()
-            .any(|l| matches!(l, sc_api::diag::Location::Span { .. })),
+            .any(|l| matches!(l, craft_api::diag::Location::Span { .. })),
         _ => false,
     });
     if !spans {
@@ -138,7 +138,7 @@ impl Sink for MemorySink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::event::{EventBody, StepStatus};
+    use craft_api::event::{EventBody, StepStatus};
     use std::collections::BTreeMap;
 
     #[test]

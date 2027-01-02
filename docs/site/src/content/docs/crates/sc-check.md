@@ -9,10 +9,10 @@ Layer 3. It may use any crate of a lower layer.
 
 - the combinational cut of a Bit IR module and the pairing of two cuts by key,
 - bit-parallel simulation of a cut,
-- the check of two circuits: their cones copied into one graph for the proof engine [`sc-prove`](/crates/sc-prove/), its answer by cut point, and the replay of every difference,
+- the check of two circuits: their cones copied into one graph for the proof engine [`craft-prove`](/crates/craft-prove/), its answer by cut point, and the replay of every difference,
 - the knob set `CheckKnobs` (`check.*`),
 - the codes (prefix `CHK`).
 
-It depends on `sc-api`, `sc-bit`, `sc-kernel`, `sc-prove`, `sc-sat` and `sc-sim`. The check is never the sign-off verdict; that comes from an external tool.
+It depends on `craft-api`, `craft-bit`, `craft-kernel`, `craft-prove`, `craft-sat` and `craft-sim`. The check is never the sign-off verdict; that comes from an external tool.
 
 Design page: [Equivalence](/design/frontend-and-synthesis/equivalence/).

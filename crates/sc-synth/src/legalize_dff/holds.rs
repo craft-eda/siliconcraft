@@ -102,11 +102,11 @@
 
 use std::collections::BTreeMap;
 
+use craft_api::diag::Diagnostic;
+use craft_bit::hash::HashTable;
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
+use craft_kernel::{sort_by, try_map};
 use rustc_hash::{FxHashMap, FxHashSet};
-use sc_api::diag::Diagnostic;
-use sc_bit::hash::HashTable;
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, SeqId};
-use sc_kernel::{sort_by, try_map};
 
 use super::{CHUNK, DffFault, enable_stays};
 use crate::adders::BitSink;

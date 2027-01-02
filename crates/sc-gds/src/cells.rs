@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 use crate::codes::{GDS0005, GDS0006, GDS0007, GDS0010};
 use crate::rec::{from_real8, ty};

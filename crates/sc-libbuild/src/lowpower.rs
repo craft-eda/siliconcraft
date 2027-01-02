@@ -2,7 +2,7 @@
 //! pin names, the pin roles of isolation, level shifter, retention and power gating cells, the
 //! voltage ranges and levels, the cell class flags and the operating conditions (Liberty
 //! Reference Manual R-2020.09 and User Guide Volume 1, R-2020.09; the pages are on the fields of
-//! `sc_db::library`).
+//! `craft_db::library`).
 //!
 //! One path for every cell: the data goes to [`Master::pins`] (`supply`, `related`,
 //! `power_down`, `low_power`) and [`Master::low_power`]. The cell-level role list
@@ -11,13 +11,13 @@
 
 use std::collections::HashMap;
 
-use sc_db::library::{
+use craft_db::library::{
     FnVar, Function, Master, MasterClass, MasterLowPower, OperatingCondition, PgType, PinDirection,
     PinLowPower, PinRole, PinSupply, RelatedPins, RetentionCondition,
 };
-use sc_format::{Span, Spanned};
-use sc_liberty::{Cell, Library, Pin, expr};
-use sc_text::num::Num;
+use craft_format::{Span, Spanned};
+use craft_liberty::{Cell, Library, Pin, expr};
+use craft_text::num::Num;
 
 use crate::codes::{
     LB0016, LB0022, LB0132, LB0133, LB0134, LB0135, LB0136, LB0137, LB0138, LB0139, LB0140, LB0141,
@@ -738,7 +738,7 @@ pub(crate) fn library(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::{Diagnostic, Severity};
+    use craft_api::diag::{Diagnostic, Severity};
 
     use super::*;
     use crate::physical;
@@ -753,7 +753,7 @@ mod tests {
     /// Runs `apply` on one cell `c` (LEF class `class`).
     fn run(header: &str, cell: &str, class: &str) -> (Vec<Master>, Vec<Diagnostic>) {
         let src = format!("library (t) {{\n{header}\n{cell}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let tech_lef = lef(TECH);
         let cells = lef(&format!(
             "MACRO c\n CLASS {class} ;\n SIZE 1 BY 2 ;\n SITE unit ;\n{PINS}END c\n"
@@ -767,7 +767,7 @@ mod tests {
         (masters, ctx.finish())
     }
 
-    fn pin<'a>(m: &'a Master, n: &str) -> &'a sc_db::library::MasterPin {
+    fn pin<'a>(m: &'a Master, n: &str) -> &'a craft_db::library::MasterPin {
         m.pins.iter().find(|p| p.name == n).unwrap()
     }
 
@@ -1065,7 +1065,7 @@ mod tests {
         );
         assert!(matches!(
             &d[0].locations[..],
-            [sc_api::diag::Location::Span { file, .. }] if file == "t.lib"
+            [craft_api::diag::Location::Span { file, .. }] if file == "t.lib"
         ));
         assert_eq!(pin(&m[0], "A").related.ground, None);
         // `VX` is a pg_pin of the cell and no pin of the macro.
@@ -1084,7 +1084,7 @@ mod tests {
 
     #[test]
     fn default_operating_conditions_must_name_a_group() {
-        let read = |s: &str| sc_liberty::read(s.as_bytes(), "t.lib").unwrap().0;
+        let read = |s: &str| craft_liberty::read(s.as_bytes(), "t.lib").unwrap().0;
         let a = read(
             "library (a) {\n voltage_unit : \"1V\";\n default_operating_conditions : zz;\n operating_conditions (tt) { voltage : 1.8; } }",
         );
@@ -1099,7 +1099,7 @@ mod tests {
         );
         assert!(matches!(
             &d[0].locations[..],
-            [sc_api::diag::Location::Span { file, .. }] if file == "a.lib"
+            [craft_api::diag::Location::Span { file, .. }] if file == "a.lib"
         ));
         assert_eq!((oc.len(), def), (1, None));
         // A group of another file of the build counts: the conditions of the files are joined.
@@ -1108,13 +1108,13 @@ mod tests {
         );
         let mut ctx = Ctx::new();
         let (_, def) = library(&[("a.lib", &a), ("b.lib", &b)], &mut ctx);
-        assert_eq!(ctx.finish(), [] as [sc_api::diag::Diagnostic; 0]);
+        assert_eq!(ctx.finish(), [] as [craft_api::diag::Diagnostic; 0]);
         assert_eq!(def.as_deref(), Some("zz"));
     }
 
     #[test]
     fn operating_conditions_of_files_are_joined_and_conflicts_are_lb0142() {
-        let read = |s: &str| sc_liberty::read(s.as_bytes(), "t.lib").unwrap().0;
+        let read = |s: &str| craft_liberty::read(s.as_bytes(), "t.lib").unwrap().0;
         let a = read(
             "library (a) { voltage_unit : \"1V\"; default_operating_conditions : tt; operating_conditions (tt) { process : 1; temperature : 25; voltage : 1.8; tree_type : balanced_tree; } }",
         );
@@ -1126,7 +1126,7 @@ mod tests {
         );
         let mut ctx = Ctx::new();
         let (oc, def) = library(&[("a.lib", &a), ("b.lib", &b)], &mut ctx);
-        assert_eq!(ctx.finish(), [] as [sc_api::diag::Diagnostic; 0]);
+        assert_eq!(ctx.finish(), [] as [craft_api::diag::Diagnostic; 0]);
         assert_eq!(def.as_deref(), Some("tt"));
         assert_eq!(oc.len(), 2);
         assert_eq!(oc[0].voltage_v, Some(1.8));

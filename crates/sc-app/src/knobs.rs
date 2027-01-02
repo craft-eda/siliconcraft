@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of a run.
     pub struct RunKnobs in "run" {
         /// The run seed.
@@ -20,7 +20,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the severity policy.
     pub struct DiagKnobs in "diag" {
         /// The policy per diagnostic code: `allow`, `warn` or `deny`.

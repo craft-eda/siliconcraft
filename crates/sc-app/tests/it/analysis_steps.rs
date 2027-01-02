@@ -9,15 +9,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{build, flow_of, meta, opts, registry_with};
-use sc_api::command::{Command, CommandMeta};
-use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody, Metric, StepStatus};
+use craft_api::command::{Command, CommandMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::event::{Event, EventBody, Metric, StepStatus};
+use craft_core::id::Epoch;
+use craft_db::Db;
+use craft_kernel::{Analysis, Ctx, Env, Refresh, Rollback};
 use sc_app::flow::Flow;
 use sc_app::session::{CancelHandle, RunReport, Session};
 use sc_app::sink::{MemorySink, Sink};
-use sc_core::id::Epoch;
-use sc_db::Db;
-use sc_kernel::{Analysis, Ctx, Env, Refresh, Rollback};
 
 /// What the sync of `Cache` does besides its work, for the tests of a sync that fails or is
 /// cancelled. The sync runs on a pool thread, so the faults are process-wide; the tests run one
@@ -59,7 +59,10 @@ impl Analysis for Cache {
             return Ok(Refresh::Rebuild);
         }
         if FAIL_SYNC.load(Ordering::SeqCst) {
-            return Err(Diagnostic::new(sc_kernel::codes::POOL, "the sync failed"));
+            return Err(Diagnostic::new(
+                craft_kernel::codes::POOL,
+                "the sync failed",
+            ));
         }
         if let Some(h) = CANCEL_IN_SYNC.lock().unwrap().as_ref() {
             h.request();
@@ -85,12 +88,12 @@ impl Command<Ctx> for Use {
     }
 
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
-        let mut an = sc_kernel::take(&mut ctx.env);
+        let mut an = craft_kernel::take(&mut ctx.env);
         let r = an
             .lease::<Cache>(&ctx.db, &mut ctx.env, (), ())
             .map(|l| an.give_back(&ctx.db, l));
         let r = r.and_then(|()| ctx.env.job.charge(10));
-        sc_kernel::put_back(&mut ctx.env, an, r)
+        craft_kernel::put_back(&mut ctx.env, an, r)
     }
 }
 
@@ -168,17 +171,17 @@ impl Shared {
 
 fn session() -> Session {
     let reg = registry_with(|r| {
-        use sc_api::command::Registry as _;
+        use craft_api::command::Registry as _;
         r.add(Box::new(Use));
         r.add(Box::new(Bump));
         r.add(Box::new(Idle));
     });
-    Session::new(reg, build(), &sc_worker::Workers::default()).unwrap()
+    Session::new(reg, build(), &craft_worker::Workers::default()).unwrap()
 }
 
 fn flow(steps: &[(&str, &str, &str)]) -> Flow {
     let reg = registry_with(|r| {
-        use sc_api::command::Registry as _;
+        use craft_api::command::Registry as _;
         r.add(Box::new(Use));
         r.add(Box::new(Bump));
         r.add(Box::new(Idle));

@@ -11,12 +11,17 @@ workspace = true
 
 [dependencies]
 rstar = "=0.13.0"
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
 sc-drc = { path = "../sc-drc" }
-sc-kernel = { path = "../sc-kernel" }
+craft-kernel = { path = "../craft-kernel" }
+sc-rckit = { path = "../sc-rckit" }
+sc-rcmodel = { path = "../sc-rcmodel" }
 sc-rcx-rules = { path = "../sc-rcx-rules" }
+
+[dev-dependencies]
+sc-rckit = { path = "../sc-rckit", features = ["testing"] }
 
 [[test]]
 name = "it"

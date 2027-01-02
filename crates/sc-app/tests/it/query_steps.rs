@@ -14,18 +14,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::{NoParams, flow_of, opts, registry_with};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, Reader};
+use craft_db::tables::MasterRef;
+use craft_db::{Db, LibSet};
+use craft_kernel::Ctx;
 use sc_app::flow::{Flow, StepPath};
 use sc_app::run::{Invocation, execute};
 use sc_app::rundir::RunDir;
 use sc_app::session::{RunReport, Session};
 use sc_app::store::{CheckpointStore, Loaded, StepStore, resolve_step};
-use sc_db::checkpoint::{CheckpointHash, Reader};
-use sc_db::tables::MasterRef;
-use sc_db::{Db, LibSet};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -88,7 +88,7 @@ impl Command<Ctx> for Sneak {
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<u32, Diagnostic> {
         let mut t = ctx.db.begin();
         let m = t.add_module("sneaky_top");
-        t.add_inst(sc_db::ROOT_SCOPE, "sneaky", m, MasterRef::Module(m))?;
+        t.add_inst(craft_db::ROOT_SCOPE, "sneaky", m, MasterRef::Module(m))?;
         let _ = t.commit("sneak");
         Ok(0)
     }
@@ -134,10 +134,10 @@ impl Command<Ctx> for InternName {
 
     fn run(&self, ctx: &mut Ctx, p: PathParams) -> Result<u32, Diagnostic> {
         let libs = LibSet::load("tt", &[p.path])
-            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(craft_format::IO0002, e.to_string()))?;
         let mut t = ctx.db.begin();
         t.set_libs(libs)
-            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))?;
+            .map_err(|e| Diagnostic::new(craft_format::IO0002, e.to_string()))?;
         drop(t);
         Ok(0)
     }
@@ -682,11 +682,15 @@ fn rerun_in_one_store_replaces_the_alias_or_the_checkpoint() {
             &run,
             None,
             &common::build(),
-            &sc_worker::Workers::default(),
+            &craft_worker::Workers::default(),
             false,
         )));
-        let mut s =
-            Session::new(reg.clone(), common::build(), &sc_worker::Workers::default()).unwrap();
+        let mut s = Session::new(
+            reg.clone(),
+            common::build(),
+            &craft_worker::Workers::default(),
+        )
+        .unwrap();
         s.replace_store(Box::new(Shared(store.clone()))).unwrap();
         for text in [first, second] {
             let flow = Flow::parse(text, "f.toml", &reg).unwrap();

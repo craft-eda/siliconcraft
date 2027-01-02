@@ -12,8 +12,8 @@ use crate::{
     flow::{Hook, Step},
     registry::Registry,
 };
-use sc_api::{command::CommandKind, diag::Diagnostic, fact::FactSet};
-use sc_db::{Db, checkpoint::state_seed};
+use craft_api::{command::CommandKind, diag::Diagnostic, fact::FactSet};
+use craft_db::{Db, checkpoint::state_seed};
 
 pub(super) fn next_revision(history: &SessionHistory) -> Result<u64, Diagnostic> {
     history.revision.checked_add(1).ok_or_else(|| {
@@ -270,7 +270,7 @@ impl Session {
         let before = self.accepted.clone().ok_or_else(unavailable)?;
         let checkpoint = self.ctx.db.begin_command_checkpoint();
         let mut diagnostics = Vec::new();
-        let body = sc_kernel::guard(|| {
+        let body = craft_kernel::guard(|| {
             for _ in 0..plan.groups {
                 if plan.redo {
                     self.ctx.db.redo()?;
@@ -487,7 +487,7 @@ fn epoch_headroom(issued: u64, groups: usize) -> Result<(), Diagnostic> {
 }
 
 pub(super) fn validate_original_groups(
-    groups: &[sc_db::journal::Group],
+    groups: &[craft_db::journal::Group],
     entry: u64,
     target: u64,
 ) -> Result<(), Diagnostic> {

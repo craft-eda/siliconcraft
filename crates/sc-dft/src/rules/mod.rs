@@ -29,12 +29,12 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::library::{FnVar, Function, MasterClass, SeqKind};
-use sc_db::{Design, LibSet};
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::library::{FnVar, Function, MasterClass, SeqKind};
+use craft_db::{Design, LibSet};
+use craft_text::glob::Pattern;
 use serde_json::json;
 
 use crate::codes::{
@@ -164,7 +164,7 @@ impl UnscannedClass {
         }
     }
 
-    fn code(self) -> sc_api::diag::Code {
+    fn code(self) -> craft_api::diag::Code {
         match self {
             UnscannedClass::ExcludedByUser => CLASS_USER,
             UnscannedClass::UncontrollableClock => CLASS_CLOCK,
@@ -310,7 +310,7 @@ fn pin_nets(
     t: &Tracer<'_, '_>,
     mi: usize,
     inst: InstId,
-    master: &sc_db::library::Master,
+    master: &craft_db::library::Master,
 ) -> Vec<Option<usize>> {
     let md = &t.m.mods[mi];
     t.m.pin_map(inst, master)
@@ -425,7 +425,7 @@ fn check_control(
     t: &mut Tracer<'_, '_>,
     out: &mut FlopOut,
     (mode, control): (&str, Control),
-    (full, mi, inst, master): (&str, usize, InstId, &sc_db::library::Master),
+    (full, mi, inst, master): (&str, usize, InstId, &craft_db::library::Master),
     nets: &[Option<usize>],
     f: &Function,
 ) -> Result<(), Diagnostic> {
@@ -554,7 +554,7 @@ fn items_of(m: &Model<'_>, mi: usize) -> Vec<Item> {
     v
 }
 
-fn aggregate(code: sc_api::diag::Code, what: &str, flaws: &[Flaw]) -> Option<Diagnostic> {
+fn aggregate(code: craft_api::diag::Code, what: &str, flaws: &[Flaw]) -> Option<Diagnostic> {
     if flaws.is_empty() {
         return None;
     }
@@ -600,7 +600,7 @@ pub fn check(
     if threads == 0 {
         run(design, libs, consts, opts)
     } else {
-        sc_kernel::run_at(threads, || run(design, libs, consts, opts))?
+        craft_kernel::run_at(threads, || run(design, libs, consts, opts))?
     }
 }
 
@@ -610,10 +610,10 @@ fn second_instance(design: &Design, m: &Model, k: usize) -> String {
     let first = m.mods[k].parent.map(|(_, i)| i);
     let id = m.mods[k].id;
     for i in 0..design.insts.len() {
-        let inst = sc_core::id::InstId::new(i);
+        let inst = craft_core::id::InstId::new(i);
         if !design.insts.is_alive(inst)
             || Some(inst) == first
-            || *design.insts.master.get(i) != sc_db::MasterRef::Module(id)
+            || *design.insts.master.get(i) != craft_db::MasterRef::Module(id)
         {
             continue;
         }
@@ -624,7 +624,7 @@ fn second_instance(design: &Design, m: &Model, k: usize) -> String {
             .iter()
             .position(|x| x.id == parent)
             .map_or("", |row| m.paths[row].as_str());
-        return sc_core::hier_name::object(path, &name);
+        return craft_core::hier_name::object(path, &name);
     }
     m.paths[k].clone()
 }
@@ -657,7 +657,7 @@ fn run(
         if md.instances > 1 {
             let module = design.name(*design.modules.name.get(md.id.raw()));
             report.violations.push(
-                sc_db::hier::SharedModule {
+                craft_db::hier::SharedModule {
                     inst: second_instance(design, &m, k),
                     module: module.to_owned(),
                     count: md.instances - 1,
@@ -687,20 +687,20 @@ fn run(
     }
     // The cells that matter, per module in parallel.
     let rows: Vec<usize> = (0..m.mods.len()).collect();
-    let per_mod = sc_kernel::try_map_costed(
+    let per_mod = craft_kernel::try_map_costed(
         &rows,
         |&mi| m.mods[mi].insts.len() as u64 + 1,
         |_, &mi| Ok(items_of(&m, mi)),
     )?;
     let items: Vec<Item> = per_mod.into_iter().flatten().collect();
     let flops: Vec<&Item> = items.iter().filter(|i| i.kind == ItemKind::Flop).collect();
-    let flop_out = sc_kernel::try_map_costed(
+    let flop_out = craft_kernel::try_map_costed(
         &flops,
         |i| m.mods[i.mi].insts.len() as u64 + 1,
         |_, i| check_flop(&m, &shift, capture.as_ref(), opts, i),
     )?;
     let gates: Vec<&Item> = items.iter().filter(|i| i.kind == ItemKind::Gate).collect();
-    let gate_out = sc_kernel::try_map_costed(
+    let gate_out = craft_kernel::try_map_costed(
         &gates,
         |i| m.mods[i.mi].insts.len() as u64 + 1,
         |_, i| {
@@ -772,7 +772,7 @@ fn run(
         let names: Vec<String> = list
             .iter()
             .take(SHOWN)
-            .map(|e| sc_core::hier_name::object(&e.0, &e.1))
+            .map(|e| craft_core::hier_name::object(&e.0, &e.1))
             .collect();
         let shown = names
             .iter()
@@ -909,7 +909,7 @@ fn sorted(mut v: Vec<Flaw>) -> Vec<Flaw> {
 
 /// One diagnostic for the positions of one chain that broke one rule.
 fn positions(
-    code: sc_api::diag::Code,
+    code: craft_api::diag::Code,
     chain: &str,
     what: &str,
     at: &[(usize, String)],
@@ -960,7 +960,7 @@ fn positions(
 fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
     let port_live = |p: PortId| p.raw() != GONE && p.raw() < d.ports.len() && d.ports.is_alive(p);
     let inst_live = |i: InstId| i.raw() != GONE && i.raw() < d.insts.len() && d.insts.is_alive(i);
-    let pin_live = |p: sc_core::id::PinId| {
+    let pin_live = |p: craft_core::id::PinId| {
         p.raw() != GONE
             && p.raw() < d.pins.len()
             && *d.pins.alive.get(p.raw())
@@ -1006,7 +1006,7 @@ fn check_record(d: &Design, rec: &ScanRecord, report: &mut RuleReport) {
         let (mut gone, mut pin_gone, mut clock) = (Vec::new(), Vec::new(), Vec::new());
         let mut pin_open = Vec::new();
         let mut seen_rising = false;
-        let connected = |p: sc_core::id::PinId| {
+        let connected = |p: craft_core::id::PinId| {
             (*d.pins.net.get(p.raw())).is_some_and(|n| n.raw() < d.nets.len() && d.nets.is_alive(n))
         };
         for (pos, cell) in c.cells.iter().enumerate() {

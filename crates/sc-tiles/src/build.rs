@@ -30,9 +30,9 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use craft_api::diag::Diagnostic;
+use craft_db::Design;
 use rayon::prelude::*;
-use sc_api::diag::Diagnostic;
-use sc_db::Design;
 
 use crate::container::{Entry as DirEntry, Meta, Note, write};
 use crate::geometry::{Leaf, enumerate, tech_table};
@@ -789,9 +789,9 @@ struct Target {
 
 /// The entries of the finest level at `world.zmax`: the sum of the tiles every rectangle covers.
 fn entry_count(world: &World, leaves: &[Leaf]) -> u64 {
-    sc_kernel::reduce::tree_reduce(
+    craft_kernel::reduce::tree_reduce(
         leaves,
-        sc_kernel::reduce::GRAIN,
+        craft_kernel::reduce::GRAIN,
         |chunk| {
             chunk
                 .iter()
@@ -1246,7 +1246,7 @@ pub fn build(
 
     let t = Clock::start();
     let mut blobs = std::mem::take(&mut sink.blobs);
-    sc_kernel::sort::sort_by_key(&mut blobs, |b| (b.0, b.1));
+    craft_kernel::sort::sort_by_key(&mut blobs, |b| (b.0, b.1));
     let hashes: Vec<[u8; 16]> = blobs
         .par_iter()
         .map(|(_, _, b)| {
@@ -1292,7 +1292,7 @@ pub fn build(
         dbu_per_micron: design
             .libs
             .as_deref()
-            .map_or(0, sc_db::LibSet::dbu_per_micron),
+            .map_or(0, craft_db::LibSet::dbu_per_micron),
         groups: {
             let mut g: Vec<u16> = entries.iter().map(|e| e.group).collect();
             g.sort_unstable();

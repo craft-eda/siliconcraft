@@ -3,20 +3,20 @@ title: Names, record and simulation
 description: "What the equivalence check starts from and does not trust: the register pairs by name, the record of synthesis, the random runs from reset and the bounded search."
 ---
 
-The crate `sc-equiv-search` holds the parts that suggest an answer: which flop stands for a register, and which run may show a bit. Nothing here is trusted. A suggestion becomes a claim that the [certificate](/design/equivalence-check/cones/#the-certificate) proves, or a run that is replayed. A wrong one costs time or leaves a bit undecided, and never makes a verdict.
+The crate `fc-search` holds the parts that suggest an answer: which flop stands for a register, and which run may show a bit. Nothing here is trusted. A suggestion becomes a claim that the [certificate](/design/equivalence-check/cones/#the-certificate) proves, or a run that is replayed. A wrong one costs time or leaves a bit undecided, and never makes a verdict.
 
 ## What is reused and what is owned
 
 | Part | Source |
 |---|---|
-| SAT solver, budgets, results | `sc_sat` (`SatSolver`, `BatSolver`, `Budget`); the choice of engine is recorded in [SAT solving](/design/platform/sat-solving/) |
-| Random words | `sc_sim::Counter` (SplitMix64 words keyed by seed, input and step, 64 patterns per word) |
-| Jobs | `sc_kernel` (`Job`) |
-| Sequential simulation of the AIG | `sc-equiv-search` (`simulate`, one `SimModel` per AIG) on the kernel `sc-sim` (`Seq`, `run`); the registers, reset values and x rails are the model of the check |
-| Encoding of the AIG for the solver | `sc-equiv-search` (`sat`): the encoder of `sc-prove` takes its own graph and one step |
-| Name pairs, record | `sc-equiv-search` (`names`, `regpair`, `record`), from the `NameTable` of `sc-equiv-aig` |
+| SAT solver, budgets, results | `craft_sat` (`SatSolver`, `BatSolver`, `Budget`); the choice of engine is recorded in [SAT solving](/design/platform/sat-solving/) |
+| Random words | `craft_sim::Counter` (SplitMix64 words keyed by seed, input and step, 64 patterns per word) |
+| Jobs | `craft_kernel` (`Job`) |
+| Sequential simulation of the AIG | `fc-search` (`simulate`, one `SimModel` per AIG) on the kernel `craft-sim` (`Seq`, `run`); the registers, reset values and x rails are the model of the check |
+| Encoding of the AIG for the solver | `fc-search` (`sat`): the encoder of `craft-prove` takes its own graph and one step |
+| Name pairs, record | `fc-search` (`names`, `regpair`, `record`), from the `NameTable` of `craft-model-aig` |
 
-The equality of two nodes under a register map is not decided here: that is the proof engine `sc-prove`, which `sc-equiv` calls.
+The equality of two nodes under a register map is not decided here: that is the proof engine `craft-prove`, which `fc-equiv` calls.
 
 ## Name pairs
 
@@ -28,7 +28,7 @@ A gold latch and an impl latch with the same absolute declared bit name are pair
 
 Where the netlist name comes from. A library flop is a functional module whose register is the Liberty state variable (`IQ`), which says nothing about the design. When the flop instance has the name that synthesis gives a register bit, `<register>_reg` followed by integer indices only (`rdata_q_reg[0]`, `m_reg[2][7]`), its instance path is the name of the flop bit, not inverted: the instance names the stored value, and the netlist may name the output net after the port it drives (`rd_data_o[0]` for the register `rdata_q`). Otherwise the name is the declared name of the net bit its output drives: the mapper gives the signal of a one-bit output pin the declared name of the net bit it connects (`u0.q[3]`), and the encoding follows the register output through plain copies and inverters (at most three steps) to that signal. The route says whether the flop is read through an inverted output (`Q_N`); the name table marks such a latch and the pair is `Inverse`. A flop that reaches no named net, or two different names, keeps its state variable name and pairs with nothing.
 
-The rule. Both sides drop backslash quotes and split the trailing integer indices off the name; the rest is the stem, with the whole dotted path (instances, generate scopes and struct fields are all dotted pieces). A gold bit and a flop pair when the stem and the index list are equal. A flop name is read as it stands, without `_reg`, and, for the clash name `foo__reg` of a register `foo_`, without the `_` too (the rule is `sc_core::reg_name`: the writer of the netlist, its reader, `bench sec` and the replay of a simulation trace read the same one). The checker shares this rule with the rest of the tool instead of only plumbing, and so does the model crate, which names library flops with `is_instance` of the same module (the form of the instance name above). Both uses give names only, and it is sound because the rule only proposes pairs: a wrong pair is a claim that does not hold and a missing pair is left to the record and the samples, so no verdict depends on it. A scalar has no index, a vector bit one, an unpacked array element two (`rf[5][7]`), so `m[1]` never pairs with `m_reg[0][1]`. 
+The rule. Both sides drop backslash quotes and split the trailing integer indices off the name; the rest is the stem, with the whole dotted path (instances, generate scopes and struct fields are all dotted pieces). A gold bit and a flop pair when the stem and the index list are equal. A flop name is read as it stands, without `_reg`, and, for the clash name `foo__reg` of a register `foo_`, without the `_` too (the rule is `craft_core::reg_name`: the writer of the netlist, its reader, `bench sec` and the replay of a simulation trace read the same one). The checker shares this rule with the rest of the tool instead of only plumbing, and so does the model crate, which names library flops with `is_instance` of the same module (the form of the instance name above). Both uses give names only, and it is sound because the rule only proposes pairs: a wrong pair is a claim that does not hold and a missing pair is left to the record and the samples, so no verdict depends on it. A scalar has no index, a vector bit one, an unpacked array element two (`rf[5][7]`), so `m[1]` never pairs with `m_reg[0][1]`. 
 
 A design can have both `x` and `x_reg`, and then `x_reg` is the name of a flop of the first one or that of the second register. A flop that has one reading only takes its bit, and one with several takes the first that no such flop has: with a flop `x_reg_reg` the flop `x_reg` is one of `x`, and with a flop `x` it is one of `x_reg`. The flops with one reading say which reading comes first for the others: the form of synthesis when most have it, else the name as it stands, as in the Word IR. In `caliptra.core` 378 gold bits have their flop by this rule, and the register `share_mem_wr_data_reg` is not in the netlist at all, because nothing reads it.
 

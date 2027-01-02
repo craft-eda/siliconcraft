@@ -3,16 +3,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadUpfCmd));
     reg.add(Box::new(WriteUpfCmd));
 }
@@ -101,7 +101,7 @@ io.read_upf -files crates/sc-app/help/data/flat.upf -label intent
     fn run(&self, ctx: &mut Ctx, p: ReadUpfParams) -> Result<UpfRead, Diagnostic> {
         if p.files.is_empty() {
             return Err(Diagnostic::new(
-                sc_api::diag::API0001,
+                craft_api::diag::API0001,
                 "`files` names no UPF file",
             ));
         }
@@ -205,7 +205,10 @@ io.write_upf -path out/help/flat_out.upf -label write
             .map_err(|e| Diagnostic::new(sc_power_intent::codes::UNWRITABLE, e.to_string()))?;
         drop(snap);
         std::fs::write(&p.path, &text).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot write {}: {e}", p.path),
+            )
         })?;
         let commands = text
             .lines()

@@ -110,8 +110,8 @@
 
 use std::f64::consts::PI;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{FixedAccum, FixedScale, for_chunks_mut, tree_reduce};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{FixedAccum, FixedScale, for_chunks_mut, tree_reduce};
 
 use crate::codes::{NON_FINITE_DENSITY_POS, OVER_CAPACITY, TOO_MANY_CHARGES};
 use crate::gp::GpState;
@@ -234,7 +234,7 @@ fn block(rows: usize, row_h: i32, bin: f64, bins: usize) -> usize {
     ((span / bin).ceil() as usize).clamp(1, bins)
 }
 
-/// Calls `f(i)` for `i` in `0..n` on the pool, in tasks of [`GRAIN`]. `sc-kernel` has no index
+/// Calls `f(i)` for `i` in `0..n` on the pool, in tasks of [`GRAIN`]. `craft-kernel` has no index
 /// parallel loop without output, and `try_map` allocates a `Diagnostic` slot per item, so this
 /// runs `for_chunks_mut` over a byte per item.
 fn for_each(n: usize, f: impl Fn(usize) + Sync) {

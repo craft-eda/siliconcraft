@@ -14,8 +14,8 @@
 
 use std::sync::Arc;
 
-use sc_api::progress::{Detail, Kind, StopClass, buffer_iter, check_row};
-use sc_kernel::Ctx;
+use craft_api::progress::{Detail, Kind, StopClass, buffer_iter, check_row};
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{INV, setup_with};
@@ -77,10 +77,10 @@ fn total_area(c: &Ctx) -> f64 {
     let snap = c.db.snapshot();
     let libs = snap.design.libs.as_deref().unwrap();
     (0..snap.design.insts.len())
-        .filter(|&i| snap.design.insts.is_alive(sc_core::id::InstId::new(i)))
+        .filter(|&i| snap.design.insts.is_alive(craft_core::id::InstId::new(i)))
         .map(|i| match *snap.design.insts.master.get(i) {
-            sc_db::MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
-            sc_db::MasterRef::Module(_) => 0.0,
+            craft_db::MasterRef::LibCell(m) => libs.master(m).area_um2.unwrap_or(0.0),
+            craft_db::MasterRef::Module(_) => 0.0,
         })
         .sum()
 }

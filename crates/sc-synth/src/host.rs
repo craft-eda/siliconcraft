@@ -2,7 +2,7 @@
 //!
 //! [`WordText::read`] and [`BitText::read`] read the canonical text of an IR into a database of
 //! their own (the datapath regions of the text are in it), [`run_word`] and [`run_bit`] run the
-//! pipeline of a pass text on it through [`sc_pass::run_pass`], so a pass runs here as it runs in
+//! pipeline of a pass text on it through [`craft_pass::run_pass`], so a pass runs here as it runs in
 //! a flow, with the input check, the result check and the self-check, and `print` writes the
 //! canonical text of the result.
 //!
@@ -47,19 +47,19 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_bit::BitIr;
-use sc_check::CheckKnobs;
-use sc_core::id::DpRegionId;
-use sc_db::{Db, DpRegionTable, LibSet};
-use sc_kernel::{Env, fail_in};
-use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
-use sc_sat::SatKnobs;
-use sc_word::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_bit::BitIr;
+use craft_core::id::DpRegionId;
+use craft_db::{Db, DpRegionTable, LibSet};
+use craft_kernel::{Env, fail_in};
+use craft_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
+use craft_sat::SatKnobs;
+use craft_word::{
     FactRule, FoldFlag, FoldMutation, FoldOpts, NarrowRule, NumberFault, UndefRecord, UndefRecords,
     WordIr,
 };
+use sc_check::CheckKnobs;
 
 use crate::clock_gating::{
     ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, roots_of_design,
@@ -101,7 +101,7 @@ use crate::{
     ShareFault, ShiftxFault, SplitFault, SplitHoldRuns, SplitRefinement, Sroa, SroaFault,
     SroaRefinement, WidthReduce,
 };
-use sc_db::constraints::Constraints;
+use craft_db::constraints::Constraints;
 
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,7 +483,7 @@ impl WordText {
     pub fn read(text: &str, file: &str) -> Result<WordText, Vec<Diagnostic>> {
         let mut db = Db::new();
         let mut txn = db.begin();
-        let (ir, _) = sc_word::text::parse(text, file, &mut txn)?;
+        let (ir, _) = craft_word::text::parse(text, file, &mut txn)?;
         let _ = txn.commit("pass.word");
         Ok(WordText {
             db,
@@ -495,7 +495,7 @@ impl WordText {
     /// The canonical text of the IR.
     #[must_use]
     pub fn print(&self) -> String {
-        sc_word::text::print(&self.ir, &self.db.snapshot().design)
+        craft_word::text::print(&self.ir, &self.db.snapshot().design)
     }
 
     /// The text of the IR followed by the undef records, one line each (`// undef: <module>
@@ -541,7 +541,7 @@ impl BitText {
     pub fn read(text: &str, file: &str) -> Result<BitText, Vec<Diagnostic>> {
         let mut db = Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(text, file, &mut txn)?;
+        let ir = craft_bit::text::parse(text, file, &mut txn)?;
         let _ = txn.commit("pass.bit");
         Ok(BitText {
             db,
@@ -560,7 +560,7 @@ impl BitText {
         &mut self,
         name: &str,
         mode: &str,
-        cmds: Vec<sc_db::constraints::Constraint>,
+        cmds: Vec<craft_db::constraints::Constraint>,
     ) -> Result<(), Diagnostic> {
         let mut t = self.db.begin();
         t.add_constraints(name, mode, cmds)
@@ -586,10 +586,10 @@ impl BitText {
     /// lowering with the marks made and that no pass ended.
     #[must_use]
     pub fn print(&self) -> String {
-        use sc_core::names::NameLookup as _;
+        use craft_core::names::NameLookup as _;
         let snap = self.db.snapshot();
         let d = &snap.design;
-        let mut out = sc_bit::text::print(&self.ir, d);
+        let mut out = craft_bit::text::print(&self.ir, d);
         let name = |r: DpRegionId| d.name(*d.dp_regions.name.get(r.raw())).to_owned();
         for k in 0..d.dp_regions.len() {
             let r = DpRegionId::new(k);
@@ -1132,7 +1132,7 @@ pub fn host_env(step: &str) -> Env {
 
 /// The regions that a lowering with the arithmetic marks opened, in ID order from the next free
 /// region of the text: name, record and the addends of a counter tree (empty for none).
-type Marked = Vec<(String, sc_db::ArithRecord, Vec<sc_db::Addend>)>;
+type Marked = Vec<(String, craft_db::ArithRecord, Vec<craft_db::Addend>)>;
 
 /// The Bit IR of the Word IR `subject`, by the pass `lower` through the runner: the library set
 /// of the session (`libs`), the usable cells it gives under `synth.dont_use`. With `marks` the
@@ -1720,10 +1720,10 @@ fn host_blocks(subject: &mut BitSubject, spec: &PassSpec) -> Result<(), Diagnost
     if blocks.is_empty() {
         return Ok(());
     }
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let rec = blocks
         .iter()
-        .fold(sc_db::HierRecord::default(), |r, b| r.with_block(b));
+        .fold(craft_db::HierRecord::default(), |r, b| r.with_block(b));
     let mut t = db.begin();
     t.set_extension(Arc::new(rec))
         .map_err(|e| err(SYN1504, format!("column {}: {e}", spec.column)))?;
@@ -2027,7 +2027,7 @@ impl IrText {
 /// Runs a pipeline of several segments on `text`: the first segment is anchored on the IR of
 /// `text`, a pass that changes the IR ends its segment, and the next segment is anchored on the
 /// IR it handed over (`word(width_reduce,lower),bit(dce)`). Every pass runs through the one
-/// runner, as in [`run_word`] and [`run_bit`]; the handover is [`sc_pass::run_transition`].
+/// runner, as in [`run_word`] and [`run_bit`]; the handover is [`craft_pass::run_transition`].
 /// `libs` is the library set that `lower` reads. A failed pass drops `text`.
 ///
 /// # Errors
@@ -2176,7 +2176,7 @@ pub fn run_netlist(
             if spec.name == Scan::META.name {
                 let (mut env, ports) = scan_env(spec)?;
                 let mut pass = Scan::new(ports);
-                run_pass(&mut env, &mut pass, subject, &sc_pass::NoCheck)?;
+                run_pass(&mut env, &mut pass, subject, &craft_pass::NoCheck)?;
                 continue;
             }
             let mut env = netlist_env(spec)?;

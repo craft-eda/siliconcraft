@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use sc_core::id::LibCellId;
-use sc_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveSource};
+use craft_core::id::LibCellId;
+use craft_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveSource};
 
 use super::*;
 use crate::delay::PinThr;
@@ -1138,7 +1138,7 @@ fn a_continued_current_that_crosses_zero_gives_no_hold_resistance() {
 /// first cell, which is the line of the tables there, not a failure.
 #[test]
 fn a_library_fitted_record_at_the_ideal_clock_slew_is_continued_like_the_tables() {
-    use sc_db::library::Thresholds;
+    use craft_db::library::Thresholds;
     let (slews, loads) = (SLEW.to_vec(), LOAD.to_vec());
     let grid = |f: &dyn Fn(f64, f64) -> f64| {
         let mut v = Vec::new();
@@ -1156,7 +1156,7 @@ fn a_library_fitted_record_at_the_ideal_clock_slew_is_continued_like_the_tables(
     assert_eq!(rise.source, WaveSource::Fit);
     let mut n: Nldm = nldm(delay.clone(), slew.clone());
     n.rise_wave = Some(rise);
-    n.rise_wave_why = Some(sc_db::library::WaveAbsent::NoCcs);
+    n.rise_wave_why = Some(craft_db::library::WaveAbsent::NoCcs);
     let set = one(vec![master(
         "INV",
         a_y(1.0),

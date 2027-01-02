@@ -1,17 +1,17 @@
 //! `design.flatten` and `design.block`: the flat view of a hierarchical netlist and the blocks.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
-use sc_core::names::NameLookup;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, SYNTH_CONTRACTS};
+use craft_core::names::NameLookup;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes::BLOCK_UNKNOWN;
 
 /// Adds the hierarchy commands to `reg`.
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(FlattenCmd));
     reg.add(Box::new(BlockCmd));
 }
@@ -115,7 +115,7 @@ pub(crate) struct DesignBlocked {
 struct BlockCmd;
 
 /// The row of `design.block` in the contracts: it names a definition, so it needs no fact.
-fn block_contract() -> &'static sc_api::fact::SynthContract {
+fn block_contract() -> &'static craft_api::fact::SynthContract {
     #[allow(clippy::expect_used, reason = "the table has a row for design.block")]
     SYNTH_CONTRACTS
         .iter()
@@ -125,16 +125,18 @@ fn block_contract() -> &'static sc_api::fact::SynthContract {
 
 /// True when some module of the Word IR is elaborated from `module`, or a live module of the
 /// design has the name.
-fn names_a_module(d: &sc_db::Design, module: &str) -> bool {
-    let in_word = d.ext::<sc_word::WordIr>(&sc_word::WORD).is_some_and(|w| {
-        w.modules().into_iter().any(|m| {
-            sc_synth::is_module_of(
-                d.ext::<sc_db::HierRecord>(&sc_db::HIER),
-                w.module_name(m),
-                module,
-            )
-        })
-    });
+fn names_a_module(d: &craft_db::Design, module: &str) -> bool {
+    let in_word = d
+        .ext::<craft_word::WordIr>(&craft_word::WORD)
+        .is_some_and(|w| {
+            w.modules().into_iter().any(|m| {
+                sc_synth::is_module_of(
+                    d.ext::<craft_db::HierRecord>(&craft_db::HIER),
+                    w.module_name(m),
+                    module,
+                )
+            })
+        });
     in_word
         || (0..d.modules.len())
             .any(|m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == module)
@@ -193,10 +195,10 @@ design.block -module stage -label block
             ));
         }
         let mut t = ctx.db.begin();
-        sc_db::set_block(&mut t, &p.module).map_err(Diagnostic::from)?;
+        craft_db::set_block(&mut t, &p.module).map_err(Diagnostic::from)?;
         let definition = t
             .design()
-            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .ext::<craft_db::HierRecord>(&craft_db::HIER)
             .map_or(p.module.as_str(), |r| r.definition(&p.module))
             .to_owned();
         let _ = t.commit("design.block");

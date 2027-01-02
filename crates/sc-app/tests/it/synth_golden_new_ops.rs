@@ -11,13 +11,15 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_word::{
+    Anchor, Bits, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, UndefValue, WordIr,
+};
 use sc_app::Registry;
-use sc_db::Db;
-use sc_kernel::Ctx;
 use sc_synth::Tops;
-use sc_word::{Anchor, Bits, Leaf, UNDEF_RECORDS, UndefRecord, UndefRecords, UndefValue, WordIr};
 use serde_json::json;
 
 use crate::synth_check::{call, registry, sky130};
@@ -366,7 +368,7 @@ fn the_golden_side_reads_what_the_stage_lower_did_with_csa_merge() {
     assert!(walked(&mut c).abs() < f64::EPSILON);
 
     let mut c = design(&reg, SUM3, SUM3);
-    c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan::of_names(&[
+    c.env.pipeline = Some(Arc::new(craft_api::pipeline::PipelinePlan::of_names(&[
         "memory_map",
         "sroa",
         "expand_array_get",
@@ -645,4 +647,47 @@ fn a_rebuilt_tree_over_booth_rows_with_constant_bits_is_replayed() {
     );
     assert_eq!(metric("synth.check.plan_refused"), Some(0.0), "{diags:?}");
     assert_eq!(metric("synth.check.plan_unproved"), Some(0.0), "{diags:?}");
+}
+
+/// Two reads of one memory at one address with two anchors: the second `gvn` of the stage
+/// `lower` (after `sroa`, when the frozen copy exists) merges them, and the merge is a record
+/// (`Alias`) that the golden side needs for the free value of the read past the last row.
+const TWO_READS: &str = "sc.word 1
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"we\" : i1
+  %2 = input \"a\" : i2
+  %3 = input \"d\" : i2
+  %4 = memory \"m[0:2][1:0]\" : !array<3 x i2>
+  %5 = const 0x3 : i2
+  write_port %4, %0, %2, %1, %3, %5 prio 0
+  %6 = input \"ra\" : i2
+  %7 = read_port %4, %6 : i2 anchor 0
+  %8 = read_port %4, %6 : i2 anchor 1
+  output \"o0\" %7
+  output \"o1\" %8
+}
+";
+
+#[test]
+fn two_anchored_reads_that_the_second_gvn_merges_are_an_alias_record_and_proved() {
+    let reg = registry();
+    let mut c = design(&reg, TWO_READS, TWO_READS);
+    flow(&reg, &mut c);
+    check(&reg, &mut c).unwrap_or_else(|e| panic!("{e:?}"));
+    let rows = records(&c);
+    assert!(
+        rows.iter().any(|r| r.anchor == Anchor::source(1)
+            && matches!(r.value, UndefValue::Alias(a) if a == Anchor::source(0))),
+        "{rows:?}"
+    );
+    // Without the alias the golden side has a free value with no record.
+    let rest: Vec<UndefRecord> = rows
+        .into_iter()
+        .filter(|r| !matches!(r.value, UndefValue::Alias(_)))
+        .collect();
+    set_records(&mut c, &rest);
+    let e = check(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1715", "{e:?}");
+    assert!(e.message.contains("anchor 1 pad 0"), "{}", e.message);
 }

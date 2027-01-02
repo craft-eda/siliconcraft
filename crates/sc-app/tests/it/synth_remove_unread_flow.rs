@@ -6,14 +6,14 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_cmd_base::BuildId;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::Ctx;
+use craft_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WordIr};
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WordIr};
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -31,7 +31,7 @@ fn file(path: &Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -53,7 +53,7 @@ fn sky130() -> &'static LibSet {
     })
 }
 
-fn value(ir: &WordIr, op: sc_word::OpId) -> ValueId {
+fn value(ir: &WordIr, op: craft_word::OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
@@ -149,7 +149,10 @@ fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let golden = ir.golden();
     let mut t = c.db.begin();
@@ -172,8 +175,8 @@ fn flops(c: &Ctx) -> usize {
     let libs = d.libs.as_deref().unwrap();
     (0..d.insts.len())
         .filter(|&i| match *d.insts.master.get(i) {
-            sc_db::MasterRef::LibCell(m) => libs.master(m).name.contains("__df"),
-            sc_db::MasterRef::Module(_) => false,
+            craft_db::MasterRef::LibCell(m) => libs.master(m).name.contains("__df"),
+            craft_db::MasterRef::Module(_) => false,
         })
         .count()
 }

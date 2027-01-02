@@ -1,10 +1,10 @@
 //! `timing.clock_latency` and `timing.clock_skew`: the latency of the clocks at their clock
 //! pins and the skew of each clock, read from `sc_timing::skew`.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_timing::codes::{QUERY_IDEAL_CLOCK, QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PINS_LIMIT};
 use sc_timing::skew::{ClockSkew, GlobalSkew, PairSkew, PinClockTimes, SinkKind, SinkLatency};
 use sc_timing::{ClockId, El, Rf, Scenario, Timer, VertexId};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{KNOBS, scenario_of, timer};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(LatencyCmd));
     reg.add(Box::new(SkewCmd));
 }
@@ -229,7 +229,7 @@ pub(crate) fn latency_at(
     sc: Scenario,
     pins: Option<&[VertexId]>,
     network: bool,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Latencies, Diagnostic> {
     let sinks = match pins {
         None => t.clock_latency(sc, job)?,
@@ -308,7 +308,7 @@ timing.clock_latency -pins f0/CLK -label latency
         .with_diagnostics(&["APP1425", "TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
         .with_plain_strings(&["clock", "pins", "scenario"])
         .with_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -543,7 +543,7 @@ timing.clock_skew -label skew
         .with_plain_strings(&["clock", "scenario"])
         .with_summary(&["timing.clock_skew.global", "timing.clock_skew.setup"])
         .with_phases(&["build", "update"])
-        .with_serving(sc_api::command::Serving::WithTimer)
+        .with_serving(craft_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

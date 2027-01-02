@@ -23,13 +23,13 @@
 //! iterated jointly with the spacing, the short table with `k >= 0` repeaters, the first segment
 //! per drive class, the last-stage term, the isolation term (`isolate`), the gain depth per tree
 //! node and its downstream capacitance, the cluster tree, the tangent in the driver slew and the
-//! selection rule. The gain depth is the ideal tree of `sc_db`'s `ideal_tree_stages`.
+//! selection rule. The gain depth is the ideal tree of `craft_db`'s `ideal_tree_stages`.
 
 mod characterise;
 mod ctree;
 mod eval;
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_steiner::{SteinerKnobs, Tree};
 
 pub use characterise::{
@@ -156,10 +156,10 @@ pub trait BufferedModel: Send + Sync + std::fmt::Debug {
         &self,
         m: &dyn crate::StageModel,
         group: u8,
-        cell: sc_core::id::LibCellId,
+        cell: craft_core::id::LibCellId,
         out_pin: u16,
         at: Point,
-    ) -> Result<Option<u8>, sc_api::diag::Diagnostic>;
+    ) -> Result<Option<u8>, craft_api::diag::Diagnostic>;
     /// The drive class of a source without a drive (a port with no driving cell): the class of
     /// the strongest cell. `None` when the group has no class.
     fn ideal_drive_class(&self, group: u8) -> Option<u8>;
@@ -238,7 +238,7 @@ pub fn gain_levels(h: f64, g: f64, depth: Depth) -> f64 {
         return 0.0;
     }
     match depth {
-        Depth::Ceil => f64::from(sc_db::library::ideal_tree_stages(h, g) + 1),
+        Depth::Ceil => f64::from(craft_db::library::ideal_tree_stages(h, g) + 1),
         Depth::Continuous => h.ln() / g.ln(),
     }
 }

@@ -9,9 +9,9 @@
 //!
 //! The search is iterative with an explicit stack, so a deep loop cannot overflow the call stack.
 
-use sc_api::diag::Diagnostic;
-use sc_db::Csr;
-use sc_kernel::{Job, Levels};
+use craft_api::diag::Diagnostic;
+use craft_db::Csr;
+use craft_kernel::{Job, Levels};
 
 use super::level::{counting_fanout, level_waves, reaches_cycle};
 use super::{ArcTable, NONE};
@@ -49,7 +49,7 @@ fn cyclic_components(
     let mut call: Vec<(u32, u32)> = Vec::new();
     let mut next_index = 0_u32;
     let mut found = Vec::new();
-    for root in sc_kernel::compact(n, |v| in_b[v]) {
+    for root in craft_kernel::compact(n, |v| in_b[v]) {
         checkpoint(Some(job), "graph.scc.root")?;
         if index[root as usize] != NONE {
             continue;
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn random_graphs_give_the_components_of_the_whole_search() {
         let mut s = 0x1074_u64;
-        let mut next = move |m: u64| sc_core::rng::step(&mut s) % m;
+        let mut next = move |m: u64| craft_core::rng::step(&mut s) % m;
         let mut with_loops = 0;
         for round in 0..200 {
             let n = 2 + next(300) as usize;

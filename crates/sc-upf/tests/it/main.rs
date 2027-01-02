@@ -37,9 +37,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::hier_name::{Form, HierPath};
-use sc_format::ReadResult;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::hier_name::{Form, HierPath};
+use craft_format::ReadResult;
 use sc_upf::model::Direction;
 use sc_upf::{
     DesignView, FileError, Files, LibAttr, Model, Name, ObjectKind, ReadOpts, ScopeId, SupplyPin,

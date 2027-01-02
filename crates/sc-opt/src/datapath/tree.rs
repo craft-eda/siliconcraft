@@ -28,15 +28,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_bit::{BIT, BitIr};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_bit::{BIT, BitIr};
+use craft_db::Db;
+use craft_kernel::{Env, TaskKey, fail_in};
+use craft_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
+use craft_sat::SatKnobs;
 use sc_check::{CheckKnobs, CheckOpts};
-use sc_db::Db;
-use sc_kernel::{Env, TaskKey, fail_in};
-use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
-use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN1403, SYN1404, SYN1417, SYN1418, SYN1419};
 use sc_synth::tdm::{CounterModel, GateArcs};
 use sc_synth::tree_arrival::{
@@ -190,9 +190,9 @@ impl Pass<BitSubject> for TreeArrival<'_> {
         self.out = TreeOut::default();
         self.rebuilt = false;
         self.plans.clear();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         let r = self.rebuild(subject, env, &mut an);
-        sc_kernel::put_back(env, an, r)
+        craft_kernel::put_back(env, an, r)
     }
 }
 
@@ -216,7 +216,7 @@ impl TreeArrival<'_> {
         &mut self,
         subject: &mut BitSubject,
         env: &mut Env,
-        an: &mut sc_kernel::Analyses,
+        an: &mut craft_kernel::Analyses,
     ) -> Result<(), Diagnostic> {
         env.job.check()?;
         let faults = faults();
@@ -307,7 +307,7 @@ impl TreeArrival<'_> {
 fn usable_library(
     env: &mut Env,
     subject: &BitSubject,
-) -> Result<(Arc<sc_db::LibSet>, MatchLib), Diagnostic> {
+) -> Result<(Arc<craft_db::LibSet>, MatchLib), Diagnostic> {
     let dont_use = match DontUse::from_knobs(&env.knobs) {
         Ok(d) => d,
         Err(diags) => return Err(fail_in(env, diags, "reading synth.dont_use")),
@@ -355,7 +355,7 @@ fn note_skipped(env: &mut Env, out: &mut TreeOut, sites: usize, skipped: &[TreeS
 fn tree_model(
     env: &mut Env,
     out: &mut TreeOut,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     lib: &MatchLib,
     sites: usize,
 ) -> Option<TreeModel> {

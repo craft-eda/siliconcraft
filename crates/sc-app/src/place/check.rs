@@ -1,10 +1,10 @@
 //! `place.check`: the wirelength and the legality of the committed placement.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::units::DbuPerMicron;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::units::DbuPerMicron;
+use craft_kernel::Ctx;
 use sc_place::check::OVERLAP_PAIR_CAP;
 use sc_place::codes::{
     BAD_DBU, KINDS, NO_TAP_DISTANCE, NO_WIRE_RATIO, NOT_LEGAL_YET, OVERLAP, OVERLAP_TRUNCATED,
@@ -18,7 +18,7 @@ use super::rowfill::{Layout, check_cover, check_taps, has_taps};
 use super::wire_ratio::{Capacities, ratio, show};
 use crate::route::estimate::usable_capacity;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(PlaceCheckCmd));
 }
 
@@ -160,7 +160,7 @@ struct RowChecks {
 /// distance. Returns the uncovered sites, the sites covered twice and the cells far from a tap.
 fn row_checks(
     ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &PlaceCheckParams,
 ) -> Result<RowChecks, Diagnostic> {
     let mut out = RowChecks::default();
@@ -250,14 +250,14 @@ fn wire_shape(model: &PlaceModel, hpwl_um: f64) -> WireShape {
     let per_um = f64::from(model.dbu_per_um);
     let nets = model.net_count();
     let mut counts = vec![0_u64; nets.div_ceil(SHAPE_GRAIN)];
-    sc_kernel::for_chunks_mut(&mut counts, 1, |c, out| {
+    craft_kernel::for_chunks_mut(&mut counts, 1, |c, out| {
         let (lo, hi) = (c * SHAPE_GRAIN, ((c + 1) * SHAPE_GRAIN).min(nets));
         out[0] = (lo..hi).filter(|&n| model.nets.row(n).len() >= 2).count() as u64;
     });
     let two_pin: u64 = counts.iter().sum();
     let objs = model.objs.len();
     let mut areas = vec![0_i128; objs.div_ceil(SHAPE_GRAIN)];
-    sc_kernel::for_chunks_mut(&mut areas, 1, |c, out| {
+    craft_kernel::for_chunks_mut(&mut areas, 1, |c, out| {
         let (lo, hi) = (c * SHAPE_GRAIN, ((c + 1) * SHAPE_GRAIN).min(objs));
         out[0] = (lo..hi)
             .map(|i| i128::from(model.objs.w[i]) * i128::from(model.objs.h[i]))
@@ -284,7 +284,7 @@ fn wire_shape(model: &PlaceModel, hpwl_um: f64) -> WireShape {
 /// The wire ratio of the placement, `None` (with the note `PLC0115`) without the layer range.
 fn wire_ratio(
     ctx: &mut Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     model: &PlaceModel,
     p: &PlaceCheckParams,
     (x_dbu, y_dbu): (f64, f64),
@@ -524,19 +524,19 @@ place.check -require legal -label check
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::CommandKind;
-    use sc_api::diag::{Diagnostic, Severity};
-    use sc_api::fact::Fact;
-    use sc_api::knob::Knobs;
-    use sc_core::geom::{Orient, Point};
-    use sc_core::id::InstId;
-    use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-    use sc_kernel::{Ctx, Job};
+    use craft_api::command::CommandKind;
+    use craft_api::diag::{Diagnostic, Severity};
+    use craft_api::fact::Fact;
+    use craft_api::knob::Knobs;
+    use craft_core::geom::{Orient, Point};
+    use craft_core::id::InstId;
+    use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+    use craft_kernel::{Ctx, Job};
     use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
     use serde_json::{Value, json};
 
     use crate::Registry;
-    use sc_cmd_base::BuildId;
+    use craft_cmd_base::BuildId;
 
     fn standard() -> Registry {
         Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -562,7 +562,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let f = |ext: &str| {
-            sc_testdata::bookshelf_tiny()
+            craft_testdata::bookshelf_tiny()
                 .join(format!("tiny.{ext}"))
                 .display()
                 .to_string()
@@ -732,7 +732,7 @@ mod tests {
         let top = t.design().top.unwrap();
         for i in 0..3000 {
             let c = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("s{i}"), top, master)
                 .unwrap();
             t.place(c, Point { x: 0, y: 6 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
@@ -832,7 +832,7 @@ mod tests {
         let top = t.design().top.unwrap();
         for i in 0..3000 {
             let c = t
-                .add_inst(sc_db::ROOT_SCOPE, &format!("s{i}"), top, master)
+                .add_inst(craft_db::ROOT_SCOPE, &format!("s{i}"), top, master)
                 .unwrap();
             t.place(c, Point { x: 0, y: 6 }, Orient::N, PlaceStatus::Placed)
                 .unwrap();
@@ -869,18 +869,18 @@ mod tests {
         let mut t = ctx.db.begin();
         let top = t.design().top.unwrap();
         let sub = t.add_module("sub");
-        let pn = t.add_net(sc_db::ROOT_SCOPE, "pn", sub).unwrap();
+        let pn = t.add_net(craft_db::ROOT_SCOPE, "pn", sub).unwrap();
         let port = t.add_port(sub, "p", None, PortDir::Input).unwrap();
         t.connect_port(port, Some(pn)).unwrap();
-        let leaf = t.add_inst(sc_db::ROOT_SCOPE, "c", sub, master).unwrap();
+        let leaf = t.add_inst(craft_db::ROOT_SCOPE, "c", sub, master).unwrap();
         let pin = t.add_pin(leaf, "p0").unwrap();
         t.connect(pin, Some(pn)).unwrap();
         for name in ["u1", "u2"] {
             let u = t
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(sub))
+                .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::Module(sub))
                 .unwrap();
             let pin = t.add_pin(u, "p").unwrap();
-            t.connect(pin, Some(sc_core::id::NetId::new(0))).unwrap();
+            t.connect(pin, Some(craft_core::id::NetId::new(0))).unwrap();
         }
         let _ = t.commit("hierarchy");
         let err = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
@@ -966,7 +966,7 @@ mod tests {
         let (mut ctx, dir) = loaded(&reg);
         let mut t = ctx.db.begin();
         for r in 0..5 {
-            t.delete_row(sc_core::id::RowId::new(r)).unwrap();
+            t.delete_row(craft_core::id::RowId::new(r)).unwrap();
         }
         let _ = t.commit("no rows");
         let e = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap_err();
@@ -982,7 +982,7 @@ mod tests {
         let m = cmd.meta();
         assert_eq!(m.kind, CommandKind::Query);
         assert!(!m.undoable && !m.cancellable);
-        assert_eq!(m.stability, sc_api::command::Stability::Experimental);
+        assert_eq!(m.stability, craft_api::command::Stability::Experimental);
         // The knobs of the capacity of the wire ratio.
         assert_eq!(m.knobs, ["route.estimate"]);
         assert!(m.inputs.is_empty() && m.outputs.is_empty());

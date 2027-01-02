@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, SiteId};
-use sc_db::library::io::{ClassSub, MasterIo, PinPad};
-use sc_db::library::{
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, SiteId};
+use craft_db::library::io::{ClassSub, MasterIo, PinPad};
+use craft_db::library::{
     DelayKind, DesignRules, Master, MasterClass, MasterPin, PinDirection, PinThresholds, PinUse,
     RouteRules, Site, SiteClass, Symmetry, Thresholds, WireLoads,
 };
@@ -14,6 +14,8 @@ use crate::fixture::ports;
 
 fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.to_owned(),
         direction: PinDirection::Inout,
         use_,
@@ -29,13 +31,13 @@ fn pin(name: &str, use_: PinUse, pad: Option<PinPad>) -> MasterPin {
         max_fanout: None,
         fanout_load: None,
         pad,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -49,11 +51,11 @@ fn rail_pin(name: &str, use_: PinUse, volt: &str, volts: f64) -> MasterPin {
             ..PinPad::default()
         }),
     );
-    p.supply = Some(sc_db::library::PinSupply {
+    p.supply = Some(craft_db::library::PinSupply {
         pg_type: if use_ == PinUse::Power {
-            sc_db::library::PgType::PrimaryPower
+            craft_db::library::PgType::PrimaryPower
         } else {
-            sc_db::library::PgType::PrimaryGround
+            craft_db::library::PgType::PrimaryGround
         },
         voltage_name: Some(volt.to_owned()),
         volts: Some(volts),
@@ -101,10 +103,10 @@ fn master(
             sub: Some(s),
             ..MasterIo::default()
         }),
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -254,6 +256,8 @@ fn library(k: Kit) -> Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         name: "t".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,

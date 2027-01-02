@@ -10,10 +10,10 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_kernel::try_map;
 use sc_drc::Violation;
 use sc_drc::anatomy::{Locator, cell_boxes, involves_supply, signal_pin_shapes};
-use sc_kernel::try_map;
 
 /// The farthest a pin shape is looked for, as a share of a micron: beyond it the answer is
 /// "none".
@@ -26,8 +26,8 @@ const GRAIN: usize = 4096;
 /// # Errors
 /// An error of the supply or shape extraction.
 pub(super) fn anatomy_text(
-    d: &sc_db::Design,
-    libs: &sc_db::LibSet,
+    d: &craft_db::Design,
+    libs: &craft_db::LibSet,
     violations: &[Violation],
 ) -> Result<String, Diagnostic> {
     let dbu = i64::from(libs.dbu_per_micron());
@@ -64,7 +64,7 @@ pub(super) fn anatomy_text(
 
 /// The instance file: a header, then per placed library instance its master and the lower-left
 /// and upper-right corner of its box in DBU, in instance order.
-pub(super) fn instances_text(d: &sc_db::Design, libs: &sc_db::LibSet) -> String {
+pub(super) fn instances_text(d: &craft_db::Design, libs: &craft_db::LibSet) -> String {
     let mut t = String::from("master\txlo\tylo\txhi\tyhi\n");
     for b in cell_boxes(d, libs) {
         let _ = writeln!(

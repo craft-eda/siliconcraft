@@ -23,8 +23,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::geom::{Point, Rect};
-use sc_core::mask::Mask;
+use craft_core::geom::{Point, Rect};
+use craft_core::mask::Mask;
 
 use super::graph::{
     EMPTY, Kit, PIN_SHORT, PIN_SPACE, PadGaps, WindowGraph, is_block, is_fixed, pad_gaps, slot,

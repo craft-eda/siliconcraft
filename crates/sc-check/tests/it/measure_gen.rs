@@ -11,7 +11,7 @@
     reason = "a measurement: nothing reads the numbers back"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
 
 /// CPU seconds (user and system) and the peak resident set in MiB of this process. Linux only.
 pub fn usage() -> (f64, f64) {

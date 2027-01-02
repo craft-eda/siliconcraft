@@ -33,9 +33,9 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_kernel::{for_chunks_mut, for_ranges_mut, map_range, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_kernel::{for_chunks_mut, for_ranges_mut, map_range, try_map};
 
 /// What an item is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

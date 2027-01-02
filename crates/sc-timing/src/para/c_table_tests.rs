@@ -6,7 +6,7 @@
     reason = "hand values in numeric tests"
 )]
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_steiner::{Lut, SteinerKnobs};
 
 use super::*;
@@ -38,6 +38,7 @@ fn ctx() -> WireCtx {
             via: crate::wire::unit_rc::NO_VIA,
             sink_c: 0.0,
         }),
+        clock_note: None,
         dbu_per_um: 1000.0,
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: Some(std::sync::Arc::new(table())),
@@ -140,6 +141,7 @@ fn a_sink_stub_adds_its_capacitance_once_per_sink_and_never_on_a_clock_net() {
     c.unit.via = crate::wire::unit_rc::Vias {
         pin: [0.05, 0.05],
         bend: 0.0,
+        ..crate::wire::unit_rc::NO_VIA
     };
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
@@ -202,6 +204,7 @@ fn the_strip_bound_counts_the_sink_stubs() {
     c.unit.via = crate::wire::unit_rc::Vias {
         pin: [0.05, 0.05],
         bend: 0.0,
+        ..crate::wire::unit_rc::NO_VIA
     };
     let stub = bounded_wire(&c.env(lut), &spec(8)).unwrap().0;
     let (p, s) = (plain.pi[0].moments()[0], stub.pi[0].moments()[0]);
@@ -258,6 +261,7 @@ fn the_detour_scales_the_resistance_too_and_leaves_the_vias_and_the_sink_stub() 
     c.unit.via = crate::wire::unit_rc::Vias {
         pin: [0.04, 0.05],
         bend: 0.06,
+        ..crate::wire::unit_rc::NO_VIA
     };
     let lut = Lut::load().unwrap();
     let env = c.env(lut);

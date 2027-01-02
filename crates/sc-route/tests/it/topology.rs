@@ -1,6 +1,6 @@
 //! The tree source of the global route step: the engine decides it, in one place.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_route::{TopologySource, global_topology};
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 

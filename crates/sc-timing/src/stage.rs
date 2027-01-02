@@ -8,10 +8,10 @@
 //! request, the load is lumped: the sum of the pin capacitances. The functions take `&self` and
 //! read the packed library and the unit RC only, so they can run in parallel.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
-use sc_core::id::{LibCellId, PinId, PortId};
-use sc_db::library::{ArcKind as LibArcKind, Sense};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::{LibCellId, PinId, PortId};
+use craft_db::library::{ArcKind as LibArcKind, Sense};
 use sc_steiner::Lut;
 
 mod gate;
@@ -34,7 +34,7 @@ use crate::wire::NetPin;
 use crate::wire::pi::Pi;
 use crate::wire::shape::Shape;
 use crate::wire::unit_rc::UnitRc;
-use sc_db::PlacementView;
+use craft_db::PlacementView;
 
 /// The bit that tells a port key from a pin key in [`Timer::vertex_key`].
 const PORT_KEY_BIT: u32 = 0x8000_0000;
@@ -68,10 +68,10 @@ impl StageWire {
 /// or out of range (such a pin has no location in the timer).
 #[must_use]
 pub fn pin_at(
-    master: &sc_db::library::Master,
+    master: &craft_db::library::Master,
     pin: usize,
     at: Point,
-    orient: sc_core::geom::Orient,
+    orient: craft_core::geom::Orient,
 ) -> Option<Point> {
     crate::source::netlist::NetlistSource::point_in(master, pin, at, orient)
 }
@@ -79,9 +79,9 @@ pub fn pin_at(
 /// Where pin `pin` of `master` is from the origin of an instance placed in orientation N
 /// ([`pin_at`]); (0, 0) for a pin without a location.
 #[must_use]
-pub fn pin_offset(master: &sc_db::library::Master, pin: usize) -> Point {
+pub fn pin_offset(master: &craft_db::library::Master, pin: usize) -> Point {
     let o = Point { x: 0, y: 0 };
-    pin_at(master, pin, o, sc_core::geom::Orient::N).unwrap_or(o)
+    pin_at(master, pin, o, craft_core::geom::Orient::N).unwrap_or(o)
 }
 
 /// The pins of a buffer cell, as the timer knows them.
@@ -481,11 +481,11 @@ impl Timer {
     /// The live design nets that join in net `n` of the graph, ascending; empty for another
     /// source.
     #[must_use]
-    pub fn design_nets(&self, n: u32) -> Vec<sc_core::id::NetId> {
+    pub fn design_nets(&self, n: u32) -> Vec<craft_core::id::NetId> {
         self.src.as_netlist().map_or_else(Vec::new, |nl| {
             nl.members_of(n)
                 .iter()
-                .map(|&d| sc_core::id::NetId::new(d))
+                .map(|&d| craft_core::id::NetId::new(d))
                 .collect()
         })
     }
@@ -494,7 +494,7 @@ impl Timer {
     /// `None` for a net outside the graph or another source. A topology edit can number the
     /// nets of the graph again, so look it up after each sync.
     #[must_use]
-    pub fn flat_net(&self, n: sc_core::id::NetId) -> Option<u32> {
+    pub fn flat_net(&self, n: craft_core::id::NetId) -> Option<u32> {
         self.src.as_netlist().and_then(|nl| nl.flat_net_of(n))
     }
 
@@ -1989,7 +1989,7 @@ impl sc_buffer::StageModel for StageCalc<'_> {
     }
 
     fn load_axis(&self, cell: LibCellId) -> Vec<f64> {
-        use sc_db::library::{ArcKind, TableVar};
+        use craft_db::library::{ArcKind, TableVar};
         let Some(c) = self.lib.cells.get(cell.raw() as usize) else {
             return Vec::new();
         };

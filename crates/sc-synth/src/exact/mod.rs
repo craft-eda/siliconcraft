@@ -1,5 +1,5 @@
 //! Exact synthesis for the window bench. The engine (the XAG circuits, the encoding and the
-//! search) is `sc_logic::exact`, the one copy; this module re-exports it and holds the windows
+//! search) is `craft_logic::exact`, the one copy; this module re-exports it and holds the windows
 //! of the Bit IR that the bench analyses ([`windows`]).
 
 #![allow(
@@ -9,4 +9,4 @@
 
 pub mod windows;
 
-pub use sc_logic::exact::*;
+pub use craft_logic::exact::*;

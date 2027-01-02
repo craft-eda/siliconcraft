@@ -3,7 +3,7 @@
 
 #![allow(clippy::float_cmp, reason = "hand values are exact in femtoseconds")]
 
-use sc_db::constraints::{RiseFall, SetupHold};
+use craft_db::constraints::{RiseFall, SetupHold};
 
 use super::{
     Relations, edge_times, first_edge, network_latency, relation, setup_edge, source_latency,

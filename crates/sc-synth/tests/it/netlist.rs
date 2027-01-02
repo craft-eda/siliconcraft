@@ -4,13 +4,13 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_core::id::InstId;
-use sc_db::MasterRef;
-use sc_kernel::Env;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_core::id::InstId;
+use craft_db::MasterRef;
+use craft_kernel::Env;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_libbuild::netlist_text::NetlistText;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass};
 use sc_synth::{InsertTies, NetlistRefinement, NetlistSubject, TieFault, TieKnobs, with_subject};
 
 const CASE: &str = "sc.netlist 1
@@ -209,10 +209,10 @@ impl Pass<NetlistSubject> for Toy {
                     .unwrap();
                 let mut t = s.db_mut().begin();
                 let i = t
-                    .add_inst(sc_db::ROOT_SCOPE, "g0", module, MasterRef::LibCell(cell))
+                    .add_inst(craft_db::ROOT_SCOPE, "g0", module, MasterRef::LibCell(cell))
                     .unwrap();
                 let pin = t.add_pin(i, "X").unwrap();
-                let net = t.add_net(sc_db::ROOT_SCOPE, "dup_net", module).unwrap();
+                let net = t.add_net(craft_db::ROOT_SCOPE, "dup_net", module).unwrap();
                 t.connect(pin, Some(net)).unwrap();
                 let _ = t.commit("toy");
             }
@@ -220,7 +220,7 @@ impl Pass<NetlistSubject> for Toy {
                 // A step boundary ends every mark of the journal.
                 s.db_mut().start_step();
                 if matches!(self.0, Edit::EndMarksAndFail) {
-                    return Err(Diagnostic::new(sc_api::diag::API0004, "the pass fails"));
+                    return Err(Diagnostic::new(craft_api::diag::API0004, "the pass fails"));
                 }
             }
         }

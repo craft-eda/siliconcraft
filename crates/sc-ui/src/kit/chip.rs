@@ -324,7 +324,7 @@ fn paint_bar(
     track: Rect,
     view: &ChipView,
     id: egui::Id,
-    t: &sc_craft_adapter::theme::Tokens,
+    t: &craft_ui_adapter::theme::Tokens,
 ) {
     let p = ui.painter();
     p.rect_filled(track, 1.5, t.divider);

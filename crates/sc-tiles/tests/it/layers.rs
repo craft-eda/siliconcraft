@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId, NetId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId, NetId};
+use craft_db::library::{
     ClassSub, DelayKind, Direction, Footprint, Layer as LibLayer, LayerKind, Library, Master,
     MasterClass, MasterIo, MasterPin, PinDirection, PinThresholds, PinUse, Shape, Site, SiteClass,
     Symmetry, ViaDef,
 };
-use sc_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaRef};
-use sc_db::txn::Txn;
-use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use craft_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaRef};
+use craft_db::txn::Txn;
+use craft_db::{Db, Design, LibSet, LoadedLib, MasterRef, PlaceStatus};
 use sc_tiles::{
     Archive, BuildOptions, Feature, Kind, Layer, Limits, TechDirection, TechKind, Tile, TileId,
     build, decode, encode, kind,
@@ -71,6 +71,8 @@ fn io_libset() -> LibSet {
 
 fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
     let pin = |name: &str, shapes: Vec<Shape>| MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,
@@ -86,7 +88,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         max_fanout: None,
         fanout_load: None,
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
         related: Default::default(),
@@ -126,7 +128,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
         low_power: Default::default(),
@@ -145,7 +147,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
             pins: vec![pin("P", vec![shape(MET2, rect(100, 100, 300, 200))])],
             obstructions: vec![shape(MET1, rect(0, 0, 4000, 3000))],
             footprint: FootprintId::new(1),
-            frame: sc_db::library::MasterFrame::default(),
+            frame: craft_db::library::MasterFrame::default(),
             leakage_nw: None,
             leakage_states: Vec::new(),
             low_power: Default::default(),
@@ -187,7 +189,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
             });
         }
     }
-    let mut route = sc_db::library::RouteRules::default();
+    let mut route = craft_db::library::RouteRules::default();
     route.vias.push(ViaDef {
         name: "V1".into(),
         default: true,
@@ -206,15 +208,17 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route,
         name: "t".into(),
         dbu_per_micron: dbu,
         manufacturing_grid: 5,
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -258,7 +262,7 @@ pub(crate) fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
     t.set_top(Some(top)).unwrap();
     let inst = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u0",
             top,
             MasterRef::LibCell(LibCellId::new(0)),
@@ -273,7 +277,7 @@ pub(crate) fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
     )
     .unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     f(&mut t, net);
     let _ = t.commit("d");
     db.snapshot().design
@@ -386,7 +390,7 @@ fn an_archive_keeps_the_notes_of_its_build() {
         design_with(|t, net| {
             for i in 0..n {
                 let mut s = seg(net, MET2, (3000, 4000 + i), (3000, 6000 + i), 0);
-                s.form = sc_db::SegForm::Virtual;
+                s.form = craft_db::SegForm::Virtual;
                 t.add_seg(s).unwrap();
             }
         })
@@ -543,7 +547,7 @@ fn routing_without_a_library_builds_with_layers_named_by_index() {
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     t.add_seg(seg(net, 3, (1000, 1000), (3000, 1000), 140))
         .unwrap();
     t.add_seg(seg(net, 1, (1000, 2000), (3000, 2000), 140))
@@ -580,16 +584,16 @@ fn routing_without_a_library_builds_with_layers_named_by_index() {
     );
 }
 
-fn via_def(t: &mut Txn<'_>) -> sc_core::id::ViaDefId {
+fn via_def(t: &mut Txn<'_>) -> craft_core::id::ViaDefId {
     t.add_via_def(
         "DV",
         LayerId::new(MET2),
         LayerId::new(VIA2),
         LayerId::new(MET3),
         vec![
-            sc_db::library::Shape::unmasked(LayerId::new(MET2), rect(-50, -20, 150, 20)),
-            sc_db::library::Shape::unmasked(LayerId::new(VIA2), rect(0, -10, 20, 10)),
-            sc_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
+            craft_db::library::Shape::unmasked(LayerId::new(MET2), rect(-50, -20, 150, 20)),
+            craft_db::library::Shape::unmasked(LayerId::new(VIA2), rect(0, -10, 20, 10)),
+            craft_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
         ],
         None,
     )
@@ -612,7 +616,7 @@ fn vias_expand_per_layer_with_orientation() {
     for (orient, want) in expect {
         let d = design_with(|t, net| {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point { x: 5000, y: 6000 },
@@ -655,7 +659,7 @@ fn vias_expand_per_layer_with_orientation() {
     // The cut: (0, 0, 40, 40) turned by W about the origin is (-40, 0, 0, 40).
     let d = design_with(|t, net| {
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 5000, y: 6000 },
@@ -684,7 +688,7 @@ fn vias_expand_per_layer_with_orientation() {
     let d = design_with(|t, net| {
         let def = via_def(t);
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Design(def),
             at: Point { x: 8000, y: 8000 },
@@ -789,7 +793,7 @@ pub(crate) fn routed() -> Design {
         t.add_seg(s).unwrap();
         for i in 0..10 {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point {
@@ -931,7 +935,7 @@ fn every_blob_has_its_own_hash_and_the_content_id_covers_all_of_them() {
         t.add_seg(s).unwrap();
         for i in 0..10 {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point {
@@ -1177,7 +1181,7 @@ fn a_via_with_no_definition_is_its_own_note() {
     // The library is gone when the tiles are built: the library via does not exist.
     let mut d = design_with(|t, net| {
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 1000, y: 1000 },
@@ -1238,7 +1242,7 @@ fn a_via_definition_without_exact_rectangles_is_the_note_of_vias_without_shapes(
     let d = design_with(|t, net| {
         // A generated via with a cut pattern has no exact rectangles.
         let p = |x, y| Point { x, y };
-        let params = sc_db::library::ViaParams {
+        let params = craft_db::library::ViaParams {
             rule: "R".into(),
             cut_size: p(20, 20),
             cut_spacing: p(20, 20),
@@ -1263,7 +1267,7 @@ fn a_via_definition_without_exact_rectangles_is_the_note_of_vias_without_shapes(
             .unwrap();
         for i in 0..3 {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point {
@@ -1352,7 +1356,7 @@ fn table_notes_name_the_layer_and_the_fallback() {
 fn via_enclosures_live_in_the_cut_group() {
     let d = design_with(|t, net| {
         t.add_via(Via {
-            mask: sc_core::mask::ViaMask::NONE,
+            mask: craft_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 5000, y: 6000 },
@@ -1408,9 +1412,9 @@ fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
                 LayerId::new(VIA1),
                 LayerId::new(MET3),
                 vec![
-                    sc_db::library::Shape::unmasked(LayerId::new(MET1), rect(-50, -20, 150, 20)),
-                    sc_db::library::Shape::unmasked(LayerId::new(VIA1), rect(0, -10, 20, 10)),
-                    sc_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
+                    craft_db::library::Shape::unmasked(LayerId::new(MET1), rect(-50, -20, 150, 20)),
+                    craft_db::library::Shape::unmasked(LayerId::new(VIA1), rect(0, -10, 20, 10)),
+                    craft_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
                 ],
                 None,
             )
@@ -1422,15 +1426,15 @@ fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
                 LayerId::new(MET2),
                 LayerId::new(MET3),
                 vec![
-                    sc_db::library::Shape::unmasked(LayerId::new(MET1), rect(0, 0, 40, 40)),
-                    sc_db::library::Shape::unmasked(LayerId::new(MET2), rect(0, 0, 40, 40)),
+                    craft_db::library::Shape::unmasked(LayerId::new(MET1), rect(0, 0, 40, 40)),
+                    craft_db::library::Shape::unmasked(LayerId::new(MET2), rect(0, 0, 40, 40)),
                 ],
                 None,
             )
             .unwrap();
         for (def, x) in [(far, 8000), (nocut, 9000)] {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point { x, y: 8000 },
@@ -1477,7 +1481,7 @@ fn special_vias_are_flagged() {
     let d = design_with(|t, net| {
         for (x, kind) in [(5000, RouteKind::Regular), (9000, RouteKind::Special)] {
             t.add_via(Via {
-                mask: sc_core::mask::ViaMask::NONE,
+                mask: craft_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point { x, y: 6000 },
@@ -1551,7 +1555,7 @@ fn the_content_id_covers_the_database_units_per_micron() {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-        let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
         t.add_seg(seg(net, MET1, (1000, 1000), (3000, 1000), 140))
             .unwrap();
         let _ = t.commit("d");
@@ -1604,7 +1608,7 @@ fn io_cells_build_as_a_layer_of_their_own() {
     {
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(LibCellId::new(i as u32)),
@@ -1652,7 +1656,7 @@ pub(crate) fn one_macro() -> Design {
     for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 name,
                 top,
                 MasterRef::LibCell(LibCellId::new(cell)),
@@ -1827,7 +1831,7 @@ fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
     t.set_top(Some(top)).unwrap();
     let inst = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "m0",
             top,
             MasterRef::LibCell(LibCellId::new(1)),
@@ -1842,7 +1846,7 @@ fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
     )
     .unwrap();
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let net = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let net = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     let _ = net;
     let _ = t.commit("d");
     let d = db.snapshot().design;

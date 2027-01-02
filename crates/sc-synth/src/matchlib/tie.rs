@@ -5,8 +5,8 @@
 //! cell and has an output that is the constant. The smallest area wins, then the lowest
 //! `LibCellId`.
 
-use sc_core::id::LibCellId;
-use sc_db::library::{Master, MasterClass};
+use craft_core::id::LibCellId;
+use craft_db::library::{Master, MasterClass};
 
 use super::dont_use::{DontUse, usable};
 

@@ -2,18 +2,18 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
+use craft_word::{OpKind, StrId, ValueId, WordIr};
 use sc_sdc as sdc;
-use sc_word::{OpKind, StrId, ValueId, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReadSdcCmd));
 }
 
@@ -109,18 +109,18 @@ pub(crate) struct SdcRead {
 /// else the one module of the Bit IR, or before the stage `lower` of the Word IR, that no other
 /// module instantiates. `None` when the design has none of them (no top is known). An `inout`
 /// port is an input and an output.
-fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
+fn top_ports(d: &craft_db::Design) -> Option<sdc::PortNames> {
     if d.top.is_some() {
         return sc_io::sdc::port_names_from_netlist(d);
     }
-    if let Some(ir) = d.ext::<sc_bit::BitIr>(&sc_bit::BIT) {
+    if let Some(ir) = d.ext::<craft_bit::BitIr>(&craft_bit::BIT) {
         return bit_ports(ir);
     }
-    word_ports(d.ext::<WordIr>(&sc_word::WORD)?)
+    word_ports(d.ext::<WordIr>(&craft_word::WORD)?)
 }
 
 /// The port bits of the top of the Bit IR.
-fn bit_ports(ir: &sc_bit::BitIr) -> Option<sdc::PortNames> {
+fn bit_ports(ir: &craft_bit::BitIr) -> Option<sdc::PortNames> {
     // The top and the scalar ports are the ones the stage `map` writes the netlist with.
     let tops = sc_synth::uninstantiated(ir);
     let [top] = tops.as_slice() else {
@@ -139,9 +139,9 @@ fn bit_ports(ir: &sc_bit::BitIr) -> Option<sdc::PortNames> {
         };
         let full = sdc::PortName::new(name, bit);
         match info.dir {
-            sc_bit::BitPortDir::In => out.inputs.push(full),
-            sc_bit::BitPortDir::Out | sc_bit::BitPortDir::TriOut => out.outputs.push(full),
-            sc_bit::BitPortDir::Inout => {
+            craft_bit::BitPortDir::In => out.inputs.push(full),
+            craft_bit::BitPortDir::Out | craft_bit::BitPortDir::TriOut => out.outputs.push(full),
+            craft_bit::BitPortDir::Inout => {
                 out.inputs.push(full.clone());
                 out.outputs.push(full);
             }
@@ -200,8 +200,8 @@ fn word_ports(ir: &WordIr) -> Option<sdc::PortNames> {
 /// no libraries loaded nothing is checked: they may be loaded later, and the timer reports the
 /// cell when it resolves the command.
 fn driving_cell_checks(
-    libs: Option<&sc_db::LibSet>,
-    cmds: &[sc_db::constraints::Constraint],
+    libs: Option<&craft_db::LibSet>,
+    cmds: &[craft_db::constraints::Constraint],
     src: &[u8],
     file: &str,
 ) -> Vec<Diagnostic> {
@@ -210,7 +210,7 @@ fn driving_cell_checks(
     };
     let mut out = Vec::new();
     for c in cmds {
-        let sc_db::constraints::Cmd::SetDrivingCell {
+        let craft_db::constraints::Cmd::SetDrivingCell {
             lib_cell, library, ..
         } = &c.cmd
         else {
@@ -237,7 +237,7 @@ fn driving_cell_checks(
                     "{file}:{line}: set_driving_cell names library cell `{lib_cell}`, but {why}"
                 ),
             )
-            .at(sc_api::diag::Location::Span {
+            .at(craft_api::diag::Location::Span {
                 file: file.to_owned(),
                 start: c.at.start.into(),
                 end: c.at.end.into(),
@@ -301,20 +301,20 @@ io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
     fn run(&self, ctx: &mut Ctx, p: ReadSdcParams) -> Result<SdcRead, Diagnostic> {
         if p.files.is_empty() {
             return Err(Diagnostic::new(
-                sc_api::diag::API0001,
+                craft_api::diag::API0001,
                 "`files` names no SDC file",
             ));
         }
         if p.mode.as_deref() == Some("") {
             return Err(Diagnostic::new(
-                sc_api::diag::API0001,
+                craft_api::diag::API0001,
                 "`mode` is empty: name the mode or leave it out",
             ));
         }
         let mode = p
             .mode
             .clone()
-            .unwrap_or_else(|| sc_db::constraints::DEFAULT_MODE.to_owned());
+            .unwrap_or_else(|| craft_db::constraints::DEFAULT_MODE.to_owned());
         let snap = ctx.db.snapshot();
         let ports = top_ports(&snap.design);
         let libs = snap.design.libs.clone();
@@ -339,7 +339,7 @@ io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
                 Ok(s) => s,
                 Err(e) => {
                     failure = Some(vec![Diagnostic::new(
-                        sc_format::IO0002,
+                        craft_format::IO0002,
                         format!("cannot read `{file}`: {e}"),
                     )]);
                     break;
@@ -384,7 +384,7 @@ io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
                     }
                     if default_after_modes {
                         notes.push(Diagnostic::new(
-                            sc_db::error::DB0214,
+                            craft_db::error::DB0214,
                             format!(
                                 "{file} is read without a mode and goes to the mode `{mode}`, \
                                  while other modes exist"
@@ -426,13 +426,13 @@ io.read_sdc -files crates/sc-app/help/data/flat.sdc -label constraints
             }
         }
         if failure.is_none() && !p.unresolved.is_empty() {
-            let rows: Vec<sc_db::constraints::Constraint> = p
+            let rows: Vec<craft_db::constraints::Constraint> = p
                 .unresolved
                 .iter()
-                .map(|u| sc_db::constraints::Constraint {
+                .map(|u| craft_db::constraints::Constraint {
                     file: 0,
-                    at: sc_db::constraints::SrcSpan { start: 0, end: 0 },
-                    cmd: sc_db::constraints::Cmd::KnownMissing {
+                    at: craft_db::constraints::SrcSpan { start: 0, end: 0 },
+                    cmd: craft_db::constraints::Cmd::KnownMissing {
                         pattern: u.pattern.clone(),
                         reason: u.reason.clone(),
                     },

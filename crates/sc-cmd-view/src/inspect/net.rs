@@ -1,5 +1,5 @@
-use sc_core::id::{PinId, PortId};
-use sc_db::Design;
+use craft_core::id::{PinId, PortId};
+use craft_db::Design;
 
 use super::{
     Error, Kind, Limits, NetIndex, Page, instance_live, invalid, module_live, net_live, not_found,
@@ -81,7 +81,7 @@ pub(crate) fn endpoint_row(
         let inst = d.pins.inst.get(raw).raw();
         if !*d.pins.alive.get(raw)
             || !instance_live(d, inst)
-            || *d.pins.net.get(raw) != Some(sc_core::id::NetId::new(net))
+            || *d.pins.net.get(raw) != Some(craft_core::id::NetId::new(net))
         {
             return Ok(None);
         }
@@ -102,7 +102,7 @@ pub(crate) fn endpoint_row(
             || !module_live(d, module)
             || d.ports
                 .net_of(PortId::new(raw))
-                .map(sc_core::id::NetId::raw)
+                .map(craft_core::id::NetId::raw)
                 != Some(net)
         {
             return Ok(None);

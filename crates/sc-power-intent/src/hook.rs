@@ -29,9 +29,9 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::hier_name::{self, Form, HierPath};
-use sc_db::{Absorbed, CommitCx, Design, HIER, HierRecord};
+use craft_api::diag::Diagnostic;
+use craft_core::hier_name::{self, Form, HierPath};
+use craft_db::{Absorbed, CommitCx, Design, HIER, HierRecord};
 use sc_upf::intent::{AttrTarget, DesignAttr, PortAttr};
 use sc_upf::{DesignView, ObjectKind, ScopeId, walk_scopes};
 

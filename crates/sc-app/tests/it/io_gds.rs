@@ -16,9 +16,9 @@
 
 use std::io::Read as _;
 
-use sc_core::geom::sideways;
-use sc_core::id::{LibCellId, SegId};
-use sc_db::{MasterRef, RouteKind, SegForm, ViaRef};
+use craft_core::geom::sideways;
+use craft_core::id::{LibCellId, SegId};
+use craft_db::{MasterRef, RouteKind, SegForm, ViaRef};
 use sc_gds::parse::{Element, Library, parse};
 use serde_json::json;
 
@@ -28,7 +28,7 @@ const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed
 pub(crate) const LYT: &str = include_str!("../../../sc-io/testdata/gds/sky130hd.lyt");
 
 pub(crate) struct Setup {
-    pub(crate) ctx: sc_kernel::Ctx,
+    pub(crate) ctx: craft_kernel::Ctx,
     pub(crate) dir: tempfile::TempDir,
     pub(crate) lyt: String,
     pub(crate) cells: String,
@@ -68,7 +68,7 @@ pub(crate) fn setup() -> Setup {
 
 /// A cell stream with one stand-in structure for each master of the library that `keep` takes.
 pub(crate) fn write_cells(
-    ctx: &sc_kernel::Ctx,
+    ctx: &craft_kernel::Ctx,
     dir: &std::path::Path,
     keep: impl Fn(&str) -> bool,
 ) -> String {
@@ -87,7 +87,7 @@ pub(crate) fn write_cells(
 pub(crate) fn write(
     s: &mut Setup,
     name: &str,
-) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
+) -> Result<serde_json::Value, craft_api::diag::Diagnostic> {
     let out = s.dir.path().join(name).display().to_string();
     run(
         &standard(),
@@ -189,10 +189,10 @@ fn the_stream_holds_every_instance_wire_via_and_pin_of_the_tables() {
         // The orientation itself: a mirror of the cell is a reflection, nothing else is.
         let mirrored = matches!(
             orient,
-            sc_core::geom::Orient::FN
-                | sc_core::geom::Orient::FS
-                | sc_core::geom::Orient::FE
-                | sc_core::geom::Orient::FW
+            craft_core::geom::Orient::FN
+                | craft_core::geom::Orient::FS
+                | craft_core::geom::Orient::FE
+                | craft_core::geom::Orient::FW
         );
         assert_eq!(*reflect, mirrored, "{name} {orient:?}");
     }
@@ -295,7 +295,7 @@ fn the_stream_holds_every_instance_wire_via_and_pin_of_the_tables() {
     };
     for i in 0..d.vias.len() {
         if *d.vias.alive.get(i) {
-            let name = via_name(d.vias.row(sc_core::id::ViaId::new(i)).via);
+            let name = via_name(d.vias.row(craft_core::id::ViaId::new(i)).via);
             let st = lib
                 .structures
                 .iter()
@@ -407,7 +407,7 @@ fn the_gzip_file_is_the_stream_in_members_and_the_same_at_any_thread_count() {
         let out = s.dir.path().join(&name).display().to_string();
         let params = json!({"out": out, "layer_map": s.lyt, "cells": [s.cells]});
         let reg = standard();
-        sc_kernel::run_at(threads, || run(&reg, "io.write_gds", &mut s.ctx, params))
+        craft_kernel::run_at(threads, || run(&reg, "io.write_gds", &mut s.ctx, params))
             .unwrap()
             .unwrap();
         bytes.push(std::fs::read(&out).unwrap());
@@ -430,7 +430,7 @@ fn the_gzip_file_is_the_stream_in_members_and_the_same_at_any_thread_count() {
     let reg = standard();
     let out = s.dir.path().join("p8.gds").display().to_string();
     let params = json!({"out": out, "layer_map": s.lyt, "cells": [s.cells]});
-    sc_kernel::run_at(8, || run(&reg, "io.write_gds", &mut s.ctx, params))
+    craft_kernel::run_at(8, || run(&reg, "io.write_gds", &mut s.ctx, params))
         .unwrap()
         .unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), plain);
@@ -444,10 +444,10 @@ fn a_design_without_a_die_outline_layer_or_with_an_unplaced_cell_is_refused() {
     let d = t.design().clone();
     let i = (0..d.insts.len()).find(|&i| *d.insts.alive.get(i)).unwrap();
     t.place(
-        sc_core::id::InstId::new(i),
-        sc_core::geom::Point { x: 0, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Unplaced,
+        craft_core::id::InstId::new(i),
+        craft_core::geom::Point { x: 0, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Unplaced,
     )
     .unwrap();
     let _ = t.commit("test");

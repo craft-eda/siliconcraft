@@ -35,8 +35,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Dbu, Point, Rect};
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Dbu, Point, Rect};
 use sc_drc::antenna::net::{NetInput, Row, check_net};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::antenna::{Kind, violations_of};
@@ -873,7 +873,7 @@ impl Planner<'_, '_> {
             let Some(t) = self.tech.drc.layers.get(usize::from(l)) else {
                 return false;
             };
-            if t.kind != sc_db::library::LayerKind::Routing {
+            if t.kind != craft_db::library::LayerKind::Routing {
                 return false;
             }
             let near = grown(r, t.plain.unwrap_or(0).saturating_sub(1).max(0));

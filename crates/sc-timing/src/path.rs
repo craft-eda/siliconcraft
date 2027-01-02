@@ -40,9 +40,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::FixedScale;
+use craft_api::diag::Diagnostic;
+use craft_db::library::ArcKind as LibArcKind;
+use craft_kernel::FixedScale;
 
 use crate::checks::flop::{Capture, CheckEnv, captures};
 use crate::checks::{EndKind, first_edge};
@@ -415,7 +415,7 @@ type Best = Option<(f64, ArcId, Rf)>;
 
 /// The name of the instance of a pin name, or the name itself for a port.
 fn instance_of(pin: &str) -> String {
-    sc_core::hier_name::split_pin(pin)
+    craft_core::hier_name::split_pin(pin)
         .map_or(pin, |(i, _)| i)
         .to_owned()
 }

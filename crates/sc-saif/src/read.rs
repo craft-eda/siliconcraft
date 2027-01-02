@@ -33,7 +33,7 @@
 //!   goes in parallel, by instance. The model is identical on every run and machine; nothing is
 //!   hashed.
 
-use sc_api::diag::{Code, Diagnostic, Location};
+use craft_api::diag::{Code, Diagnostic, Location};
 
 use crate::codes::{
     SAF0101, SAF0102, SAF0103, SAF0104, SAF0105, SAF0106, SAF0107, SAF0108, SAF0109, SAF0110,
@@ -438,7 +438,7 @@ struct Parser<'a> {
 /// and `SAF0125`). Each has a
 /// span; the message starts with the line.
 pub fn read(data: &[u8], file: &str) -> Result<(Saif, Vec<Diagnostic>), Vec<Diagnostic>> {
-    sc_format::check_len(data, file).map_err(|d| vec![d])?;
+    craft_format::check_len(data, file).map_err(|d| vec![d])?;
     let text = match std::str::from_utf8(data) {
         Ok(t) => t,
         Err(e) => {
@@ -563,7 +563,7 @@ impl<'a> Parser<'a> {
                     .detail
                     .as_ref()
                     .map_or_else(String::new, |d| format!(" (first: `{d}`)"));
-                let msg = format!("{} of {what}{first}", sc_api::coverage::times(c.count));
+                let msg = format!("{} of {what}{first}", craft_api::coverage::times(c.count));
                 Some((code, pos, msg))
             })
             .collect();

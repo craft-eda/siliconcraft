@@ -7,11 +7,11 @@
     reason = "test code"
 )]
 
-use sc_api::knob::{KnobValue, Knobs};
+use craft_api::knob::{KnobValue, Knobs};
+use craft_core::id::InstId;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::{Ctx, run_at};
 use sc_app::Registry;
-use sc_core::id::InstId;
-use sc_db::{MasterRef, PlaceStatus};
-use sc_kernel::{Ctx, run_at};
 use sc_opt::trial::{trial_budget, trial_placement};
 use sc_synth::WireTrialKnobs;
 use serde_json::json;
@@ -141,7 +141,7 @@ fn the_tap_cells_of_the_trial_are_blockages_of_its_floorplan() {
 /// A library of sky130 hd and one block `tblock` of 40 by 54.4 um (twenty rows), with an input
 /// pin `A`.
 fn sclib_with_block(reg: &Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -225,7 +225,7 @@ fn the_trial_taps_go_in_after_the_macros_are_placed() {
 /// (before the solver), and the count is not lost.
 /// A library of sky130 hd and a signal pad `tpad` of `size` by `size` um with the pin `PAD`.
 fn sclib_with_pad(reg: &Registry, dir: &std::path::Path, size: u32) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -307,7 +307,7 @@ fn the_trial_places_pads_as_movable_objects_with_a_note() {
 /// with `TIM0401` on the net of a pad.
 #[test]
 fn a_pad_pin_has_a_location_in_the_trial_and_the_placed_timer_does_not_stop() {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let lib = sclib_with_pad(&reg, dir.path(), 40);
@@ -379,7 +379,7 @@ fn a_pad_larger_than_the_core_is_a_point_of_the_trial() {
     }
     assert_eq!(pads, 2);
     // In the model of the trial the pad has no size, and its pin is at the point.
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (model, _) = sc_place::model::PlaceModel::build_overlay(&snap, &t.overlay, &job).unwrap();
     let mut found = 0;
     for (k, name) in model.objs.name.iter().enumerate() {
@@ -392,7 +392,7 @@ fn a_pad_larger_than_the_core_is_a_point_of_the_trial() {
         let slots: Vec<u32> = model.obj_pins.row(k).to_vec();
         assert!(!slots.is_empty(), "{name} has no pin");
         for slot in slots {
-            let off = model.pin_off2(k, slot as usize, sc_core::geom::Orient::N);
+            let off = model.pin_off2(k, slot as usize, craft_core::geom::Orient::N);
             assert_eq!(off, [0, 0], "the pin of {name} is at the point");
         }
     }
@@ -786,9 +786,9 @@ fn many_macros_legalise_in_trial_even_when_sa_alone_would_leave_overlap() {
             && matches!(*d.insts.master.get(i), MasterRef::LibCell(c) if libs.master(c).name == "tblock")
         {
             let pl = t1.overlay.inst_place(InstId::new(i)).unwrap();
-            let b = sc_core::geom::Rect {
+            let b = craft_core::geom::Rect {
                 lo: pl.at,
-                hi: sc_core::geom::Point {
+                hi: craft_core::geom::Point {
                     x: pl.at.x + 40_000,
                     y: pl.at.y + 54_400,
                 },

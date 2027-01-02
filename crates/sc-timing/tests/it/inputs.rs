@@ -18,12 +18,12 @@ use crate::common;
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::InstId;
-use sc_db::library::{ArcKind, Sense};
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::InstId;
+use craft_db::library::{ArcKind, Sense};
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::delay::{ArcRec, DelayMode, PackedLib, calc, out_edges};
 use sc_timing::{El, PathFilter, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
@@ -86,10 +86,10 @@ impl Spec {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let mut nets = std::collections::BTreeMap::new();
-        let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+        let mut net = |t: &mut craft_db::Txn<'_>, n: &str| {
             *nets
                 .entry(n.to_owned())
-                .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+                .or_insert_with(|| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
         };
         for (name, dir, n, at) in &self.ports {
             let id = net(&mut t, n);
@@ -108,7 +108,7 @@ impl Spec {
         for (name, cell, pins, at) in &self.insts {
             let id = libs.cell(cell).unwrap_or_else(|| panic!("no cell {cell}"));
             let inst = t
-                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
+                .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
                 .unwrap();
             for (p, n) in pins {
                 let nid = net(&mut t, n);
@@ -417,7 +417,7 @@ fn source(path: &str, bytes: &[u8]) -> SourceFile {
 fn with_aux() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let tlef = std::fs::read(dir.join("sky130_fd_sc_hd__nom.tlef")).unwrap();
         let inputs = LibInputs {
             liberty: source("aux.lib", aux_liberty().as_bytes()),

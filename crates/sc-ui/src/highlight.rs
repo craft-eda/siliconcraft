@@ -24,7 +24,7 @@ pub fn from_endpoints(net: u32, endpoints: &[Endpoint]) -> Highlight {
         rects: rects.into_iter().collect(),
         ends: endpoints
             .iter()
-            .map(|e| sc_core::hier_name::object(&e.owner.name, &e.name))
+            .map(|e| craft_core::hier_name::object(&e.owner.name, &e.name))
             .collect(),
     }
 }

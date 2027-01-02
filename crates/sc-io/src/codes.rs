@@ -1,9 +1,9 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
+pub(crate) use craft_verilog::codes::{VLG0005, VLG0006};
 pub(crate) use sc_gds::codes::{GDS0004, GDS0007, GDS0010};
-pub(crate) use sc_verilog::codes::{VLG0005, VLG0006};
 
 /// A node in a Bookshelf `.nets` or `.pl` file that `.nodes` does not list.
 pub const BKS0101: Code = Code::error("BKS0101");
@@ -892,7 +892,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0217,
         summary: "wire width cannot be written in DEF 5.8",
-        explanation: "A regular wire is not as wide as the default width of its layer. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
+        explanation: "A regular wire is not as wide as the default width of its layer and direction. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
     },
     CodeInfo {
         code: DEF0218,

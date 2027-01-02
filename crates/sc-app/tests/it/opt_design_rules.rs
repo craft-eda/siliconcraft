@@ -12,10 +12,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_core::id::InstId;
-use sc_db::Design;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_core::id::InstId;
+use craft_db::Design;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::opt_buffer::{BUF, INV, setup_with};
@@ -67,7 +67,7 @@ pub(super) fn place(reg: &sc_app::Registry, c: &mut Ctx) {
     // The cases are pinned at the packed placement of the density 1.
     c.env.knobs.insert(
         "place.global.target_density".to_owned(),
-        sc_api::knob::KnobValue::Float(1.0),
+        craft_api::knob::KnobValue::Float(1.0),
     );
     call(reg, c, "place.global", json!({"init": "center"})).unwrap();
 }
@@ -85,7 +85,7 @@ fn rules(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, extra: &Value) -> 
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
     }
-    let out = sc_kernel::run_at(threads, || call(reg, c, "optimize", p))
+    let out = craft_kernel::run_at(threads, || call(reg, c, "optimize", p))
         .unwrap()
         .unwrap_or_else(|e| panic!("optimize: {}: {}", e.code().as_str(), e.message));
     out["phases"][0]["design_rules"].clone()

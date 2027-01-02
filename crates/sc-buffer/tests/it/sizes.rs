@@ -1,12 +1,12 @@
 //! The strictly larger cells that can stand for a cell.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use craft_core::id::LibCellId;
 use sc_buffer::Sizes;
-use sc_core::id::LibCellId;
 
 use crate::common::{cell, libset};
 
-fn names(libs: &sc_db::LibSet, ids: impl Iterator<Item = LibCellId>) -> Vec<String> {
+fn names(libs: &craft_db::LibSet, ids: impl Iterator<Item = LibCellId>) -> Vec<String> {
     ids.map(|i| libs.master(i).name.clone()).collect()
 }
 

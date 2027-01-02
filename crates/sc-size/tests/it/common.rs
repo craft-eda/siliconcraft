@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_db::library::{Master, MasterClass, PinDirection};
-use sc_db::{LibSet, LoadedLib};
+use craft_db::library::{Master, MasterClass, PinDirection};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_size::Member;
 
@@ -19,7 +19,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -59,7 +59,7 @@ pub fn groups() -> Vec<Vec<u32>> {
     let mut reps: Vec<u32> = Vec::new();
     let mut out: Vec<Vec<u32>> = Vec::new();
     for i in 0..libs.cell_count() {
-        let id = sc_core::id::LibCellId::new(i);
+        let id = craft_core::id::LibCellId::new(i);
         let m = libs.master(id);
         let ok = m.class == MasterClass::Core
             && !m.estimated
@@ -74,7 +74,7 @@ pub fn groups() -> Vec<Vec<u32>> {
         }
         let hit = reps
             .iter()
-            .position(|&r| compatible(libs.master(sc_core::id::LibCellId::new(r)), m));
+            .position(|&r| compatible(libs.master(craft_core::id::LibCellId::new(r)), m));
         if let Some(g) = hit {
             out[g].push(i);
         } else {
@@ -88,7 +88,7 @@ pub fn groups() -> Vec<Vec<u32>> {
 /// The masters of a list of cell IDs.
 pub fn masters(ids: &[u32]) -> Vec<(u32, &'static Master)> {
     ids.iter()
-        .map(|&i| (i, sky130().master(sc_core::id::LibCellId::new(i))))
+        .map(|&i| (i, sky130().master(craft_core::id::LibCellId::new(i))))
         .collect()
 }
 

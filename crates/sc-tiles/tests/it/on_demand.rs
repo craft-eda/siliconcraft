@@ -1,6 +1,6 @@
 //! Tiles that are built when they are asked for, against those of the whole pyramid.
 
-use sc_db::Design;
+use craft_db::Design;
 use sc_tiles::{
     Archive, BuildOptions, Kind, Layer, Limits, Meta, Spill, Survey, Tile, TileBlobs, TileId,
     build, build_tiles, build_tiles_with, decode,
@@ -45,9 +45,10 @@ fn overlaps(side: i32) -> Design {
     };
     let near = side.min(20_000);
     design_with(|t, net| {
-        let hi = sc_core::geom::Point { x: side, y: side };
-        let lo = sc_core::geom::Point { x: 0, y: 0 };
-        t.set_die(Some(sc_core::geom::Rect::new(lo, hi))).unwrap();
+        let hi = craft_core::geom::Point { x: side, y: side };
+        let lo = craft_core::geom::Point { x: 0, y: 0 };
+        t.set_die(Some(craft_core::geom::Rect::new(lo, hi)))
+            .unwrap();
         for i in 0..1500 {
             let layer = if i % 2 == 0 { MET1 } else { MET2 };
             let (x, y) = (next(near / 2), next(near / 2));

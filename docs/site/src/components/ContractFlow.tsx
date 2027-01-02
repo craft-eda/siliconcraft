@@ -1,4 +1,4 @@
-// Step contracts (`crates/sc-app/src/contract.rs`, `crates/sc-api/src/fact.rs`). The table is a
+// Step contracts (`crates/sc-app/src/contract.rs`, `crates/craft-api/src/fact.rs`). The table is a
 // flow of eight steps in a chain; each row holds the contract that the command declares in its
 // `CommandMeta::with_facts` (lib.load in sc-cmd-io library.rs, io.read_verilog in sc-cmd-io verilog.rs, io.read_sdc
 // in sc-cmd-io sdc.rs, floorplan.init in floorplan.rs, place.global in place/global.rs, place.legalize

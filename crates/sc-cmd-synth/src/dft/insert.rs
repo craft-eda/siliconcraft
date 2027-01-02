@@ -5,12 +5,12 @@
 //! names of the test ports are the `scan_ports` of `synthesize`; the numbers and choices are the
 //! knobs `dft.chains`, `dft.max_length`, `dft.mix`, `dft.gate_test_enable` and `dft.reset_fix`.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
+use craft_pass::{NoCheck, run_pass};
 use sc_dft::ScanRecord;
-use sc_kernel::Ctx;
-use sc_pass::{NoCheck, run_pass};
 use sc_synth::{Scan, ScanPorts, with_subject};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -150,7 +150,7 @@ impl Command<Ctx> for ScanCmd {
             ));
         };
         let after = ctx.db.snapshot();
-        let name = |d: &sc_db::Design, p: sc_core::id::PortId| d.port_names(p.raw()).0;
+        let name = |d: &craft_db::Design, p: craft_core::id::PortId| d.port_names(p.raw()).0;
         let unscanned: Vec<UnscannedOut> = rules
             .classes
             .iter()

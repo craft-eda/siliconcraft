@@ -36,7 +36,7 @@ pub use net::{Endpoint, net_endpoints, net_endpoints_in};
 pub use properties::{Properties, instance_rect, properties};
 pub use shapes::{NetShapeRow, NetShapes, net_shapes};
 
-use sc_db::Design;
+use craft_db::Design;
 
 /// Largest page and longest name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

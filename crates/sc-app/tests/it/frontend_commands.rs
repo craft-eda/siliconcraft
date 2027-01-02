@@ -12,33 +12,33 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sc_api::command::{CommandKind, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::command::{CommandKind, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, SYNTH_CONTRACTS};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_cmd_base::BuildId;
+use craft_db::checkpoint::Reader;
+use craft_db::{Db, Design};
+use craft_frontend::exchange::build::ExBuilder;
+use craft_frontend::exchange::bundle::CompilationUnit;
+use craft_frontend::exchange::model::{Edge, Exchange, ProcKind, UnaryOp};
+use craft_frontend::exchange::write;
+use craft_frontend::rtl::{FileKind, RTL, Rtl};
+use craft_kernel::Ctx;
+use craft_word::{Role, WORD, WORD_GOLDEN, WordIr};
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute};
-use sc_cmd_base::BuildId;
-use sc_db::checkpoint::Reader;
-use sc_db::{Db, Design};
-use sc_frontend::exchange::build::ExBuilder;
-use sc_frontend::exchange::bundle::CompilationUnit;
-use sc_frontend::exchange::model::{Edge, Exchange, ProcKind, UnaryOp};
-use sc_frontend::exchange::write;
-use sc_frontend::rtl::{FileKind, RTL, Rtl};
-use sc_kernel::Ctx;
-use sc_word::{Role, WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
 fn frontend_tests() -> String {
-    format!("{}/../sc-frontend/tests", crate::manifest_dir())
+    format!("{}/../craft-frontend/tests", crate::manifest_dir())
 }
 fn sv() -> String {
     format!(
-        "{}/../sc-frontend/tests/rtl/ff_async_reset.sv",
+        "{}/../craft-frontend/tests/rtl/ff_async_reset.sv",
         crate::manifest_dir()
     )
 }
@@ -52,12 +52,12 @@ fn registry() -> Arc<Registry> {
 }
 
 /// The workers file that pins the fake slang worker.
-fn workers(dir: &Path) -> sc_worker::Workers {
+fn workers(dir: &Path) -> craft_worker::Workers {
     workers_at(dir, FAKE)
 }
 
 /// The workers file that pins the executable `bin` as `slang`.
-fn workers_at(dir: &Path, bin: &str) -> sc_worker::Workers {
+fn workers_at(dir: &Path, bin: &str) -> craft_worker::Workers {
     let digest = blake3::hash(&std::fs::read(bin).unwrap())
         .to_hex()
         .to_string();
@@ -67,18 +67,21 @@ fn workers_at(dir: &Path, bin: &str) -> sc_worker::Workers {
         "workers": {"slang": {"path": bin, "version": "fake", "blake3": digest}}
     });
     std::fs::write(&manifest, text.to_string()).unwrap();
-    sc_worker::Workers::from_manifest(&manifest).unwrap()
+    craft_worker::Workers::from_manifest(&manifest).unwrap()
 }
 
 /// A context with the default knob values, and the workers and a scratch folder if given.
-fn ctx(reg: &Registry, with: Option<(&sc_worker::Workers, &Path)>) -> Ctx {
+fn ctx(reg: &Registry, with: Option<(&craft_worker::Workers, &Path)>) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     if let Some((w, scratch)) = with {
         c.env.provided.put(Arc::new(w.clone()));
@@ -840,16 +843,16 @@ fn elaborate_through_fake_worker() {
     // The frontend golden with the register controls taken: the hold of `q` is its enable.
     assert_eq!(out["ops"], 12);
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
-    let (front, _) = sc_word::text::parse_with(
+    let printed = craft_word::print(word_of(&d), &d);
+    let (front, _) = craft_word::text::parse_with(
         &golden,
         "golden.word",
-        &mut sc_word::text::Detached::default(),
+        &mut craft_word::text::Detached::default(),
     )
     .unwrap();
     let (taken, counts) = sc_synth::ff_extract(&front).unwrap();
     assert_eq!((counts.registers, counts.holds), (1, 1));
-    assert_eq!(printed, sc_word::print(&taken, &d));
+    assert_eq!(printed, craft_word::print(&taken, &d));
     assert!(printed.contains("en %2 rst async"), "{printed}");
     assert!(
         !printed.contains(dir.path().to_str().unwrap()),
@@ -1021,7 +1024,7 @@ fn lowering_errors_fail_with_their_codes() {
     // An exchange that lowers to RTL0302 (`wait`) fails the command with that code and
     // leaves the design as it was.
     let mut b = ExBuilder::new();
-    b.construct("statement", "wait", sc_frontend::exchange::build::span());
+    b.construct("statement", "wait", craft_frontend::exchange::build::span());
     b.module("ff").done();
     let ex = b.finish(&[0]);
     let reg = registry();
@@ -1066,7 +1069,7 @@ fn a_cycle_through_an_instance_is_wrd0104_with_the_self_checks_off() {
     m.done();
     let mut m = b.module("top");
     let q = m.output("q", t1);
-    let w = m.var("w", sc_frontend::exchange::model::VarKind::Wire, t1);
+    let w = m.var("w", craft_frontend::exchange::model::VarKind::Wire, t1);
     let (rw, rw2) = (m.refv(w), m.refv(w));
     m.inst("u", 0, &[Some(rw), Some(rw2)]);
     let (lq, rw3) = (m.refv(q), m.refv(w));
@@ -1198,7 +1201,11 @@ fn elaborate_without_rtl_top_or_bad_parameter() {
 fn elaborate_warnings_and_notes_are_emitted() {
     // A `$display` is ignored with the note RTL0301, which reaches the step.
     let mut b = ExBuilder::new();
-    b.construct("system", "$display", sc_frontend::exchange::build::span());
+    b.construct(
+        "system",
+        "$display",
+        craft_frontend::exchange::build::span(),
+    );
     b.module("ff").done();
     let ex = b.finish(&[0]);
     let reg = registry();
@@ -1239,13 +1246,13 @@ fn gated_exchange() -> Exchange {
 }
 
 /// The sky130 high-density library as a library set, built from the fetched files.
-fn sky130(dir: &Path) -> sc_db::LibSet {
+fn sky130(dir: &Path) -> craft_db::LibSet {
     use sc_libbuild::{LibInputs, SourceFile, build};
     let file = |p: &Path| SourceFile {
         bytes: std::fs::read(p).unwrap(),
         path: p.display().to_string(),
     };
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -1260,7 +1267,7 @@ fn sky130(dir: &Path) -> sc_db::LibSet {
     let built = build(&inputs, "test").unwrap();
     let path = dir.join("hd.sclib");
     std::fs::write(&path, &built.bytes).unwrap();
-    sc_db::LibSet::load("tt", &[path.display().to_string()]).unwrap()
+    craft_db::LibSet::load("tt", &[path.display().to_string()]).unwrap()
 }
 
 #[test]
@@ -1309,7 +1316,7 @@ fn run_flow(
     dir: &Path,
     name: &str,
     flow: &str,
-    w: &sc_worker::Workers,
+    w: &craft_worker::Workers,
     from: Option<&str>,
     input: Option<&str>,
 ) -> (sc_app::session::RunReport, PathBuf) {
@@ -1350,7 +1357,7 @@ fn flow_for(dir: &Path, exchange: &[u8]) -> String {
     .concat()
 }
 
-fn checkpoint_design(run: &Path, step: &str) -> (Db, sc_api::fact::FactSet) {
+fn checkpoint_design(run: &Path, step: &str) -> (Db, craft_api::fact::FactSet) {
     let scratch = tempfile::tempdir().unwrap();
     let r = Reader::open_copy(
         &run.join(format!("checkpoints/{step}.sckpt")),
@@ -1564,7 +1571,7 @@ fn resume_elaborate(
     dir: &Path,
     name: &str,
     flow: &str,
-    w: &sc_worker::Workers,
+    w: &craft_worker::Workers,
 ) -> Result<(), String> {
     let reg = registry();
     let r = execute(
@@ -1765,14 +1772,14 @@ fn elaborate_vhdl_needs_no_worker() {
     assert_eq!(out["tops"], json!(["counter"]));
     assert_eq!(emitted(&mut c), []);
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     // The enable and the asynchronous reset are on the register.
     let line = |l: &&str| l.contains("reg \"cnt[5:0]\"");
     let register = printed.lines().find(line).unwrap();
     assert!(register.contains(" en %"), "{register}");
     assert!(register.contains(" rst async "), "{register}");
     let bundle = d
-        .ext::<sc_frontend::elab_bundle::ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+        .ext::<craft_frontend::elab_bundle::ElabBundle>(&craft_frontend::elab_bundle::ELAB_BUNDLE)
         .unwrap()
         .bytes();
     let bundle = String::from_utf8(bundle).unwrap();
@@ -1859,7 +1866,7 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
         .to_string(),
     )
     .unwrap();
-    let w = sc_worker::Workers::from_manifest(&manifest).unwrap();
+    let w = craft_worker::Workers::from_manifest(&manifest).unwrap();
 
     // Direction 1: SystemVerilog top instantiating two VHDL submodules.
     let scratch1 = dir.path().join("scratch1");
@@ -1893,7 +1900,7 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
     assert_eq!(out["instances"], 2);
     assert_eq!(out["tops"], json!(["library_cell"]));
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     assert!(
         printed.contains("inst \"nand2_x1\" \"u_nand\""),
         "{printed}"
@@ -1929,7 +1936,7 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
     assert_eq!(out2["instances"], 1);
     assert_eq!(out2["tops"], json!(["vhdl_top_sv_sub"]));
     let d2 = design(&c2);
-    let printed2 = sc_word::print(word_of(&d2), &d2);
+    let printed2 = craft_word::print(word_of(&d2), &d2);
     assert!(printed2.contains("module \"ff_async_reset\""), "{printed2}");
     assert!(
         printed2.contains("inst \"ff_async_reset\" \"u_ff\""),
@@ -1967,9 +1974,9 @@ fn astli_ctx(reg: &Registry, dir: &Path, sources: &[(&str, &str)]) -> Ctx {
 /// The code, the message and the text of the span of each diagnostic, in `text`.
 fn shown<'a>(diags: &'a [Diagnostic], text: &'a str) -> Vec<(&'a str, &'a str, &'a str)> {
     let at = |d: &Diagnostic| match d.locations.first() {
-        Some(sc_api::diag::Location::Span { file, start, end }) => {
+        Some(craft_api::diag::Location::Span { file, start, end }) => {
             assert_eq!(file, "R/t.sv");
-            &text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            &text[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
         }
         _ => "",
     };
@@ -1998,13 +2005,13 @@ fn elaborate_with_astli_needs_no_worker() {
     assert_eq!(out["modules"], 1);
     assert_eq!(out["tops"], json!(["ff_async_reset"]));
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     // The passes of the command ran: the hold of the register is its enable.
     assert!(printed.contains(" rst async"), "{printed}");
     assert!(printed.contains(" en %"), "{printed}");
     assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_some());
     let bundle = d
-        .ext::<sc_frontend::elab_bundle::ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+        .ext::<craft_frontend::elab_bundle::ElabBundle>(&craft_frontend::elab_bundle::ELAB_BUNDLE)
         .unwrap()
         .bytes();
     let bundle = String::from_utf8(bundle.clone()).unwrap();
@@ -2031,9 +2038,9 @@ endmodule
     let out = call(&reg, &mut c, "elaborate", params).unwrap();
     assert_eq!(out["modules"], 3);
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     assert!(printed.contains(r#"input "x" : i5"#), "{printed}");
-    let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let record = d.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
     let sets = record.parameter_sets();
     assert_eq!(sets.len(), 1, "{sets:?}");
     assert_eq!(sets[0].1, "a");
@@ -2163,7 +2170,7 @@ fn a_design_that_astli_does_not_read_is_refused() {
 #[test]
 fn elaborate_with_astli_binds_library_cells() {
     use crate::pin_role_users::{lib_set, master, pin};
-    use sc_db::library::PinDirection::{Input, Output};
+    use craft_db::library::PinDirection::{Input, Output};
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
     let text = "extern module BUF (input logic A, output logic Y);
@@ -2216,7 +2223,7 @@ endmodule
     assert_eq!(unused.len(), 1, "{all:?}");
     assert!(unused[0].contains("`gone`"), "{unused:?}");
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     for (cell, instance) in [("INV", "u_inv"), ("BUF", "u_buf"), ("SRAM4", "u_mem")] {
         let inst = format!("inst \"{cell}\" \"{instance}\"");
         assert!(printed.contains(&inst), "{printed}");
@@ -2232,7 +2239,7 @@ endmodule
 #[test]
 fn elaborate_with_astli_joins_pads() {
     use crate::pin_role_users::{lib_set, master, pin};
-    use sc_db::library::PinDirection::{Inout, Output};
+    use craft_db::library::PinDirection::{Inout, Output};
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
     let text = "module wrap (input wire pad, output logic y);
@@ -2256,7 +2263,7 @@ endmodule
     let message = "port `pad` of module `wrap` is declared input and is on a pad wire (an `inout` pin); it is lowered as an `inout` port";
     assert_eq!(shown(&notes, text), [("RTL0279", message, "pad")]);
     let d = design(&c);
-    let printed = sc_word::print(word_of(&d), &d);
+    let printed = craft_word::print(word_of(&d), &d);
     for entry in [
         "attach \"pad\" port \"pad\" 0..1, pin \"u_pad\" \"IO\" 0..1",
         "attach \"io[1]\" port \"io\" 1..2, pin \"u[1]\" \"pad\" 0..1",
@@ -2299,7 +2306,7 @@ fn what_astli_does_with_the_settings_of_read_and_slang() {
         let notes = all.iter().filter(|d| d.code().as_str() == "RTL0446");
         let notes: Vec<String> = notes.map(|d| d.message.clone()).collect();
         let d = design(&c);
-        (sc_word::print(word_of(&d), &d), notes)
+        (craft_word::print(word_of(&d), &d), notes)
     };
     let (plain, notes) = run(&[]);
     assert!(plain.contains(" not %"), "{plain}");

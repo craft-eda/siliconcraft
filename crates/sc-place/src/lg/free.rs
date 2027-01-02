@@ -10,9 +10,9 @@
 
 #![allow(clippy::many_single_char_names, reason = "coordinates")]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Orient;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Orient;
+use craft_core::geom::Point;
 
 use super::segments::{Blk, Layout};
 use super::{blk, is_tall};

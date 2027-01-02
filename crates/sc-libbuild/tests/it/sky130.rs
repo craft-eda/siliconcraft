@@ -3,9 +3,9 @@
 
 use std::sync::OnceLock;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::geom::Point;
-use sc_db::library::format::decode;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::geom::Point;
+use craft_db::library::format::decode;
 use sc_libbuild::{Built, FitKnobs, IO0002, LibInputs, SourceFile, build, build_files, build_with};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -20,7 +20,7 @@ fn inputs() -> LibInputs {
 }
 
 fn inputs_of(liberty: &str) -> LibInputs {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -85,10 +85,10 @@ fn close(a: f64, b: f64) -> bool {
 
 #[test]
 fn compiled_inv_power_equals_liberty() {
-    use sc_db::library::{FnVar, Function, LeakageState, TableVar};
-    let dir = sc_testdata::sky130_hd();
+    use craft_db::library::{FnVar, Function, LeakageState, TableVar};
+    let dir = craft_testdata::sky130_hd();
     let bytes = std::fs::read(dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")).unwrap();
-    let src = sc_liberty::read(&bytes, "sky130.lib").unwrap().0;
+    let src = craft_liberty::read(&bytes, "sky130.lib").unwrap().0;
     let cell = src
         .cells
         .iter()
@@ -184,7 +184,7 @@ fn sky130_diagnostics() {
         ("LEF0003", Note, 7),
         ("LEF0011", Note, 1),
         ("LEF0012", Note, 1),
-        ("LIB0005", Note, 28),
+        ("LIB0005", Note, 27),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -240,8 +240,8 @@ fn sky130_wire_loads_are_read() {
 /// and the layer rules, in DBU.
 #[test]
 fn sky130_vias_and_rules() {
-    use sc_core::geom::Rect;
-    use sc_db::library::{EnclosureSide, SpacingRule, SpacingTable};
+    use craft_core::geom::Rect;
+    use craft_db::library::{EnclosureSide, SpacingRule, SpacingTable};
     let lib = &built().library;
     let r = &lib.route;
     assert_eq!(r.vias.len(), 25);
@@ -249,7 +249,7 @@ fn sky130_vias_and_rules() {
     assert_eq!(r.layers.len(), lib.layers.len());
     let layer = |n: &str| {
         let i = lib.layers.iter().position(|l| l.name == n).unwrap();
-        sc_core::id::LayerId::new(u32::try_from(i).unwrap())
+        craft_core::id::LayerId::new(u32::try_from(i).unwrap())
     };
     let v = &r.vias[0];
     assert_eq!(v.name, "L1M1_PR");
@@ -315,7 +315,7 @@ fn sky130_vias_and_rules() {
 #[test]
 fn sky130_unhonoured_rules_are_warned() {
     let lib = &built().library;
-    let warnings = sc_db::library::unhonoured_rule_warnings(lib);
+    let warnings = craft_db::library::unhonoured_rule_warnings(lib);
     assert!(
         warnings
             .iter()
@@ -430,7 +430,7 @@ fn cell_paths() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn build_files_round_trip() {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let i = inputs();
     let cells: Vec<std::path::PathBuf> =
         i.cell_lefs.iter().map(|f| f.path.clone().into()).collect();
@@ -474,7 +474,7 @@ fn build_files_round_trip() {
 
 #[test]
 fn build_files_missing_input() {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let missing = dir.join("no-such.lef");
     let err = build_files(
         &dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
@@ -492,7 +492,7 @@ fn build_files_missing_input() {
 
 #[test]
 fn build_files_unwritable_output() {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let out = std::env::temp_dir()
         .join("sc-libbuild-no-such-dir")
         .join("x.sclib");
@@ -538,7 +538,7 @@ fn sky130_thresholds_and_units_are_read() {
             .masters
             .iter()
             .flat_map(|m| &m.pins)
-            .all(|p| p.thresholds == sc_db::library::PinThresholds::default())
+            .all(|p| p.thresholds == craft_db::library::PinThresholds::default())
     );
     assert!(
         b.diags.iter().all(|d| d.code().as_str() != "LB0050"),
@@ -557,8 +557,9 @@ fn sky130_thresholds_and_units_are_read() {
 /// and with the routing spacing tables of the layer rules (an empty list on every sky130 layer),
 /// and with the area rules of the layer rules (again empty on every sky130 layer),
 /// and with the line end enclosure rules of the layer rules (again empty on every sky130 layer),
-/// and with the adjacent cut rules of the layer rules (again empty on every sky130 layer).
-const SKY130_BODY_DIGEST: &str = "c380968999cc2787d41beef9cc3f87815530402cb4b1cfe8ece18e468d72b201";
+/// and with the adjacent cut rules of the layer rules (again empty on every sky130 layer), and
+/// with the ports of pins that must be joined (an empty list on every sky130 pin).
+const SKY130_BODY_DIGEST: &str = "146daa38a635cd1da929191451a881ba3beea587fb23c95d044941cba724b8ce";
 
 #[test]
 fn sky130_body_digest_is_pinned() {
@@ -646,7 +647,7 @@ fn fit_summary_of_sky130() {
 /// The slow and fast Liberty files of the kit build, and their cells are those of `tt`.
 #[test]
 fn sky130_ss_and_ff_build() {
-    let names = |lib: &sc_db::library::Library| -> Vec<String> {
+    let names = |lib: &craft_db::library::Library| -> Vec<String> {
         lib.masters.iter().map(|m| m.name.clone()).collect()
     };
     let tt = names(&built().library);
@@ -684,7 +685,7 @@ fn sky130_ss_and_ff_build() {
 /// Liberty `ff` group; a flop with one control, or none, stores none.
 #[test]
 fn flops_with_clear_and_preset_keep_their_clear_preset_values() {
-    use sc_db::library::ClearPresetValue::{High, Low};
+    use craft_db::library::ClearPresetValue::{High, Low};
     let b = built();
     let seq = |name: &str| {
         b.library

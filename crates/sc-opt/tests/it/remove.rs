@@ -7,11 +7,11 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Orient;
-use sc_core::id::InstId;
-use sc_db::view::{ViewOpts, view};
-use sc_db::{Design, InstOrigin, MasterRef, PlaceStatus, PortDir, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Orient;
+use craft_core::id::InstId;
+use craft_db::view::{ViewOpts, view};
+use craft_db::{Design, InstOrigin, MasterRef, PlaceStatus, PortDir, Txn};
 use sc_opt::remove::{self, Keep, RemovePlan};
 use sc_opt::{BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, apply};
 
@@ -57,7 +57,7 @@ fn with_tree() -> (Flat, Design) {
         &[plan],
         &[],
         InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let _ = t.commit("tree");
@@ -286,7 +286,7 @@ fn a_tree_that_reaches_a_module_input_collapses_too() {
     // A module `m` with one input port, and its one instance on a leaf net of the tree.
     let mut t = f.w.db.begin();
     let m = t.add_module("m");
-    let inner = t.add_net(sc_db::ROOT_SCOPE, "i", m).unwrap();
+    let inner = t.add_net(craft_db::ROOT_SCOPE, "i", m).unwrap();
     crate::common::port(&mut t, m, "a", PortDir::Input, inner);
     crate::common::sub(&mut t, f.top, "u", m, &[("a", leaf)]);
     let _ = t.commit("module");
@@ -391,14 +391,14 @@ fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
     let mut t = f.w.db.begin();
     let region = t.add_dp_region_with(
         "add",
-        sc_db::ArithRecord {
-            kind: sc_db::ArithKind::Add,
+        craft_db::ArithRecord {
+            kind: craft_db::ArithKind::Add,
             width: 1,
             parent: None,
             arch: 0,
         },
     );
-    t.set_dp_ports(region, vec![(sc_db::Role::Sum(0), Some(gone), false)])
+    t.set_dp_ports(region, vec![(craft_db::Role::Sum(0), Some(gone), false)])
         .unwrap();
     let _ = t.commit("mark");
     let _ = d;
@@ -419,10 +419,10 @@ fn a_removed_net_that_is_a_role_net_dissolves_its_region_with_a_note() {
 fn a_dissolved_region_with_an_extension_tag_passes_the_check() {
     use std::sync::Arc;
 
-    use sc_core::id::DpRegionId;
-    use sc_db::checkpoint::CheckpointError;
-    use sc_db::checkpoint::sections::RawSection;
-    use sc_db::{ExtReader, Extension, ExtensionDef};
+    use craft_core::id::DpRegionId;
+    use craft_db::checkpoint::CheckpointError;
+    use craft_db::checkpoint::sections::RawSection;
+    use craft_db::{ExtReader, Extension, ExtensionDef};
 
     fn load(_: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         unreachable!("never written")
@@ -462,14 +462,14 @@ fn a_dissolved_region_with_an_extension_tag_passes_the_check() {
     let mut t = f.w.db.begin();
     let region = t.add_dp_region_with(
         "add",
-        sc_db::ArithRecord {
-            kind: sc_db::ArithKind::Add,
+        craft_db::ArithRecord {
+            kind: craft_db::ArithKind::Add,
             width: 1,
             parent: None,
             arch: 0,
         },
     );
-    t.set_dp_ports(region, vec![(sc_db::Role::Sum(0), Some(gone), false)])
+    t.set_dp_ports(region, vec![(craft_db::Role::Sum(0), Some(gone), false)])
         .unwrap();
     t.set_extension(Arc::new(Tagged(Some(region)))).unwrap();
     let _ = t.commit("mark");
@@ -579,7 +579,7 @@ fn the_tree_rules_and_the_planner_agree() {
 /// holds those drops.
 #[test]
 fn a_removal_on_a_net_with_stored_parasitics_passes_the_check() {
-    use sc_db::parasitics::{RcNet, RcNode};
+    use craft_db::parasitics::{RcNet, RcNode};
     let (mut f, _) = with_tree();
     let snap = f.w.db.snapshot();
     let corner = snap.design.corners[0].rc.clone();
@@ -590,7 +590,7 @@ fn a_removal_on_a_net_with_stored_parasitics_passes_the_check() {
     ];
     let node = |p, x| RcNode {
         pin: Some(p),
-        at: sc_core::geom::Point { x, y: 0 },
+        at: craft_core::geom::Point { x, y: 0 },
         layer: None,
     };
     let rc = RcNet {
@@ -611,7 +611,7 @@ fn a_removal_on_a_net_with_stored_parasitics_passes_the_check() {
         t.ops()
             .unwrap()
             .iter()
-            .any(|o| matches!(o, sc_db::Op::DropParasitics { .. })),
+            .any(|o| matches!(o, craft_db::Op::DropParasitics { .. })),
         "the edit drops a stored network"
     );
     remove::verify(&hier, &t, remove::Scope::Marked).unwrap();

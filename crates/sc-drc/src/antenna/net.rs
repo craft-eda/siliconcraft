@@ -20,9 +20,9 @@
 //! Memory per net: its elements, pins and pieces times the layers it uses, so a task holds at
 //! most the largest net of its range.
 
-use sc_core::dsu::Dsu;
-use sc_core::geom::Rect;
-use sc_db::library::PinAntenna;
+use craft_core::dsu::Dsu;
+use craft_core::geom::Rect;
+use craft_db::library::PinAntenna;
 
 use super::tech::{AntennaTech, ModelRule, at_or_below, on_layer, ratio_on_layer};
 use super::union::{measure, pairs_between, pairs_within};

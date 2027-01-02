@@ -1,11 +1,11 @@
 use super::*;
 use crate::delay::testlib::*;
-use sc_db::library::{DelayKind, Master, Sense, Table, TableVar, Thresholds};
+use craft_db::library::{DelayKind, Master, Sense, Table, TableVar, Thresholds};
 use std::cell::Cell;
 use std::sync::Arc;
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
 thread_local! {
     static FAIL: Cell<Option<usize>> = const { Cell::new(None) };
@@ -166,13 +166,13 @@ fn verify(libs: &LibSet) -> (PackedBuildBounds, usize, usize) {
     let expected = PackedLib::build(libs);
     let mut retained = 0;
     let mut bounds = None;
-    let ((), inspection) = sc_alloc_probe::measure_peak(|| {
+    let ((), inspection) = craft_alloc_probe::measure_peak(|| {
         bounds = Some(PackedBuildPlan::inspect(libs, &job).unwrap().bounds());
     });
     assert!(inspection.valid);
     assert_eq!(inspection.peak_bytes, 0);
     let bounds = bounds.unwrap();
-    let ((), observed) = sc_alloc_probe::measure_peak(|| {
+    let ((), observed) = craft_alloc_probe::measure_peak(|| {
         let admitted = PackedBuildPlan::inspect(libs, &job)
             .unwrap()
             .materialize(&job, |_| Ok::<_, ()>(()))
@@ -289,7 +289,7 @@ fn late_error_is_charged_and_every_reserve_failure_is_fixed() {
         let mut attempts = 0;
         loop {
             FAIL.with(|f| f.set(Some(attempts)));
-            let (finished, seen) = sc_alloc_probe::measure_peak(|| {
+            let (finished, seen) = craft_alloc_probe::measure_peak(|| {
                 let admitted = PackedBuildPlan::inspect(&libs, &job)
                     .unwrap()
                     .materialize(&job, |n| {
@@ -371,7 +371,7 @@ fn bounded_writes_refuse_before_growth_and_fits_have_no_owned_backing() {
         rise_slew,
         fall_slew,
     } = &*fitted;
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let _fit = std::hint::black_box(FittedDelay {
             rise: rise.clone(),
             fall: fall.clone(),
@@ -388,7 +388,7 @@ impl Drop for Credit<'_> {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             assert_eq!(
-                sc_alloc_probe::current_live_bytes(),
+                craft_alloc_probe::current_live_bytes(),
                 Some(0),
                 "payload outlived credit"
             );
@@ -405,7 +405,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
     }
     impl Drop for UnwindCredit<'_> {
         fn drop(&mut self) {
-            self.live.set(sc_alloc_probe::current_live_bytes());
+            self.live.set(craft_alloc_probe::current_live_bytes());
             self.used.set(0);
         }
     }
@@ -424,7 +424,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
         let plan = PackedBuildPlan::inspect(&libs, &job).unwrap();
         let bounds = plan.bounds();
         let used = Cell::new(0);
-        let ((), seen) = sc_alloc_probe::measure_peak(|| {
+        let ((), seen) = craft_alloc_probe::measure_peak(|| {
             let admitted = plan
                 .materialize(&job, |n| {
                     used.set(n);
@@ -453,7 +453,7 @@ fn charged_success_notes_and_failure_drop_before_credit_including_unwind() {
         let live = Cell::new(None);
         let payload: Box<dyn std::any::Any + Send> = Box::new(1u8);
         let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            sc_alloc_probe::measure_peak(|| {
+            craft_alloc_probe::measure_peak(|| {
                 let guard = UnwindCredit {
                     used: &used,
                     live: &live,
@@ -549,9 +549,9 @@ fn the_existing_twenty_two_value_shared_fixture_keeps_offsets() {
         nldm(constant(9.0), constant(1.0)),
         None,
     );
-    a1.kind = sc_db::library::ArcKind::RisingEdge;
+    a1.kind = craft_db::library::ArcKind::RisingEdge;
     let mut a2 = a0.clone();
-    a2.kind = sc_db::library::ArcKind::HoldRising;
+    a2.kind = craft_db::library::ArcKind::HoldRising;
     let libs = one(vec![master("S", a_y(1.0), vec![a0, a1, a2])]);
     verify(&libs);
     let job = Job::default();
@@ -588,7 +588,7 @@ fn cancelled_after_admission_uses_fallible_message_storage() {
     let plan = PackedBuildPlan::inspect(&libs, &job).unwrap();
     let used = Cell::new(0);
     FAIL.with(|f| f.set(Some(0)));
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let admitted = plan
             .materialize(&job, |n| {
                 job.cancel();
@@ -640,7 +640,8 @@ fn name_term_covers_isolated_copy_with_no_other_slack() {
         bounds: Some(bounds),
     };
     let source = &libs.libs[0].library.masters[0].name;
-    let ((), names) = sc_alloc_probe::measure_peak(|| drop(allocation.name(source).ok().unwrap()));
+    let ((), names) =
+        craft_alloc_probe::measure_peak(|| drop(allocation.name(source).ok().unwrap()));
     assert!(names.valid);
     assert_eq!(names.peak_bytes, source.len());
     assert!(names.peak_bytes <= bounds.names);
@@ -652,7 +653,7 @@ fn table_map_term_covers_isolated_reserve_with_no_other_slack() {
     let allocation = Allocation {
         bounds: Some(bounds),
     };
-    let ((), maps) = sc_alloc_probe::measure_peak(|| {
+    let ((), maps) = craft_alloc_probe::measure_peak(|| {
         let mut map = HashMap::<*const Nldm, Packed>::new();
         allocation
             .map(&mut map, bounds.counts.arcs, "table_map")
@@ -672,7 +673,7 @@ fn error_term_covers_isolated_message_with_no_other_slack() {
         bounds: Some(bounds),
     };
     let expected = PackedLib::build(&libs).unwrap_err();
-    let ((), errors) = sc_alloc_probe::measure_peak(|| {
+    let ((), errors) = craft_alloc_probe::measure_peak(|| {
         let actual = allocation.failure(
             expected.code().clone(),
             format_args!("{}", expected.message),
@@ -690,7 +691,7 @@ fn error_term_covers_isolated_message_with_no_other_slack() {
 
 #[test]
 fn the_bounded_build_has_room_for_the_waveforms() {
-    use sc_db::library::{DriverWaves, WaveSource};
+    use craft_db::library::{DriverWaves, WaveSource};
     let t = Table {
         var_1: Some(TableVar::InputSlewPs),
         var_2: Some(TableVar::LoadFf),

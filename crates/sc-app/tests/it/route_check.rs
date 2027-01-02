@@ -9,7 +9,7 @@ use crate::timing_driven::{new_ctx, run, sclib, standard};
 
 const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed.def");
 
-fn loaded(text: &str, dir: &std::path::Path) -> sc_kernel::Ctx {
+fn loaded(text: &str, dir: &std::path::Path) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -110,8 +110,8 @@ fn the_anatomy_file_names_the_cell_under_each_violation() {
 /// on another routing layer has none, and one on the cut layer above it has 0.
 #[test]
 fn the_pin_gap_follows_the_layer_and_the_distance() {
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::LayerKind;
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::LayerKind;
     use sc_drc::anatomy::{Locator, cell_boxes, signal_pin_shapes};
     use sc_drc::{Owner, Rule, Violation};
     let dir = tempfile::tempdir().unwrap();

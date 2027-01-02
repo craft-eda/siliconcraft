@@ -4,7 +4,7 @@
 //! each output port of the top, register, latch and clock gate its data, enable, clock and
 //! controls, for each fixed cell its input pins and for each instance that stays its input
 //! pins, each named by the instance path and its name in its module (the flat name of the copy,
-//! `sc_core::hier_name`). It also lists what the copy promises about each element: its kind,
+//! `craft_core::hier_name`). It also lists what the copy promises about each element: its kind,
 //! polarity of the controls, keep flag, library cell, the origin (the instance path of its
 //! occurrence and the module of it) and its region tag (a tag of a copied module is a new tag,
 //! one for each occurrence and tag; a tag of a module that stays is the same tag). A boundary
@@ -12,7 +12,7 @@
 //! cut point of the hierarchy must be in the copy, and the copy has no other.
 //!
 //! The values at the cut points are proved by a structural hash (the hash phase below) or else
-//! simulated with `sc-sim` on the patterns of `sc_check::patterns::keyed`, 64 to a word,
+//! simulated with `craft-sim` on the patterns of `sc_check::patterns::keyed`, 64 to a word,
 //! `patterns` of the knob `synth.self_check_patterns`.
 //! The sources are free values keyed by name: the inputs of the top, the outputs of registers and
 //! of fixed cells. The graph of a cut point is built on demand, one occurrence of a module at a
@@ -75,14 +75,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind, SetReset};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, CellId, Lit, NodeId, NodeKind, SetReset};
+use craft_core::hier_name;
+use craft_core::sorted::SortedMap;
+use craft_kernel::Env;
+use craft_pass::{Check, Mismatch};
+use craft_sim::{Builder, Edge, Id, Values};
 use sc_check::patterns::keyed;
-use sc_core::hier_name;
-use sc_core::sorted::SortedMap;
-use sc_kernel::Env;
-use sc_pass::{Check, Mismatch};
-use sc_sim::{Builder, Edge, Id, Values};
 
 use crate::dce::BitSubject;
 use crate::inline::single_top;
@@ -164,7 +164,7 @@ type Hash = [u64; 2];
 /// that its cut points share, and a batch of the unit builds each of them once. Two names of
 /// one scope are told apart by 64 bits, the scope is 64 bits more.
 fn name_key(name: &str) -> Hash {
-    let scope = sc_core::hier_name::scopes(name)
+    let scope = craft_core::hier_name::scopes(name)
         .next()
         .map_or("", |(p, _)| p);
     [hash_text(scope)[0], hash_text(name)[0]]
@@ -346,7 +346,7 @@ fn fnv_decimal(h: u64, mut n: u32) -> u64 {
 /// The state of the hash of the flat name of an object of the occurrence at `path`, after the
 /// path and its separator: the name of a source goes on from there.
 fn key_state(path: &str) -> u64 {
-    sc_core::hier_name::object_parts(path, "")
+    craft_core::hier_name::object_parts(path, "")
         .iter()
         .fold(0xcbf2_9ce4_8422_2325, |h, part| fnv(h, part.as_bytes()))
 }
@@ -380,8 +380,9 @@ impl<'a> Side<'a> {
         while !level.is_empty() {
             let occs = &s.occs;
             let ids: Vec<usize> = level.clone().collect();
-            let made = sc_kernel::try_map(&ids, |_, &o| Ok(children_of(ir, occs, o, depth, limit)))
-                .map_err(|d| d.message)?;
+            let made =
+                craft_kernel::try_map(&ids, |_, &o| Ok(children_of(ir, occs, o, depth, limit)))
+                    .map_err(|d| d.message)?;
             let start = s.occs.len();
             for (o, kids) in level.clone().zip(made) {
                 let kids = kids?;
@@ -402,15 +403,16 @@ impl<'a> Side<'a> {
         let mut modules: Vec<BModuleId> = s.occs.iter().map(|o| o.module).collect();
         modules.sort_unstable();
         modules.dedup();
-        // The lists of each module (one scan of its rows, serial for one module: sc-bit lists
+        // The lists of each module (one scan of its rows, serial for one module: craft-bit lists
         // the rows of a module whole, so the flat copy is one scan), the port and scope tables,
         // then the cut points in tasks of `CHUNK` rows of a list of an occurrence: the flat copy
         // is one occurrence of all the rows of the design, so a task is a chunk and not an
         // occurrence, and the texts of a task are those of its chunk.
         let lists =
-            sc_kernel::try_map(&modules, |_, &m| Ok(Lists::of(ir, m))).map_err(|d| d.message)?;
-        let tables = sc_kernel::try_map(&modules, |_, &m| Ok((ports_of(ir, m), scopes_of(ir, m))))
-            .map_err(|d| d.message)?;
+            craft_kernel::try_map(&modules, |_, &m| Ok(Lists::of(ir, m))).map_err(|d| d.message)?;
+        let tables =
+            craft_kernel::try_map(&modules, |_, &m| Ok((ports_of(ir, m), scopes_of(ir, m))))
+                .map_err(|d| d.message)?;
         let mut scopes: BTreeMap<u32, Scopes> = BTreeMap::new();
         for ((m, l), (p, sc)) in modules.iter().zip(&lists).zip(tables) {
             s.ports.insert(m.raw(), p);
@@ -433,7 +435,7 @@ impl<'a> Side<'a> {
                 })
             })
             .collect();
-        let per_task = sc_kernel::try_map(&tasks, |_, &(o, list, from)| {
+        let per_task = craft_kernel::try_map(&tasks, |_, &(o, list, from)| {
             let l = by_module[&s.occs[o].module.raw()];
             let to = (from + CHUNK).min(l.len(list));
             let part: Vec<(u32, Elem)> = (from..to)
@@ -453,7 +455,7 @@ impl<'a> Side<'a> {
             items.extend(list);
         }
         s.items = items;
-        sc_kernel::sort_by(&mut s.items, |a, b| a.key.cmp(&b.key));
+        craft_kernel::sort_by(&mut s.items, |a, b| a.key.cmp(&b.key));
         Ok(s)
     }
 
@@ -461,7 +463,7 @@ impl<'a> Side<'a> {
     /// each chunk, in order. A parallel scan of neighbours.
     fn clashes(&self) -> Result<Vec<usize>, Diagnostic> {
         let starts: Vec<usize> = (0..self.items.len()).step_by(JOIN_CHUNK).collect();
-        let found = sc_kernel::try_map(&starts, |_, &lo| {
+        let found = craft_kernel::try_map(&starts, |_, &lo| {
             let hi = (lo + JOIN_CHUNK + 1).min(self.items.len());
             Ok(self.items[lo..hi]
                 .windows(2)
@@ -568,7 +570,7 @@ impl<'a> Side<'a> {
                         self.origin_text(scopes, o, ir.node_origin(n)),
                     );
                     texts.push((format!("{base}#props"), FullWhat::Props(props)));
-                    let tag = ir.node_dp_region(n).map(sc_core::id::DpRegionId::raw);
+                    let tag = ir.node_dp_region(n).map(craft_core::id::DpRegionId::raw);
                     texts.push((format!("{base}#tag"), FullWhat::Tag(tag)));
                 }
                 Elem::Cell(c) => {
@@ -585,7 +587,7 @@ impl<'a> Side<'a> {
                         self.origin_text(scopes, o, ir.cell_origin(c)),
                     );
                     texts.push((format!("{base}#cell_props"), FullWhat::Props(props)));
-                    let tag = ir.cell_dp_region(c).map(sc_core::id::DpRegionId::raw);
+                    let tag = ir.cell_dp_region(c).map(craft_core::id::DpRegionId::raw);
                     texts.push((format!("{base}#cell_tag"), FullWhat::Tag(tag)));
                 }
                 Elem::Inst(i) => {
@@ -1290,7 +1292,7 @@ fn prove(
     sb: &Side<'_>,
     sa: &Side<'_>,
     pairs: &[(usize, usize)],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     tune: Tune,
 ) -> Result<Hashed, Diagnostic> {
     let costs = pair_costs(sb, pairs);
@@ -1298,7 +1300,7 @@ fn prove(
         .into_iter()
         .map(|r| (&pairs[r.clone()], costs[r].iter().sum()))
         .collect();
-    let made = sc_kernel::try_map_costed(
+    let made = craft_kernel::try_map_costed(
         &units,
         |u| u.1,
         |_, u| {
@@ -1321,7 +1323,7 @@ fn prove(
 
 /// The two graphs of a unit have their values here.
 struct Sim {
-    graph: sc_sim::Graph,
+    graph: craft_sim::Graph,
     values: Values,
 }
 
@@ -1698,7 +1700,7 @@ impl Check<BitSubject> for InlineRefinement {
         let (pairs, lone) = join_pairs(&sb, &sa)?;
         drop(sides);
         let words = patterns.div_ceil(64).clamp(1, MAX_WORDS);
-        let seed = env.rng(sc_kernel::TaskKey(2)).next_u64();
+        let seed = env.rng(craft_kernel::TaskKey(2)).next_u64();
         let new_from = before.regions.len();
         let hashed = {
             let _hash = env.live.phase("inline_check_hash");
@@ -1753,7 +1755,7 @@ fn compare(
     pairs: &[(usize, usize)],
     name: &str,
     run: (u64, u32, u32),
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
     tune: Tune,
 ) -> Result<(Vec<Diff>, usize), Diagnostic> {
     let (seed, words, new_from) = run;
@@ -1769,7 +1771,7 @@ fn compare(
         .into_iter()
         .map(|r| (&pairs[r.clone()], costs[r].iter().sum()))
         .collect();
-    let found = sc_kernel::try_map_costed(
+    let found = craft_kernel::try_map_costed(
         &units,
         |u| u.1,
         |_, u| {
@@ -1866,7 +1868,7 @@ type Reported = (Vec<(usize, usize)>, Vec<Mismatch>);
 /// the matched cut points of the design.
 fn join_pairs(sb: &Side<'_>, sa: &Side<'_>) -> Result<Joined, Diagnostic> {
     let starts: Vec<usize> = (0..sb.items.len()).step_by(JOIN_CHUNK).collect();
-    let joined = sc_kernel::try_map(&starts, |c, &lo| {
+    let joined = craft_kernel::try_map(&starts, |c, &lo| {
         let hi = (lo + JOIN_CHUNK).min(sb.items.len());
         let from = if c == 0 {
             0
@@ -1979,7 +1981,7 @@ fn tag_rows(name: &str, mut tags: Vec<TagRow>) -> Vec<Mismatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_kernel::determinism_check;
+    use craft_kernel::determinism_check;
 
     /// A top that instantiates `n` leaves, each with a gate.
     fn design(n: usize) -> String {
@@ -2020,10 +2022,10 @@ mod tests {
     /// What `compare` finds between the hierarchy and a copy of it (the same design, with the
     /// instance `odd` of another leaf in the copy), and the number of batches and units.
     fn found(n: usize, odd: Option<usize>, tune: Tune) -> (Vec<(String, u32)>, usize, usize) {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(&outputs(n, None), "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(&outputs(n, odd), "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(&outputs(n, None), "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(&outputs(n, odd), "a", &mut txn).unwrap();
         let top = |ir: &BitIr| {
             ir.modules()
                 .into_iter()
@@ -2037,7 +2039,7 @@ mod tests {
         let (pairs, missing) = join_sides("top", &sb, &sa).unwrap();
         assert_eq!(missing.len(), 0);
         let units = split(&pair_costs(&sb, &pairs), tune).len();
-        let job = sc_kernel::Job::default();
+        let job = craft_kernel::Job::default();
         let (diffs, batches) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, tune).unwrap();
         let diffs = resolve("top", &sb, &sa, diffs);
         let diffs = diffs.into_iter().map(|m| (m.what, m.pattern)).collect();
@@ -2117,9 +2119,9 @@ mod tests {
 
     #[test]
     fn a_value_costs_the_nodes_of_its_module_and_a_text_costs_one() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
         let top = ir
             .modules()
             .into_iter()
@@ -2154,9 +2156,9 @@ mod tests {
             "{}",
             std::mem::size_of::<Item>()
         );
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(&outputs(5, None), "b", &mut txn).unwrap();
         let top = ir
             .modules()
             .into_iter()
@@ -2173,10 +2175,10 @@ mod tests {
 
     #[test]
     fn a_design_that_differs_everywhere_lists_at_most_the_listed_differences() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(&outputs(100, None), "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(&outputs(100, None), "a", &mut txn).unwrap();
         let top = |ir: &BitIr| {
             ir.modules()
                 .into_iter()
@@ -2202,9 +2204,9 @@ mod tests {
             "sc.bit 1\nmodule \"leaf\" {{\n  %1 = input \"a\" 0\n  %2 = and %1, ~%1\n  output \"y\" 0 %2\n}}\nmodule \"mid\" {{\n  %1 = input \"a\" 0\n  %2 = inst \"leaf\" \"p\" (%1)\n  %3 = inst \"leaf\" \"q\" (%1)\n  %4 = and %2, %3\n  output \"y\" 0 %4\n}}\nmodule \"top\" {{\n  %1 = input \"x\" 0\n{}  output \"o\" 0 %2\n}}\n",
             mids.concat()
         );
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(&text, "b", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(&text, "b", &mut txn).unwrap();
         let top = ir
             .modules()
             .into_iter()
@@ -2217,7 +2219,7 @@ mod tests {
             .iter()
             .map(|i| {
                 let n = d.name_of(i);
-                sc_core::hier_name::split_leaf(&n)
+                craft_core::hier_name::split_leaf(&n)
                     .0
                     .map_or(String::new(), str::to_owned)
             })
@@ -2255,17 +2257,17 @@ mod tests {
 
     #[test]
     fn a_description_that_differs_is_reported_with_both_texts() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(&latch(true), "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(&latch(false), "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(&latch(true), "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(&latch(false), "a", &mut txn).unwrap();
         let (sb, sa) = (
             Side::new(&before, top_of(&before)).unwrap(),
             Side::new(&after, top_of(&after)).unwrap(),
         );
         let (pairs, lone) = join_pairs(&sb, &sa).unwrap();
         assert_eq!(lone.len(), 0);
-        let job = sc_kernel::Job::default();
+        let job = craft_kernel::Job::default();
         let (found, _) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, SPLIT).unwrap();
         let out = resolve("top", &sb, &sa, found);
         assert_eq!(out.len(), 1, "{out:?}");
@@ -2276,9 +2278,9 @@ mod tests {
 
     #[test]
     fn two_names_with_one_key_in_a_side_are_found_and_reported() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(&outputs(40, None), "b", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(&outputs(40, None), "b", &mut txn).unwrap();
         let mut side = Side::new(&ir, top_of(&ir)).unwrap();
         assert_eq!(side.clashes().unwrap().len(), 0);
         // Give two different names one key, as a collision of the hash would.
@@ -2307,17 +2309,17 @@ mod tests {
 
     #[test]
     fn equal_names_of_a_latch_and_a_cell_hide_no_difference_of_values() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(&same_names(None), "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(&same_names(Some(0)), "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(&same_names(None), "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(&same_names(Some(0)), "a", &mut txn).unwrap();
         let (sb, sa) = (
             Side::new(&before, top_of(&before)).unwrap(),
             Side::new(&after, top_of(&after)).unwrap(),
         );
         let (pairs, lone) = join_pairs(&sb, &sa).unwrap();
         assert_eq!(lone.len(), 0);
-        let job = sc_kernel::Job::default();
+        let job = craft_kernel::Job::default();
         let (found, _) = compare(&sb, &sa, &pairs, "top", (7, 1, 0), &job, SPLIT).unwrap();
         let out = report("top", &sb, &sa, lone, found).unwrap();
         assert_eq!(out.len(), 1, "{out:?}");
@@ -2346,7 +2348,7 @@ mod tests {
             .iter()
             .filter(|(b, _)| matches!(sb.items[*b].what, What::Val(_)))
             .count();
-        let job = sc_kernel::Job::default();
+        let job = craft_kernel::Job::default();
         let hashed = prove(&sb, &sa, &pairs, &job, SPLIT).unwrap();
         let (found, _) = compare(&sb, &sa, &hashed.rest, "top", (7, 1, 0), &job, SPLIT).unwrap();
         let out = report("top", &sb, &sa, lone, found).unwrap();
@@ -2361,10 +2363,10 @@ mod tests {
     /// What the check makes of a design and its copy: the reported differences, the pairs of
     /// values proved by the hash and the pairs left to the simulation.
     fn both_phases(before: &str, after: &str) -> (Vec<Mismatch>, usize, usize) {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(before, "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(after, "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(before, "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(after, "a", &mut txn).unwrap();
         let o = phases_of(&before, &after);
         (o.out, o.proved, o.simulated)
     }
@@ -2468,14 +2470,14 @@ module \"top\" {
 
     /// The design of `TWO_LEVELS` and its copy made by the pass `inline`.
     fn real_copy(text: &str) -> (BitIr, BitIr) {
-        use sc_pass::Pass;
-        let mut db = sc_db::Db::new();
+        use craft_pass::Pass;
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(text, "b", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(text, "b", &mut txn).unwrap();
         let mut subject = BitSubject {
             tops: ir.roots(),
             ir: ir.clone(),
-            regions: sc_db::DpRegionTable::default(),
+            regions: craft_db::DpRegionTable::default(),
             libs: None,
             kept: Vec::new(),
         };
@@ -2532,9 +2534,9 @@ module \"top\" {
     /// Instances `p`, `q`, `r` of a leaf that read each other in a ring (the text refuses a loop,
     /// so the ring is closed on the rows), and an instance `s` of the same leaf of the two
     /// inputs, which the loop does not reach and which shares the sources `x` and `y`.
-    fn ring(txn: &mut sc_db::Txn<'_>) -> BitIr {
+    fn ring(txn: &mut craft_db::Txn<'_>) -> BitIr {
         let text = "sc.bit 1\nmodule \"leaf\" {\n  %1 = input \"a\" 0\n  %2 = input \"b\" 0\n  %3 = and %1, %2\n  output \"y\" 0 %3\n}\nmodule \"top\" {\n  %1 = input \"x\" 0\n  %2 = input \"y\" 0\n  %3 = inst \"leaf\" \"p\" (%1, %2)\n  %4 = inst \"leaf\" \"q\" (%2, %3)\n  %5 = inst \"leaf\" \"r\" (%1, %4)\n  %6 = inst \"leaf\" \"s\" (%1, %2)\n  output \"o0\" 0 %4\n  output \"o1\" 0 %6\n}\n";
-        let mut ir = sc_bit::text::parse(text, "b", txn).unwrap();
+        let mut ir = craft_bit::text::parse(text, "b", txn).unwrap();
         let top = top_of(&ir);
         let insts = ir.insts_of(top);
         let outs: Vec<NodeId> = ir
@@ -2550,7 +2552,7 @@ module \"top\" {
 
     #[test]
     fn a_loop_of_bits_is_simulated_and_reported_and_the_next_pair_is_still_proved() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
         let (before, after) = (ring(&mut txn), ring(&mut txn));
         let o = phases_of(&before, &after);
@@ -2568,16 +2570,16 @@ module \"top\" {
 
     #[test]
     fn the_hash_phase_leaves_the_same_pairs_at_any_thread_count() {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let before = sc_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
-        let after = sc_bit::text::parse(&outputs(300, Some(123)), "a", &mut txn).unwrap();
+        let before = craft_bit::text::parse(&outputs(300, None), "b", &mut txn).unwrap();
+        let after = craft_bit::text::parse(&outputs(300, Some(123)), "a", &mut txn).unwrap();
         let (sb, sa) = (
             Side::new(&before, top_of(&before)).unwrap(),
             Side::new(&after, top_of(&after)).unwrap(),
         );
         let (pairs, _) = join_pairs(&sb, &sa).unwrap();
-        let job = sc_kernel::Job::default();
+        let job = craft_kernel::Job::default();
         let (rest, proved, simulated) = determinism_check(|| {
             let h = prove(&sb, &sa, &pairs, &job, SPLIT).unwrap();
             (h.rest, h.proved, h.simulated)
@@ -2598,9 +2600,9 @@ module \"top\" {
     #[test]
     fn the_sides_and_their_join_are_the_same_at_any_thread_count() {
         let n = 3 * JOIN_CHUNK;
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut txn = db.begin();
-        let ir = sc_bit::text::parse(&design(n), "t", &mut txn).unwrap();
+        let ir = craft_bit::text::parse(&design(n), "t", &mut txn).unwrap();
         let top = ir
             .modules()
             .into_iter()

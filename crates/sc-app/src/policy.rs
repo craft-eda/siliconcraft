@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::knob::{KnobValue, KnobValues};
 
 use crate::codes;
 use crate::registry::Registry;
@@ -41,7 +41,7 @@ pub struct Policy {
 /// always hold all `diag.*` knobs, checked against their definitions, so this is a bug.
 fn malformed(name: &str, why: &str) -> Diagnostic {
     Diagnostic::new(
-        sc_api::diag::API0003,
+        craft_api::diag::API0003,
         format!("knob `{name}` {why}; this is a bug in the resolved knobs"),
     )
 }
@@ -110,15 +110,15 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::Registry as _;
-    use sc_api::diag::Code;
-    use sc_api::knob::Knobs;
+    use craft_api::command::Registry as _;
+    use craft_api::diag::Code;
+    use craft_api::knob::Knobs;
 
     use super::*;
 
     fn reg() -> Registry {
         let mut r = Registry::new();
-        r.add_codes(sc_api::diag::CODES);
+        r.add_codes(craft_api::diag::CODES);
         r.add_knobs(crate::knobs::DiagKnobs::defs());
         r.finish().unwrap()
     }
@@ -139,7 +139,7 @@ mod tests {
         Policy::from_knobs(&v, &reg).unwrap()
     }
 
-    const CODE: Code = sc_api::diag::API0001;
+    const CODE: Code = craft_api::diag::API0001;
 
     #[test]
     fn policy_table() {

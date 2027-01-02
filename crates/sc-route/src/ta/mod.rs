@@ -54,11 +54,11 @@ mod iroute;
 #[cfg(test)]
 mod tests;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_kernel::{Job, try_map};
 use sc_drc::Store;
 use sc_drc::rules::{Axis, CutRule, FacingEdge, SpacingPair};
-use sc_kernel::{Job, try_map};
 
 use self::assign::Worker;
 use self::cost::{Bx, Fixed, Kind};
@@ -160,7 +160,7 @@ pub(crate) struct Shared<'a> {
     /// The cut spacing rules between cuts of two nets, per cut (between layers `p` and `p + 1`).
     pub cut_rules: Vec<Vec<CutRule>>,
     /// The cuts of the via of each pair, about its origin.
-    pub cut_boxes: Vec<Vec<sc_core::geom::Rect>>,
+    pub cut_boxes: Vec<Vec<craft_core::geom::Rect>>,
     /// The forbidden lengths between two vias: `[layer][down][dir_x]`.
     forb: Vec<[[Ranges; 2]; 2]>,
     /// The least width of an end of line, and the spacing in front of it, per layer.
@@ -247,7 +247,7 @@ impl<'a> Shared<'a> {
                     })
             })
             .collect();
-        let cut_boxes: Vec<Vec<sc_core::geom::Rect>> = kit
+        let cut_boxes: Vec<Vec<craft_core::geom::Rect>> = kit
             .pairs
             .iter()
             .map(|p| {

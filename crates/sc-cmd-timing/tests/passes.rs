@@ -4,7 +4,7 @@
 //!
 //! A case file (`.sn`) holds a `RUN:` line, a netlist text (`sc.netlist 1` with the library
 //! lines and, for timing, the `sdc`, `wire_rc`, `die`, `pin` and `place` lines) and `CHECK`
-//! lines (`sc-lit`, the grammar and the driver are shared with `sc-synth`). The `RUN:` line is
+//! lines (`craft-lit`, the grammar and the driver are shared with `sc-synth`). The `RUN:` line is
 //! `<command> [<knob>=<value> ...] [<json parameters>]`. The runner
 //!
 //! 1. reads the text into a database and sets every knob to its default, `run.self_check` on
@@ -30,14 +30,14 @@ mod function;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use craft_api::command::{ErasedCommand, Registry};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobDef, KnobValue};
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_lit::{Case, Failure, Outcome, run_case};
 use datatest_stable::Utf8Path;
-use sc_api::command::{ErasedCommand, Registry};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobDef, KnobValue};
-use sc_db::Db;
-use sc_kernel::Ctx;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::{Case, Failure, Outcome, run_case};
 
 /// The commands and knobs of the crates under test.
 #[derive(Default)]
@@ -57,11 +57,11 @@ impl Registry<Ctx> for Collect {
         self.knobs.extend(defs);
     }
 
-    fn add_codes(&mut self, _: &[sc_api::diag::CodeInfo]) {}
+    fn add_codes(&mut self, _: &[craft_api::diag::CodeInfo]) {}
 }
 
 fn collect() -> Collect {
-    use sc_api::knob::Knobs as _;
+    use craft_api::knob::Knobs as _;
     let mut c = Collect::default();
     sc_cmd_timing::register(&mut c);
     c.knobs.extend(sc_timing::TimingKnobs::defs());
@@ -70,8 +70,8 @@ fn collect() -> Collect {
     c.knobs.extend(sc_synth::knobs::SynthKnobs::defs());
     c.knobs.extend(sc_synth::MapKnobs::defs());
     c.knobs.extend(sc_check::CheckKnobs::defs());
-    c.knobs.extend(sc_sat::SatKnobs::defs());
-    c.knobs.push(sc_kernel::backend_knob("sta"));
+    c.knobs.extend(craft_sat::SatKnobs::defs());
+    c.knobs.push(craft_kernel::backend_knob("sta"));
     c
 }
 
@@ -177,7 +177,7 @@ fn execute(
     let params = run.params.clone();
     let fault = fault.map(str::to_owned);
     // The faults belong to the thread that arms them, so the command runs inside the closure.
-    let result = sc_kernel::run_at(1, || {
+    let result = craft_kernel::run_at(1, || {
         let _opt = match fault.as_deref() {
             Some("repair_design.skip_last_move") => Some(sc_opt::hooks::arm_skip_last_move()),
             Some("engine.wns_only") => {
@@ -302,7 +302,7 @@ fn netlist_run(path: &Utf8Path, case: &Case, fault: Option<&str>) -> Result<Outc
     let read = || {
         NetlistText::read(&case.input, path.as_str(), &base).map_err(|ds| {
             ds.iter()
-                .find(|d| d.severity() == sc_api::diag::Severity::Error)
+                .find(|d| d.severity() == craft_api::diag::Severity::Error)
                 .map_or_else(|| bad_request("the text does not read".to_owned()), failure)
         })
     };

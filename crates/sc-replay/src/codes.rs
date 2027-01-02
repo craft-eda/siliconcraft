@@ -4,7 +4,7 @@
 //! classes of the pairing and of the nets, one code each, raised with the count and the first
 //! names of the class.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// Flops paired by the packed-array layout.
 pub const RPL0001: Code = Code::note("RPL0001");

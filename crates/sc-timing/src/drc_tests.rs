@@ -8,10 +8,10 @@
     reason = "hand values and short names in numeric tests"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_db::library::Library;
-use sc_db::{LibSet, PortDir, Snapshot};
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::library::Library;
+use craft_db::{LibSet, PortDir, Snapshot};
+use craft_kernel::Job;
 
 use crate::codes::{
     DRC_CAPACITANCE, DRC_CLOCK_SKIPPED, DRC_FANOUT, DRC_IDEAL_SKIPPED, DRC_NO_FANOUT_LIMIT,
@@ -74,7 +74,7 @@ fn fanout(libs: LibSet, k: usize) -> Snapshot {
 fn timer_of(snap: &Snapshot, sdc: &str) -> Timer {
     Timer::with_source(
         Box::new(NetlistSource::new(snap).unwrap()),
-        &sc_db::DesignPlacement::new(snap),
+        &craft_db::DesignPlacement::new(snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}{IO}{sdc}")),
@@ -100,7 +100,7 @@ fn limit_pins(f: impl FnOnce(&mut Library)) -> LibSet {
     libs_edit(f)
 }
 
-fn inv_pin<'a>(l: &'a mut Library, pin: &str) -> &'a mut sc_db::library::MasterPin {
+fn inv_pin<'a>(l: &'a mut Library, pin: &str) -> &'a mut craft_db::library::MasterPin {
     l.masters
         .iter_mut()
         .find(|m| m.name == "INV")
@@ -124,7 +124,7 @@ fn slew_of(t: &mut Timer, pin: &str, rf: Rf) -> f64 {
     t.slew(v, SC).unwrap()[1][rf.idx()]
 }
 
-fn diag(d: &[Diagnostic], code: &sc_api::diag::Code) -> Diagnostic {
+fn diag(d: &[Diagnostic], code: &craft_api::diag::Code) -> Diagnostic {
     let hits: Vec<_> = d
         .iter()
         .filter(|d| d.code().as_str() == code.as_str())
@@ -491,7 +491,7 @@ fn records_are_in_net_order_and_do_not_depend_on_the_grain() {
         };
         let mut t = Timer::with_source(
             Box::new(NetlistSource::new(&snap).unwrap()),
-            &sc_db::DesignPlacement::new(&snap),
+            &craft_db::DesignPlacement::new(&snap),
             &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &parse(&format!("{HEAD}{IO}{sdc}")),
@@ -530,7 +530,7 @@ fn limits_leave_the_resolution_in_ps_and_ff() {
                set_max_fanout 7 [get_pins g0/Y]\n";
     let t = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!(
@@ -558,7 +558,7 @@ fn a_limit_on_an_object_that_does_not_exist_is_tim0201() {
     let snap = fanout(libs_edit(|_| {}), 1);
     let r = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_fanout 3 [get_pins nope/Y]\n")),
@@ -585,10 +585,10 @@ fn the_report_is_bit_identical_at_1_8_16_threads() {
     for io in [IO, DRIVE] {
         let run = |threads: usize, grain: i64| {
             let k = crate::knobs::TimingKnobs { grain, ..knobs() };
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 let mut t = Timer::with_source(
                     Box::new(NetlistSource::new(&snap).unwrap()),
-                    &sc_db::DesignPlacement::new(&snap),
+                    &craft_db::DesignPlacement::new(&snap),
                     &mut crate::para::Estimator::new(),
                     snap.design.libs.as_deref().unwrap(),
                     &parse(&format!("{HEAD}{io}{sdc}")),
@@ -649,7 +649,7 @@ fn a_bare_design_name_is_the_design_after_current_design() {
     // Without `current_design` the name is no object.
     let r = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_transition 1 top\n")),
@@ -683,7 +683,7 @@ fn a_pin_no_launch_reaches_is_checked_with_the_slew_of_its_source() {
     let snap = fanout(libs_edit(|_| {}), 2);
     let mut t = Timer::with_source(
         Box::new(NetlistSource::new(&snap).unwrap()),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}set_max_transition 1 [current_design]\n")),
@@ -771,7 +771,7 @@ fn net_limits_are_the_limits_design_rules_reports() {
 fn timer_raw(snap: &Snapshot, sdc: &str) -> Timer {
     Timer::with_source(
         Box::new(NetlistSource::new(snap).unwrap()),
-        &sc_db::DesignPlacement::new(snap),
+        &craft_db::DesignPlacement::new(snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(&format!("{HEAD}{sdc}")),
@@ -1054,17 +1054,17 @@ fn an_edge_without_an_input_delay_and_a_wire_give_the_slews_of_the_timer() {
         ],
     );
     {
-        use sc_core::geom::{Orient, Point, Rect};
+        use craft_core::geom::{Orient, Point, Rect};
         let mut t = db.begin();
         // `din` is the second port made.
-        let pin = t.add_io_pin(sc_core::id::PortId::new(1)).unwrap();
+        let pin = t.add_io_pin(craft_core::id::PortId::new(1)).unwrap();
         let o = Point { x: 0, y: 0 };
         t.set_io_pin_shape(pin, None, Rect::new(o, o)).unwrap();
         t.place_io_pin(
             pin,
             Point { x: -10_000, y: 0 },
             Orient::N,
-            sc_db::PlaceStatus::Placed,
+            craft_db::PlaceStatus::Placed,
         )
         .unwrap();
         let _ = t.commit("io pin");
@@ -1079,7 +1079,7 @@ fn an_edge_without_an_input_delay_and_a_wire_give_the_slews_of_the_timer() {
         let make = |sdc: &str| {
             Timer::with_source(
                 Box::new(NetlistSource::new(&snap).unwrap()),
-                &sc_db::DesignPlacement::new(&snap),
+                &craft_db::DesignPlacement::new(&snap),
                 &mut crate::para::Estimator::new(),
                 snap.design.libs.as_deref().unwrap(),
                 &parse(&format!("{HEAD}{DRIVE}{lim}{sdc}")),
@@ -1414,10 +1414,10 @@ fn the_untimed_sweeps_are_bit_identical_at_1_8_16_threads() {
     let snap = snap_of(libs_edit(|_| {}), &insts);
     let run = |threads: usize, grain: i64| {
         let k = crate::knobs::TimingKnobs { grain, ..knobs() };
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut t = Timer::with_source(
                 Box::new(NetlistSource::new(&snap).unwrap()),
-                &sc_db::DesignPlacement::new(&snap),
+                &craft_db::DesignPlacement::new(&snap),
                 &mut crate::para::Estimator::new(),
                 snap.design.libs.as_deref().unwrap(),
                 &parse(&format!(
@@ -1457,9 +1457,10 @@ fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
     let snap = snap_of(libs_edit(|_| {}), &insts);
     let din = (0..snap.design.ports.len())
         .find(|&i| {
-            sc_core::names::NameLookup::name(&snap.design, *snap.design.ports.name.get(i)) == "din"
+            craft_core::names::NameLookup::name(&snap.design, *snap.design.ports.name.get(i))
+                == "din"
         })
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .unwrap();
     let est = |sdc: &str, sinks: usize| {
         let mut t = timer_raw(
@@ -1477,7 +1478,9 @@ fn the_stage_estimate_of_an_input_port_is_the_slew_the_check_gives_it() {
         let n = (0..t.net_count())
             .find(|&n| t.net_driver(n).is_some_and(|v| t.name(v) == "din"))
             .unwrap();
-        let ns = t.net_stage(n, &sc_db::DesignPlacement::new(&snap)).unwrap();
+        let ns = t
+            .net_stage(n, &craft_db::DesignPlacement::new(&snap))
+            .unwrap();
         assert_eq!(ns.sink_ports, vec![None; 4]);
         let e = t
             .port_stage_estimate(

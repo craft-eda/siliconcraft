@@ -16,17 +16,17 @@
 
 use std::collections::BTreeSet;
 
-use sc_bit::{BitIr, name_key};
+use craft_bit::{BitIr, name_key};
+use craft_db::LibSet;
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{Ext, MaccTerm, OpKind, OpSpec, WordIr};
 use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, pair};
-use sc_db::LibSet;
-use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget};
 use sc_synth::booth_prove::{Step, golden_booth, prove_booth};
 use sc_synth::{
     BoothCfg, BoothFault, BoothMode, BoothRecord, LowerOpts, MatchLib,
     legalize_booth_with_evidence, lower,
 };
-use sc_word::{Ext, MaccTerm, OpKind, OpSpec, WordIr};
 
 use crate::common::word_oracle::B;
 

@@ -105,7 +105,7 @@
           certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
           lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
         };
-        # Aeneas with Charon, and the Lean of its library: they check the proof of `crates/sc-lrat`.
+        # Aeneas with Charon, and the Lean of its library: they check the proof of `crates/craft-lrat`.
         aeneas = pkgs.callPackage ./nix/aeneas.nix { };
         lean-aeneas = pkgs.callPackage ./nix/lean-aeneas.nix { };
         # The manifest of the pinned workers: the slang worker, the GHDL worker and `yosys-abc`.
@@ -169,7 +169,7 @@
             vale
             nodejs_24
             pnpm
-            # Lean 4 with Lake: the Word IR semantics library (`crates/sc-word-lean/lean`).
+            # Lean 4 with Lake: the Word IR semantics library (`crates/craft-lean/lean`).
             lean4
           ] ++ nativeLibraries;
           # The C compiler and archiver of the wasm target (zstd-sys builds C for the browser page
@@ -298,7 +298,7 @@
           # The pinned workers: `cargo xtask bench corpus pnr` runs our flow from RTL.
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
-        # The default shell plus the tools of the bit-vector solver `sc-bv`, all run as processes:
+        # The default shell plus the tools of the bit-vector solver `craft-bv`, all run as processes:
         # CaDiCaL, which it uses, and the reference solvers Bitwuzla (MIT) and Z3
         # (MIT) with the regression files of Bitwuzla.
         smt = default.overrideAttrs (_: {

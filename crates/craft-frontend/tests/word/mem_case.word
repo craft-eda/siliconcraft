@@ -1,0 +1,32 @@
+sc.word 1
+module "mem_case" {
+  %0 = input "clk" : i1 loc "mem_case.sv" 169..172
+  %1 = input "sel" : i2 loc "mem_case.sv" 197..200
+  %2 = input "wdata" : i8 loc "mem_case.sv" 225..230
+  %3 = input "raddr" : i2 loc "mem_case.sv" 255..260
+  %4 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "mem_case.sv" 308..317
+  %5 = zext %3 : i34 loc "mem_case.sv" 509..519
+  %6 = read_port %4, %5 : i8 loc "mem_case.sv" 509..519
+  %7 = const 0x0 : i2 loc "mem_case.sv" 357..484
+  %8 = icmp eq %1, %7 : i1 loc "mem_case.sv" 357..484
+  %9 = const 0x1 : i2 loc "mem_case.sv" 357..484
+  %10 = icmp eq %1, %9 : i1 loc "mem_case.sv" 357..484
+  %11 = const 0x2 : i2 loc "mem_case.sv" 357..484
+  %12 = icmp eq %1, %11 : i1 loc "mem_case.sv" 357..484
+  %13 = not %8 : i1 loc "mem_case.sv" 357..484
+  %14 = const 0x0 : i32 loc "mem_case.sv" 380..395
+  %15 = and %13, %10 : i1 loc "mem_case.sv" 357..484
+  %16 = not %10 : i1 loc "mem_case.sv" 357..484
+  %17 = and %13, %16 : i1 loc "mem_case.sv" 357..484
+  %18 = const 0x1 : i32 loc "mem_case.sv" 409..424
+  %19 = and %17, %12 : i1 loc "mem_case.sv" 357..484
+  %20 = not %2 : i8 loc "mem_case.sv" 448..454
+  %21 = const 0x2 : i32 loc "mem_case.sv" 438..454
+  %22 = const 0xff : i8 loc "mem_case.sv" 322..490
+  write_port %4, %0, %14, %8, %2, %22 prio 0 loc "mem_case.sv" 322..490
+  %23 = const 0xff : i8 loc "mem_case.sv" 322..490
+  write_port %4, %0, %18, %15, %2, %23 prio 1 loc "mem_case.sv" 322..490
+  %24 = const 0xff : i8 loc "mem_case.sv" 322..490
+  write_port %4, %0, %21, %19, %20, %24 prio 2 loc "mem_case.sv" 322..490
+  output "rdata" %6 loc "mem_case.sv" 285..290
+}

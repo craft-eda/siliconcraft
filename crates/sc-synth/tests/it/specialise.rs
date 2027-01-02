@@ -6,10 +6,10 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId};
+use craft_kernel::Job;
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_kernel::Job;
-use sc_sat::Budget;
 use sc_synth::codes::{SYN0120, SYN0121, SYN0122, SYN0124, SYN0125, SYN0126, SYN0127};
 use sc_synth::{check_propagation, propagate_port_constants};
 

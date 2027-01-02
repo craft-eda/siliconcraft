@@ -1,5 +1,5 @@
 //! The passes `logical_trees`, `buffer_trial`, `buffer_trees`, `remove_buffers` and `rebuffer` on a
-//! netlist, on the contract of `sc-pass`.
+//! netlist, on the contract of `craft-pass`.
 //!
 //! `logical_trees` builds the trees of the nets chosen by `select` before any placement, every
 //! sink at its driver. `buffer_trial` builds the trees of the nets at the threshold on a trial
@@ -13,10 +13,10 @@
 //! environment of the runner, so `pass.run` on a netlist text, the stage `optimize` of a flow and
 //! the tests call the same code.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::{Cx, Env};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::{Cx, Env};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 
 use crate::hooks::{LogicalFault, armed};

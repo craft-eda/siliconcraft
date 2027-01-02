@@ -1,15 +1,17 @@
-//! `cargo xtask wire-fit`: the wire data of a kit for the estimate of placed signal nets
+//! `cargo xtask wire-fit`: the wire data of a kit for the estimate of placed nets
 //! (`crates/sc-timing/data/wire_c_<kit>.json`, read by `sc_timing::wire::c_table` and
-//! `sc_timing::wire::detour`), fitted to routed and extracted runs: the detour factor by sink
-//! count and the table of the capacitance per um by detoured Steiner length.
+//! `sc_timing::wire::detour`), fitted to routed and extracted runs: for signal nets the detour
+//! factor by sink count and the table of the capacitance per um by detoured Steiner length, and
+//! for the nets of the clock network one capacitance per um of Steiner length.
 //!
 //! Each run is one tab-separated table of a routed design with a row per net and the columns
 //! `net`, `clock` (1 for a net of the clock network), `port` (1 for a net with a port), `sinks`,
 //! `steiner_um` (the length of the minimum Steiner tree of the estimate), `routed_um` (the
 //! length of the routed wires of the net) and `c_ext` (the extracted capacitance in fF); a
 //! column `fallback`, if there is one, is not 0 for a net whose extraction was not usable.
-//! Other columns are not read. Only data nets are fitted: no clock net, no net with a port,
-//! no net with a fallback and no net without a sink.
+//! Other columns are not read. No net with a port, no net with a fallback and no net without a
+//! sink is fitted. The detour factors and the table are fitted to the data nets, the clock row
+//! to the clock nets.
 //!
 //! The detour factor of a sink class is the sum of the routed length over the sum of the
 //! Steiner length of its nets, pooled over the runs. The detoured length of a net is its
@@ -18,6 +20,13 @@
 //! length, and the anchor is the length-weighted mean detoured length. The table is a rate per
 //! um of detoured length, so the detour is not counted twice. Every row keeps the numbers of
 //! each run it was pooled from, with the design and the commit of the run.
+//!
+//! The clock row (key `clock`) is the sum of the extracted capacitance of the clock nets over
+//! the sum of their Steiner length, pooled over the runs: a rate per um of Steiner length, with
+//! the detour in it, because the estimate gives a clock net no detour factor. Runs without a
+//! clock net give no clock row. `--clock-only` fits this row alone and keeps the signal data of
+//! the file `--out`, so the clock nets can come from other runs than the data nets; the row has
+//! its own `extraction` and runs for that reason.
 
 use std::path::{Path, PathBuf};
 
@@ -51,12 +60,21 @@ pub struct Options {
     /// above 1.
     #[arg(long, value_delimiter = ',', default_values_t = SINK_EDGES)]
     pub sink_edges: Vec<u32>,
+    /// Fit the clock row alone and put it into the file `--out`, which keeps its signal data.
+    #[arg(long)]
+    pub clock_only: bool,
     /// The file to write.
     #[arg(long)]
     pub out: PathBuf,
 }
 
-/// One data net of a run.
+/// The `unit` text of a file.
+const UNIT: &str = "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets";
+
+/// What a file with a clock row adds to [`UNIT`].
+const UNIT_CLOCK: &str = "; clock: fF per um of Steiner length, clock nets";
+
+/// One net of a run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Net {
     /// The number of sinks.
@@ -69,7 +87,7 @@ pub struct Net {
     pub c_ext_ff: f64,
 }
 
-/// The data nets of one run.
+/// The nets of one run.
 #[derive(Debug, PartialEq)]
 pub struct Run {
     /// The design.
@@ -78,9 +96,11 @@ pub struct Run {
     pub commit: String,
     /// The data nets, in table order.
     pub nets: Vec<Net>,
+    /// The nets of the clock network, in table order.
+    pub clock: Vec<Net>,
 }
 
-/// The data nets of a run from the text of its table.
+/// The nets of a run from the text of its table.
 ///
 /// # Errors
 /// A missing column, a line with too few columns or a value that is not a number.
@@ -98,6 +118,7 @@ pub fn read_run(design: &str, commit: &str, text: &str) -> Result<Run> {
     );
     let fallback = find("fallback");
     let mut out = Vec::new();
+    let mut clocks = Vec::new();
     for (i, line) in lines.enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
         let get = |col: usize| {
@@ -120,10 +141,12 @@ pub fn read_run(design: &str, commit: &str, text: &str) -> Result<Run> {
             format!("{design}: the sink count of net `{name}` is not a whole number: `{n}`")
         })?;
         let skipped = fallback.map(get).transpose()?.is_some_and(|v| v != "0");
-        if get(clock)? != "0" || get(port)? != "0" || skipped || n == 0 {
+        let of_clock = get(clock)? != "0";
+        if get(port)? != "0" || skipped || n == 0 {
             continue;
         }
-        out.push(Net {
+        let list = if of_clock { &mut clocks } else { &mut out };
+        list.push(Net {
             sinks: n,
             steiner_um: num(steiner, "the Steiner length")?,
             routed_um: num(routed, "the routed length")?,
@@ -134,11 +157,76 @@ pub fn read_run(design: &str, commit: &str, text: &str) -> Result<Run> {
         design: design.to_owned(),
         commit: commit.to_owned(),
         nets: out,
+        clock: clocks,
     })
 }
 
-/// The file of a kit over `runs`: the detour factors of the sink classes cut at `sink_edges`
-/// and the capacitance table with the bin edges `edges` of the detoured length.
+/// The clock row over the clock nets of `runs`, `None` when they have no length.
+#[must_use]
+pub fn clock_row(runs: &[Run], extraction: &str) -> Option<Value> {
+    // Per run: nets, Steiner length, capacitance.
+    let sums: Vec<[f64; 3]> = runs
+        .iter()
+        .map(|run| {
+            run.clock.iter().fold([0.0; 3], |a, n| {
+                [a[0] + 1.0, a[1] + n.steiner_um, a[2] + n.c_ext_ff]
+            })
+        })
+        .collect();
+    let sum = |k: usize| sums.iter().map(|a| a[k]).sum::<f64>();
+    if sum(1) <= 0.0 {
+        return None;
+    }
+    let detail: Vec<Value> = sums
+        .iter()
+        .zip(runs)
+        .map(|(a, run)| {
+            json!({
+                "design": run.design,
+                "commit": run.commit,
+                "nets": a[0],
+                "steiner_um": a[1],
+                "extracted_c_ff": a[2],
+            })
+        })
+        .collect();
+    Some(json!({
+        "c_ff_per_um": sum(2) / sum(1),
+        "nets": sum(0),
+        "steiner_um": sum(1),
+        "extracted_c_ff": sum(2),
+        "extraction": extraction,
+        "runs": detail,
+    }))
+}
+
+/// The kit file `file` with the clock row fitted to `runs`, its signal data as they are.
+///
+/// # Errors
+/// A file of another library than `library`, or runs without a clock net with a length.
+pub fn with_clock_row(
+    mut file: Value,
+    runs: &[Run],
+    library: &str,
+    extraction: &str,
+) -> Result<Value> {
+    if file["library"] != library {
+        bail!(
+            "the file is of the library {}, not `{library}`",
+            file["library"]
+        );
+    }
+    let Some(row) = clock_row(runs, extraction) else {
+        bail!("the runs have no clock net with a length");
+    };
+    file["unit"] = format!("{UNIT}{UNIT_CLOCK}").into();
+    file["clock"] = row;
+    Ok(file)
+}
+
+/// The file of a kit over `runs`: the detour factors of the sink classes cut at `sink_edges`,
+/// the capacitance table with the bin edges `edges` of the detoured length and, when the runs
+/// have clock nets, the clock row.
 ///
 /// # Errors
 /// Edges that are not positive and increasing, sink edges that are not above 1 and increasing,
@@ -241,19 +329,24 @@ pub fn fit(
             "runs": detail,
         }));
     }
-    Ok(json!({
+    let file = json!({
         "library": library,
-        "unit": "detour: routed length over Steiner length by sink count; rows: fF per um of detoured Steiner length; data nets",
+        "unit": UNIT,
         "extraction": extraction,
         "detour": detour,
         "rows": rows,
-    }))
+    });
+    if clock_row(runs, extraction).is_none() {
+        return Ok(file);
+    }
+    with_clock_row(file, runs, library, extraction)
 }
 
 /// Runs the command.
 ///
 /// # Errors
-/// An unreadable table, a bad option, or a class or bin with no net.
+/// An unreadable table, a bad option, a class or bin with no net, or `--clock-only` with no
+/// readable file or no clock net.
 pub fn run(opt: &Options) -> Result<()> {
     let mut runs = Vec::new();
     for spec in &opt.runs {
@@ -265,13 +358,21 @@ pub fn run(opt: &Options) -> Result<()> {
             std::fs::read_to_string(Path::new(file)).with_context(|| format!("read {file}"))?;
         runs.push(read_run(design, commit, &text)?);
     }
-    let table = fit(
-        &runs,
-        &opt.edges,
-        &opt.sink_edges,
-        &opt.library,
-        &opt.extraction,
-    )?;
+    let table = if opt.clock_only {
+        let text = std::fs::read_to_string(&opt.out)
+            .with_context(|| format!("read {}", opt.out.display()))?;
+        let file =
+            serde_json::from_str(&text).with_context(|| format!("parse {}", opt.out.display()))?;
+        with_clock_row(file, &runs, &opt.library, &opt.extraction)?
+    } else {
+        fit(
+            &runs,
+            &opt.edges,
+            &opt.sink_edges,
+            &opt.library,
+            &opt.extraction,
+        )?
+    };
     let mut text = serde_json::to_string_pretty(&table)?;
     text.push('\n');
     std::fs::write(&opt.out, text).with_context(|| format!("write {}", opt.out.display()))?;
@@ -295,6 +396,14 @@ pub fn run(opt: &Options) -> Result<()> {
             r["c_ff_per_um"].as_f64().unwrap_or(f64::NAN),
         );
     }
+    match table.get("clock") {
+        Some(c) => println!(
+            "clock nets            nets {:>7}  {:.4} fF/um of Steiner length",
+            c["nets"],
+            c["c_ff_per_um"].as_f64().unwrap_or(f64::NAN),
+        ),
+        None => println!("no clock net with a length in the runs: no clock row"),
+    }
     println!("wrote {}", opt.out.display());
     Ok(())
 }
@@ -303,8 +412,8 @@ pub fn run(opt: &Options) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Six nets: a clock net, a port net, a net with a fallback and a net without a sink are
-    /// left out.
+    /// Three data nets and a clock net; a port net, a net with a fallback and a net without a
+    /// sink are left out.
     const NETS: &str = "net\tclock\tport\tsinks\tsteiner_um\trouted_um\tc_ext\tfallback\tother\n\
         a\t0\t0\t1\t4.0\t3.0\t1.0\t0\tx\n\
         b\t0\t0\t1\t16.0\t15.0\t3.0\t0\tx\n\
@@ -324,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_has_its_data_nets_only() {
+    fn a_run_has_its_data_nets_and_its_clock_nets_apart() {
         let r = read_run("d", "c0", NETS).unwrap();
         assert_eq!(
             r.nets,
@@ -334,6 +443,7 @@ mod tests {
                 net(3, 20.0, 24.0, 6.0)
             ]
         );
+        assert_eq!(r.clock, [net(5, 50.0, 60.0, 9.0)]);
         // Without the column `fallback` the net `bad` is a data net.
         let lines: Vec<String> = NETS
             .lines()
@@ -353,6 +463,7 @@ mod tests {
             design: "e".to_owned(),
             commit: "c1".to_owned(),
             nets: vec![net(1, 20.0, 20.0, 4.0), net(2, 10.0, 12.0, 2.5)],
+            clock: Vec::new(),
         };
         let t = fit(&[a, b], &[10.0], &[2], "kit", "x").unwrap();
         let d = t["detour"].as_array().unwrap();
@@ -396,6 +507,78 @@ mod tests {
             .map(|r| r["c_ff_per_um"].as_f64().unwrap() * r["detoured_um"].as_f64().unwrap())
             .sum();
         assert!((total - 10.0).abs() < 1e-12, "{total}");
+    }
+
+    /// The clock row is the extracted capacitance over the Steiner length (not the routed or the
+    /// detoured one), pooled over the runs, and leaves the signal data as they are.
+    #[test]
+    fn the_clock_row_is_the_pooled_rate_per_um_of_steiner_length() {
+        let a = read_run("d", "c0", NETS).unwrap();
+        let b = Run {
+            design: "e".to_owned(),
+            commit: "c1".to_owned(),
+            nets: Vec::new(),
+            clock: vec![net(1, 100.0, 90.0, 30.0), net(2, 50.0, 70.0, 11.0)],
+        };
+        let t = fit(&[a, b], &[10.0], &[2], "kit", "x").unwrap();
+        let c = &t["clock"];
+        assert_eq!(c["c_ff_per_um"], 50.0 / 200.0);
+        assert_eq!((&c["nets"], &c["steiner_um"]), (&json!(3.0), &json!(200.0)));
+        assert_eq!(c["extraction"], "x");
+        assert_eq!(c["runs"][0]["commit"], "c0");
+        assert_eq!(c["runs"][1]["extracted_c_ff"], 41.0);
+        assert!(
+            t["unit"]
+                .as_str()
+                .unwrap()
+                .ends_with("Steiner length, clock nets")
+        );
+        // The same data nets without a clock net: the same signal data and no clock row.
+        let only_data = Run {
+            clock: Vec::new(),
+            ..read_run("d", "c0", NETS).unwrap()
+        };
+        let bare = fit(&[only_data], &[10.0], &[2], "kit", "x").unwrap();
+        assert!(bare.get("clock").is_none() && bare["unit"] == UNIT);
+        let full = fit(
+            &[read_run("d", "c0", NETS).unwrap()],
+            &[10.0],
+            &[2],
+            "kit",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            (&bare["rows"], &bare["detour"]),
+            (&full["rows"], &full["detour"])
+        );
+    }
+
+    #[test]
+    fn the_clock_row_alone_keeps_the_signal_data_of_the_file() {
+        let run = || read_run("d", "c0", NETS).unwrap();
+        let old = fit(&[run()], &[10.0], &[2], "kit", "x").unwrap();
+        let mut other = run();
+        other.clock = vec![net(4, 10.0, 11.0, 3.0)];
+        let new = with_clock_row(old.clone(), &[other], "kit", "y").unwrap();
+        assert_eq!(new["clock"]["c_ff_per_um"], 0.3);
+        assert_eq!(
+            (&new["clock"]["extraction"], &new["extraction"]),
+            (&json!("y"), &json!("x"))
+        );
+        for key in ["library", "unit", "detour", "rows"] {
+            assert_eq!(new[key], old[key], "{key}");
+        }
+        let e = with_clock_row(old.clone(), &[run()], "kit2", "y").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("the file is of the library \"kit\", not `kit2`"),
+            "{e}"
+        );
+        let mut none = run();
+        none.clock.clear();
+        let e = with_clock_row(old, &[none], "kit", "y").unwrap_err();
+        assert!(e.to_string().contains("no clock net with a length"), "{e}");
     }
 
     #[test]

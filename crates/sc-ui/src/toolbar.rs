@@ -3,7 +3,7 @@
 use egui::{CornerRadius, Sense, Stroke, pos2, vec2};
 
 use crate::app::Tool;
-use sc_craft_adapter::{icons, theme};
+use craft_ui_adapter::{icons, theme};
 
 const TOOL_WIDTH: f32 = 36.0;
 const TOOL_PITCH: f32 = 30.0;
@@ -198,7 +198,7 @@ pub(crate) fn show(
     ui.separator();
     let fit_label = format!(
         "Fit view ({})",
-        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::FitView)
+        craft_ui_adapter::menu::keys_text(craft_ui_adapter::menu::Action::FitView)
     );
     button(
         ui,
@@ -216,7 +216,7 @@ pub(crate) fn show(
     let fly_label = format!(
         "Fly-lines: {} (click to change, {})",
         fly.label(),
-        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::FlyLines)
+        craft_ui_adapter::menu::keys_text(craft_ui_adapter::menu::Action::FlyLines)
     );
     button(
         ui,
@@ -233,7 +233,7 @@ pub(crate) fn show(
     );
     let clear_label = format!(
         "Clear rulers ({})",
-        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::ClearRulers)
+        craft_ui_adapter::menu::keys_text(craft_ui_adapter::menu::Action::ClearRulers)
     );
     button(
         ui,
@@ -465,8 +465,8 @@ mod tests {
                         ui,
                         crate::app::Tool::Pan,
                         crate::app::Tool::Select,
-                        &sc_craft_adapter::theme::tokens(
-                            sc_craft_adapter::theme::Brightness::MediumDark,
+                        &craft_ui_adapter::theme::tokens(
+                            craft_ui_adapter::theme::Brightness::MediumDark,
                         ),
                         &mut output,
                         true,
@@ -484,7 +484,7 @@ mod tests {
     fn the_flyline_button_asks_for_the_flyline_toggle_only() {
         let ctx = egui::Context::default();
         let tokens =
-            sc_craft_adapter::theme::tokens(sc_craft_adapter::theme::Brightness::MediumDark);
+            craft_ui_adapter::theme::tokens(craft_ui_adapter::theme::Brightness::MediumDark);
         let mut state = State::default();
         let mut run = |events: Vec<egui::Event>, got: &mut super::Output| {
             let mut out = ctx.run_ui(
@@ -568,8 +568,8 @@ mod tests {
                         &mut state,
                         crate::app::Tool::Select,
                         crate::netview::FlyMode::default(),
-                        &sc_craft_adapter::theme::tokens(
-                            sc_craft_adapter::theme::Brightness::MediumDark,
+                        &craft_ui_adapter::theme::tokens(
+                            craft_ui_adapter::theme::Brightness::MediumDark,
                         ),
                     );
                 },
@@ -605,8 +605,8 @@ mod tests {
                     &mut state,
                     crate::app::Tool::Select,
                     crate::netview::FlyMode::default(),
-                    &sc_craft_adapter::theme::tokens(
-                        sc_craft_adapter::theme::Brightness::MediumDark,
+                    &craft_ui_adapter::theme::tokens(
+                        craft_ui_adapter::theme::Brightness::MediumDark,
                     ),
                 );
                 height = ui.min_size().y;

@@ -352,7 +352,7 @@ mod tests {
         }
     }
 
-    fn build_golden(name: &str) -> (sc_db::library::Master, Vec<sc_api::diag::Diagnostic>) {
+    fn build_golden(name: &str) -> (craft_db::library::Master, Vec<craft_api::diag::Diagnostic>) {
         use sc_libbuild::{LibInputs, SourceFile, build};
         let dir = data_dir(&root()).join("golden");
         let file = |p: PathBuf| SourceFile {
@@ -380,8 +380,8 @@ mod tests {
 
     #[test]
     fn the_golden_views_build_into_an_estimated_block() {
-        use sc_api::diag::Severity;
-        use sc_db::library::{ArcKind, MasterClass, PinDirection};
+        use craft_api::diag::Severity;
+        use craft_db::library::{ArcKind, MasterClass, PinDirection};
         let (m, diags) = build_golden("sc_sram_256x32_1rw1r");
         assert!(
             diags.iter().all(|d| d.severity() != Severity::Error),
@@ -443,7 +443,7 @@ mod tests {
         assert!(
             diags
                 .iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error)
+                .all(|d| d.severity() != craft_api::diag::Severity::Error)
         );
         // No mask pins either.
         assert!(m.pins.iter().all(|p| !p.name.starts_with("wmask")));

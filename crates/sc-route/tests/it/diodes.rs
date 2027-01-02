@@ -12,15 +12,15 @@
     reason = "small hand-made numbers"
 )]
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{
     AntennaRatio, AntennaRules, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna,
     PinAntennaModel, Spacing, SpacingRule,
 };
+use craft_kernel::Job;
 use sc_drc::antenna::net::{PinRef, Row};
 use sc_drc::antenna::{AntennaTech, Dropped, Nets};
 use sc_drc::shape::rect;
-use sc_kernel::Job;
 use sc_route::diodes::{DiodeCell, NetPlan, Reason, plan};
 
 fn pt(x: i32, y: i32) -> Point {
@@ -315,7 +315,7 @@ fn the_plans_are_the_same_at_one_two_and_eight_threads() {
             .collect(),
     );
     let t = tech(&linear());
-    let at = |n| sc_kernel::run_at(n, || format!("{:?}", run(&h, &t, 0.25))).unwrap();
+    let at = |n| craft_kernel::run_at(n, || format!("{:?}", run(&h, &t, 0.25))).unwrap();
     let one = at(1);
     assert!(one.contains("Diode"));
     assert_eq!(one, at(2));

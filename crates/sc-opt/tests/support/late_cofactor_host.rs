@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_bit::BitIr;
-use sc_db::{Db, LibSet};
-use sc_pass::{IrKind, Item, Pipeline, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_bit::BitIr;
+use craft_db::{Db, LibSet};
+use craft_pass::{IrKind, Item, Pipeline, run_pass};
 use sc_synth::BitSubject;
 use sc_synth::codes::{SYN1501, SYN1503, SYN1507, SYN1510};
 
@@ -38,7 +38,7 @@ impl Lated {
     /// The canonical text of the Bit IR after the pass, then the notes as `// ` comments.
     #[must_use]
     pub(crate) fn print(&self) -> String {
-        let mut out = sc_bit::text::print(&self.after, &self.db.snapshot().design);
+        let mut out = craft_bit::text::print(&self.after, &self.db.snapshot().design);
         for l in &self.lines {
             out.push_str("// ");
             out.push_str(l);
@@ -138,7 +138,7 @@ pub(crate) fn run_late(
         tops: Vec::new(),
         kept: Vec::new(),
     };
-    let notes = sc_kernel::run_at(threads, || {
+    let notes = craft_kernel::run_at(threads, || {
         // the fault is armed on the thread that runs the pass, which reads it once there
         let _armed = fault.map(sc_opt::hooks::arm);
         let mut pass = LateCofactor::new(&db);

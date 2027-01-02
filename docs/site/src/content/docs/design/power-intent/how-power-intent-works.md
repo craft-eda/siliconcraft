@@ -202,7 +202,7 @@ Our Verilog reader refuses a `UPF_` attribute in a netlist (`VLG0007`). Power in
 
 ## Worked example
 
-The repository has a two-domain design for tests, in `crates/sc-testdata/data/upf/two_domain/`. The netlist `top.v` has an always-on top and a block `u_sw`. The block has two outputs, `y0` and `y1`. In the netlist, each output has a hand-placed isolation cell, and `y0` has a level shifter before its isolation cell. The file `top.upf` is the intent for it.
+The repository has a two-domain design for tests, in `crates/craft-testdata/data/upf/two_domain/`. The netlist `top.v` has an always-on top and a block `u_sw`. The block has two outputs, `y0` and `y1`. In the netlist, each output has a hand-placed isolation cell, and `y0` has a level shifter before its isolation cell. The file `top.upf` is the intent for it.
 
 ```mermaid
 flowchart TD

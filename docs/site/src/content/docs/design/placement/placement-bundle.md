@@ -11,7 +11,7 @@ A placement problem can be exchanged as a [placement bundle](/formats/placement-
 - **Manifest.** The counts, the cluster paths, the die, the rows and the block table are small and go into the JSON manifest, which a person can read. Every field and column is in the tables of the format page; an unknown one is refused.
 - **Hashes.** A part names its columns by hash and the parts that it belongs to by their manifest hashes. So a new floorplan does not change the netlist part, two copies of a part compare by one hash, and a store that keeps files by hash keeps a column once however many jobs name it.
 - **Three parts.** The netlist part holds what does not change while a floorplan is tried, the floorplan part what each try changes, and the result part what a placer returns. A result names both parts it was made from.
-- **Orientation.** The block table names an orientation as DEF does, through `sc_core::geom::Orient`, the one orientation type of the workspace. `node_orient` holds a code: 0 to 3 are N, FN, FS and S, so a mirror is a bit (bit 0 about the y axis, bit 1 about the x axis) and two mirrors compose by exclusive or; 4 to 7 are the turned orientations. `orient_code` and `orient_of_code` are the one map between the two.
+- **Orientation.** The block table names an orientation as DEF does, through `craft_core::geom::Orient`, the one orientation type of the workspace. `node_orient` holds a code: 0 to 3 are N, FN, FS and S, so a mirror is a bit (bit 0 about the y axis, bit 1 about the x axis) and two mirrors compose by exclusive or; 4 to 7 are the turned orientations. `orient_code` and `orient_of_code` are the one map between the two.
 
 ```mermaid
 flowchart TD
@@ -49,7 +49,7 @@ The efficiency is the CPU time over the wall time times the threads. The work is
 | Need | Choice | Why |
 |---|---|---|
 | Column bytes as typed slices | `bytemuck` (MIT, Apache-2.0 or Zlib; already in the workspace) | Casts between `[u8]` and `[T]` for plain types without `unsafe` in our code. |
-| Hash of a column | `blake3` with its `rayon` feature (the hash of `sc-core::digest`) | One hash for the workspace; a tree hash that splits over threads. |
+| Hash of a column | `blake3` with its `rayon` feature (the hash of `craft-core::digest`) | One hash for the workspace; a tree hash that splits over threads. |
 | Column format | Raw little-endian arrays | Apache Arrow IPC and Parquet (the `parquet` crate is in the workspace for `metrics.parquet`) were considered: both need their library on the far side to read a column, and Parquet decodes pages, while a raw array is read into memory as it is. Compression is left out: the columns are mostly small integers, but the bundles go over a local network or a shared disk. |
 | Text alternative | Not used | The Bookshelf text of the placement contests [@ispd05] is parsed line by line by every reader and carries no hash; the bundle is for problems of millions of nodes that several programs read many times. `sc-bookshelf` stays the reader of Bookshelf files. |
 

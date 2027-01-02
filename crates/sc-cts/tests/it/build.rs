@@ -1,8 +1,8 @@
 //! Properties of whole builds on generated sinks (fixed seeds) and the determinism check.
 
+use craft_core::geom::Point;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-use sc_core::geom::Point;
 use sc_cts::dme::NONE;
 use sc_cts::{
     BuildLimits, Built, DelayModel, GreedyDme, LevelCluster, NodeKind, TreeBuilder, TreeInput,
@@ -143,7 +143,7 @@ fn the_tree_is_the_same_at_any_thread_count() {
     let m = model(WIRE);
     let lim = limits();
     let sinks = random_sinks(6_000, 1_500_000, 21);
-    let key = sc_kernel::determinism_check(|| {
+    let key = craft_kernel::determinism_check(|| {
         let b = build(root(), &sinks, &m, &lim);
         b.nodes
             .iter()
@@ -173,7 +173,7 @@ fn the_level_builder_balances_better_than_pairwise_merges() {
         sinks: &sinks,
         gate_root: false,
     };
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let level = LevelCluster.build(&input, &m, &lim, &job).unwrap();
     let greedy = GreedyDme.build(&input, &m, &lim, &job).unwrap();
     let (l, g) = (
@@ -240,7 +240,7 @@ fn a_lone_node_keeps_its_buffer_and_gets_the_buffer_of_the_level() {
     sinks.extend(group(1_500_000, 0, 30, 10.0));
     sinks.extend(group(3_500_000, 0, 30, 0.5));
     sinks.extend(group(3_600_000, 0, 30, 0.5));
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let b = LevelCluster
         .build(
             &TreeInput {
@@ -276,7 +276,7 @@ fn a_node_behind_its_level_gets_a_delay_buffer() {
     };
     let mut sinks = group(0, 0, 30, 20.0);
     sinks.push(sink(200_000, 0, 2.0));
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let b = LevelCluster
         .build(
             &TreeInput {
@@ -317,7 +317,7 @@ fn far_sinks_and_a_far_root_get_repeaters_within_the_limits() {
     ] {
         sinks.push(sink(x, y, 2.0));
     }
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let b = LevelCluster
         .build(
             &TreeInput {
@@ -371,7 +371,7 @@ fn clusters_are_split_by_the_electrical_limits() {
             },
             &m,
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
@@ -407,12 +407,12 @@ fn sparse_upper_levels_gather_and_keep_the_tree_shallow() {
                 },
                 &m,
                 &lim,
-                &sc_kernel::Job::new(None),
+                &craft_kernel::Job::new(None),
             )
             .unwrap()
     };
     // The gathers plan their groups in parallel: the tree is the same at any thread count.
-    let key = sc_kernel::determinism_check(|| {
+    let key = craft_kernel::determinism_check(|| {
         run()
             .nodes
             .iter()
@@ -454,7 +454,7 @@ fn a_lone_far_gate_input_is_driven_by_the_chain_and_has_no_buffer_of_its_own() {
             },
             &m,
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     check_shape(&b);
@@ -499,7 +499,7 @@ fn gate_and_flop(root: Point) -> (Vec<sc_cts::Sink>, Built) {
             },
             &m,
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     (sinks, b)
@@ -579,7 +579,7 @@ fn a_lone_port_flop_waits_for_a_late_gate() {
         &m,
         &lim,
         sc_cts::tune::MODEL_ROUNDS,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     check_shape(&b);
@@ -649,7 +649,7 @@ fn a_lone_far_flop_keeps_its_own_buffer() {
             },
             &m,
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     check_shape(&b);
@@ -684,7 +684,7 @@ fn gated_area() -> (Built, Vec<sc_cts::Sink>, BuildLimits) {
             },
             &model_130(),
             &lim,
-            &sc_kernel::Job::new(None),
+            &craft_kernel::Job::new(None),
         )
         .unwrap();
     check_shape(&b);
@@ -724,7 +724,7 @@ fn gates_between_two_levels_are_padded_to_their_level() {
         &m,
         &lim,
         sc_cts::tune::MODEL_ROUNDS,
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap();
     let ev = evaluate(&b, &sinks, &m, lim.max_slew_ps);
@@ -752,7 +752,7 @@ fn gates_between_two_levels_are_padded_to_their_level() {
 /// any thread count.
 #[test]
 fn gate_stages_are_the_same_at_any_thread_count() {
-    let key = sc_kernel::determinism_check(|| {
+    let key = craft_kernel::determinism_check(|| {
         gated_area()
             .0
             .nodes

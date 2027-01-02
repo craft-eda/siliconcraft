@@ -1,6 +1,6 @@
 //! Diagnostic codes of the tile pyramid (`TIL`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// An archive file cannot be opened or read.
 pub const TIL0001: Code = Code::error("TIL0001");

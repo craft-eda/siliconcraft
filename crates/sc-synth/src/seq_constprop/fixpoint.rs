@@ -22,14 +22,14 @@
 //! Memory: 1 byte per live node for the values, the queue flag and the candidate flag, plus the
 //! queue (at most 4 bytes per node, each node queued once at a time) and the [`ModIndex`] (see
 //! `cone.rs`). All of it is built for one module and dropped with it, so a thread holds the
-//! module it works on. Modules run in parallel (`sc_kernel::try_map`) and the results come in
+//! module it works on. Modules run in parallel (`craft_kernel::try_map`) and the results come in
 //! module order. The part that is serial is one module's own fixpoint. The body is one module (plus the blocks), so this part is as large as the design; it is a small share of the
 //! step (the phase split is on the page `unread-registers`). Independent register groups, the
 //! connected components of the register dependency graph, could each run it as one task.
 
 use std::collections::VecDeque;
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
 
 use super::cone::{ModIndex, Pin, is_listed};
 use super::facts::Facts;

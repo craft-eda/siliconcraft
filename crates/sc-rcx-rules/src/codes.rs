@@ -1,6 +1,6 @@
 //! The diagnostic codes of the `OpenRCX` rules reader (`RCX01xx`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The rules text is not valid UTF-8.
 pub const RCX0101: Code = Code::error("RCX0101");

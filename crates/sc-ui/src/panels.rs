@@ -8,7 +8,7 @@
     reason = "sizes for display only"
 )]
 
-use sc_craft_adapter::docking::{Panel, PanelContent};
+use craft_ui_adapter::docking::{Panel, PanelContent};
 use sc_render::style_for;
 
 use crate::canvas;
@@ -445,7 +445,7 @@ fn box_camera(c: &Connected, b: [i32; 4]) -> crate::tiles::Camera {
 
 /// The connections of a selected instance: the switch for clock, reset and power nets and a
 /// table of its pins (net colour, pin, direction, net, fanout); a click on a row zooms to the net.
-fn connections_table(ui: &mut egui::Ui, c: &mut Connected, tok: &sc_craft_adapter::theme::Tokens) {
+fn connections_table(ui: &mut egui::Ui, c: &mut Connected, tok: &craft_ui_adapter::theme::Tokens) {
     use crate::kit::table::{Col, DENSE_ROW_HEIGHT, Width, name_cell, num_cell, table};
     use crate::netview::{Dir, FlyMode, connection_rows};
     ui.separator();

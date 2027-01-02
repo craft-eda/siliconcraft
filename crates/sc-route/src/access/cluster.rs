@@ -20,10 +20,10 @@
 //! Memory: the tables (the conflicting pairs within reach per key), and per running task the
 //! largest cluster of its chunk: its points, conflict edges and solver.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Dbu;
-use sc_kernel::sort::sort_by_key;
-use sc_kernel::{Job, tree_reduce, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Dbu;
+use craft_kernel::sort::sort_by_key;
+use craft_kernel::{Job, tree_reduce, try_map};
 
 use super::data::{AccessPoint, NO_POINT};
 use super::geom::{gaps, shift};
@@ -230,7 +230,7 @@ pub(crate) fn chunk_by_cost<'a>(
 )]
 pub(crate) fn table(prep: &Prep<'_>, units: &[Analysed], key: PairKey) -> Table {
     let (a, b, dx) = (&units[key.0 as usize], &units[key.1 as usize], key.2);
-    let boxes = |u: &Analysed| -> Vec<(u32, sc_core::geom::Rect, Dbu)> {
+    let boxes = |u: &Analysed| -> Vec<(u32, craft_core::geom::Rect, Dbu)> {
         u.points
             .points
             .iter()
@@ -291,7 +291,7 @@ pub(crate) fn table(prep: &Prep<'_>, units: &[Analysed], key: PairKey) -> Table 
         }
     }
     // Pairs within reach: the points of the right one sorted by their left side.
-    let mut right: Vec<(u32, sc_core::geom::Rect, Dbu)> = bb
+    let mut right: Vec<(u32, craft_core::geom::Rect, Dbu)> = bb
         .iter()
         .map(|&(i, r, reach)| (i, shift(r, dx, 0), reach))
         .collect();

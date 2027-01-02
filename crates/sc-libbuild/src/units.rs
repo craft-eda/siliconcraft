@@ -1,9 +1,9 @@
 //! Liberty unit scaling: the decimal exponent that turns a Liberty number into ps or fF.
 
-use sc_db::library::{SourceUnits, Thresholds};
-use sc_format::Spanned;
-use sc_liberty::Library;
-use sc_text::num::Num;
+use craft_db::library::{SourceUnits, Thresholds};
+use craft_format::Spanned;
+use craft_liberty::Library;
+use craft_text::num::Num;
 
 use crate::codes::{LB0001, LB0020, LB0050, LB0051, LB0052};
 use crate::ctx::Ctx;
@@ -54,7 +54,7 @@ pub(crate) fn pin_overrides(
     lib: &Library,
     file: &Thresholds,
     base: &Thresholds,
-    masters: &mut [sc_db::library::Master],
+    masters: &mut [craft_db::library::Master],
 ) {
     if file == base {
         return;
@@ -229,7 +229,7 @@ impl Row<'_> {
 }
 
 /// The nine rows of the library-level thresholds and the derate, with the published defaults.
-fn rows(t: &sc_liberty::Thresholds) -> [Row<'_>; 9] {
+fn rows(t: &craft_liberty::Thresholds) -> [Row<'_>; 9] {
     let d = Thresholds::default();
     let pct = |name, given, default, page| Row {
         name,
@@ -456,7 +456,7 @@ mod tests {
 
     fn run(header: &str) -> (Option<LibertyUnits>, Vec<String>) {
         let src = format!("library (t) {{\n{header}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let u = from_liberty(&lib, "t.lib", &mut ctx);
         let codes = ctx
@@ -525,7 +525,7 @@ mod tests {
 
     fn thresholds_of(header: &str) -> (Option<Thresholds>, Vec<(String, String)>) {
         let src = format!("library (t) {{\n{header}\n}}\n");
-        let lib = sc_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let lib = craft_liberty::read(src.as_bytes(), "t.lib").unwrap().0;
         let mut ctx = Ctx::new();
         let t = thresholds(&lib, "t.lib", &mut ctx);
         let d = ctx

@@ -1,8 +1,8 @@
 //! The router: the rip-up pass on a hand case, the exact incremental replay against full
 //! estimates, batches against one-by-one routing, thread counts and the errors.
 
-use sc_core::geom::{Point, Rect};
-use sc_kernel::{Job, run_at};
+use craft_core::geom::{Point, Rect};
+use craft_kernel::{Job, run_at};
 use sc_route::cost::LogisticCost;
 use sc_route::grid::RouteGrid;
 use sc_route::pattern::{EdgeRec, PatternDp};
@@ -1227,7 +1227,7 @@ fn the_default_rips_up_the_whole_net() {
 
 #[test]
 fn the_stages_run_one_at_a_time_and_a_saved_main_state_loads_into_a_new_router() {
-    use sc_api::live::Live;
+    use craft_api::live::Live;
     use sc_route::{MazeStore, Stage};
     let (main, refine) = (3_u32, 3_u32);
     let mut compared = 0;

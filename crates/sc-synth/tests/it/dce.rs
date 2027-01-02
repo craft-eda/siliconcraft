@@ -6,12 +6,12 @@
     reason = "tests; literals read best as a, b, m"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
-use sc_core::id::LibCellId;
-use sc_db::DpRegionTable;
-use sc_kernel::Env;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind, SetReset};
+use craft_core::id::LibCellId;
+use craft_db::DpRegionTable;
+use craft_kernel::Env;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, Subject, run_pass};
 use sc_synth::codes::{SYN0601, SYN0603, SYN0604, SYN0605, SYN0606};
 use sc_synth::{BitRefinement, BitSubject, Dce};
 
@@ -224,8 +224,8 @@ impl Pass<BitSubject> for KillAndEdit {
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         let unread = s.ir.unread_nodes()?;
         s.ir.kill_nodes(&unread)?;
-        let a = Lit::new(sc_bit::NodeId::new(2), false);
-        let b = Lit::new(sc_bit::NodeId::new(3), false);
+        let a = Lit::new(craft_bit::NodeId::new(2), false);
+        let b = Lit::new(craft_bit::NodeId::new(3), false);
         s.ir.replace_uses(a, b)?;
         Ok(())
     }
@@ -259,7 +259,7 @@ fn a_pass_that_changes_more_than_liveness_is_syn0606() {
 
 /// A pass that repoints every use of a node to 0 and kills it, which no removal of unread
 /// nodes does.
-struct RepointAndKill(sc_bit::NodeId);
+struct RepointAndKill(craft_bit::NodeId);
 
 impl Pass<BitSubject> for RepointAndKill {
     type Evidence = ();
@@ -346,8 +346,8 @@ impl Pass<BitSubject> for AddNode {
     }
     fn run(&mut self, s: &mut BitSubject, _: &mut Env) -> Result<(), Diagnostic> {
         let m = s.ir.modules()[0];
-        let a = Lit::new(sc_bit::NodeId::new(2), false);
-        let b = Lit::new(sc_bit::NodeId::new(3), false);
+        let a = Lit::new(craft_bit::NodeId::new(2), false);
+        let b = Lit::new(craft_bit::NodeId::new(3), false);
         s.ir.and(m, a, b, None)?;
         Ok(())
     }

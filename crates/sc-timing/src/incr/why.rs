@@ -348,7 +348,7 @@ pub(crate) fn list_diffs(before: &[Exception], after: &[Exception]) -> Vec<ListD
                 .all(|(x, y)| x.through.len() == y.through.len()),
         "the exceptions have another shape"
     );
-    let per: Vec<Vec<ListDiff>> = sc_kernel::map_range(before.len(), |i| {
+    let per: Vec<Vec<ListDiff>> = craft_kernel::map_range(before.len(), |i| {
         let (old, new) = (&before[i], &after[i]);
         let lists = std::iter::once((List::From, &old.from, &new.from))
             .chain(

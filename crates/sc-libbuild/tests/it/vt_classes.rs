@@ -2,7 +2,7 @@
 //! file, checked against the implant layers of the LEF obstructions, and part of the input hash.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_libbuild::{FitKnobs, LibInputs, SourceFile, TechRc, build_multi_rc, build_multi_vt};
 
 const TECH: &str = "VERSION 5.8 ;\nBUSBITCHARS \"[]\" ;\nDIVIDERCHAR \"/\" ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.2 ;\n WIDTH 0.1 ;\nEND m1\nLAYER IA\n TYPE IMPLANT ;\nEND IA\nLAYER IB\n TYPE IMPLANT ;\nEND IB\nSITE unit\n CLASS CORE ;\n SIZE 0.2 BY 1 ;\nEND unit\nEND LIBRARY\n";

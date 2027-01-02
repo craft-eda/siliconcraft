@@ -13,9 +13,9 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_core::hier_name::{Form, HierPath};
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
-use sc_core::hier_name::{Form, HierPath};
 
 use crate::model::Direction;
 use crate::view::{DesignView, Name, ObjectKind, ScopeId};
@@ -469,7 +469,7 @@ fn split_glob(pattern: &str) -> Vec<String> {
             brace += 1;
         } else if c == '}' {
             brace = brace.saturating_sub(1);
-        } else if sc_core::hier_name::is_sep(c) && brace == 0 {
+        } else if craft_core::hier_name::is_sep(c) && brace == 0 {
             parts.push(std::mem::take(&mut cur));
             continue;
         }
@@ -514,7 +514,7 @@ impl Patterns {
 /// The reason the pattern is not valid.
 pub(crate) fn compile(pattern: &str, mode: Mode, ic: bool) -> Result<Vec<Part>, String> {
     if mode == Mode::Regexp {
-        if sc_core::hier_name::has_sep(pattern) {
+        if craft_core::hier_name::has_sep(pattern) {
             return Err(
                 "a `/` in a regular expression: the hierarchy separator is for glob patterns only (6.31.2)"
                     .to_owned(),
@@ -526,7 +526,7 @@ pub(crate) fn compile(pattern: &str, mode: Mode, ic: bool) -> Result<Vec<Part>, 
         }]);
     }
     let texts: Vec<String> = if mode == Mode::Exact {
-        let parts: Vec<String> = sc_core::hier_name::split(pattern)
+        let parts: Vec<String> = craft_core::hier_name::split(pattern)
             .map(str::to_owned)
             .collect();
         // `str::split` gives one empty part for an empty pattern.
@@ -646,7 +646,7 @@ struct Frame {
 }
 
 fn push_name(buf: &mut String, name: &str) {
-    sc_core::hier_name::push_join(buf);
+    craft_core::hier_name::push_join(buf);
     buf.push_str(name);
 }
 
@@ -933,11 +933,11 @@ impl Run<'_, '_> {
 /// The number of parts that `name` takes when each of its segments is matched by one part;
 /// `None` for a name of one segment.
 fn by_segment(parts: &[Part], name: &str) -> Option<usize> {
-    if !sc_core::hier_name::has_sep(name) {
+    if !craft_core::hier_name::has_sep(name) {
         return None;
     }
     let mut used = 0;
-    for segment in sc_core::hier_name::split(name) {
+    for segment in craft_core::hier_name::split(name) {
         if !parts.get(used)?.is_match(segment) {
             return None;
         }
@@ -955,7 +955,7 @@ fn leaf_ok(want: Leaf, leaf: bool) -> bool {
 }
 
 fn join(base: &str, name: &str) -> String {
-    sc_core::hier_name::object(base, name)
+    craft_core::hier_name::object(base, name)
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ use crate::model::{
 };
 use crate::num::Num;
 use crate::{Span, Spanned};
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 use std::rc::Rc;
 
 /// A problem was reported; the command is dropped.

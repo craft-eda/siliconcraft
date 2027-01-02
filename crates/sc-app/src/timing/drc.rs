@@ -5,10 +5,10 @@
 //! every net is checked with its real load and wire, and the delay calculation reads the Liberty
 //! tables whatever `timing.delay_calc` says.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcNets, DrcRecord, DrcReport};
 use sc_timing::{Rf, Scenario, Timer, TimingKnobs};
@@ -16,10 +16,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::timer_for_design_rules;
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use sc_timing::ctx::KNOBS_NO_MODEL;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(DrcCmd));
 }
 

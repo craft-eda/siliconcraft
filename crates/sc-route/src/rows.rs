@@ -8,9 +8,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_api::progress::{Kind, MAX_FIELDS, route_detailed_iter};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_api::progress::{Kind, MAX_FIELDS, route_detailed_iter};
 use sc_drc::Rule;
 
 use crate::codes::LAYERS_CUT;
@@ -112,7 +112,7 @@ pub const CLASSES: usize = 6;
 #[must_use]
 pub fn class_of(r: Rule) -> usize {
     match r {
-        Rule::Short | Rule::CutShort | Rule::CutJoin => 0,
+        Rule::Short | Rule::CutShort | Rule::CutJoin | Rule::OpenPort | Rule::ViaInPin => 0,
         Rule::MetalSpacing
         | Rule::NsMetal
         | Rule::EolSpacing

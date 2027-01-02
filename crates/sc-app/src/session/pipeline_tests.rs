@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_api::pipeline::{PassPlan, PipelinePlan};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_api::pipeline::{PassPlan, PipelinePlan};
+use craft_kernel::Ctx;
 use serde::Deserialize;
 
 use super::run_parts;
@@ -92,7 +92,7 @@ fn step() -> Step {
 }
 
 fn ctx() -> Ctx {
-    let mut ctx = Ctx::new(sc_db::Db::new());
+    let mut ctx = Ctx::new(craft_db::Db::new());
     let mut knobs = KnobValues::new();
     knobs.insert("a.b".to_owned(), KnobValue::Int(1));
     knobs.insert("a.c".to_owned(), KnobValue::Int(1));

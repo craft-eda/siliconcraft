@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_core::id::{InstId, NetId, PortId};
-use sc_core::names::NameLookup;
-use sc_db::library::{FnVar, Function, PinDirection};
-use sc_db::{Design, MasterRef, PortDir};
+use craft_core::id::{InstId, NetId, PortId};
+use craft_core::names::NameLookup;
+use craft_db::library::{FnVar, Function, PinDirection};
+use craft_db::{Design, MasterRef, PortDir};
 
 const MAX_FREE: usize = 20;
 
@@ -83,7 +83,7 @@ fn roots(d: &Design) -> Vec<u32> {
 fn lib_cell(
     d: &Design,
     i: u32,
-) -> Result<(sc_core::id::LibCellId, &sc_db::library::Master), String> {
+) -> Result<(craft_core::id::LibCellId, &craft_db::library::Master), String> {
     let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
         return Err("the netlist is not flat".to_owned());
     };

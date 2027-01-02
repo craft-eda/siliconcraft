@@ -1,7 +1,7 @@
 /* Main Interface */
 
 use crate::{
-    clause::{lbool, Lit, Var},
+    clause::{Lit, Var, lbool},
     theory::{self, Theory},
 };
 

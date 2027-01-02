@@ -1,7 +1,7 @@
 //! The pins that need access: cell pins on the pin layer, on nets with two pins or more.
 
 use crate::common::{Parts, design, load_db, model, nets as nets_text, nodes, pl, scl};
-use sc_core::id::{LayerId, PinId};
+use craft_core::id::{LayerId, PinId};
 use sc_grid::congestion::PlacedView;
 use sc_grid::usable::cell_pins_on;
 use sc_place::rudy::ModelView;
@@ -29,7 +29,7 @@ fn access_pins_are_the_chosen_cell_pins_of_nets_with_two_pins_or_more() {
     assert_eq!(out.len(), 2);
     // A net of one pin has nothing to connect, whatever the filter says.
     v.access_pins(one, &|_| true, &mut out);
-    assert_eq!(out, Vec::<sc_core::geom::Point>::new());
+    assert_eq!(out, Vec::<craft_core::geom::Point>::new());
     // The filter picks the pins: only the pin of the first slot.
     let first = m.nets.row(two)[0].slot as usize;
     let sc_place::model::PinOrigin::Inst(first_pin) = m.pin_origin[first] else {
@@ -38,7 +38,7 @@ fn access_pins_are_the_chosen_cell_pins_of_nets_with_two_pins_or_more() {
     v.access_pins(two, &|p: PinId| p == first_pin, &mut out);
     assert_eq!(out.len(), 1);
     v.access_pins(two, &|_| false, &mut out);
-    assert_eq!(out, Vec::<sc_core::geom::Point>::new());
+    assert_eq!(out, Vec::<craft_core::geom::Point>::new());
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn only_pins_of_cells_with_a_shape_on_the_pin_layer_are_cell_pins() {
     let d = &snap.design;
     let libs = d.libs.clone().unwrap();
     // The layer of the first shape of the first pin of the library.
-    let layer = libs.master(sc_core::id::LibCellId::new(0)).pins[0].shapes[0].layer;
+    let layer = libs.master(craft_core::id::LibCellId::new(0)).pins[0].shapes[0].layer;
     let on = cell_pins_on(d, &libs, layer);
     assert_eq!(on.len(), d.pins.len() as usize);
     assert!(

@@ -39,10 +39,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{OpId, OpKind, OpSpec, Reset, StrId, ValueId, WModuleId, WordIr, element_name};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{OpId, OpKind, OpSpec, Reset, StrId, ValueId, WModuleId, WordIr, element_name};
 
 use super::Known;
 use super::holds::{Concats, Res, Slot, mux_of, resolve};
@@ -436,10 +436,13 @@ impl SplitHoldRuns {
         "Make a register whose parts hold under different conditions one register for each part",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check"])
     .with_phases(&["split_hold_runs"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["sroa"])
     .with_input_kinds(&["reg"])
     .with_check(CheckKind::Output {
@@ -505,7 +508,7 @@ impl Pass<WordSubject> for SplitHoldRuns {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SplitRefinement;
 
-impl sc_pass::Check<WordSubject> for SplitRefinement {
+impl craft_pass::Check<WordSubject> for SplitRefinement {
     type Evidence = Splits;
 
     fn check(
@@ -515,7 +518,7 @@ impl sc_pass::Check<WordSubject> for SplitRefinement {
         splits: &Splits,
         env: &Env,
         patterns: u32,
-    ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
+    ) -> Result<Vec<craft_pass::Mismatch>, Diagnostic> {
         refine(before, after, &BTreeMap::new(), splits, env, patterns)
     }
 }

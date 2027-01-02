@@ -2,7 +2,7 @@
 //! and the annotation the design stores.
 //!
 //! [`annotate_saif`] takes a backward file ([`sc_saif::Saif`]) and [`annotate_wave`] a VCD or
-//! FST file ([`sc_wave::Wave`]), each with the path `scope` of the file whose subtree is the top
+//! FST file ([`craft_wave::Wave`]), each with the path `scope` of the file whose subtree is the top
 //! of the netlist, and the design. Both turn their input into instances and entries and run the
 //! one matcher (`run`): the rules, the classes, the report, the share check, the fingerprint and
 //! the stored [`Annotation`] are the same code. Every entry of the file and every net of the
@@ -76,7 +76,7 @@
 //!   instances, and the paths could be built per subtree.
 //! - The pass that gives each net to its first usable entry: integers in file order, because the
 //!   order is the rule. 28 to 41 ms for 750001 entries, with the folds of the counts.
-//! - The join of the module boundaries (`sc_db::hier::join_nets`, parallel), for a hierarchical
+//! - The join of the module boundaries (`craft_db::hier::join_nets`, parallel), for a hierarchical
 //!   design only. It runs over the pins of module instances, not over every pin, and the class
 //!   of a net is a lookup.
 //! - [`Annotation::apply`], run by `power.report`: the copy of the row names, 4 to 7 ms; the
@@ -95,11 +95,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{DpRegionId, InstId, NetId, PinId};
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::library::PinDirection;
-use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef, MasterRef};
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::{DpRegionId, InstId, NetId, PinId};
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::library::PinDirection;
+use craft_db::{Column, Design, ExtReader, Extension, ExtensionDef, MasterRef};
 use sc_saif::{EntryKind, Instance, names};
 
 use crate::activity::{Activity, ActivitySource};
@@ -379,7 +379,7 @@ impl Annotation {
         s.num.push(src.design_nets);
         // The names are made in parallel; the columns are filled in order.
         let names: Vec<Arc<str>> =
-            sc_kernel::map_range(rows.len(), |i| Arc::from(rows[i].net.as_str()));
+            craft_kernel::map_range(rows.len(), |i| Arc::from(rows[i].net.as_str()));
         for (r, name) in rows.iter().zip(names) {
             s.nets.push(name);
             s.density.push(r.density.to_bits());
@@ -511,7 +511,7 @@ impl Annotation {
             .map(|i| Arc::clone(self.nets.get(i)))
             .collect();
         let keys = Keys::of(&names);
-        let hit: Vec<Option<u32>> = sc_kernel::map_range(nets.names.len(), |k| {
+        let hit: Vec<Option<u32>> = craft_kernel::map_range(nets.names.len(), |k| {
             if nets.shared[k] {
                 None
             } else {
@@ -525,8 +525,8 @@ impl Annotation {
         for row in hit.iter().flatten() {
             found[*row as usize] = true;
         }
-        let hits = sc_kernel::compact(hit.len(), |k| hit[k].is_some());
-        let pairs: Vec<(NetId, Activity)> = sc_kernel::map_range(hits.len(), |i| {
+        let hits = craft_kernel::compact(hit.len(), |k| hit[k].is_some());
+        let pairs: Vec<(NetId, Activity)> = craft_kernel::map_range(hits.len(), |i| {
             let k = hits[i] as usize;
             let row = hit[k].unwrap_or(0);
             (
@@ -583,15 +583,16 @@ impl Annotation {
             return (CellCounts::default(), stale, None);
         }
         let top = d.top;
-        let mut by_name: Vec<(Arc<str>, u32)> = sc_kernel::compact(d.insts.len() as usize, |i| {
-            let i = u32::try_from(i).unwrap_or(u32::MAX);
-            *d.insts.alive.get(i) && Some(*d.insts.parent.get(i)) == top
-        })
-        .into_iter()
-        .map(|i| (Arc::<str>::from(&*d.inst_name(i)), i))
-        .collect();
-        sc_kernel::sort_by_key(&mut by_name, |x| x.0.clone());
-        let hit: Vec<Option<u32>> = sc_kernel::map_range(n, |i| {
+        let mut by_name: Vec<(Arc<str>, u32)> =
+            craft_kernel::compact(d.insts.len() as usize, |i| {
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
+                *d.insts.alive.get(i) && Some(*d.insts.parent.get(i)) == top
+            })
+            .into_iter()
+            .map(|i| (Arc::<str>::from(&*d.inst_name(i)), i))
+            .collect();
+        craft_kernel::sort_by_key(&mut by_name, |x| x.0.clone());
+        let hit: Vec<Option<u32>> = craft_kernel::map_range(n, |i| {
             let name = self.cell_names.get(u32::try_from(i).unwrap_or(u32::MAX));
             let at = by_name.partition_point(|x| x.0 < *name);
             by_name.get(at).filter(|x| x.0 == *name).map(|x| x.1)
@@ -608,14 +609,14 @@ impl Annotation {
             .enumerate()
             .filter_map(|(i, h)| h.map(|r| (r, u32::try_from(i).unwrap_or(u32::MAX))))
             .collect();
-        sc_kernel::sort_by_key(&mut rows, |x| x.0);
+        craft_kernel::sort_by_key(&mut rows, |x| x.0);
         let words: Vec<u64> = self.cell_words.iter().copied().collect();
         let end_of = |i: u32| -> usize { *self.cell_ends.get(i) as usize };
         let range = |i: u32| -> std::ops::Range<usize> {
             let lo = if i == 0 { 0 } else { end_of(i - 1) };
             lo.min(words.len())..end_of(i).min(words.len())
         };
-        let Some(csr) = sc_kernel::csr_by_rows(
+        let Some(csr) = craft_kernel::csr_by_rows(
             rows.len(),
             0u64,
             |k| u32::try_from(range(rows[k].1).len()).unwrap_or(0),
@@ -815,7 +816,7 @@ fn local_name(d: &Design, i: u32) -> String {
     if bit == i32::MIN {
         name
     } else {
-        sc_core::names::bus_bit_name(&name, bit)
+        craft_core::names::bus_bit_name(&name, bit)
     }
 }
 
@@ -846,9 +847,9 @@ impl DesignNets {
     /// # Errors
     /// `DB0225` when a module has more than one instance.
     pub fn of(d: &Design) -> Result<Self, Diagnostic> {
-        let prefix = sc_db::hier::module_prefixes_or_diagnostic(d)?;
+        let prefix = craft_db::hier::module_prefixes_or_diagnostic(d)?;
         let n = d.nets.len() as usize;
-        let all: Vec<Option<(String, u32)>> = sc_kernel::map_range(n, |k| {
+        let all: Vec<Option<(String, u32)>> = craft_kernel::map_range(n, |k| {
             let k = u32::try_from(k).unwrap_or(u32::MAX);
             if !*d.nets.alive.get(k) {
                 return None;
@@ -898,7 +899,7 @@ impl DesignNets {
         self.names.get(i as usize).map(String::as_str)
     }
 
-    fn module_prefix(&self, m: sc_core::id::ModuleId) -> Option<&str> {
+    fn module_prefix(&self, m: craft_core::id::ModuleId) -> Option<&str> {
         self.prefix.get(m.index())?.as_deref()
     }
 }
@@ -912,10 +913,10 @@ struct Keys<'a> {
 
 impl<'a> Keys<'a> {
     fn of<S: AsRef<str> + Sync>(keys: &'a [S]) -> Self {
-        let mut v: Vec<(&'a str, u32)> = sc_kernel::map_range(keys.len(), |i| {
+        let mut v: Vec<(&'a str, u32)> = craft_kernel::map_range(keys.len(), |i| {
             (keys[i].as_ref(), u32::try_from(i).unwrap_or(NONE))
         });
-        sc_kernel::sort_by(&mut v, |a, b| a.0.cmp(b.0));
+        craft_kernel::sort_by(&mut v, |a, b| a.0.cmp(b.0));
         Keys { v }
     }
 
@@ -964,14 +965,14 @@ pub(crate) fn supply_nets(d: &Design) -> Vec<(NetId, bool)> {
             .iter()
             .find(|mp| mp.name == name)
             .and_then(|mp| match mp.use_ {
-                sc_db::library::PinUse::Power => Some(true),
-                sc_db::library::PinUse::Ground => Some(false),
+                craft_db::library::PinUse::Power => Some(true),
+                craft_db::library::PinUse::Ground => Some(false),
                 _ => None,
             });
         Some(kind)
     };
     let np = d.pins.len() as usize;
-    let chunk = sc_kernel::GRAIN;
+    let chunk = craft_kernel::GRAIN;
     let blocks = np.div_ceil(chunk);
     let live = |p: u32| -> Option<NetId> {
         if *d.pins.alive.get(p) && d.insts.is_alive(*d.pins.inst.get(p)) {
@@ -980,7 +981,7 @@ pub(crate) fn supply_nets(d: &Design) -> Vec<(NetId, bool)> {
             None
         }
     };
-    let found: Vec<Vec<(u32, bool)>> = sc_kernel::map_range(blocks, |c| {
+    let found: Vec<Vec<(u32, bool)>> = craft_kernel::map_range(blocks, |c| {
         let mut v = Vec::new();
         for p in c * chunk..((c + 1) * chunk).min(np) {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
@@ -1004,7 +1005,7 @@ pub(crate) fn supply_nets(d: &Design) -> Vec<(NetId, bool)> {
             true
         }
     });
-    let signal: Vec<Vec<u32>> = sc_kernel::map_range(blocks, |c| {
+    let signal: Vec<Vec<u32>> = craft_kernel::map_range(blocks, |c| {
         let mut v = Vec::new();
         for p in c * chunk..((c + 1) * chunk).min(np) {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
@@ -1034,9 +1035,9 @@ pub(crate) fn supply_nets(d: &Design) -> Vec<(NetId, bool)> {
 /// the live pins in row order, not over the rows.
 #[must_use]
 pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
-    let chunk = sc_kernel::GRAIN;
+    let chunk = craft_kernel::GRAIN;
     let nn = nets.names.len();
-    let a = sc_kernel::map_range(nn.div_ceil(chunk), |c| {
+    let a = craft_kernel::map_range(nn.div_ceil(chunk), |c| {
         let mut h = blake3::Hasher::new();
         for name in &nets.names[c * chunk..((c + 1) * chunk).min(nn)] {
             h.update(name.as_bytes());
@@ -1044,7 +1045,7 @@ pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
         }
         *h.finalize().as_bytes()
     });
-    let live = sc_kernel::compact(d.pins.len() as usize, |p| {
+    let live = craft_kernel::compact(d.pins.len() as usize, |p| {
         let p = u32::try_from(p).unwrap_or(u32::MAX);
         let inst = *d.pins.inst.get(p);
         *d.pins.alive.get(p)
@@ -1053,7 +1054,7 @@ pub fn fingerprint(d: &Design, nets: &DesignNets) -> String {
                 .module_prefix(*d.insts.parent.get(inst.raw()))
                 .is_some()
     });
-    let b = sc_kernel::map_range(live.len().div_ceil(chunk), |c| {
+    let b = craft_kernel::map_range(live.len().div_ceil(chunk), |c| {
         let mut h = blake3::Hasher::new();
         for &p in &live[c * chunk..((c + 1) * chunk).min(live.len())] {
             let inst = *d.pins.inst.get(p);
@@ -1563,7 +1564,7 @@ impl Local<'_> {
     /// borrowed when the file spelled it so already.
     fn key_text(&self, divider: char) -> Cow<'_, str> {
         match self {
-            Local::Saif(l) if sc_core::hier_name::is_sep(divider) && !l.contains('\\') => {
+            Local::Saif(l) if craft_core::hier_name::is_sep(divider) && !l.contains('\\') => {
                 Cow::Borrowed(l)
             }
             Local::Saif(l) => Cow::Owned(names::normalised(l, divider)),
@@ -1761,24 +1762,24 @@ impl Matcher<'_> {
         } else {
             text
         };
-        sc_core::hier_name::object(&inst.rel_path, &ld)
+        craft_core::hier_name::object(&inst.rel_path, &ld)
     }
 
     /// `base[index]` of a name that ends in a bus bit, in the form of the design: the instance
     /// path, the other segments of the name, the decoded base and the index without zeros.
     fn bus_key(inst: &Inst<'_>, local: &Local<'_>, divider: char) -> Option<String> {
         let ln = local.normalised(divider);
-        let bb = names::bus_bit(&ln, sc_core::hier_name::SEP)?;
-        let last = names::segments(&ln, sc_core::hier_name::SEP).last()?;
+        let bb = names::bus_bit(&ln, craft_core::hier_name::SEP)?;
+        let last = names::segments(&ln, craft_core::hier_name::SEP).last()?;
         let head = names::decode(&ln[..ln.len() - last.len()]);
-        let [scope, sep, _] = sc_core::hier_name::object_parts(&inst.rel_path, "");
+        let [scope, sep, _] = craft_core::hier_name::object_parts(&inst.rel_path, "");
         Some(format!("{scope}{sep}{head}{}[{}]", bb.base, bb.index))
     }
 
     /// The class of the rule that matched a `NET` entry by its name.
     fn name_label(&self, inst: &Inst<'_>, local: &Local<'_>, net: u32) -> Class {
         let escape = inst.esc || local.escaped();
-        let split = !sc_core::hier_name::is_sep(self.divider)
+        let split = !craft_core::hier_name::is_sep(self.divider)
             && (!inst.rel_path.is_empty() || local.split(self.divider));
         if escape {
             Class::Escape
@@ -1796,7 +1797,7 @@ impl Matcher<'_> {
     /// Whether an instance above `rel_path` (the path below the scope) is a library cell of the
     /// netlist: the entries of an instance below a cell are inside the cell, whatever the depth.
     fn below_cell(&self, rel_path: &str) -> bool {
-        sc_core::hier_name::scopes(rel_path).any(|(scope, _)| self.insts.get(scope).is_some())
+        craft_core::hier_name::scopes(rel_path).any(|(scope, _)| self.insts.get(scope).is_some())
     }
 
     /// A name in or below a library cell of the netlist: an output pin of the cell gives its
@@ -1941,9 +1942,9 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
     // The nets and the lookups over them, built in parallel.
     let nets = DesignNets::of(d)?;
     let (port_keys, port_net): (Vec<String>, Vec<u32>) =
-        sc_kernel::map_range(d.ports.len() as usize, |p| {
+        craft_kernel::map_range(d.ports.len() as usize, |p| {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
-            let id = sc_core::id::PortId::new(p);
+            let id = craft_core::id::PortId::new(p);
             if !d.ports.is_alive(id) {
                 return None;
             }
@@ -1956,7 +1957,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         .flatten()
         .unzip();
     let (inst_keys, inst_row): (Vec<String>, Vec<u32>) =
-        sc_kernel::map_range(d.insts.len() as usize, |i| {
+        craft_kernel::map_range(d.insts.len() as usize, |i| {
             let i = u32::try_from(i).unwrap_or(u32::MAX);
             if !d.insts.is_alive(InstId::new(i))
                 || !matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
@@ -1997,7 +1998,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         }
     }
     let mut outs: Vec<Out> = Vec::with_capacity(entries);
-    for chunk in sc_kernel::map_range(tasks.len(), |t| matcher.task(&insts, &tasks[t])) {
+    for chunk in craft_kernel::map_range(tasks.len(), |t| matcher.task(&insts, &tasks[t])) {
         outs.extend(chunk);
     }
 
@@ -2077,7 +2078,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         }
     }
     // The rows in design order of the nets.
-    sc_kernel::sort_by_key(&mut rows, |(n, _)| *n);
+    craft_kernel::sort_by_key(&mut rows, |(n, _)| *n);
     let mut ann_row = vec![NONE; n_nets];
     for (k, (n, _)) in rows.iter().enumerate() {
         ann_row[*n as usize] = u32::try_from(k).unwrap_or(NONE);
@@ -2086,7 +2087,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
     // The nets joined across module boundaries to an annotated net.
     let hierarchical = nets.prefix.iter().flatten().count() > 1;
     let joined_flat: Vec<u32> = if hierarchical {
-        let classes = sc_db::hier::join_nets(d, &nets.prefix);
+        let classes = craft_db::hier::join_nets(d, &nets.prefix);
         nets.nets.iter().map(|n| classes.find(n.raw())).collect()
     } else {
         Vec::new()
@@ -2113,7 +2114,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         }
         v
     };
-    let tag: Vec<NetClassKind> = sc_kernel::map_range(n_nets, |n| {
+    let tag: Vec<NetClassKind> = craft_kernel::map_range(n_nets, |n| {
         if nets.shared[n] {
             NetClassKind::SharedName
         } else if ann_row[n] != NONE {
@@ -2159,8 +2160,8 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
 
     // The pins on the nets of the design and on the covered ones, in parallel by chunk.
     let n_pins = d.pins.len() as usize;
-    let chunk = sc_kernel::GRAIN;
-    let counted = sc_kernel::map_range(n_pins.div_ceil(chunk), |c| {
+    let chunk = craft_kernel::GRAIN;
+    let counted = craft_kernel::map_range(n_pins.div_ceil(chunk), |c| {
         let (mut all, mut on) = (0_u64, 0_u64);
         for p in c * chunk..((c + 1) * chunk).min(n_pins) {
             let p = u32::try_from(p).unwrap_or(u32::MAX);
@@ -2243,7 +2244,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         for p in &pre {
             list.extend(p.lines.iter().cloned());
         }
-        let lines = sc_kernel::map_range(tasks.len(), |t| {
+        let lines = craft_kernel::map_range(tasks.len(), |t| {
             let t = &tasks[t];
             let i = &insts[t.inst];
             (t.start..t.end)
@@ -2264,7 +2265,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
                 .collect::<Vec<_>>()
         });
         list.extend(lines.into_iter().flatten());
-        let net_lines = sc_kernel::map_range(n_nets.div_ceil(chunk), |c| {
+        let net_lines = craft_kernel::map_range(n_nets.div_ceil(chunk), |c| {
             (c * chunk..((c + 1) * chunk).min(n_nets))
                 .map(|n| {
                     let name = &nets.names[n];
@@ -2298,7 +2299,7 @@ fn run(src: Input<'_>, d: &Design, want_list: bool) -> Result<Matched, Diagnosti
         list.extend(net_lines.into_iter().flatten());
     }
 
-    let row_list: Vec<Row> = sc_kernel::map_range(rows.len(), |k| {
+    let row_list: Vec<Row> = craft_kernel::map_range(rows.len(), |k| {
         let (n, m) = &rows[k];
         Row {
             net: nets.names[*n as usize].clone(),
@@ -2907,7 +2908,7 @@ impl Report {
 /// The note for an activity annotation that a read replaces: a design holds one, whatever its
 /// source (`io.read_saif`, `io.read_waveform` and `power.replay`).
 #[must_use]
-pub fn replaced_note(d: &sc_db::Design, kind: SourceKind, file: &str) -> Option<Diagnostic> {
+pub fn replaced_note(d: &craft_db::Design, kind: SourceKind, file: &str) -> Option<Diagnostic> {
     let old = d.ext::<Annotation>(&ACTIVITY)?;
     Some(Diagnostic::new(
         crate::codes::ANNOTATION_REPLACED,
@@ -3212,12 +3213,12 @@ mod tests {
     }
 
     /// The `sky130_fd_sc_hd` library set (needs `SC_SKY130_HD`, like the integration tests).
-    fn sky130() -> sc_db::LibSet {
+    fn sky130() -> craft_db::LibSet {
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
         };
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -3230,9 +3231,9 @@ mod tests {
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
         let built = sc_libbuild::build(&inputs, "test").unwrap();
-        sc_db::LibSet::from_libraries(
+        craft_db::LibSet::from_libraries(
             "tt",
-            vec![sc_db::LoadedLib {
+            vec![craft_db::LoadedLib {
                 path: "sky130".to_owned(),
                 digest: [0; 32],
                 library: Arc::new(built.library),
@@ -3242,13 +3243,13 @@ mod tests {
     }
 
     /// A design of one module with a wire, to run the match on.
-    fn tiny_design() -> sc_db::Design {
-        let (netlist, _) = sc_verilog::read::read(
+    fn tiny_design() -> craft_db::Design {
+        let (netlist, _) = craft_verilog::read::read(
             b"module top (input a, output y);\n  wire n1;\nendmodule\n",
             "t.v",
         )
         .unwrap();
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         t.set_libs(sky130()).unwrap();
         sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
@@ -3336,7 +3337,7 @@ mod tests {
     fn a_checkpoint_with_an_unknown_source_kind_is_refused() {
         let dir = std::env::temp_dir().join(format!("sc-power-kind-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut reg = sc_db::SectionRegistry::core();
+        let mut reg = craft_db::SectionRegistry::core();
         reg.register(&ACTIVITY).unwrap();
         let src = |kind| AnnotationSource {
             kind,
@@ -3349,20 +3350,20 @@ mod tests {
             design_nets: 1,
         };
         let go = |a: Annotation, name: &str| {
-            let mut db = sc_db::Db::new();
+            let mut db = craft_db::Db::new();
             let mut t = db.begin();
             t.set_extension(Arc::new(a)).unwrap();
             let _ = t.commit("x");
             let cp = dir.join(name);
-            sc_db::checkpoint::write(
+            craft_db::checkpoint::write(
                 &db,
-                sc_db::checkpoint::CheckpointHash::root(b"t"),
+                craft_db::checkpoint::CheckpointHash::root(b"t"),
                 "test",
-                sc_api::fact::FactSet::new(),
+                craft_api::fact::FactSet::new(),
                 &cp,
             )
             .unwrap();
-            sc_db::checkpoint::read(&cp, &dir, &reg).map(|(db, _)| {
+            craft_db::checkpoint::read(&cp, &dir, &reg).map(|(db, _)| {
                 db.snapshot()
                     .design
                     .ext::<Annotation>(&ACTIVITY)
@@ -3401,7 +3402,7 @@ mod tests {
     fn counts_of_cells_that_a_checkpoint_cannot_have_are_refused_not_read() {
         let dir = std::env::temp_dir().join(format!("sc-power-cells-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut reg = sc_db::SectionRegistry::core();
+        let mut reg = craft_db::SectionRegistry::core();
         reg.register(&ACTIVITY).unwrap();
         let src = AnnotationSource {
             kind: SourceKind::Replay,
@@ -3414,20 +3415,20 @@ mod tests {
             design_nets: 1,
         };
         let go = |a: Annotation, name: &str| {
-            let mut db = sc_db::Db::new();
+            let mut db = craft_db::Db::new();
             let mut t = db.begin();
             t.set_extension(Arc::new(a)).unwrap();
             let _ = t.commit("x");
             let cp = dir.join(name);
-            sc_db::checkpoint::write(
+            craft_db::checkpoint::write(
                 &db,
-                sc_db::checkpoint::CheckpointHash::root(b"t"),
+                craft_db::checkpoint::CheckpointHash::root(b"t"),
                 "test",
-                sc_api::fact::FactSet::new(),
+                craft_api::fact::FactSet::new(),
                 &cp,
             )
             .unwrap();
-            sc_db::checkpoint::read(&cp, &dir, &reg).map(|_| ())
+            craft_db::checkpoint::read(&cp, &dir, &reg).map(|_| ())
         };
         let rows = |words: Vec<u64>| CellRows {
             cycles: 4,

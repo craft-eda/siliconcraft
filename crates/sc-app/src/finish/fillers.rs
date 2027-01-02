@@ -1,19 +1,19 @@
 //! `finish.fillers`: filler and decap cells in every free site of the rows.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Dbu, Point};
-use sc_db::library::MasterClass;
-use sc_db::{MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Dbu, Point};
+use craft_db::library::MasterClass;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_place::codes::{FILL_GAP_LEFT, FILL_MASTER, FILL_ROW_NAME, NO_TOP};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::place::rowfill::{FillMaster, Layout, coverage, fill_gaps, merged, sites};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(FillersCmd));
 }
 
@@ -188,7 +188,7 @@ finish.fillers -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 
         for (s, h) in spans.iter_mut().zip(hard) {
             s.extend(h);
         }
-        let plans: Vec<RowPlan> = sc_kernel::map_range(rows.len(), |k| {
+        let plans: Vec<RowPlan> = craft_kernel::map_range(rows.len(), |k| {
             let r = &rows[k];
             let (gaps, _) = coverage(
                 r.rect.lo.x,
@@ -275,7 +275,7 @@ finish.fillers -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 
             for (r, pl) in rows.iter().zip(&plans) {
                 for (name, m, x) in &pl.insts {
                     let id = t.add_inst(
-                        sc_db::ROOT_SCOPE,
+                        craft_db::ROOT_SCOPE,
                         name,
                         top,
                         MasterRef::LibCell(masters[*m].0.cell),
@@ -291,7 +291,7 @@ finish.fillers -filler_masters {sky130_fd_sc_hd__fill_1 sky130_fd_sc_hd__fill_2 
                     )?;
                 }
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

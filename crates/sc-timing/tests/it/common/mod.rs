@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -30,7 +30,7 @@ pub fn sky130_bytes() -> &'static [u8] {
 fn built() -> &'static (LibSet, Vec<u8>) {
     static S: OnceLock<(LibSet, Vec<u8>)> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -54,7 +54,7 @@ fn built() -> &'static (LibSet, Vec<u8>) {
 }
 
 /// The commands of SDC `text`, as `Txn::add_constraints` takes them.
-pub fn sdc(text: &str, name: &str) -> Vec<sc_db::constraints::Constraint> {
+pub fn sdc(text: &str, name: &str) -> Vec<craft_db::constraints::Constraint> {
     sc_io::sdc::read(text.as_bytes(), name)
         .unwrap_or_else(|d| panic!("{name} does not read: {d:?}"))
         .0

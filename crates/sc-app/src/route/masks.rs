@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_core::mask::Mask;
-use sc_db::library::{Direction, LayerKind};
-use sc_db::tracks::{Tracks, tracks_of};
-use sc_db::{Design, LibSet, TrackDir};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_core::mask::Mask;
+use craft_db::library::{Direction, LayerKind};
+use craft_db::tracks::{Tracks, tracks_of};
+use craft_db::{Design, LibSet, TrackDir};
 use sc_drc::{Class, Owner, Shape};
 use sc_route::detailed::DetailedInput;
 use sc_route::masks::{LayerMasks, WireMasks};
@@ -183,7 +183,7 @@ pub(super) fn of_tracks(
 
 /// Takes the masks off the shapes of the layers that get none.
 pub(super) fn clear_unread(shapes: &mut [Shape], masked: &BTreeMap<u16, MaskedTracks>) {
-    sc_kernel::for_chunks_mut(shapes, 1 << 16, |_, chunk| {
+    craft_kernel::for_chunks_mut(shapes, 1 << 16, |_, chunk| {
         for s in chunk {
             if !masked.contains_key(&s.layer) {
                 s.mask = None;
@@ -197,11 +197,7 @@ pub(super) fn router_tech(
     libs: &LibSet,
     masked: &BTreeMap<u16, MaskedTracks>,
 ) -> (sc_drc::Tech, Vec<Diagnostic>) {
-    sc_drc::Tech::reading_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-        &|i| u16::try_from(i).is_ok_and(|i| masked.contains_key(&i)),
-    )
+    sc_drc::Tech::for_masked_router(libs, &|i| {
+        u16::try_from(i).is_ok_and(|i| masked.contains_key(&i))
+    })
 }

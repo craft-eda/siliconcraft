@@ -21,9 +21,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::PathClass;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::PathClass;
+use craft_kernel::Job;
 
 use crate::codes::{
     DRC_ASSUMED_FANOUT_LOAD, DRC_BUFFERED, DRC_CAPACITANCE, DRC_CLOCK_SKIPPED,
@@ -39,7 +39,7 @@ use crate::source::PinKind;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, Scenario, VertexId};
 use crate::wire::{Fallback, FallbackLog};
-use sc_core::id::{LibCellId, PinId};
+use craft_core::id::{LibCellId, PinId};
 
 /// Where a limit comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -940,7 +940,7 @@ impl Timer {
                         continue;
                     };
                     kind = match env.rec(m).map(|r| r.kind) {
-                        Some(sc_db::library::ArcKind::Combinational) => {
+                        Some(craft_db::library::ArcKind::Combinational) => {
                             crate::prop::fwd::InKind::Data
                         }
                         _ => crate::prop::fwd::InKind::Clock,
@@ -1108,7 +1108,7 @@ impl Timer {
         let vals = &self.sv[self.cur].vals;
         let slews = untimed_slews(&self.env(), vals, self.grain);
         let rep = self.design_rules_at(nets, DrcSkip::None, &slews);
-        let found = sc_kernel::compact(slews.slew.len(), |v| {
+        let found = craft_kernel::compact(slews.slew.len(), |v| {
             let late = |rf: Rf| vals.slew[Values::slew_ix(v, El::Late, rf)];
             Rf::ALL
                 .iter()
@@ -1608,7 +1608,7 @@ impl<'a> DrcReady<'a> {
     pub fn net_stage(
         &self,
         n: u32,
-        placement: &dyn sc_db::PlacementView,
+        placement: &dyn craft_db::PlacementView,
     ) -> Option<crate::stage::NetStage> {
         self.t.net_stage(n, placement)
     }
@@ -1694,7 +1694,7 @@ impl DrcGuard<'_> {
     pub fn net_stage(
         &self,
         n: u32,
-        placement: &dyn sc_db::PlacementView,
+        placement: &dyn craft_db::PlacementView,
     ) -> Option<crate::stage::NetStage> {
         self.ready().net_stage(n, placement)
     }

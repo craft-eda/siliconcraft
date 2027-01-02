@@ -68,7 +68,7 @@ const DEF: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDES
     END COMPONENTS\n\
     NETS 2 ;\n - n ( u1 Y ) ( u2 A ) ;\n - m ( u2 Y ) ( u1 A ) ;\nEND NETS\nEND DESIGN\n";
 
-fn placed(dir: &Path, enclosure: &str) -> sc_kernel::Ctx {
+fn placed(dir: &Path, enclosure: &str) -> craft_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in reg.knobs() {

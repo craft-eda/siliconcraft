@@ -4,9 +4,11 @@
 use super::common;
 
 use common::{build, flow_of, opts};
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::{Db, checkpoint::CheckpointHash};
+use craft_kernel::Ctx;
 use sc_app::flow::{Flow, Step};
 use sc_app::flow::{Hook, StepPath};
 use sc_app::session::{
@@ -15,8 +17,6 @@ use sc_app::session::{
 use sc_app::session::{RecordedBuild, ReplayEnvelope, ReplayExecution};
 use sc_app::session::{UndoBarrier, UndoEvidence};
 use sc_app::store::{CheckpointStore, Loaded, StepStore};
-use sc_db::{Db, checkpoint::CheckpointHash};
-use sc_kernel::Ctx;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -63,7 +63,7 @@ impl Command<Ctx> for WriteQuery {
     }
     fn run(&self, _: &mut Ctx, params: Self::Params) -> Result<(), Diagnostic> {
         std::fs::write(params.path, b"query")
-            .map_err(|e| Diagnostic::new(sc_format::IO0002, e.to_string()))
+            .map_err(|e| Diagnostic::new(craft_format::IO0002, e.to_string()))
     }
 }
 
@@ -80,7 +80,7 @@ impl Command<Ctx> for FactOnly {
             &[],
             &[],
         )
-        .with_facts(&[], &[sc_api::fact::Fact::Constraints], &[])
+        .with_facts(&[], &[craft_api::fact::Fact::Constraints], &[])
         .with_stub_help()
     }
     fn run(&self, _: &mut Ctx, _: Self::Params) -> Result<(), Diagnostic> {
@@ -179,7 +179,7 @@ impl Command<Ctx> for Action {
             }
         }
         Err(Diagnostic::new(
-            sc_api::diag::API0001,
+            craft_api::diag::API0001,
             "rejected reservation",
         ))
     }
@@ -203,7 +203,7 @@ fn equal_geometry_with_new_reservations_cannot_alias_the_prior_origin() {
         &run_dir,
         None,
         &build(),
-        &sc_worker::Workers::default(),
+        &craft_worker::Workers::default(),
         false,
     );
     let mut session = setup_store(3, Box::new(store));
@@ -220,8 +220,8 @@ fn equal_geometry_with_new_reservations_cannot_alias_the_prior_origin() {
         "allocator reservations require a new exact checkpoint"
     );
     assert!(!run_dir.checkpoints().join("reserve.alias").exists());
-    let reader = sc_db::checkpoint::Reader::open_copy(&file, temp.path()).unwrap();
-    let db = Db::from_checkpoint(&reader, &sc_db::SectionRegistry::core()).unwrap();
+    let reader = craft_db::checkpoint::Reader::open_copy(&file, temp.path()).unwrap();
+    let db = Db::from_checkpoint(&reader, &craft_db::SectionRegistry::core()).unwrap();
     assert_eq!(db.high_water(), session.db().high_water());
     assert_eq!(db.name_count(), session.db().name_count());
 }
@@ -239,9 +239,13 @@ fn zero_commit_fact_changes_keep_before_and_after_facts_without_dummy_groups() {
     assert!(
         !record
             .before_facts
-            .contains(sc_api::fact::Fact::Constraints)
+            .contains(craft_api::fact::Fact::Constraints)
     );
-    assert!(record.after_facts.contains(sc_api::fact::Fact::Constraints));
+    assert!(
+        record
+            .after_facts
+            .contains(craft_api::fact::Fact::Constraints)
+    );
     assert_eq!(
         record.disposition,
         sc_app::session::ReplayDisposition::Applied
@@ -278,14 +282,18 @@ fn setup_fresh(registry: Arc<sc_app::Registry>) -> Session {
 }
 fn setup_fresh_build(
     registry: Arc<sc_app::Registry>,
-    constructor_build: sc_cmd_base::BuildId,
+    constructor_build: craft_cmd_base::BuildId,
 ) -> Session {
-    setup_fresh_identity(registry, constructor_build, &sc_worker::Workers::default())
+    setup_fresh_identity(
+        registry,
+        constructor_build,
+        &craft_worker::Workers::default(),
+    )
 }
 fn setup_fresh_identity(
     registry: Arc<sc_app::Registry>,
-    constructor_build: sc_cmd_base::BuildId,
-    workers: &sc_worker::Workers,
+    constructor_build: craft_cmd_base::BuildId,
+    workers: &craft_worker::Workers,
 ) -> Session {
     Session::new(registry, constructor_build, workers).unwrap()
 }
@@ -322,7 +330,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
         "diag.policy={ TST0003 = 'warn' }",
     ]
     .iter()
-    .map(|value| sc_cmd_base::parse_set(value).unwrap())
+    .map(|value| craft_cmd_base::parse_set(value).unwrap())
     .collect();
     let result = original
         .run_interactive(
@@ -338,7 +346,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
             .diagnostics
             .iter()
             .any(|d| d.code().as_str() == "TST0003"
-                && d.severity() == sc_api::diag::Severity::Warning)
+                && d.severity() == craft_api::diag::Severity::Warning)
     );
     let record = &original.interactive_history().unwrap().records()[1];
     let envelope: ReplayEnvelope = serde_json::from_slice(record.encoded_replay()).unwrap();
@@ -354,7 +362,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
     reconstructed.set = envelope.execution.set;
     reconstructed.hermetic = envelope.execution.hermetic;
     reconstructed.python = envelope.execution.python;
-    reconstructed.build = sc_cmd_base::BuildId {
+    reconstructed.build = craft_cmd_base::BuildId {
         text: envelope.execution.build.text,
         known: envelope.execution.build.known,
     };
@@ -391,7 +399,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
 
 #[test]
 fn replay_settings_preserve_typed_variants_and_normalize_signed_zero() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let mut options = opts();
     options.set = vec![
         ("bool".into(), KnobValue::Bool(true)),
@@ -430,7 +438,7 @@ fn replay_identity_mismatch_refuses_before_pending_baseline_or_scratch() {
     let mut session = setup_store(
         4,
         Box::new(FaultStore {
-            inner: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
+            inner: CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap(),
             faults: Arc::clone(&faults),
         }),
     );
@@ -457,7 +465,7 @@ fn replay_identity_mismatch_refuses_before_pending_baseline_or_scratch() {
     let manifest = directory.path().join("workers.json");
     std::fs::write(&manifest, serde_json::to_vec(&serde_json::json!({"format":1,"workers":{"fixture":{"path":directory.path().join("binary"),"version":"1","blake3":"00".repeat(32)}}})).unwrap()).unwrap();
     let mut options = opts();
-    options.workers = sc_worker::Workers::from_manifest(&manifest).unwrap();
+    options.workers = craft_worker::Workers::from_manifest(&manifest).unwrap();
     assert!(
         matches!(session.run_interactive(key, step("refused", "i.query", ""), &options, &mut []), Err(InteractiveAdmissionError::Diagnostic(d)) if d.code().as_str() == "APP1114" && d.message.contains("worker identity"))
     );
@@ -472,7 +480,7 @@ fn replay_records_actual_worker_pins_without_host_paths() {
     let manifest = directory.path().join("workers.json");
     let binary = directory.path().join("worker-binary");
     std::fs::write(&manifest, serde_json::to_vec(&serde_json::json!({"format":1,"workers":{"fixture":{"path":binary,"version":"1","blake3":"11".repeat(32)}}})).unwrap()).unwrap();
-    let workers = sc_worker::Workers::from_manifest(&manifest).unwrap();
+    let workers = craft_worker::Workers::from_manifest(&manifest).unwrap();
     let mut session = setup_fresh_identity(test_registry(), build(), &workers);
     session
         .enable_interactive(SessionHistoryPolicy::new(2).unwrap())
@@ -525,8 +533,8 @@ fn stale_export_refuses_before_output_access() {
 fn sink_failure_preserves_saved_acceptance_and_namespace() {
     struct FailSink;
     impl sc_app::sink::Sink for FailSink {
-        fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
-            Err(Diagnostic::new(sc_format::IO0002, "sink fault"))
+        fn events(&mut self, _: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
+            Err(Diagnostic::new(craft_format::IO0002, "sink fault"))
         }
     }
     let mut session = setup_config(3, test_registry());
@@ -557,17 +565,17 @@ fn sink_failure_preserves_saved_acceptance_and_namespace() {
 
 #[derive(Default)]
 struct Capture {
-    events: Vec<sc_api::event::Event>,
-    metrics: Vec<sc_api::event::Metric>,
+    events: Vec<craft_api::event::Event>,
+    metrics: Vec<craft_api::event::Metric>,
     finishes: usize,
 }
 struct CaptureSink(Arc<Mutex<Capture>>);
 impl sc_app::sink::Sink for CaptureSink {
-    fn events(&mut self, events: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+    fn events(&mut self, events: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
         self.0.lock().unwrap().events.extend_from_slice(events);
         Ok(())
     }
-    fn metrics(&mut self, metrics: &[sc_api::event::Metric]) -> Result<(), Diagnostic> {
+    fn metrics(&mut self, metrics: &[craft_api::event::Metric]) -> Result<(), Diagnostic> {
         self.0.lock().unwrap().metrics.extend_from_slice(metrics);
         Ok(())
     }
@@ -599,7 +607,7 @@ fn ordinary_and_interactive_share_exact_hook_output_events_metrics_and_work() {
         )
         .unwrap();
     let mut ordinary =
-        Session::new(test_registry(), build(), &sc_worker::Workers::default()).unwrap();
+        Session::new(test_registry(), build(), &craft_worker::Workers::default()).unwrap();
     let original = Arc::new(Mutex::new(Capture::default()));
     let flow = Flow {
         knobs: toml::Table::new(),
@@ -782,7 +790,7 @@ fn accepted_commands_keep_live_groups_facts_and_records() {
         session
             .accepted_facts()
             .unwrap()
-            .contains(sc_api::fact::Fact::Placed)
+            .contains(craft_api::fact::Fact::Placed)
     );
 }
 
@@ -842,7 +850,7 @@ fn recovered_reservations_seed_real_baseline_and_next_step_hash() {
     assert_eq!(session.db().history().len(), 1);
     assert_eq!(session.db().snapshot().design.modules.len(), 1);
     let actual =
-        sc_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap();
+        craft_db::checkpoint::state_seed(session.db(), session.accepted_facts().unwrap()).unwrap();
     assert_ne!(actual, accepted_hash);
     let accepted = run(&mut session, "b", "t.grow", "params = { n = 1 }");
     assert_eq!(accepted.disposition, InteractiveDisposition::Accepted);
@@ -890,7 +898,7 @@ fn hooks_have_exact_dense_evidence_and_policy_rejection_recovers_all_groups() {
     let mut options = opts();
     options
         .set
-        .push(sc_cmd_base::parse_set("diag.policy={ TST0001 = 'deny' }").unwrap());
+        .push(craft_cmd_base::parse_set("diag.policy={ TST0001 = 'deny' }").unwrap());
     let denied = session
         .run_interactive(
             session.canonical_command_key().unwrap(),
@@ -900,11 +908,9 @@ fn hooks_have_exact_dense_evidence_and_policy_rejection_recovers_all_groups() {
         )
         .unwrap();
     assert_eq!(denied.disposition, InteractiveDisposition::Rejected);
-    assert!(
-        denied.diagnostics.iter().any(
-            |d| d.code().as_str() == "TST0001" && d.severity() == sc_api::diag::Severity::Error
-        )
-    );
+    assert!(denied.diagnostics.iter().any(
+        |d| d.code().as_str() == "TST0001" && d.severity() == craft_api::diag::Severity::Error
+    ));
     assert_eq!(session.db().history().len(), 4);
     assert_eq!(session.db().snapshot().design.insts.len(), 3);
     assert_eq!(session.interactive_history().unwrap().records().len(), 1);
@@ -938,7 +944,7 @@ impl StepStore for FaultStore {
         db: &Db,
     ) -> Result<(), Diagnostic> {
         if self.faults.lock().unwrap().fail_save {
-            return Err(Diagnostic::new(sc_format::IO0002, "save fault"));
+            return Err(Diagnostic::new(craft_format::IO0002, "save fault"));
         }
         self.inner.save(path, hash, facts, db)
     }
@@ -965,7 +971,10 @@ impl StepStore for FaultStore {
         faults.baselines.push((path.as_str().into(), hash));
         self.inner.save_recovery_baseline(path, hash, facts, db)?;
         if faults.partial_baseline {
-            return Err(Diagnostic::new(sc_format::IO0002, "partial baseline fault"));
+            return Err(Diagnostic::new(
+                craft_format::IO0002,
+                "partial baseline fault",
+            ));
         }
         Ok(())
     }
@@ -977,7 +986,7 @@ impl StepStore for FaultStore {
         let mut faults = self.faults.lock().unwrap();
         faults.cleanups += 1;
         if faults.fail_cleanup {
-            return Err(Diagnostic::new(sc_format::IO0002, "cleanup fault"));
+            return Err(Diagnostic::new(craft_format::IO0002, "cleanup fault"));
         }
         self.inner.discard_recovery_baseline(path, hash)
     }
@@ -992,7 +1001,7 @@ fn partial_baseline_retry_and_cleanup_never_accumulate_unreferenced_files() {
         &run_dir,
         None,
         &build(),
-        &sc_worker::Workers::default(),
+        &craft_worker::Workers::default(),
         false,
     );
     let mut session = setup_store(
@@ -1097,7 +1106,7 @@ fn unsupported_store_refuses_before_interactive_execution_or_baseline_writes() {
         }
     }
     let mut session =
-        Session::new(test_registry(), build(), &sc_worker::Workers::default()).unwrap();
+        Session::new(test_registry(), build(), &craft_worker::Workers::default()).unwrap();
     session.replace_store(Box::new(Unsupported)).unwrap();
     let error = session
         .enable_interactive(SessionHistoryPolicy::new(2).unwrap())
@@ -1120,7 +1129,7 @@ fn unsupported_store_refuses_before_interactive_execution_or_baseline_writes() {
 #[test]
 fn save_failure_restores_facts_full_redo_and_releases_the_record_reservation() {
     let faults = Arc::new(Mutex::new(Faults::default()));
-    let store = CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap();
+    let store = CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap();
     let mut session = setup_store(
         4,
         Box::new(FaultStore {
@@ -1242,8 +1251,8 @@ fn recovered_allocator_state_changes_the_next_recipe_hash() {
             .content_eq(&right.db().snapshot().design)
     );
     assert_ne!(
-        sc_db::checkpoint::state_seed(left.db(), left.accepted_facts().unwrap()).unwrap(),
-        sc_db::checkpoint::state_seed(right.db(), right.accepted_facts().unwrap()).unwrap()
+        craft_db::checkpoint::state_seed(left.db(), left.accepted_facts().unwrap()).unwrap(),
+        craft_db::checkpoint::state_seed(right.db(), right.accepted_facts().unwrap()).unwrap()
     );
     for session in [&mut left, &mut right] {
         run(session, "next", "t.grow", "params = { n = 1 }");
@@ -1286,7 +1295,7 @@ fn lifecycle_store() -> (Session, tempfile::TempDir, sc_app::rundir::RunDir) {
         &run_dir,
         None,
         &build(),
-        &sc_worker::Workers::default(),
+        &craft_worker::Workers::default(),
         false,
     );
     let session = setup_store(8, Box::new(store));
@@ -1310,7 +1319,7 @@ fn store_replacement_refuses_pending_cleanup_and_preserves_original_ownership() 
     let count = session.interactive_history().unwrap().records().len();
     let error = session
         .replace_store(Box::new(
-            CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
+            CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap(),
         ))
         .unwrap_err();
     assert_eq!(error.code().as_str(), "APP1112");
@@ -1338,7 +1347,7 @@ fn store_replacement_refuses_even_empty_enabled_history_without_resetting_it() {
     assert_eq!(
         session
             .replace_store(Box::new(
-                CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap()
+                CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap()
             ))
             .unwrap_err()
             .code()
@@ -1377,7 +1386,7 @@ fn store_replacement_refuses_record_referenced_baseline_without_erasing_history(
     );
     let error = session
         .replace_store(Box::new(
-            CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
+            CheckpointStore::temp(&build(), &craft_worker::Workers::default()).unwrap(),
         ))
         .unwrap_err();
     assert_eq!(error.code().as_str(), "APP1112");

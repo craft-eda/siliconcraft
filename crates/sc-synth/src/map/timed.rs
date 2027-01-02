@@ -29,9 +29,9 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_core::id::LibCellId;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_core::id::LibCellId;
 
 use super::cost::{CostModel, Site};
 use super::cover::{Cover, CoverTiming, Relax};
@@ -363,7 +363,7 @@ impl<'a> Timing<'a> {
             .iter()
             .enumerate()
             .map(|(x, &raw)| {
-                let node = sc_bit::NodeId::new(raw);
+                let node = craft_bit::NodeId::new(raw);
                 let a = [false, true]
                     .into_iter()
                     .filter_map(|c| d.times.arrival(Lit::new(node, c)))

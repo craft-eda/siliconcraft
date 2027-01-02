@@ -5,11 +5,11 @@ description: The one BDD package of the workspace, a port of the BDD core of CUD
 
 ## Decision
 
-The one BDD package of the workspace is `sc-bdd`, a faithful Rust port of the BDD core of CUDD 3.0.0 [@cudd-300]. It has no dependencies (layer 0). No crate of the comparison below fits as it is, so the package is our own, ported from the fastest one.
+The one BDD package of the workspace is `craft-bdd`, a faithful Rust port of the BDD core of CUDD 3.0.0 [@cudd-300]. It has no dependencies (layer 0). No crate of the comparison below fits as it is, so the package is our own, ported from the fastest one.
 
 - **Why a port of CUDD.** CUDD is the fastest candidate on every workload: 4 to 6 times faster than `oxidd` on the next-state windows, and 100 times faster at sifting. It has every operation the users need: `Cudd_bddLeq` and `Cudd_bddRestrict` that build nothing or little, sifting on request, and node limits inside the operations. The port has those operations and is as fast as CUDD on every workload measured (same results, equal or lower time at 1 thread and at 8 managers, see "The port against CUDD"). It is deterministic (one thread per manager, garbage collection at points fixed by the sequence of operations), and needs no C build and no `unsafe` code.
 - **Why not the crates.** `cudd-sys` [@cudd-sys-repo] downloads and builds the C code at build time (not hermetic), its licence CC0-1.0 is not on the allow list, and every call is `unsafe`. `oxidd` [@oxidd-tacas24; @oxidd-repo] is slower, pulls 39 crates, starts two threads per manager, and its node cap counts garbage, so a window near the cap can end differently in two runs. `biodivine-lib-bdd` [@biodivine-lib-bdd-repo] has no shared node table, no reordering and no care-set `restrict`.
-- **What is ported.** The unique table with complement edges and garbage collection, the computed table, reference counts, `ite`, `and`, `or`, `xor`, `xnor` and their limit forms, `leq`, existential and universal abstraction, `restrict`, `constrain`, `cofactor`, `compose`, sifting and `Cudd_ShuffleHeap` (called by the caller; automatic reordering is not ported), the DAG size, the minterm count and the support. Each function names its CUDD function. The memory layout differs (an arena of nodes and indices instead of pointers); the steps of each algorithm do not. CUDD is under a BSD-3-Clause licence, kept in `crates/sc-bdd/LICENSE-CUDD` and in the header of each file.
+- **What is ported.** The unique table with complement edges and garbage collection, the computed table, reference counts, `ite`, `and`, `or`, `xor`, `xnor` and their limit forms, `leq`, existential and universal abstraction, `restrict`, `constrain`, `cofactor`, `compose`, sifting and `Cudd_ShuffleHeap` (called by the caller; automatic reordering is not ported), the DAG size, the minterm count and the support. Each function names its CUDD function. The memory layout differs (an arena of nodes and indices instead of pointers); the steps of each algorithm do not. CUDD is under a BSD-3-Clause licence, kept in `crates/craft-bdd/LICENSE-CUDD` and in the header of each file.
 - **How it is tested.** The tests are written from the interface and from the behaviour of real CUDD, apart from the port: truth tables up to 8 inputs for every operation, canonical handles, reference counts, limits, determinism, and exact parity with real CUDD on 148 windows (sizes, minterm counts, implications that hold, the sizes of abstraction and restriction, and the size and order after sifting).
 
 ## Inputs
@@ -26,7 +26,7 @@ Fixtures are `.aag` windows of the Bit IR after the Word passes of the stage `lo
 - A next-state window is the data cone of a flop without an enable, cut at a depth of 8 levels (small set) or 14 levels (large set). The cut nodes and the flop output `q` are free inputs. At least 8 gates and at most 48 (small) or 96 (large) inputs.
 - A mux window is a tree of at least 3 levels of 2:1 multiplexers (`s&x | !s&y`), followed through the data operands up to 5 levels (small) or 7 levels (large). Selects and other operands are free inputs.
 - Windows are picked at a fixed stride, so a run is the same each time. Small set: 68 next-state and 80 mux windows, up to 43 inputs and 157 gates (next) and 38 inputs and 93 gates (mux). Large set: 68 and 80 windows, up to 88 inputs and 295 gates (next), 39 inputs and 141 gates (mux). The largest root BDD has 422 (small) and 1946 (large) nodes.
-- The small set is stored with the tests of `sc-bdd` (`crates/sc-bdd/tests/data/`), with its licences in `data-sources.toml`. No RTL text is stored.
+- The small set is stored with the tests of `craft-bdd` (`crates/craft-bdd/tests/data/`), with its licences in `data-sources.toml`. No RTL text is stored.
 
 Workloads, per window, with the variables in the order of the window inputs:
 
@@ -69,20 +69,20 @@ Large set, 1 thread (best of two runs at load 11 to 57):
 
 ## The port against CUDD
 
-`sc-bdd` and CUDD (`cudd-sys`, the same C library the port follows) ran the same workloads on the same fixtures, release build, back to back in one session on one host (16 threads, load average 9.9 at the start, other jobs running), cap 65536 nodes, best of 5 repeats. The harness is the one above with an `sc-bdd` backend that references each result as the CUDD backend does. Both give the same results on every window: root sizes 422 and 1946, 173 and 274 `leq` that hold, 9923 and 78119 nodes held, and the same summed size after sifting (1253 and 1945).
+`craft-bdd` and CUDD (`cudd-sys`, the same C library the port follows) ran the same workloads on the same fixtures, release build, back to back in one session on one host (16 threads, load average 9.9 at the start, other jobs running), cap 65536 nodes, best of 5 repeats. The harness is the one above with an `craft-bdd` backend that references each result as the CUDD backend does. Both give the same results on every window: root sizes 422 and 1946, 173 and 274 `leq` that hold, 9923 and 78119 nodes held, and the same summed size after sifting (1253 and 1945).
 
 Times in milliseconds for the 68 next-state windows or the 80 mux windows at 1 thread ("create" includes the drop of the managers):
 
 | Set | Package | next total | create | build | leq | exists | restrict | mux total | mux build | mux sift |
 |---|---|---|---|---|---|---|---|---|---|---|
 | small | cudd-sys | 3.8 | 2.4 | 0.7 | 0.3 | 0.2 | 0.2 | 17.9 | 0.3 | 14.7 |
-| small | sc-bdd | 1.2 | 0.2 | 0.5 | 0.2 | 0.1 | 0.1 | 6.7 | 0.2 | 6.2 |
+| small | craft-bdd | 1.2 | 0.2 | 0.5 | 0.2 | 0.1 | 0.1 | 6.7 | 0.2 | 6.2 |
 | large | cudd-sys | 10.7 | 2.5 | 4.1 | 2.1 | 1.0 | 0.9 | 31.5 | 0.7 | 27.5 |
-| large | sc-bdd | 9.3 | 0.7 | 4.4 | 2.2 | 1.0 | 0.9 | 14.4 | 0.4 | 13.6 |
+| large | craft-bdd | 9.3 | 0.7 | 4.4 | 2.2 | 1.0 | 0.9 | 14.4 | 0.4 | 13.6 |
 
 Wall time with 8 managers on 8 threads (next-state windows, mux windows with sifting):
 
-| Set | cudd-sys | sc-bdd |
+| Set | cudd-sys | craft-bdd |
 |---|---|---|
 | small | 9.9, 30.5 | 3.6, 19.1 |
 | large | 18.9, 52.3 | 14.8, 37.0 |
@@ -130,7 +130,7 @@ oxidd needs the feature `apply-cache-direct-mapped` for an apply cache (see Find
 
 ## Why truth tables stay at 6 inputs or fewer
 
-A function of 6 inputs or fewer is one 64-bit word. Its `and`, `xor`, cofactor and implication are one or two instructions, with no table and no allocation. The cost of one BDD window, even without any operation, is 25 µs (CUDD) to 66 µs (oxidd) for the manager and thousands of instructions for the first node. The truth tables of `sc-logic` (`tt.rs`) stay the engine for cuts of 6 inputs or fewer, and BDDs are for windows of 7 to about 100 inputs.
+A function of 6 inputs or fewer is one 64-bit word. Its `and`, `xor`, cofactor and implication are one or two instructions, with no table and no allocation. The cost of one BDD window, even without any operation, is 25 µs (CUDD) to 66 µs (oxidd) for the manager and thousands of instructions for the first node. The truth tables of `craft-logic` (`tt.rs`) stay the engine for cuts of 6 inputs or fewer, and BDDs are for windows of 7 to about 100 inputs.
 
 ## What would change it
 

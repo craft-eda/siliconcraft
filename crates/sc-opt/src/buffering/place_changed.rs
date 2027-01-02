@@ -18,11 +18,11 @@ use std::collections::BTreeSet;
 
 use crate::codes::{CHANGED_MOVES, WINDOW_RESULT_ILLEGAL};
 use crate::pass_placer::{Moved, is_job_error};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
-use sc_kernel::Cx;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
+use craft_kernel::Cx;
 use sc_place::{ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -211,7 +211,7 @@ pub fn place_cells(
                     t.place(c.inst, c.to, c.to_orient, PlaceStatus::Placed)?;
                 }
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);
@@ -268,10 +268,10 @@ mod tests {
     fn only_the_errors_of_the_job_are_not_caught() {
         let d = |c, m: &str| Diagnostic::new(c, m);
         assert!(is_job_error(&d(
-            sc_kernel::codes::CANCELLED,
+            craft_kernel::codes::CANCELLED,
             "job cancelled"
         )));
-        assert!(is_job_error(&d(sc_kernel::codes::BUDGET, "budget")));
+        assert!(is_job_error(&d(craft_kernel::codes::BUDGET, "budget")));
         assert!(!is_job_error(&d(sc_place::codes::NO_SEGMENT, "no segment")));
         assert!(!is_job_error(&d(sc_place::codes::WINDOW_PARAMS, "params")));
     }

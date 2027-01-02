@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use craft_cmd_base::BuildId;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
 use sc_server::gate;
 use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ pub(crate) fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, 
         .collect();
     cells.sort();
     let sclib = dir.join("hd.sclib").display().to_string();
-    let mut ctx = Ctx::new(sc_db::Db::new());
+    let mut ctx = Ctx::new(craft_db::Db::new());
     for def in reg.knobs() {
         ctx.env.knobs.insert(def.name.clone(), def.default.clone());
     }
@@ -102,7 +102,7 @@ pub(crate) fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, 
         // The timing commands read the same wire model as the served timer picks.
         ctx.env.knobs.insert(
             "timing.wire".into(),
-            sc_api::knob::KnobValue::Str("steiner".into()),
+            craft_api::knob::KnobValue::Str("steiner".into()),
         );
     }
     let mut t = ctx.db.begin();
@@ -117,12 +117,12 @@ pub(crate) fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, 
     if place == Place::All {
         // The ports have places too: the wire model needs every pin located.
         for i in 0..t.design().ports.len() {
-            let port = sc_core::id::PortId::new(i);
+            let port = craft_core::id::PortId::new(i);
             let io = t.add_io_pin(port).unwrap();
             t.set_io_pin_shape(
                 io,
                 None,
-                sc_core::geom::Rect::new(Point { x: -5, y: -5 }, Point { x: 5, y: 5 }),
+                craft_core::geom::Rect::new(Point { x: -5, y: -5 }, Point { x: 5, y: 5 }),
             )
             .unwrap();
             t.place_io_pin(
@@ -142,10 +142,10 @@ pub(crate) fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, 
 }
 
 pub(crate) fn checkpoint(ctx: &Ctx, dir: &Path) -> PathBuf {
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
     let path = dir.join("timed.sckpt");
-    sc_db::checkpoint::write(&ctx.db, hash, "test", facts, &path).unwrap();
+    craft_db::checkpoint::write(&ctx.db, hash, "test", facts, &path).unwrap();
     path
 }
 
@@ -921,22 +921,22 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
 #[test]
 fn a_design_without_a_library_set_is_unavailable_with_its_code() {
     let dir = tempfile::tempdir().unwrap();
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     {
         let mut t = db.begin();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
-        t.set_die(Some(sc_core::geom::Rect::new(
+        t.set_die(Some(craft_core::geom::Rect::new(
             Point { x: 0, y: 0 },
             Point { x: 1000, y: 1000 },
         )))
         .unwrap();
         let _ = t.commit("empty");
     }
-    let facts = sc_api::fact::FactSet::default();
-    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let facts = craft_api::fact::FactSet::default();
+    let hash = craft_db::checkpoint::state_seed(&db, facts).unwrap();
     let ck = dir.path().join("nolib.sckpt");
-    sc_db::checkpoint::write(&db, hash, "test", facts, &ck).unwrap();
+    craft_db::checkpoint::write(&db, hash, "test", facts, &ck).unwrap();
     let server = serve(dir.path(), &ck);
     let cid = server.cid.clone();
     let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
@@ -1072,7 +1072,7 @@ fn the_summary_names_the_corner_of_the_timer() {
 /// tiles, from the timer of the view, for the build the timing state names and no other.
 #[test]
 fn the_clock_tree_layer_is_a_group_of_the_tile_route_named_by_the_build() {
-    use sc_api::knob::KnobValue;
+    use craft_api::knob::KnobValue;
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), true);
     run(&reg, "cts.adopt", &mut ctx, json!({}));

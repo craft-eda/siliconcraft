@@ -1,7 +1,7 @@
 //! `cargo xtask equiv survey --case <case>`: how far the gold RTL mapping gets on a corpus case.
 //!
 //! The case is built through the frontend (`corpus::equiv_inputs`, as `measure` does), the
-//! worker's `--ast-json` mode gives the AST, the reader of `sc-equiv-rtl` reads it and
+//! worker's `--ast-json` mode gives the AST, the reader of `fc-rtl` reads it and
 //! `map::map` runs on the top module. The command prints the first refusal of the mapping
 //! (it stops at the first) and the table of the constructs the reader refuses or drops across the
 //! whole file: code, kind, count, first location, by descending count. It is a measurement: the
@@ -11,8 +11,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sc_api::diag::Diagnostic;
-use sc_equiv_rtl::model::rules::Rules;
+use craft_api::diag::Diagnostic;
+use fc_rtl::model::rules::Rules;
 use serde::Serialize;
 
 use crate::corpus::equiv_inputs;
@@ -79,7 +79,7 @@ pub struct Survey {
 ///
 /// The reader's refusal of the file, as text.
 pub fn survey_json(json: &[u8], top: &str) -> Result<Survey> {
-    let (ast, notes) = match sc_equiv_rtl::json::read(json) {
+    let (ast, notes) = match fc_rtl::json::read(json) {
         Ok(v) => v,
         Err(d) => bail!(
             "the reader refuses the JSON: {}",
@@ -89,7 +89,7 @@ pub fn survey_json(json: &[u8], top: &str) -> Result<Survey> {
                 .join("; ")
         ),
     };
-    let mapped = sc_equiv_rtl::map::map(&ast, top, None, &Rules::exact());
+    let mapped = fc_rtl::map::map(&ast, top, None, &Rules::exact());
     let first = match mapped {
         Ok(_) => None,
         Err(d) => Some(
@@ -164,7 +164,7 @@ mod tests {
 
     fn fixture(name: &str) -> Vec<u8> {
         let p = crate::xtask_dir()
-            .join("../crates/sc-equiv-rtl/tests/ast")
+            .join("../crates/fc-rtl/tests/ast")
             .join(format!("{name}.json"));
         std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
     }
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_note_in_the_reader_form_is_split_into_kind_count_and_place() {
-        use sc_equiv_rtl::codes::EQV0108;
+        use fc_rtl::codes::EQV0108;
         let d = Diagnostic::new(
             EQV0108,
             "the file holds the slang construct `SymbolKind::X`, which the mapping refuses (read 7 times at a.sv:3:4)",

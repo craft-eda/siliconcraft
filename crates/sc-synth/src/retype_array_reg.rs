@@ -55,11 +55,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Anchor, Bits, OpId, OpKind, OpSpec, Reset, ResetKind, SrcSpan, StrId, Ty, ValueId, WModuleId,
     WordIr, array_name_of_flat,
 };
@@ -686,10 +686,13 @@ impl RetypeArrayReg {
         "Give a flat register the array type when every access is a whole element of one grid",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check"])
     .with_phases(&["retype_array_reg"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["memory_map"])
     .with_gate("synth.word.retype_array_reg")
     .with_input_kinds(&["reg"])
@@ -825,7 +828,7 @@ impl RetypeRefinement {
     }
 }
 
-impl sc_pass::Check<WordSubject> for RetypeRefinement {
+impl craft_pass::Check<WordSubject> for RetypeRefinement {
     type Evidence = RetypeEvidence;
 
     fn check(
@@ -835,7 +838,7 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
         evidence: &RetypeEvidence,
         env: &Env,
         patterns: u32,
-    ) -> Result<Vec<sc_pass::Mismatch>, Diagnostic> {
+    ) -> Result<Vec<craft_pass::Mismatch>, Diagnostic> {
         // A free value has one reader: a rebuilt `mux` or `concat` that another op still read
         // would give its operands a second one (`WRD0141`). Only a violation that the input
         // does not have counts.
@@ -843,7 +846,7 @@ impl sc_pass::Check<WordSubject> for RetypeRefinement {
         for (key, n) in undef_violations(&after.ir) {
             if n > had.get(&key).copied().unwrap_or(0) {
                 return Err(Diagnostic::new(
-                    sc_word::codes::WRD0141,
+                    craft_word::codes::WRD0141,
                     format!(
                         "module {}: a word.undef with anchor {:?} has more than one reader after the pass",
                         key.0, key.1
@@ -876,11 +879,11 @@ fn names_wrong(
     before: &WordSubject,
     after: &WordSubject,
     renames: &Renames,
-) -> Vec<sc_pass::Mismatch> {
+) -> Vec<craft_pass::Mismatch> {
     let (b, a) = (&before.ir, &after.ir);
     let mut found = Vec::new();
     let mut bad = |unit: &str, what: String| {
-        found.push(sc_pass::Mismatch {
+        found.push(craft_pass::Mismatch {
             unit: unit.to_owned(),
             what,
             pattern: 0,

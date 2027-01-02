@@ -173,7 +173,7 @@ pub fn clusters(scopes: &[Scope], macros: &[Macro], ratio: u64) -> Clusters {
 mod tests {
     use std::sync::Arc;
 
-    use sc_core::id::InstId;
+    use craft_core::id::InstId;
 
     use super::*;
 

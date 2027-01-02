@@ -9,10 +9,10 @@
 
 use std::path::Path;
 
-use sc_core::geom::Orient;
-use sc_core::names::NameLookup as _;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_core::geom::Orient;
+use craft_core::names::NameLookup as _;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, standard};
@@ -210,7 +210,7 @@ END LIBRARY
 ";
 
 fn sclib(reg: &sc_app::Registry, dir: &Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -379,7 +379,7 @@ pub(crate) fn finish(
     ctx: &mut Ctx,
     reg: &sc_app::Registry,
     p: Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     run(reg, "floorplan.finish_io", ctx, p)
 }
 
@@ -444,7 +444,7 @@ pub(crate) fn net_of(ctx: &Ctx, inst: &str, pin: &str) -> Option<String> {
     let i = find(ctx, inst).unwrap();
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    d.pins_of(sc_core::id::InstId::new(i))
+    d.pins_of(craft_core::id::InstId::new(i))
         .into_iter()
         .find_map(|p| {
             (d.name(*d.pins.port.get(p.raw())) == pin)
@@ -723,7 +723,7 @@ fn a_pad_that_is_not_placed_is_flp0098() {
         json!({"require": "clean"}),
     )
     .unwrap();
-    let id = sc_core::id::InstId::new(find(&ctx, "vdd0").unwrap());
+    let id = craft_core::id::InstId::new(find(&ctx, "vdd0").unwrap());
     let mut tx = ctx.db.begin();
     tx.delete_inst(id).unwrap();
     let _ = tx.commit("test delete");
@@ -773,10 +773,10 @@ fn the_terminal_of_a_pad_port_is_on_its_pad_and_the_edge_pin_is_gone() {
             .unwrap();
         drop(snap);
         let mut tx = ctx.db.begin();
-        let pin = tx.add_io_pin(sc_core::id::PortId::new(port)).unwrap();
+        let pin = tx.add_io_pin(craft_core::id::PortId::new(port)).unwrap();
         tx.place_io_pin(
             pin,
-            sc_core::geom::Point { x: 0, y: 5000 },
+            craft_core::geom::Point { x: 0, y: 5000 },
             Orient::N,
             PlaceStatus::Fixed,
         )
@@ -793,7 +793,7 @@ fn the_terminal_of_a_pad_port_is_on_its_pad_and_the_edge_pin_is_gone() {
             .into_iter()
             .find(|&p| d.port_names(p).0 == name)
             .unwrap();
-        d.io_pins_of(sc_core::id::PortId::new(port))
+        d.io_pins_of(craft_core::id::PortId::new(port))
     };
     // pa0 is at 40 um on the bottom guide, turned S: its pad pin (5, 40) to (25, 55) lands at
     // (45, 5) to (65, 20) um, centre (55, 12.5) um.
@@ -802,7 +802,7 @@ fn the_terminal_of_a_pad_port_is_on_its_pad_and_the_edge_pin_is_gone() {
     let i = pins[0].raw();
     assert_eq!(
         *d.io_pins.at.get(i),
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: 55_000,
             y: 12_500
         }
@@ -851,10 +851,10 @@ fn bond_pads_sit_on_the_pad_pins_and_carry_the_terminals() {
         .into_iter()
         .find(|&p| d.port_names(p).0 == "a[0]")
         .unwrap();
-    let pins = d.io_pins_of(sc_core::id::PortId::new(port));
+    let pins = d.io_pins_of(craft_core::id::PortId::new(port));
     assert_eq!(
         *d.io_pins.at.get(pins[0].raw()),
-        sc_core::geom::Point {
+        craft_core::geom::Point {
             x: 55_000,
             y: 12_500
         }
@@ -889,7 +889,7 @@ fn pins_and_nets(ctx: &Ctx) -> (usize, usize) {
     let d = &snap.design;
     let pins = (0..d.insts.len())
         .filter(|&i| *d.insts.alive.get(i))
-        .map(|i| d.pins_of(sc_core::id::InstId::new(i)).len())
+        .map(|i| d.pins_of(craft_core::id::InstId::new(i)).len())
         .sum();
     let nets = (0..d.nets.len()).filter(|&i| *d.nets.alive.get(i)).count();
     (pins, nets)
@@ -1040,7 +1040,7 @@ fn io_write_def_states_the_ring_nets_in_specialnets_only() {
 fn a_cell_that_is_gone_makes_the_stored_ring_stale_when_the_def_is_written() {
     let (mut ctx, reg, dir) = placed(CELLS);
     all(&mut ctx, &reg);
-    let id = sc_core::id::InstId::new(find(&ctx, "io_fill_bottom_0").unwrap());
+    let id = craft_core::id::InstId::new(find(&ctx, "io_fill_bottom_0").unwrap());
     let mut tx = ctx.db.begin();
     tx.delete_inst(id).unwrap();
     let _ = tx.commit("test delete");
@@ -1151,7 +1151,7 @@ fn write_def_of(
     ctx: &mut Ctx,
     reg: &sc_app::Registry,
     dir: &Path,
-) -> Result<String, sc_api::diag::Diagnostic> {
+) -> Result<String, craft_api::diag::Diagnostic> {
     let out = dir.join("ring2.def");
     run(
         reg,
@@ -1229,7 +1229,7 @@ fn a_ring_net_is_no_signal_net_and_no_supply_net_of_the_other_polarity() {
     // A signal net of the top module named like the chip net `VDD`.
     let top = ctx.db.snapshot().design.top.unwrap();
     let mut tx = ctx.db.begin();
-    tx.add_net(sc_db::ROOT_SCOPE, "VDD", top).unwrap();
+    tx.add_net(craft_db::ROOT_SCOPE, "VDD", top).unwrap();
     let _ = tx.commit("test net");
     let e = write_def_of(&mut ctx, &reg, dir.path()).unwrap_err();
     assert_eq!(e.code().as_str(), "FLP0131", "{}", e.message);
@@ -1432,10 +1432,10 @@ fn an_instance_with_the_name_of_a_cell_the_finish_makes_is_flp0106() {
     };
     let mut tx = ctx.db.begin();
     tx.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         "io_corner_bottom_right",
         top,
-        sc_db::MasterRef::LibCell(lib_cell),
+        craft_db::MasterRef::LibCell(lib_cell),
     )
     .unwrap();
     let _ = tx.commit("test inst");
@@ -1460,8 +1460,8 @@ pub(crate) fn move_to(ctx: &mut Ctx, name: &str, px: i32, py: i32) {
     };
     let mut tx = ctx.db.begin();
     tx.place(
-        sc_core::id::InstId::new(idx),
-        sc_core::geom::Point { x: px, y: py },
+        craft_core::id::InstId::new(idx),
+        craft_core::geom::Point { x: px, y: py },
         orient,
         status,
     )

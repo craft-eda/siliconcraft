@@ -52,10 +52,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, Job};
-use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
-use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, StrId, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, Job};
+use craft_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
+use craft_word::{OpId, OpKind, OpSpec, Reset, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0114, SYN0115, SYN0116};
 
@@ -68,8 +68,8 @@ pub(crate) use onehot::HOLD_MIN_BITS;
 pub use split::{SplitCounts, SplitFault, SplitHoldRuns, SplitRefinement};
 mod split_check;
 use crate::word::WordSubject;
-use sc_api::fact::Fact;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::fact::Fact;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 /// Registers as `(module name, register name)`.
 pub type Known = BTreeSet<(String, String)>;
@@ -699,7 +699,7 @@ pub fn take_controls_among(
     // the checks below read the module after the split on both sides.
     {
         let (before, after): (&WordIr, &WordIr) = (word, &split);
-        sc_kernel::try_map(&split_modules, |_, m| {
+        craft_kernel::try_map(&split_modules, |_, m| {
             split_check::verify_splits(before, after, *m)
         })?;
     }
@@ -1202,7 +1202,7 @@ fn check_register(
     job: &Job,
     idx: [&holds::Concats; 2],
 ) -> Result<Option<Unproven>, Diagnostic> {
-    let name = before.str(sc_word::StrId::new(before.op_attr(op)[1]));
+    let name = before.str(craft_word::StrId::new(before.op_attr(op)[1]));
     let fail = |why: String| {
         Diagnostic::new(
             SYN0114,
@@ -1219,7 +1219,7 @@ fn check_register(
     if ab[0] != aa[0] {
         return Err(fail("its clock changed".into()));
     }
-    let asynchronous = |s: sc_word::RegShape, a: &[ValueId]| {
+    let asynchronous = |s: craft_word::RegShape, a: &[ValueId]| {
         (s.reset == Some(ResetKind::Async)).then(|| {
             let i = 2 + usize::from(s.enable);
             (a[i], a[i + 1])

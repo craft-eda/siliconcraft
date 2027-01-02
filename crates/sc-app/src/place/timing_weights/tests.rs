@@ -11,10 +11,10 @@
 
 use std::cell::OnceCell;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValue, Knobs};
-use sc_db::Db;
-use sc_kernel::{Ctx, Job, run_at};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValue, Knobs};
+use craft_db::Db;
+use craft_kernel::{Ctx, Job, run_at};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceTimingKnobs};
 use sc_place::{Init, NetWeigher, PlaceModel, global};
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::{StepWeights, TimerWeigher, UpdateStat, step_weights, unconstrained};
 use crate::Registry;
-use sc_cmd_base::BuildId;
+use craft_cmd_base::BuildId;
 
 #[path = "../../../tests/it/common/generated.rs"]
 mod generated;
@@ -49,8 +49,8 @@ fn new_ctx() -> Ctx {
         .chain(WireKnobs::defs())
         .chain(sc_timing::HfnKnobs::defs())
         .chain([
-            sc_kernel::backend_knob("place"),
-            sc_kernel::backend_knob("sta"),
+            craft_kernel::backend_knob("place"),
+            craft_kernel::backend_knob("sta"),
         ])
     {
         ctx.env.knobs.insert(d.name, d.default);
@@ -83,7 +83,7 @@ fn testdata(name: &str) -> String {
 /// The sky130 `.sclib` built from the cell LEFs, where `edit` changes the text of each.
 fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, &'static str) {
     let dir = tempfile::tempdir().unwrap();
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<std::path::PathBuf> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -220,7 +220,7 @@ fn timing_on(ctx: &mut Ctx, start: i64, interval: i64) {
     knob(ctx, "place.timing.interval", KnobValue::Int(interval));
 }
 
-fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<sc_api::event::Metric>) {
+fn events(ctx: &mut Ctx) -> (Vec<Diagnostic>, Vec<craft_api::event::Metric>) {
     let (d, m) = ctx.env.events.take_sorted();
     (d.into_iter().map(|(_, _, d)| d).collect(), m)
 }
@@ -990,7 +990,7 @@ fn assert_pin_locations(ctx: &Ctx) -> usize {
         let pin = SrcPin(u32::try_from(p).unwrap());
         // A pin on no net is not in the model and has no location in the buffer.
         if let Some(at) = w.buf.get(pin) {
-            let placed = sc_db::DesignPlacement::new(&snap);
+            let placed = craft_db::DesignPlacement::new(&snap);
             assert_eq!(
                 Some(at),
                 src.location(pin, &sc_timing::para::Placed::of(&placed)),
@@ -1018,7 +1018,7 @@ fn pin_locations_equal_the_netlist_source() {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let flipped = (0..d.insts.len())
-        .filter(|&i| *d.insts.orient.get(i) != sc_core::geom::Orient::N)
+        .filter(|&i| *d.insts.orient.get(i) != craft_core::geom::Orient::N)
         .count();
     assert!(flipped > 0, "no cell is on a flipped row");
     assert_eq!(assert_pin_locations(&ctx), seen);
@@ -1091,7 +1091,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
     // A weigher built on the moved cells.
     let mut m10 = m.clone();
     for p in &mut m10.objs.at {
-        *p = sc_core::geom::Point {
+        *p = craft_core::geom::Point {
             x: 10 * p.x,
             y: 10 * p.y,
         };
@@ -1102,7 +1102,7 @@ fn an_update_after_a_move_equals_a_fresh_timer() {
 }
 
 /// The updates of a metric as `(iteration, value)`.
-fn series(met: &[sc_api::event::Metric], name: &str) -> Vec<(u32, f64)> {
+fn series(met: &[craft_api::event::Metric], name: &str) -> Vec<(u32, f64)> {
     met.iter()
         .filter(|m| m.name == name)
         .map(|m| (m.iter.unwrap(), m.value))
@@ -1309,7 +1309,7 @@ fn timer_work_is_reported_and_included() {
     let out = run(&reg, "place.global", &mut on, json!({"init": "center"})).unwrap();
     let (_, met_off) = events(&mut off);
     let (_, met_on) = events(&mut on);
-    let one = |met: &[sc_api::event::Metric], n: &str| -> f64 {
+    let one = |met: &[craft_api::event::Metric], n: &str| -> f64 {
         let v: Vec<_> = met.iter().filter(|m| m.name == n).collect();
         assert_eq!(v.len(), 1, "{n}");
         assert!(v[0].iter.is_none());

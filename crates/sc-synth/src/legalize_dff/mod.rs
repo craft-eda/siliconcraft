@@ -47,13 +47,13 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_bit::hash::HashTable;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
-use sc_core::id::DpRegionId;
-use sc_kernel::{Env, try_map};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_bit::hash::HashTable;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_core::id::DpRegionId;
+use craft_kernel::{Env, try_map};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::adders::BitSink;
 use crate::codes::{SYN0001, SYN0130};

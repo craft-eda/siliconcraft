@@ -15,17 +15,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::InstId;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_core::id::InstId;
+use craft_kernel::Ctx;
 use sc_opt::area::design_area;
 use sc_opt::buffering::place_changed::{emit_moves, stats};
 use sc_opt::engine::{Outcome, RepairSetup, Stop as EngineStop, Verdict, fig_of};
 use sc_opt::hold::{Fp, LeftOut, Round, RoundOut, Rows, Stop};
 
+use craft_pass::{NoCheck, run_pass};
 pub(crate) use sc_opt::hold::RepairTimingOut;
 use sc_opt::pass_placer::{Moved, PlacerNotes};
-use sc_pass::{NoCheck, run_pass};
 use sc_timing::SlackFigures;
 
 /// The parameters of the phase `setup`: the placement of the changed cells.
@@ -140,7 +140,7 @@ pub(crate) fn setup(
         hold: None,
     };
     let mut rows = Rows::new(
-        sc_api::progress::timing_repair_iter(),
+        craft_api::progress::timing_repair_iter(),
         u32::try_from(report.rows.len()).unwrap_or(u32::MAX),
     );
     rows.area0 = design_area(&ctx.db.snapshot())? - changes.area_delta_um2;
@@ -217,7 +217,7 @@ pub(crate) fn setup(
             .map(|&i| {
                 moves.get(&i).map_or_else(
                     || {
-                        let at = sc_core::geom::Point {
+                        let at = craft_core::geom::Point {
                             x: *snap.design.insts.x.get(i.raw()),
                             y: *snap.design.insts.y.get(i.raw()),
                         };
@@ -311,7 +311,7 @@ mod stop_tests {
         assert_eq!(stop_code(EngineStop::Done), "no_move");
         assert_eq!(serde_json::to_value(Stop::Patience).unwrap(), "patience");
         assert_eq!(serde_json::to_value(Stop::Budget).unwrap(), "budget");
-        let kind = sc_api::progress::kind("timing_repair.iter").expect("the kind");
+        let kind = craft_api::progress::kind("timing_repair.iter").expect("the kind");
         for s in [EngineStop::Patience, EngineStop::Budget] {
             assert!(kind.stops.iter().any(|k| k.code == stop_code(s)), "{s:?}");
         }

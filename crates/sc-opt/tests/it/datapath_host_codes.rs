@@ -2,7 +2,7 @@
 //! it.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_synth::host::WordText;
 
 use crate::case_checks::lib_set;

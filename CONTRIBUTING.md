@@ -12,7 +12,7 @@ All tools come from the Nix flake:
 git clone https://github.com/craft-eda/siliconcraft
 cd siliconcraft
 nix develop
-cargo build -p sc-cli        # builds target/debug/siliconcraft
+cargo build -p siliconcraft        # builds target/debug/siliconcraft
 ```
 
 The [Contributing pages](https://docs.craft-eda.org/contributing/) of the docs cover the

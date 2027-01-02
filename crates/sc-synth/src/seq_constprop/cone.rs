@@ -20,7 +20,7 @@
 //! fanins. Instance input pins are not reads of the index (no value flows from them), they are
 //! seeds of that sweep.
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 
 use super::facts::Facts;
 

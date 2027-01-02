@@ -18,7 +18,7 @@ const ROUTE: &str = "Net0\n(\n0 0 0 0 0 1\n0 0 1 0 2 1\n0 2 1 0 2 2\n0 2 2 3 2 2
 
 type Found = Vec<(String, String)>;
 
-fn found(d: Vec<sc_api::diag::Diagnostic>) -> Found {
+fn found(d: Vec<craft_api::diag::Diagnostic>) -> Found {
     d.into_iter()
         .map(|d| (d.code().as_str().to_owned(), d.message))
         .collect()
@@ -36,7 +36,7 @@ fn route_err(text: &str) -> Found {
     found(read_route(text, "r").unwrap_err())
 }
 
-fn one(code: &sc_api::diag::Code, msg: &str) -> Found {
+fn one(code: &craft_api::diag::Code, msg: &str) -> Found {
     vec![(code.as_str().to_owned(), msg.to_owned())]
 }
 

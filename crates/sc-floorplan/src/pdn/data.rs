@@ -8,10 +8,10 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_core::geom::{Point, Rect};
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 use serde::{Deserialize, Serialize};
 
 /// The first byte of `pdn.record`. It stays 1 until the first release candidate, and a change of
@@ -178,8 +178,8 @@ impl ViaArray {
     /// from the lower left. `None` when the extent overflows or the numbers do not fit.
     #[must_use]
     #[allow(clippy::many_single_char_names, reason = "sizes and coordinates")]
-    pub fn rects(&self) -> Option<Vec<(sc_core::id::LayerId, Rect)>> {
-        use sc_core::id::LayerId;
+    pub fn rects(&self) -> Option<Vec<(craft_core::id::LayerId, Rect)>> {
+        use craft_core::id::LayerId;
         let (w, h) = self.extent()?;
         let (hw, hh) = (w / 2, h / 2);
         let metal = |e: Point| -> Option<Rect> {
@@ -227,7 +227,7 @@ impl ViaArray {
         if s.x <= 0 || s.y <= 0 || self.rows == 0 || self.cols == 0 {
             return Some("needs a cut size above 0 and at least one row and column");
         }
-        if u64::from(self.rows) * u64::from(self.cols) > sc_db::library::MAX_VIA_CUTS {
+        if u64::from(self.rows) * u64::from(self.cols) > craft_db::library::MAX_VIA_CUTS {
             return Some("has more cuts than a via may have");
         }
         if (self.cols > 1 && p.x < s.x) || (self.rows > 1 && p.y < s.y) {

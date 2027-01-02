@@ -45,9 +45,9 @@
 //! mask `n`. A line end of unknown mask meets no clause. Where the masks are not read, the
 //! clauses are not applied and a line end gap condition with `MASK` is never met.
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::mask::Mask;
-use sc_db::library::{
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::mask::Mask;
+use craft_db::library::{
     EnclosureSide, EolKeepOut, KeepOutEdge, KeepOutLineEnd, KeepOutMask, KeepOutWay, LineEndGap,
 };
 
@@ -63,7 +63,7 @@ use crate::violation::{Rule, Violation};
 /// Whether the rule reads more than its window: it has a clause beyond `EXTENSION`,
 /// `CORNERONLY` and the mask, or an `EXCEPTWITHIN` that looks at whole wires.
 fn reads_more(r: &EolKeepOut) -> bool {
-    r.clauses != sc_db::library::KeepOutClauses::default()
+    r.clauses != craft_db::library::KeepOutClauses::default()
         || (r.corner_only && r.except_within.is_some())
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn rooms(rules: &[EolKeepOut]) -> Vec<Room> {
     rules
         .iter()
         .filter(|r| {
-            r.clauses != sc_db::library::KeepOutClauses::default()
+            r.clauses != craft_db::library::KeepOutClauses::default()
                 && r.clauses.way != Some(KeepOutWay::RightWayOnly)
         })
         .map(|r| Room {

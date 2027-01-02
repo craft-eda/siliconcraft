@@ -2,10 +2,10 @@
 //! Needs `SC_SKY130_HD` and `SC_SKY130_SRAM` (run inside `nix develop`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Severity;
-use sc_db::library::{ArcKind, Master, MasterClass, PinDirection, PinUse};
+use craft_api::diag::Severity;
+use craft_db::library::{ArcKind, Master, MasterClass, PinDirection, PinUse};
+use craft_testdata::{SKY130_SRAM_MACROS, sky130_hd, sky130_sram};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_testdata::{SKY130_SRAM_MACROS, sky130_hd, sky130_sram};
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -14,7 +14,7 @@ fn file(path: &std::path::Path) -> SourceFile {
     }
 }
 
-fn build_macro(name: &str) -> (Master, Vec<sc_api::diag::Diagnostic>) {
+fn build_macro(name: &str) -> (Master, Vec<craft_api::diag::Diagnostic>) {
     let sram = sky130_sram();
     let b = build(
         &LibInputs {

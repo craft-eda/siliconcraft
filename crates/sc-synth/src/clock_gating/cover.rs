@@ -8,13 +8,13 @@
 //!
 //! 0. The searched bits are the ones the single-node search left without an enable. A complete
 //!    walk of the data classes each ([`Flow`]); only a bit whose walk meets `q` (`N2`) or ends at
-//!    its cap (`Nu`) is searched. A read-only cut of the data (`sc_logic::cut::reconv_cut` over
-//!    `sc_logic::BitView`) has at most `hold_cover_vars` variables with `q` and `r` among them.
+//!    its cap (`Nu`) is searched. A read-only cut of the data (`craft_logic::cut::reconv_cut` over
+//!    `craft_logic::BitView`) has at most `hold_cover_vars` variables with `q` and `r` among them.
 //!    One sequential run of each module with a searched bit keeps the words of the cut variables
 //!    and of `d`, `q` and `r`.
 //! 1. The hold function over the cut is a truth table `H0 = (d == q)` with `r = 0`. The primes
 //!    are the cubes of its ISOP and of the ISOP of its consensus over `q`. CPML
-//!    (`sc_logic::cpml`) picks, for each of `hold_cover_alphas` constraints, the primes of
+//!    (`craft_logic::cpml`) picks, for each of `hold_cover_alphas` constraints, the primes of
 //!    least literals that stop the clock in a share of the simulated points; the smaller of that
 //!    selection and the ISOP between it and `H0` is a cover.
 //! 2. Per register, the distinct covers (at most `MAX_COVERS`, the ones that most bits produced
@@ -42,15 +42,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_kernel::{Job, try_map, try_map_costed};
+use craft_logic::cpml::{Prime, cpml};
+use craft_logic::cut::reconv_cut;
+use craft_logic::isop::{MAX_VARS, cover_function, isop, isop_between, neg_bit, pos_bit};
+use craft_logic::refactor::cone_truth;
+use craft_logic::{BitView, Tt};
 use sc_check::ConeSim;
-use sc_kernel::{Job, try_map, try_map_costed};
-use sc_logic::cpml::{Prime, cpml};
-use sc_logic::cut::reconv_cut;
-use sc_logic::isop::{MAX_VARS, cover_function, isop, isop_between, neg_bit, pos_bit};
-use sc_logic::refactor::cone_truth;
-use sc_logic::{BitView, Tt};
 
 use super::ClockGateFault;
 use super::hold::{COST_WALK, HoldOpts, Searched, Task, cut_tasks, levels, register_of, run_lits};
@@ -221,7 +221,7 @@ fn classify(ir: &BitIr, d: Lit, q: NodeId, stop_at_regions: bool) -> Flow {
         NodeKind::Dff | NodeKind::Latch => return Flow::N0s,
         _ => return Flow::N0,
     }
-    let mut seen: sc_core::sorted::SortedSet<NodeId> = sc_core::sorted::SortedSet::new();
+    let mut seen: craft_core::sorted::SortedSet<NodeId> = craft_core::sorted::SortedSet::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {

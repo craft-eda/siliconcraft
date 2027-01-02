@@ -1,17 +1,17 @@
 //! The tracks of a layer without track patterns: the track rule of the floorplan on its LEF
-//! pitch and offset (the rule itself is tested in `sc-db`). The layers and shapes of a whole
+//! pitch and offset (the rule itself is tested in `craft-db`). The layers and shapes of a whole
 //! design are tested end to end in `sc-app` (`place_congestion`).
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::sync::Arc;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::{
     DelayKind, DesignRules, Direction, Layer, LayerKind, Library, RouteRules, Thresholds,
 };
-use sc_db::{Db, Design, LibSet, LoadedLib, TrackDir};
+use craft_db::{Db, Design, LibSet, LoadedLib, TrackDir};
 use sc_grid::capacity::TrackPattern;
 use sc_grid::layers::routing_layers;
 
@@ -38,6 +38,8 @@ fn libs(layers: Vec<Layer>) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -46,7 +48,7 @@ fn libs(layers: Vec<Layer>) -> LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,

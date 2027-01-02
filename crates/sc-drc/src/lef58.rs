@@ -6,10 +6,10 @@
 //! Each check owns its violations as `check.rs` says: an edge rule and a corner rule by the
 //! lower left corner of the marker, a cut rule by the rectangle or the cut.
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::LayerKind;
-use sc_db::library::{
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::LayerKind;
+use craft_db::library::{
     ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind, CutSameKind,
     CutSpacingTable, CutTableLayer, EnclosureSide,
 };

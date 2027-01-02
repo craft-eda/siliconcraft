@@ -2,7 +2,7 @@
 //! `testing` a test arms one for the calling thread; the guard it gets ends the fault when it is
 //! dropped, also on a panic. A thread that arms nothing never sees the fault of another, so the
 //! result of a command does not depend on what else runs in the process. A command that runs on
-//! a pool thread (`sc_kernel::run_at`) is armed inside the closure.
+//! a pool thread (`craft_kernel::run_at`) is armed inside the closure.
 
 #[cfg(feature = "testing")]
 use std::cell::Cell;

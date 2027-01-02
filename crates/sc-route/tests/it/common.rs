@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "shared by the modules")]
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 use sc_grid::capacity::{LayerInput, TrackLayer, TrackPattern};
 use sc_grid::{CapacityMap, TileGrid};
 use sc_route::cost::LogisticCost;
@@ -53,7 +53,7 @@ pub fn tile_cap(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> Capac
         .iter()
         .enumerate()
         .map(|(l, t)| LayerInput {
-            id: sc_core::id::LayerId::new(u32::try_from(l).unwrap()),
+            id: craft_core::id::LayerId::new(u32::try_from(l).unwrap()),
             tracks: t,
             shapes: blocked.get(l).unwrap_or(&empty),
             pads: &[],

@@ -18,7 +18,7 @@ use crate::model::{
     ClockSel, Cmd, Constraints, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass,
     PathSpec, Query, QueryKind, RegisterResult, RiseFall, SenseKind, SetupHold, StartEnd, Unit,
 };
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
 /// The SDC commands the writer emits, one per command of the reader.
 pub const WRITTEN: &[&str] = super::constructs::PARSED;
@@ -242,7 +242,7 @@ fn num(command: &str, v: f64) -> Res<String> {
             format!("a value of `{command}` is not a finite number"),
         ));
     }
-    Ok(sc_core::float::fmt_f64(v))
+    Ok(craft_core::float::fmt_f64(v))
 }
 
 fn missing(command: &str, part: &str) -> Diagnostic {

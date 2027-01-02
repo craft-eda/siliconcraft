@@ -37,10 +37,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::Job;
-use sc_sat::{Budget, Lit, SatResult, SatSolver};
-use sc_word::{OpId, OpKind, ResetKind, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use craft_sat::{Budget, Lit, SatResult, SatSolver};
+use craft_word::{OpId, OpKind, ResetKind, ValueId, WModuleId, WordIr};
 
 use super::{Cnf, ControlFault, Limit, ProofBudget, reg_parts};
 use crate::codes::{SYN0117, SYN0118, SYN0119};
@@ -718,7 +718,7 @@ fn unfinished_note(
 }
 
 fn reg_name(ir: &WordIr, op: OpId) -> &str {
-    ir.str(sc_word::StrId::new(ir.op_attr(op)[1]))
+    ir.str(craft_word::StrId::new(ir.op_attr(op)[1]))
 }
 
 /// What [`fold`] did to one register.
@@ -810,7 +810,7 @@ pub(super) fn fold(
         return Ok(out);
     }
     let reset_of = |r: Option<(ResetKind, ValueId, ValueId)>| {
-        r.map(|(kind, signal, value)| sc_word::Reset {
+        r.map(|(kind, signal, value)| craft_word::Reset {
             kind,
             signal,
             value,
@@ -910,7 +910,7 @@ pub fn verify_holds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_word::OpSpec;
+    use craft_word::OpSpec;
 
     /// A `concat` of 40 inputs of 1 to 3 bits, so that the table is used.
     fn wide() -> (WordIr, WModuleId, ValueId) {

@@ -2,10 +2,10 @@
 //!
 //! The command is a table of stages and nothing else. A stage is a step (a function that reads
 //! the design and commits it) or a body that runs hosted
-//! passes through `sc_pass`: `dce` (`legalize_dff`, `seq_constprop`, `scorr`, `dce`), `logic_opt`,
+//! passes through `craft_pass`: `dce` (`legalize_dff`, `seq_constprop`, `scorr`, `dce`), `logic_opt`,
 //! `clock_gating`, `datapath`, `uniquify`, `scan`, `remap`, `ties`, `logical_trees` and `buffer`
-//! through `sc_pass::run_pass`, and
-//! `lower` and `map` through `sc_pass::run_transition`, because they change the IR (Word to
+//! through `craft_pass::run_pass`, and
+//! `lower` and `map` through `craft_pass::run_transition`, because they change the IR (Word to
 //! Bit, Bit to netlist). The hosted passes are declared in `pipelines.rs`, and a `pipeline`
 //! key of the step names them as one text with a segment for each IR:
 //! `word(lower),bit(legalize_dff,seq_constprop,scorr,dce,logic_opt,clock_gating,tree_arrival,datapath,techmap),
@@ -22,10 +22,10 @@
 
 use std::sync::OnceLock;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +42,7 @@ use sc_cmd_timing::{BufferCmd, BufferOut, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::remap::RemapTimingOut;
 use sc_synth::ScanPorts;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(SynthesizeCmd));
 }
 
@@ -276,7 +276,7 @@ pub(crate) struct Synthesis {
 /// the step for this pass only); the knobs of the step are put back when `f` ends.
 fn with_pass_knobs<T>(
     ctx: &mut Ctx,
-    plan: &sc_api::pipeline::PipelinePlan,
+    plan: &craft_api::pipeline::PipelinePlan,
     pass: &str,
     f: impl FnOnce(&mut Ctx) -> Result<T, Diagnostic>,
 ) -> Result<T, Diagnostic> {

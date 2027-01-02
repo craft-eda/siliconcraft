@@ -10,8 +10,8 @@ use super::{ActionKey, ExecutionAccess, StateKey};
 use super::{RecordedBuild, ReplayEnvelope, ReplayExecution};
 use crate::flow::StepPath;
 use crate::prepare::prepare_seeded;
-use sc_api::diag::Diagnostic;
-use sc_db::checkpoint::{CheckpointHash, state_seed};
+use craft_api::diag::Diagnostic;
+use craft_db::checkpoint::{CheckpointHash, state_seed};
 
 #[derive(Clone)]
 pub(super) struct AcceptedSeed {
@@ -43,7 +43,7 @@ struct ReplayReservation {
 
 struct CommandEntry {
     seed: AcceptedSeed,
-    source: sc_db::DbSourceIdentity,
+    source: craft_db::DbSourceIdentity,
     generation: u32,
     issued: u64,
     design: u64,
@@ -625,7 +625,7 @@ impl Session {
 
     pub(super) fn reject_interactive(
         &mut self,
-        mut checkpoint: sc_db::CommandCheckpoint,
+        mut checkpoint: craft_db::CommandCheckpoint,
         before: AcceptedSeed,
         diags: &mut Vec<SeqDiag>,
         path: &str,

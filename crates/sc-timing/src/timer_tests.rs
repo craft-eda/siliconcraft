@@ -11,16 +11,16 @@
     reason = "hand values and short names in numeric tests"
 )]
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{LayerId, LibCellId};
-use sc_db::constraints::Constraints;
-use sc_db::library::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{LayerId, LibCellId};
+use craft_db::constraints::Constraints;
+use craft_db::library::{
     ArcKind, DelayKind, Direction, FnVar, Function, Layer, LayerKind, MasterPin, Nldm, Sense,
     SeqKind, Sequential, Shape, Table, TableVar, Thresholds, TimingArc,
 };
-use sc_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir, Snapshot};
-use sc_kernel::Job;
+use craft_db::{Db, LibSet, MasterRef, PlaceStatus, PortDir, Snapshot};
+use craft_kernel::Job;
 
 use crate::codes::{
     ARC_MODEL_BAD, CHECK_KIND_MISSING, CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE,
@@ -169,12 +169,12 @@ fn hold_tables() -> Nldm {
 }
 
 /// A flop: `CK` (0), `D` (1), `Q` (2); the active edge of the clock is rising or falling.
-fn flop(name: &str, falling: bool) -> sc_db::library::Master {
+fn flop(name: &str, falling: bool) -> craft_db::library::Master {
     flop_with(name, falling, true)
 }
 
 /// A flop with or without a hold check arc.
-fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Master {
+fn flop_with(name: &str, falling: bool, with_hold: bool) -> craft_db::library::Master {
     let (launch, s, h) = if falling {
         (
             ArcKind::FallingEdge,
@@ -202,9 +202,21 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
     let mut m = master(
         name,
         vec![
-            pin("CK", sc_db::library::PinDirection::Input, 1.0, None, None),
-            pin("D", sc_db::library::PinDirection::Input, 1.5, None, None),
-            pin("Q", sc_db::library::PinDirection::Output, 0.0, None, None),
+            pin(
+                "CK",
+                craft_db::library::PinDirection::Input,
+                1.0,
+                None,
+                None,
+            ),
+            pin("D", craft_db::library::PinDirection::Input, 1.5, None, None),
+            pin(
+                "Q",
+                craft_db::library::PinDirection::Output,
+                0.0,
+                None,
+                None,
+            ),
         ],
         arcs,
     );
@@ -224,8 +236,8 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
 }
 
 /// An integrated clock gate: `CLK` (0), `GATE` (1), `GCLK` (2).
-fn clock_gate() -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Input, Output};
+fn clock_gate() -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Input, Output};
     let mut m = master(
         "ICG",
         vec![
@@ -248,10 +260,10 @@ fn clock_gate() -> sc_db::library::Master {
         clocked_on_also: None,
         clear_preset_var1: None,
         clear_preset_var2: None,
-        clock_gate: Some(sc_db::library::ClockGate {
+        clock_gate: Some(craft_db::library::ClockGate {
             latch_based: true,
-            edge: sc_db::library::GateEdge::Rising,
-            test: sc_db::library::GateTest::Absent,
+            edge: craft_db::library::GateEdge::Rising,
+            test: craft_db::library::GateTest::Absent,
             observability: false,
             clock: 0,
             enable: 1,
@@ -265,8 +277,14 @@ fn clock_gate() -> sc_db::library::Master {
 }
 
 /// A tie cell: one output `HI` whose function is the constant 1, and no arc.
-fn tie_hi() -> sc_db::library::Master {
-    let mut hi = pin("HI", sc_db::library::PinDirection::Output, 0.0, None, None);
+fn tie_hi() -> craft_db::library::Master {
+    let mut hi = pin(
+        "HI",
+        craft_db::library::PinDirection::Output,
+        0.0,
+        None,
+        None,
+    );
     hi.function = Some(Function::TruthTable {
         vars: vec![],
         bits: 1,
@@ -275,8 +293,14 @@ fn tie_hi() -> sc_db::library::Master {
 }
 
 /// A tie cell: one output `LO` whose function is the constant 0, and no arc.
-fn tie_lo() -> sc_db::library::Master {
-    let mut lo = pin("LO", sc_db::library::PinDirection::Output, 0.0, None, None);
+fn tie_lo() -> craft_db::library::Master {
+    let mut lo = pin(
+        "LO",
+        craft_db::library::PinDirection::Output,
+        0.0,
+        None,
+        None,
+    );
     lo.function = Some(Function::TruthTable {
         vars: vec![],
         bits: 0,
@@ -285,7 +309,7 @@ fn tie_lo() -> sc_db::library::Master {
 }
 
 /// The Liberty function of the output of a hand master that has one: `AND2`, `OR2` and `INV`.
-fn with_function(m: &mut sc_db::library::Master) {
+fn with_function(m: &mut craft_db::library::Master) {
     let (bits, vars): (u64, Vec<FnVar>) = match m.name.as_str() {
         "AND2" => (0b1000, vec![FnVar::Pin(0), FnVar::Pin(1)]),
         "OR2" => (0b1110, vec![FnVar::Pin(0), FnVar::Pin(1)]),
@@ -299,8 +323,8 @@ fn with_function(m: &mut sc_db::library::Master) {
 /// A flop with an asynchronous reset: `CK` (0), `D` (1), `Q` (2), `RB` (3), with a clear arc
 /// from `RB` to `Q` (the clock-to-output tables), recovery and removal checks on `RB` and a
 /// minimum pulse width check on `CK`, none of which the timer does.
-fn flop_reset() -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Input, Output};
+fn flop_reset() -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Input, Output};
     master(
         "DFFR",
         vec![
@@ -322,8 +346,8 @@ fn flop_reset() -> sc_db::library::Master {
 }
 
 /// A two-input gate `A`, `B`, `Y` with positive-unate arcs from both inputs.
-fn gate2(name: &str) -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Input, Output};
+fn gate2(name: &str) -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Input, Output};
     master(
         name,
         vec![
@@ -339,7 +363,7 @@ fn gate2(name: &str) -> sc_db::library::Master {
 }
 
 /// A buffer that has a delay table for the rising output edge only.
-fn rise_only() -> sc_db::library::Master {
+fn rise_only() -> craft_db::library::Master {
     let tables = Nldm {
         cell_rise: Some(delay_table(|s, c| inv_d(true, s, c))),
         rise_transition: Some(delay_table(|s, c| inv_s(true, s, c))),
@@ -355,8 +379,8 @@ fn rise_only() -> sc_db::library::Master {
 /// A three-state buffer: `A` (0), `EN` (1), `Z` (2). `Z` follows `A` through a positive unate
 /// arc; the enable arc has the clock-to-output tables (47 ps rising at slew 20 and load 4) and
 /// the disable arc the inverter tables (14 ps), both from `EN` with no unateness.
-fn tbuf() -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Input, Output};
+fn tbuf() -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Input, Output};
     let var = |p| Function::TruthTable {
         vars: vec![FnVar::Pin(p)],
         bits: 0b10,
@@ -380,8 +404,8 @@ fn tbuf() -> sc_db::library::Master {
 }
 
 /// The cell of a pad: `A` (0) drives the bidirectional pin `IO` (1), and `IO` drives `Y` (2).
-fn bidir() -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Inout, Input, Output};
+fn bidir() -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Inout, Input, Output};
     master(
         "BIO",
         vec![
@@ -397,7 +421,7 @@ fn bidir() -> sc_db::library::Master {
 }
 
 /// A latch: `D` (0), `G` (1), `Q` (2).
-fn latch() -> sc_db::library::Master {
+fn latch() -> craft_db::library::Master {
     latch_with("LAT", inv_tables())
 }
 
@@ -411,8 +435,8 @@ pub(crate) fn latf_d(rise: bool, s: f64, c: f64) -> f64 {
 }
 
 /// A latch `name` with the data-to-output tables `dq`.
-fn latch_with(name: &str, dq: Nldm) -> sc_db::library::Master {
-    use sc_db::library::PinDirection::{Input, Output};
+fn latch_with(name: &str, dq: Nldm) -> craft_db::library::Master {
+    use craft_db::library::PinDirection::{Input, Output};
     let var = |p| Function::TruthTable {
         vars: vec![FnVar::Pin(p)],
         bits: 0b10,
@@ -556,7 +580,7 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
 }
 
 /// [`libs`] after `f` changed its library (design-rule limits in the tests).
-pub(crate) fn libs_edit(f: impl FnOnce(&mut sc_db::library::Library)) -> LibSet {
+pub(crate) fn libs_edit(f: impl FnOnce(&mut craft_db::library::Library)) -> LibSet {
     let mut s = libs();
     f(std::sync::Arc::make_mut(&mut s.libs[0].library));
     s
@@ -594,10 +618,10 @@ pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> 
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let mut nets = std::collections::BTreeMap::new();
-    let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+    let mut net = |t: &mut craft_db::Txn<'_>, n: &str| {
         *nets
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+            .or_insert_with(|| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
     };
     for &(name, dir, n) in ports {
         let id = net(&mut t, n);
@@ -607,7 +631,7 @@ pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> 
     for (i, &(name, cell, pins)) in insts.iter().enumerate() {
         let id = cells.iter().find(|c| c.0 == cell).unwrap().1;
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(id))
             .unwrap();
         for &(p, n) in pins {
             let nid = net(&mut t, n);
@@ -656,7 +680,7 @@ pub(crate) fn timer_with(
     let src = NetlistSource::new(snap).unwrap();
     Timer::with_source(
         Box::new(src),
-        &sc_db::DesignPlacement::new(snap),
+        &craft_db::DesignPlacement::new(snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(sdc),
@@ -844,7 +868,7 @@ fn inverter_chain_arrival_hand_value() {
 /// The vertex of a pin or port by its database ID is the vertex of its flat name.
 #[test]
 fn pin_and_port_vertices_by_id_are_those_by_name() {
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let snap = design(
         &[
             ("g1", "INV", &[("A", "n0"), ("Y", "n1")]),
@@ -860,7 +884,7 @@ fn pin_and_port_vertices_by_id_are_those_by_name() {
     let d = &snap.design;
     let mut seen = 0;
     for p in 0..d.pins.len() {
-        let id = sc_core::id::PinId::new(p);
+        let id = craft_core::id::PinId::new(p);
         let name = format!(
             "{}/{}",
             d.inst_name(d.pins.inst.get(p).raw()),
@@ -876,7 +900,7 @@ fn pin_and_port_vertices_by_id_are_those_by_name() {
     for p in 0..d.ports.len() {
         let name = d.port_names(p).0;
         let v = t
-            .port_vertex(sc_core::id::PortId::new(p))
+            .port_vertex(craft_core::id::PortId::new(p))
             .map(crate::types::VertexId);
         assert_eq!(v, t.vertex(&name), "{name}");
         ports.push(v.map(|v| t.name(v)));
@@ -892,9 +916,9 @@ fn pin_and_port_vertices_by_id_are_those_by_name() {
     // No pin of that ID: none, also for the first ID past the pins, which the source gives
     // the first port.
     let past = d.pins.len();
-    assert_eq!(t.pin_vertex(sc_core::id::PinId::new(past)), None);
-    assert_eq!(t.pin_vertex(sc_core::id::PinId::new(1_000)), None);
-    assert_eq!(t.port_vertex(sc_core::id::PortId::new(1_000)), None);
+    assert_eq!(t.pin_vertex(craft_core::id::PinId::new(past)), None);
+    assert_eq!(t.pin_vertex(craft_core::id::PinId::new(1_000)), None);
+    assert_eq!(t.port_vertex(craft_core::id::PortId::new(1_000)), None);
 }
 
 /// The arrival times of `reg_to_reg` that the setup and hold tests share.
@@ -1491,7 +1515,7 @@ fn a_propagated_clock_through_a_non_unate_arc_follows_the_polarity_of_set_sense(
 /// timer refuses it too, and a waveform that is not in order.
 #[test]
 fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
-    use sc_db::constraints::Cmd;
+    use craft_db::constraints::Cmd;
     let snap = reg_to_reg("DFF");
     let run = |period: f64, waveform: Vec<f64>| {
         let mut cons = parse(HEAD);
@@ -1509,7 +1533,7 @@ fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
         let src = NetlistSource::new(&snap).unwrap();
         Timer::with_source(
             Box::new(src),
-            &sc_db::DesignPlacement::new(&snap),
+            &craft_db::DesignPlacement::new(&snap),
             &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &cons,
@@ -1602,7 +1626,7 @@ fn tag_ids_of_two_clocks_independent_of_threads() {
                set_output_delay 1 -clock a [get_ports dout]\n\
                set_load 4 [get_ports dout]\n";
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let (mut t, _) = timer(&snap, sdc);
             t.update_full(&Job::new(None)).unwrap();
             let tags: Vec<Tag> = (0..t.tags(crate::types::Scenario(0)).unwrap().len())
@@ -1646,7 +1670,7 @@ fn tag_ids_of_two_clocks_independent_of_threads() {
 
 /// Two gates of the synthetic Bookshelf library, `din -> g1 -> g2 -> dout`, unit delay 7.5 ps.
 fn bookshelf_snapshot() -> Snapshot {
-    use sc_db::library::PinDirection;
+    use craft_db::library::PinDirection;
     use sc_libbuild::{
         SyntheticKind, SyntheticKnobs, SyntheticMaster, SyntheticPin, SyntheticSource,
         build_synthetic,
@@ -1685,7 +1709,7 @@ fn bookshelf_snapshot() -> Snapshot {
     assert_eq!(built.library.delay, DelayKind::Unit { delay_ps: 7.5 });
     let libs = LibSet::from_libraries(
         "tt",
-        vec![sc_db::LoadedLib {
+        vec![craft_db::LoadedLib {
             path: "bs".to_owned(),
             digest: [0; 32],
             library: std::sync::Arc::new(built.library),
@@ -1700,7 +1724,7 @@ fn bookshelf_snapshot() -> Snapshot {
     t.set_top(Some(top)).unwrap();
     let nets: Vec<_> = ["n0", "n1", "n2", "nclk"]
         .iter()
-        .map(|n| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+        .map(|n| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
         .collect();
     for (name, dir, net) in [
         ("din", PortDir::Input, nets[0]),
@@ -1712,7 +1736,7 @@ fn bookshelf_snapshot() -> Snapshot {
     }
     for (name, a, y) in [("g1", nets[0], nets[1]), ("g2", nets[1], nets[2])] {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(g))
+            .add_inst(craft_db::ROOT_SCOPE, name, top, MasterRef::LibCell(g))
             .unwrap();
         for (p, n) in [("A", a), ("Y", y)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -1783,7 +1807,7 @@ fn lumped_stage_by_hand(t: &Timer) {
         |n: &str| u16::try_from(lib.pins_of(ff).iter().position(|p| p.name == n).unwrap()).unwrap();
     let dbu = t.wire_ctx.as_ref().unwrap().dbu_per_um;
     let sinks = [sc_buffer::StageSink {
-        at: sc_core::geom::Point {
+        at: craft_core::geom::Point {
             x: (10.0 * dbu).round() as i32,
             y: 0,
         },
@@ -1795,7 +1819,7 @@ fn lumped_stage_by_hand(t: &Timer) {
             ff,
             pin("Q"),
             sc_buffer::NO_DRIVER,
-            sc_core::geom::Point { x: 0, y: 0 },
+            craft_core::geom::Point { x: 0, y: 0 },
             &sinks,
             pin("CK"),
             [0.0; 2],
@@ -1856,7 +1880,7 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
     }
     // The same slacks at 1, 8 and 16 threads.
     let bits = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let k = TimingKnobs {
                 wire: "steiner".to_owned(),
                 ..knobs()
@@ -1883,10 +1907,10 @@ fn steiner_wire_adds_delay_and_an_unplaced_design_is_refused() {
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(ids[1]))
+            .add_inst(craft_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(ids[1]))
             .unwrap();
         for (p, n) in [("A", "n1"), ("Y", "n2")] {
-            let net = t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap();
+            let net = t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap();
             let pin = t.add_pin(i, p).unwrap();
             t.connect(pin, Some(net)).unwrap();
         }
@@ -1924,7 +1948,7 @@ fn net_parasitics_are_the_trees_the_timer_times() {
         &[("clk", PortDir::Input, "n_clk")],
     );
     let (t, _) = timer(&snap, HEAD);
-    let at = sc_db::DesignPlacement::new(&snap);
+    let at = craft_db::DesignPlacement::new(&snap);
     assert!(t.net_parasitics(&at).unwrap().is_none());
     let k = TimingKnobs {
         wire: "steiner".to_owned(),
@@ -2027,7 +2051,7 @@ fn a_cell_arc_given_as_a_line_in_gain_is_tim0109() {
     let src = LineSource(NetlistSource::new(&snap).unwrap());
     let e = Timer::with_source(
         Box::new(src),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         &mut crate::para::Estimator::new(),
         snap.design.libs.as_deref().unwrap(),
         &parse(HEAD),
@@ -2481,7 +2505,7 @@ fn propagated_and_virtual_clocks_at_ports() {
 /// of a propagated clock; it does not move the clock pins.
 #[test]
 fn io_latency_replaces_the_network_latency_at_ports() {
-    use sc_db::constraints::{Cmd, Constraint, ObjSpec, SrcSpan};
+    use craft_db::constraints::{Cmd, Constraint, ObjSpec, SrcSpan};
     let snap = reg_to_reg("DFF");
     for propagated in [false, true] {
         let prop = if propagated {
@@ -2510,7 +2534,7 @@ fn io_latency_replaces_the_network_latency_at_ports() {
         let src = NetlistSource::new(&snap).unwrap();
         let (mut t, _) = Timer::with_source(
             Box::new(src),
-            &sc_db::DesignPlacement::new(&snap),
+            &craft_db::DesignPlacement::new(&snap),
             &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &c,
@@ -2658,7 +2682,7 @@ fn a_clock_buffer_output_has_the_ideal_clock_arrival() {
 /// refuses these too; the timer refuses a constraint set built in memory.
 #[test]
 fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
-    use sc_db::constraints::Cmd;
+    use craft_db::constraints::Cmd;
     let snap = reg_to_reg("DFF");
     for wave in [[0.0, 1000.0], [200.0, 1300.0]] {
         let mut cons = parse(HEAD);
@@ -2670,7 +2694,7 @@ fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
         let src = NetlistSource::new(&snap).unwrap();
         let e = Timer::with_source(
             Box::new(src),
-            &sc_db::DesignPlacement::new(&snap),
+            &craft_db::DesignPlacement::new(&snap),
             &mut crate::para::Estimator::new(),
             snap.design.libs.as_deref().unwrap(),
             &cons,
@@ -2710,14 +2734,14 @@ fn clocks_with_a_very_long_common_period_are_reported_by_the_timer() {
 }
 
 /// The overlay of the placed `db`: every live instance at its committed place, no I/O pins.
-fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
+fn overlay_of(db: &Db) -> craft_db::PlacementOverlay {
     let snap = db.snapshot();
     let d = &snap.design;
-    let die = sc_core::geom::Rect {
+    let die = craft_core::geom::Rect {
         lo: Point { x: 0, y: 0 },
         hi: Point { x: 1, y: 1 },
     };
-    let mut ov = sc_db::PlacementOverlay::new(
+    let mut ov = craft_db::PlacementOverlay::new(
         die,
         die,
         Vec::new(),
@@ -2727,7 +2751,7 @@ fn overlay_of(db: &Db) -> sc_db::PlacementOverlay {
     );
     for i in 0..d.insts.len() {
         ov.place(
-            sc_core::id::InstId::new(i),
+            craft_core::id::InstId::new(i),
             Point {
                 x: *d.insts.x.get(i),
                 y: *d.insts.y.get(i),
@@ -2743,7 +2767,7 @@ fn unplaced_copy(db: &mut Db) -> Snapshot {
     let mut t = db.begin();
     for i in 0..t.design().insts.len() {
         t.place(
-            sc_core::id::InstId::new(i),
+            craft_core::id::InstId::new(i),
             Point { x: 0, y: 0 },
             Orient::N,
             PlaceStatus::Unplaced,
@@ -2835,7 +2859,7 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
     let ov = {
         let snap = db.snapshot();
         let d = &snap.design;
-        let mut o = sc_db::PlacementOverlay::new(
+        let mut o = craft_db::PlacementOverlay::new(
             ov.die(),
             ov.core(),
             Vec::new(),
@@ -2843,7 +2867,11 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
             d.insts.len() as usize,
             d.generation,
         );
-        o.place(sc_core::id::InstId::new(0), Point { x: 0, y: 0 }, Orient::N);
+        o.place(
+            craft_core::id::InstId::new(0),
+            Point { x: 0, y: 0 },
+            Orient::N,
+        );
         o
     };
     let bare = unplaced_copy(&mut db);
@@ -2852,7 +2880,7 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
         ..knobs()
     };
     let job = Job::new(None);
-    let make = |ov: sc_db::PlacementOverlay| {
+    let make = |ov: craft_db::PlacementOverlay| {
         Timer::new_placed(
             &bare,
             &ov,
@@ -2867,7 +2895,7 @@ fn an_overlay_must_cover_the_pins_and_belong_to_the_design() {
     assert_eq!(e.code().as_str(), "TIM0401", "{}", e.message);
     let stale = {
         let snap = db.snapshot();
-        sc_db::PlacementOverlay::new(
+        craft_db::PlacementOverlay::new(
             ov.die(),
             ov.core(),
             Vec::new(),

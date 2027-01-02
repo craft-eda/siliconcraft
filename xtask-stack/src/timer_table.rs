@@ -27,11 +27,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use clap::Args;
+use craft_core::geom::Point;
+use craft_core::id::{InstId, LayerId, NetId};
+use craft_db::{Db, DesignPlacement, PlaceStatus};
+use craft_kernel::Job;
 use sc_app::wire_table;
-use sc_core::geom::Point;
-use sc_core::id::{InstId, LayerId, NetId};
-use sc_db::{Db, DesignPlacement, PlaceStatus};
-use sc_kernel::Job;
 use sc_route::groute::{GROUTE, Groute};
 use sc_timing::para::TableWire;
 use sc_timing::{El, Estimator, Scenario, Timer};
@@ -116,7 +116,7 @@ fn load_average() -> String {
 
 fn load(checkpoint: &Path) -> Result<(Db, tempfile::TempDir)> {
     let scratch = tempfile::tempdir()?;
-    let (db, _) = sc_db::checkpoint::read(
+    let (db, _) = craft_db::checkpoint::read(
         checkpoint,
         scratch.path(),
         &sc_app::sections::section_registry(),
@@ -227,22 +227,22 @@ fn write_table(
 
 /// Runs `f` on `threads` threads; the text of its error.
 fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> Result<T, String> + Send) -> Result<T> {
-    sc_kernel::pool::run_at(threads, f)
+    craft_kernel::pool::run_at(threads, f)
         .map_err(|e| anyhow!("{}", e.message))?
         .map_err(|e| anyhow!("{e}"))
 }
 
 /// The extraction of every net of the design.
 fn extract_all(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     rules: &sc_rcx_rules::Rules,
     job: &Job,
-) -> Result<Vec<(NetId, sc_db::RcNet)>> {
+) -> Result<Vec<(NetId, craft_db::RcNet)>> {
     let g = snap
         .design
         .ext::<Groute>(&GROUTE)
         .context("no global route")?;
-    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let inp = wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
     let metal_of = |l: LayerId| inp.metal_of_layer.get(l.index()).copied().flatten();
     let (nets, _diags) =
         sc_extract::extract(snap, rules, &metal_of, job).map_err(|e| anyhow!("{}", e.message))?;
@@ -310,7 +310,7 @@ fn print_split(name: &str, rows: &[&Split]) {
 /// The split of the capacitance, resistance and length of the nets of the stored route, and the
 /// same over the nets the drop test takes (`every`).
 fn split(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     rules: &sc_rcx_rules::Rules,
     clock_nets: &BTreeSet<NetId>,
     table: &TableWire,
@@ -319,7 +319,7 @@ fn split(
 ) -> Result<()> {
     let d = &snap.design;
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
-    let inp = wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+    let inp = wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
     let field = inp.field();
     let pins = wire_table::pins_of(d);
     let pins_fn = |net: u32, out: &mut Vec<(i64, i64)>| {
@@ -402,32 +402,32 @@ fn drop_test(
 /// Commits the buffer `name` of cell `cell` at `at` in front of the sink pin `pin` of its net.
 fn insert_buffer(
     db: &mut Db,
-    cell: sc_core::id::LibCellId,
-    pin: sc_core::id::PinId,
+    cell: craft_core::id::LibCellId,
+    pin: craft_core::id::PinId,
     name: &str,
     at: Point,
 ) -> Result<()> {
-    let m = |e: sc_db::DbError| anyhow!("{e:?}");
+    let m = |e: craft_db::DbError| anyhow!("{e:?}");
     let mut t = db.begin();
     let net = (*t.design().pins.net.get(pin.raw())).context("the pin has no net")?;
     let top = t.design().top.context("no top module")?;
     let buf = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             name,
             top,
-            sc_db::MasterRef::LibCell(cell),
+            craft_db::MasterRef::LibCell(cell),
         )
         .map_err(m)?;
     let out = t
-        .add_net(sc_db::ROOT_SCOPE, &format!("n_{name}"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("n_{name}"), top)
         .map_err(m)?;
     let pa = t.add_pin(buf, "A").map_err(m)?;
     t.connect(pa, Some(net)).map_err(m)?;
     let px = t.add_pin(buf, "X").map_err(m)?;
     t.connect(px, Some(out)).map_err(m)?;
     t.connect(pin, Some(out)).map_err(m)?;
-    t.place(buf, at, sc_core::geom::Orient::N, PlaceStatus::Placed)
+    t.place(buf, at, craft_core::geom::Orient::N, PlaceStatus::Placed)
         .map_err(m)?;
     let _ = t.commit("trial");
     Ok(())
@@ -435,23 +435,22 @@ fn insert_buffer(
 
 /// The sink pins to buffer: one input pin of each net with a driver and two sinks or more.
 fn trial_pins(
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     n: usize,
-) -> Vec<(NetId, sc_core::id::PinId, sc_core::id::PinId)> {
+) -> Vec<(NetId, craft_core::id::PinId, craft_core::id::PinId)> {
     let d = &snap.design;
     let Some(libs) = d.libs.as_ref() else {
         return Vec::new();
     };
     let is_output = |p: u32| -> bool {
         let inst = d.pins.inst.get(p).raw();
-        let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(inst) else {
+        let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(inst) else {
             return false;
         };
         let port = d.names.get(d.pins.port.get(p).raw());
-        libs.master(c)
-            .pins
-            .iter()
-            .any(|m| m.name == **port && m.direction == sc_db::library::model::PinDirection::Output)
+        libs.master(c).pins.iter().any(|m| {
+            m.name == **port && m.direction == craft_db::library::model::PinDirection::Output
+        })
     };
     let net_pins = d.net_pins();
     let mut all = Vec::new();
@@ -468,7 +467,7 @@ fn trial_pins(
             if let Some(driver) = driver {
                 all.push((
                     NetId::new(net),
-                    sc_core::id::PinId::new(sinks[net as usize % sinks.len()]),
+                    craft_core::id::PinId::new(sinks[net as usize % sinks.len()]),
                     driver,
                 ));
             }
@@ -624,7 +623,7 @@ pub fn run(o: &Options) -> Result<()> {
     println!("{} clock nets, {} nets", clock_nets.len(), d.nets.len());
     let g = d.ext::<Groute>(&GROUTE).context("no global route")?;
     let table = in_pool(o.threads, || {
-        wire_table::table(&snap, &rules, o.clock, &job).map_err(|e| e.message)
+        wire_table::table(&snap, (&rules).into(), o.clock, &job).map_err(|e| e.message)
     })?;
     println!("estimated networks: {}", table.network_count());
     let mut arms: Vec<(&str, Option<Arc<TableWire>>)> = vec![
@@ -634,7 +633,8 @@ pub fn run(o: &Options) -> Result<()> {
     ];
     if o.source {
         let ts = in_pool(o.threads, || {
-            wire_table::table_with_source(&snap, &rules, o.clock, &job).map_err(|e| e.message)
+            wire_table::table_with_source(&snap, (&rules).into(), o.clock, &job)
+                .map_err(|e| e.message)
         })?;
         arms.push(("table+source", Some(ts)));
     }
@@ -642,7 +642,8 @@ pub fn run(o: &Options) -> Result<()> {
         let cap = g.grid.capacity.as_ref().context("no capacity inputs")?;
         let t0 = std::time::Instant::now();
         let pt = in_pool(o.threads, || {
-            wire_table::pattern_table(&snap, cap, &rules, o.clock, &job).map_err(|e| e.message)
+            wire_table::pattern_table(&snap, cap, (&rules).into(), o.clock, &job)
+                .map_err(|e| e.message)
         })?;
         println!(
             "pattern table: {} networks, made in {:.1} s",
@@ -681,7 +682,7 @@ pub fn run(o: &Options) -> Result<()> {
     if o.trial > 0 {
         for (name, tbl) in arms.iter().filter(|a| a.0 != "trees") {
             // One thread: the cost of a trial net is the cost of one evaluation.
-            sc_kernel::pool::run_at(1, || trial(o, name, tbl.as_ref(), &job))
+            craft_kernel::pool::run_at(1, || trial(o, name, tbl.as_ref(), &job))
                 .map_err(|e| anyhow!("{}", e.message))??;
         }
     }
@@ -725,7 +726,7 @@ fn bench_row(
     reset_peak();
     let rss0 = status_kib("VmRSS:");
     let started = Instant::now();
-    let (mut timer, mut para) = sc_kernel::pool::run_at(threads, || -> Result<_> {
+    let (mut timer, mut para) = craft_kernel::pool::run_at(threads, || -> Result<_> {
         let (mut timer, p) = timer_with(&db, table, job)?;
         slacks(&mut timer)?;
         Ok((timer, p))
@@ -766,7 +767,7 @@ fn bench_row(
     reset_peak();
     let rss1 = status_kib("VmRSS:");
     let started_sync = Instant::now();
-    sc_kernel::pool::run_at(threads, || -> Result<()> {
+    craft_kernel::pool::run_at(threads, || -> Result<()> {
         let snap = db.snapshot();
         timer
             .sync(&db, &DesignPlacement::of(db.id(), &snap), &mut para, job)

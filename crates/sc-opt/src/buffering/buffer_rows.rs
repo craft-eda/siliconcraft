@@ -16,9 +16,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::live::Live;
-use sc_api::progress::{Kind, buffer_iter};
-use sc_core::id::NetId;
+use craft_api::live::Live;
+use craft_api::progress::{Kind, buffer_iter};
+use craft_core::id::NetId;
 
 use schemars::JsonSchema;
 use serde::Serialize;

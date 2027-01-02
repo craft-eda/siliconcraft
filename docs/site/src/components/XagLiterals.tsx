@@ -1,7 +1,7 @@
 // An XOR-AND graph of a full adder, with a complement bit per edge. A literal is
-// `node << 1 | complement` (`Lit`, `crates/sc-bit/src/lit.rs`); an `and` computes the AND and an
+// `node << 1 | complement` (`Lit`, `crates/craft-bit/src/lit.rs`); an `and` computes the AND and an
 // `xor` the XOR of its two literals; the fanins of both are sorted by literal
-// (`crates/sc-bit/src/ir.rs`). The server renders the graph with no complemented edge, so the
+// (`crates/craft-bit/src/ir.rs`). The server renders the graph with no complemented edge, so the
 // figure reads without JavaScript; the checkboxes appear when the script runs. The node numbers
 // belong to this figure; node 0 is the constant 0 and is not drawn.
 

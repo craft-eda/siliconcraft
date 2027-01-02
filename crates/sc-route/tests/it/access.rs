@@ -4,14 +4,14 @@
 //! Tracks every 100 DBU from 50 on M1 and M2 along x and y. Spacing 40 on metal and 60 between
 //! cuts; the via has an M1 metal of 40 by 40, a cut of 30 by 30 and an M2 metal of 80 by 40.
 
-use sc_api::live::Live;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::library::{
+use craft_api::live::Live;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::library::{
     CutSpacing, Direction, EolKeepOut, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
 };
-use sc_db::tracks::TrackPattern;
+use craft_db::tracks::TrackPattern;
+use craft_kernel::Job;
 use sc_drc::{Rule, Tech};
-use sc_kernel::Job;
 use sc_route::access::points::DIR_SOUTH;
 use sc_route::access::rules::{OWNER_CONTEXT, OWNER_OBS};
 use sc_route::access::sat::{Problem, select};
@@ -50,6 +50,7 @@ fn stack() -> Vec<AccessLayer> {
         class: LayerClass::Routing,
         horizontal: Some(horizontal),
         width: 40,
+        min_width: 40,
         x_tracks: tracks(50, 100),
         y_tracks: tracks(50, 100),
         on_grid: false,
@@ -59,6 +60,7 @@ fn stack() -> Vec<AccessLayer> {
         class: LayerClass::Cut,
         horizontal: None,
         width: 30,
+        min_width: 30,
         x_tracks: Vec::new(),
         y_tracks: Vec::new(),
         on_grid: false,
@@ -159,6 +161,8 @@ fn pin(name: &str, layer: u16, rects: &[Rect]) -> AccessPin {
         name: name.to_owned(),
         signal: true,
         pieces: rects.iter().map(|&rect| Piece { layer, rect }).collect(),
+        port: None,
+        via_only: false,
     }
 }
 
@@ -979,7 +983,7 @@ fn crowded() -> AccessInput {
 fn the_result_is_the_same_at_any_thread_count() {
     let i = crowded();
     for sel in [Selection::Sat, Selection::Dp] {
-        let once = |t: usize| sc_kernel::run_at(t, || run(&i, sel).data.encode().unwrap());
+        let once = |t: usize| craft_kernel::run_at(t, || run(&i, sel).data.encode().unwrap());
         let base = once(1);
         for t in [2, 8] {
             assert!(once(t) == base, "{sel:?} at {t} threads");
@@ -1250,7 +1254,7 @@ fn a_keep_out_of_the_technology_moves_a_point() {
             forward: 100,
             except_within: None,
             corner_only: false,
-            clauses: sc_db::library::KeepOutClauses::default(),
+            clauses: craft_db::library::KeepOutClauses::default(),
         }],
         ..plain(40)
     };
@@ -1349,7 +1353,7 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
     let build = |rect_only: bool| {
         let mut rules_v = vec![plain(40), cut_rule(60), plain(40), cut_rule(60), plain(40)];
         if rect_only {
-            rules_v[0].rect_only = Some(sc_db::library::RectOnly {
+            rules_v[0].rect_only = Some(craft_db::library::RectOnly {
                 except_non_core_pins: false,
             });
         }
@@ -1383,14 +1387,14 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
 fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
     // 50 past the cut at a line end of `M2` under 100: the upper pad of `VIA12` has 25.
     let mut m2 = plain(40);
-    m2.eol_enclosures.push(sc_db::library::EolEnclosure {
+    m2.eol_enclosures.push(craft_db::library::EolEnclosure {
         eol_width: 100,
         mask: None,
         cut_within: None,
         except_no_cut: None,
         cut_class: None,
         side: None,
-        need: sc_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
+        need: craft_db::library::EolEnclosureNeed::Spacings(vec![(0, 50)]),
     });
     let ruled = with_rules(&[plain(40), cut_rule(60), m2, cut_rule(60), plain(40)]);
     let item = |layer, owner, rect, routed| Item {
@@ -1418,7 +1422,7 @@ fn an_access_via_is_checked_with_the_end_that_the_router_adds_past_its_cut() {
 /// The rules of [`rules`] with a `LAYER` table of 30 between `V2` and `V1`, layers without cut
 /// classes.
 fn rules_between_cuts() -> DrcRules {
-    use sc_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
+    use craft_db::library::{CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer};
     let all = CutClassRef {
         class: CutClassRef::ALL,
         edge: None,
@@ -1429,7 +1433,7 @@ fn rules_between_cuts() -> DrcRules {
         same: None,
         same_mask: false,
         layer: Some(CutTableLayer {
-            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            layer: craft_core::id::LayerId::new(u32::from(V1)),
             no_stack: false,
             non_zero_enclosure: false,
             except_enclosure: None,
@@ -1481,7 +1485,7 @@ fn an_access_via_keeps_off_a_cut_of_the_layer_above_in_its_cell_and_in_the_desig
 
 #[test]
 fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
-    use sc_db::library::{
+    use craft_db::library::{
         CutClassRef, CutExceptEnclosure, CutSpacingTable, CutTableEntry, CutTableLayer,
     };
     let all = CutClassRef {
@@ -1494,7 +1498,7 @@ fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
         same: None,
         same_mask: false,
         layer: Some(CutTableLayer {
-            layer: sc_core::id::LayerId::new(u32::from(V1)),
+            layer: craft_core::id::LayerId::new(u32::from(V1)),
             no_stack: false,
             non_zero_enclosure: false,
             except_enclosure: Some(CutExceptEnclosure {
@@ -1535,7 +1539,7 @@ fn pin_access_takes_an_enclosure_clause_as_met_whatever_metal_it_sees() {
 
 #[test]
 fn a_keep_out_exception_for_absent_metal_does_not_pass_an_access_point() {
-    use sc_db::library::{KeepOutClauses, KeepOutCut};
+    use craft_db::library::{KeepOutClauses, KeepOutCut};
     // A keep-out of `M2` with each exception that holds because something is absent. Pin access
     // does not have the routes yet, so it reads the rule without them.
     let base = KeepOutClauses::default();
@@ -1578,4 +1582,132 @@ fn a_keep_out_exception_for_absent_metal_does_not_pass_an_access_point() {
             "{clauses:?}"
         );
     }
+}
+
+// A pin reached by a via inside it only (`VIAINPINONLY`).
+
+/// `VIA12`, and `via23` of the same shapes one level up with a cut `cut` wide.
+fn two_vias(cut: i32) -> Vec<AccessVia> {
+    let mut up = via12();
+    "VIA23".clone_into(&mut up.name);
+    (up.bottom, up.cut, up.top) = (M2, V2, M3);
+    up.pieces[0].layer = M2;
+    up.pieces[1] = Piece {
+        layer: V2,
+        rect: r(-cut / 2, -cut / 2, cut / 2, cut / 2),
+    };
+    up.pieces[2].layer = M3;
+    vec![via12(), up]
+}
+
+/// Every point of the pin: its x, y, planar directions and whether it has a via.
+fn reach(res: &AccessResult) -> Vec<(i32, i32, u8, bool)> {
+    res.data
+        .points_of(0, 0)
+        .map(|p| (p.x, p.y, p.point.dirs, p.point.via != NO_VIA))
+        .collect()
+}
+
+/// One cell with one pin of `rect` on `layer`, `via_only` or not.
+fn one_pin(layer: u16, rect: Rect, via_only: bool, cut: i32) -> AccessResult {
+    let mut p = pin("A", layer, &[rect]);
+    p.via_only = via_only;
+    let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    i.vias = two_vias(cut);
+    i.max_layer = M3;
+    run(&i, Selection::Sat)
+}
+
+#[test]
+fn a_pin_reached_by_a_via_only_has_no_planar_access() {
+    // A bar of M2, a layer of the range, on the track y = 150.
+    let bar = r(0, 130, 400, 170);
+    let plain = reach(&one_pin(M2, bar, false, 30));
+    assert!(plain.iter().any(|p| p.2 != 0), "{plain:?}");
+    let only = reach(&one_pin(M2, bar, true, 30));
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|p| p.2 == 0 && p.3), "{only:?}");
+    // The cut, 30 wide, is inside the bar, 40 wide.
+    assert!(only.iter().all(|p| (145..=155).contains(&p.1)), "{only:?}");
+}
+
+#[test]
+fn a_via_with_its_cut_outside_such_a_pin_is_no_access_to_it() {
+    // A bar of M1 from x = 60 to 90: the pad of a via at x = 80 overlaps it, its cut, 30 wide,
+    // leaves it. Only x = 75 keeps the cut inside.
+    let bar = r(60, 0, 90, 100);
+    let plain = reach(&one_pin(M1, bar, false, 30));
+    assert!(plain.iter().any(|p| p.0 != 75), "{plain:?}");
+    let only = reach(&one_pin(M1, bar, true, 30));
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|p| p.0 == 75), "{only:?}");
+}
+
+#[test]
+fn a_pin_no_cut_fits_in_has_no_access_and_says_why() {
+    // A bar 20 wide holds no cut of 30.
+    let bar = r(65, 0, 85, 300);
+    assert_ne!(reach(&one_pin(M1, bar, false, 30)).len(), 0);
+    let res = one_pin(M1, bar, true, 30);
+    assert_eq!(reach(&res).len(), 0);
+    assert_eq!(res.stats.no_access, 1);
+    let mut p = pin("A", M1, &[bar]);
+    p.via_only = true;
+    let i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    let said = res.diagnostics(&i, &|_| "u".to_owned(), &|_, _| true);
+    assert!(
+        said.iter()
+            .any(|d| d.message.contains("reached by a via inside it only")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_cut_wider_than_the_pin_is_inside_by_one_of_two_expansions() {
+    // A bar of M2 as wide as the layer, 40, and a cut of 60: the cut is inside when the bar holds
+    // 60 along it and 40 across it, about the centre of the cut, so the point is on the centre
+    // line of the bar. The bar is flat here and upright on M1.
+    let flat = reach(&one_pin(M2, r(0, 130, 400, 170), true, 60));
+    assert_ne!(flat.len(), 0);
+    assert!(flat.iter().all(|p| p.1 == 150 && p.2 == 0), "{flat:?}");
+    let mut p = pin("A", M1, &[r(30, 0, 70, 300)]);
+    p.via_only = true;
+    let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+    i.vias[0].pieces[1] = Piece {
+        layer: V1,
+        rect: r(-30, -30, 30, 30),
+    };
+    i.vias[0].pieces[0].rect = r(-30, -30, 30, 30);
+    i.vias[0].pieces[2].rect = r(-40, -30, 40, 30);
+    let upright = reach(&run(&i, Selection::Sat));
+    assert_ne!(upright.len(), 0);
+    assert!(upright.iter().all(|p| p.0 == 50), "{upright:?}");
+}
+
+#[test]
+fn a_pin_with_shapes_on_two_layers_is_reached_from_the_upper_one() {
+    // A short bar of M1 under a strap of M2, as a clock pin has: every via of the bar that has
+    // its cut inside it lands on the strap, so it is left out and the pin is reached from the
+    // strap by the via above it. Without the property the bar is reached.
+    let layers = |via_only: bool| {
+        let mut p = pin("A", M1, &[r(30, 110, 70, 190)]);
+        p.pieces.push(Piece {
+            layer: M2,
+            rect: r(0, 130, 400, 170),
+        });
+        p.via_only = via_only;
+        let mut i = input(vec![cell("c", 400, vec![p])], vec![at(0, 0, 0)]);
+        i.vias = two_vias(30);
+        i.max_layer = M3;
+        run(&i, Selection::Sat)
+            .data
+            .points_of(0, 0)
+            .map(|q| q.point.layer)
+            .collect::<Vec<_>>()
+    };
+    let plain = layers(false);
+    assert!(plain.contains(&M1), "{plain:?}");
+    let only = layers(true);
+    assert_ne!(only.len(), 0);
+    assert!(only.iter().all(|&l| l == M2), "{only:?}");
 }

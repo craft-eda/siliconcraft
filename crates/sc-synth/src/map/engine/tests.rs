@@ -10,9 +10,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
-use sc_core::id::LibCellId;
-use sc_kernel::{TASK_COST, determinism_check};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_core::id::LibCellId;
+use craft_kernel::{TASK_COST, determinism_check};
 
 use super::RoundStats;
 use super::body::{Body, Kind};
@@ -34,7 +34,7 @@ use crate::matchlib::MatchLib;
 fn lib() -> &'static MatchLib {
     static LIB: OnceLock<MatchLib> = OnceLock::new();
     LIB.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let file = |p: &std::path::Path| sc_libbuild::SourceFile {
             bytes: std::fs::read(p).unwrap(),
             path: p.display().to_string(),
@@ -50,12 +50,12 @@ fn lib() -> &'static MatchLib {
             tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
             cell_lefs: cells.iter().map(|p| file(p)).collect(),
         };
-        let loaded = sc_db::LoadedLib {
+        let loaded = craft_db::LoadedLib {
             path: "sky130".to_owned(),
             digest: [0; 32],
             library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
         };
-        let set = sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap();
+        let set = craft_db::LibSet::from_libraries("tt", vec![loaded]).unwrap();
         MatchLib::new(&set, &crate::DontUse::none()).unwrap()
     })
 }
@@ -145,7 +145,7 @@ fn digest(cuts: &Cuts) -> Vec<(u32, u64, Vec<CutKey>)> {
         .collect()
 }
 
-fn small_cuts(ir: &BitIr, m: BModuleId, chunk_cost: u64) -> (Cuts, sc_kernel::WaveStats) {
+fn small_cuts(ir: &BitIr, m: BModuleId, chunk_cost: u64) -> (Cuts, craft_kernel::WaveStats) {
     priced(
         ir,
         m,
@@ -489,7 +489,7 @@ fn a_module_that_runs_as_one_task_among_others_runs_its_waves_whole() {
             .split_waves
     };
     let cost = nodes.len() as u64;
-    sc_kernel::run_at(8, || {
+    craft_kernel::run_at(8, || {
         // Alone, the body is cut into chunks that fill the pool.
         let alone = crate::map::by_share(&[cost], None, |_, c| waves_split(c)).unwrap();
         assert!(alone[0] > 0, "{alone:?}");
@@ -707,7 +707,7 @@ fn run_with<O: Objective<Value = f64, Mark = ()>>(
     obj: &O,
     exact: u8,
 ) -> CoverResult {
-    run_chunked(ir, m, out, obj, exact, sc_kernel::TASK_COST)
+    run_chunked(ir, m, out, obj, exact, craft_kernel::TASK_COST)
 }
 
 fn run_chunked<O: Objective<Value = f64, Mark = ()>>(
@@ -1113,7 +1113,7 @@ fn rounds_equal_serial(
     for prefix in PREFIXES {
         let mut first = None;
         for threads in [1, 2, 8] {
-            let got = sc_kernel::run_at(threads, || {
+            let got = craft_kernel::run_at(threads, || {
                 area_cover_in(ir, m, cuts, outputs, groups, ExactMode::Rounds(prefix))
             })
             .unwrap();
@@ -1258,7 +1258,7 @@ fn a_failure_after_the_first_node_of_every_round_gives_the_serial_cover() {
         let serial = area_cover_in(&ir, m, &cuts, &outputs, &groups, ExactMode::Serial);
         for threads in [1, 8] {
             for prefix in [400, u64::MAX] {
-                let got = sc_kernel::run_at(threads, || {
+                let got = craft_kernel::run_at(threads, || {
                     area_cover_in(
                         &ir,
                         m,
@@ -1290,7 +1290,7 @@ fn default_cover(
     chunk_cost: u64,
     (ir, m, cuts, outputs, groups): (&BitIr, BModuleId, &Cuts, &[Lit], &[Group]),
 ) -> CoverResult {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         let cost = MinArea::new(lib());
         let obj = crate::map::objective::AreaObjective::new(&cost, &[]);
         let input = CoverInput {
@@ -1442,7 +1442,7 @@ fn a_tie_of_equal_cost_takes_the_shallower_cover() {
         );
         for threads in [1, 2, 8] {
             let rounds =
-                sc_kernel::run_at(threads, || unit_cover(&ir, m, &outs, ExactMode::Rounds(1)))
+                craft_kernel::run_at(threads, || unit_cover(&ir, m, &outs, ExactMode::Rounds(1)))
                     .unwrap();
             assert!(
                 same_cover(&rounds, &serial),

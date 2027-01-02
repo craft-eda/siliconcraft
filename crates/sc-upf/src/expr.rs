@@ -725,7 +725,7 @@ impl Parser<'_> {
         })?;
         Ok(Name {
             target,
-            simple: !dot_slash && !sc_core::hier_name::has_sep(body),
+            simple: !dot_slash && !craft_core::hier_name::has_sep(body),
             selects: Vec::new(),
         })
     }

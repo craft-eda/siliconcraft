@@ -1,7 +1,7 @@
 //! The synthesis passes and the subjects they run on.
 //!
-//! - `sc_pass::run_pass`: the one runner. It verifies the input, runs a `sc_pass::Pass`, verifies
-//!   the result, checks it against the input through a `sc_pass::Check`, records metrics and
+//! - `craft_pass::run_pass`: the one runner. It verifies the input, runs a `craft_pass::Pass`, verifies
+//!   the result, checks it against the input through a `craft_pass::Check`, records metrics and
 //!   charges the job. `passes` gives the two subjects below their codes and self-check knobs.
 //! - [`dce`]: the Bit IR subject and the removal of registers that nothing reads.
 //! - [`word`]: the Word IR subject and its refinement check on fixed-seed random patterns.
@@ -118,6 +118,7 @@ pub use clock_gating::{
     Relation, Rewrites, RootsIn, Stop, Why, constraint_roots, defines_clocks, roots_of_design,
 };
 pub use codes::CODES;
+pub use craft_logic::{LateParams, LateStats};
 pub use csa_merge::{CsaCfg, CsaEvidence, CsaFault, CsaMerge, CsaRefinement, csa_merge};
 pub use dce::{BitRefinement, BitSubject, Dce, DceFault, ModuleRemoval};
 pub use dissolve_adders::{DissolveAdders, DissolveFault, DissolveReport};
@@ -203,7 +204,6 @@ pub use row_check::{
     ArrayCheck, ArrayEvidence, ArrayReg, MemoryMapRefinement, Regroup, ReplacedValue, RowHooks,
     SroaRefinement,
 };
-pub use sc_logic::{LateParams, LateStats};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 #[cfg(feature = "testing")]
 pub use scorr::ScorrFault;

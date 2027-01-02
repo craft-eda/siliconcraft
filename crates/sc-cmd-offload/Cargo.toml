@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-kernel = { path = "../sc-kernel" }
-sc-worker = { path = "../sc-worker" }
+craft-api = { path = "../craft-api" }
+craft-kernel = { path = "../craft-kernel" }
+craft-worker = { path = "../craft-worker" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }

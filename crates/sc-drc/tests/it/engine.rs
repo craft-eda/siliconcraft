@@ -1,7 +1,7 @@
 //! The rule queries, determinism, windows and incremental checks.
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
 use sc_drc::rules::{Axis, Side, SpacingPair};
 use sc_drc::shape::rect;
 use sc_drc::{Engine, Partition, Scope, Shape, Violation};
@@ -103,7 +103,7 @@ fn full(e: &Engine, how: Partition) -> Vec<Violation> {
 fn the_check_is_the_same_at_any_thread_count_and_window_set() {
     let t = full_tech();
     let shapes = layout(600);
-    let v = sc_kernel::determinism_check(|| {
+    let v = craft_kernel::determinism_check(|| {
         let (e, _) = Engine::build(t.clone(), shapes.clone(), Scope::Routed).unwrap();
         full(&e, Partition::Adaptive)
     });

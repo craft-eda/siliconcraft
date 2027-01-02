@@ -4,6 +4,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_api::diag::Diagnostic;
+use craft_api::event::Metric;
 use parquet::basic::Compression;
 use parquet::data_type::{ByteArray, DoubleType, Int32Type};
 use parquet::errors::ParquetError;
@@ -11,8 +13,6 @@ use parquet::file::properties::WriterProperties;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::TypePtr;
-use sc_api::diag::Diagnostic;
-use sc_api::event::Metric;
 
 use super::{Sink, io_error};
 

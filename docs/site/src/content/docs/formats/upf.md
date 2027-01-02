@@ -5,7 +5,7 @@ description: The UPF reader for IEEE Std 1801-2018.
 
 ## Read and written
 
-`io.read_upf` reads UPF files for a design that is already in the database. The reader is `sc-upf`; it runs the files in the Tcl sandbox of `sc-tclcore` and builds a model of the commands, with the file, the line and the scope of each. See the [design page](/design/power-intent/) for the decisions behind it.
+`io.read_upf` reads UPF files for a design that is already in the database. The reader is `sc-upf`; it runs the files in the Tcl sandbox of `craft-tclcore` and builds a model of the commands, with the file, the line and the scope of each. See the [design page](/design/power-intent/) for the decisions behind it.
 
 `io.read_upf` takes `files`, a list of UPF files, and needs the library and the netlist of the design. It keeps the result as the power intent record of the design and prints the counts of the record (power domains, supply ports, nets and sets, strategies by kind, power states and switches) and the notes of the read by code. A design takes one read: a second `io.read_upf` on a design that has a record is an error (`PWI0001`), so all files go in one call. A failed read leaves the design as it was.
 
@@ -29,7 +29,7 @@ The reference is IEEE Std 1801-2018 [@ieee1801-2018]. `upf_version` gives `3.1`;
 
 ## The Tcl subset
 
-A UPF file runs as Tcl [@ieee1801-2018, p. 58] in the sandbox of `sc-tclcore`:
+A UPF file runs as Tcl [@ieee1801-2018, p. 58] in the sandbox of `craft-tclcore`:
 
 - Supported: `append`, `apply`, `array`, `break`, `catch`, `concat`, `continue`, `dict`, `error`, `eval`, `expr`, `foreach`, `global`, `if`, `incr`, `info` (without `level`, `frame` and `script`), `join`, `lappend`, `lassign`, `lindex`, `linsert`, `list`, `llength`, `lmap`, `lrange`, `lrepeat`, `lreplace`, `lreverse`, `proc`, `rename`, `return`, `set`, `split`, `string`, `subst`, `switch`, `throw`, `try`, `unset`, `uplevel`, `upvar`, `for` and `while`.
 - Not in the interpreter, so an error (`UPF0006`): `format`, `lsearch`, `lsort`, `lset`, `regexp`, `regsub`, `scan`, `namespace`, `variable`, `trace`, `tailcall`, `yield`, `binary`, `encoding`, `zlib` and the object system of Tcl.

@@ -1,6 +1,6 @@
 //! The drift guard of fused sums: the same sum, written once as a small expression tree, is
 //! built as Word IR and lowered by synthesis (`sc-synth` `csa_merge.rs` and `lower/macc.rs`) and built as a gold
-//! model and planned by the fused blaster (`sc-equiv-model` `blast/fuse.rs`). Both sides must
+//! model and planned by the fused blaster (`craft-model` `blast/fuse.rs`). Both sides must
 //! find the same trees: the same number of them, each with the same width and the same
 //! addends in the same order (sign, shift, kind). Synthesis and sign-off are trusted
 //! separately, and sign-off proves equivalence on whatever structure the gold has, so a rule
@@ -15,12 +15,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_db::{Addend, Db, Ext, LibSet, LoadedLib};
-use sc_equiv::model::blast::fuse::{TermKind, TermShape, TreeShape, shapes};
-use sc_equiv::model::ir::{Bits4, Module, Node, Op, Sig, SigId};
+use craft_db::{Addend, Db, Ext, LibSet, LoadedLib};
+use craft_word::{Bits, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
+use fc_equiv::model::blast::fuse::{TermKind, TermShape, TreeShape, shapes};
+use fc_equiv::model::ir::{Bits4, Module, Node, Op, Sig, SigId};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
-use sc_word::{Bits, OpKind, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify};
 
 /// A sum, as both sides read it.
 #[derive(Clone, Debug)]
@@ -36,9 +36,13 @@ enum E {
     Shl(Box<E>, u64),
     Zext(Box<E>),
     Sext(Box<E>),
+    /// The value of the inner sum at `n` bits, zero extended to the width of the sum.
+    ZextN(u32, Box<E>),
+    /// The value of the inner sum at `n` bits, sign extended to the width of the sum.
+    SextN(u32, Box<E>),
 }
 
-use E::{Add, Const, In, Mul, Neg, Sext, Shl, Sub, Zext};
+use E::{Add, Const, In, Mul, Neg, Sext, SextN, Shl, Sub, Zext, ZextN};
 
 #[allow(
     clippy::unnecessary_box_returns,
@@ -50,9 +54,13 @@ fn b(e: E) -> Box<E> {
 
 const W: u32 = 8;
 
-/// The width of input `i`: 8 bits, 3 bits for the narrow ones (index 3 and 4).
+/// The width of input `i`: 8 bits, 3 bits for the narrow ones (index 3 and 4), 1 bit for index 5.
 fn in_width(i: usize) -> u32 {
-    if i >= 3 { 3 } else { W }
+    match i {
+        5 => 1,
+        3 | 4 => 3,
+        _ => W,
+    }
 }
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -65,7 +73,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -94,7 +102,7 @@ fn match_lib() -> &'static MatchLib {
 
 // ---- the synthesis side -----------------------------------------------------------------------
 
-fn value(ir: &WordIr, op: sc_word::OpId) -> ValueId {
+fn value(ir: &WordIr, op: craft_word::OpId) -> ValueId {
     ValueId::new(ir.op_results(op).start)
 }
 
@@ -132,10 +140,15 @@ fn word(ir: &mut WordIr, m: WModuleId, ins: &[ValueId], e: &E, w: u32) -> ValueI
             let amount = value(ir, op);
             nary(ir, OpKind::Shl, &[vx, amount])
         }
-        Zext(x) | Sext(x) => {
-            // The operand is an input narrower than the sum.
-            let vx = word(ir, m, ins, x, w);
-            let kind = if matches!(e, Zext(_)) {
+        Zext(x) | Sext(x) | ZextN(_, x) | SextN(_, x) => {
+            // The operand is an input narrower than the sum, or an inner sum of `n` bits.
+            let inner = if let ZextN(n, _) | SextN(n, _) = e {
+                *n
+            } else {
+                w
+            };
+            let vx = word(ir, m, ins, x, inner);
+            let kind = if matches!(e, Zext(_) | ZextN(..)) {
                 OpKind::Zext
             } else {
                 OpKind::Sext
@@ -279,11 +292,16 @@ impl G {
                 let amount = self.node(Op::Const(Bits4::from_u64(32, *k)), &[], 32);
                 self.node(Op::Shl, &[a, amount], w)
             }
-            Zext(x) | Sext(x) => {
-                let a = self.build(ins, x, w);
+            Zext(x) | Sext(x) | ZextN(_, x) | SextN(_, x) => {
+                let inner = if let ZextN(n, _) | SextN(n, _) = e {
+                    *n
+                } else {
+                    w
+                };
+                let a = self.build(ins, x, inner);
                 self.node(
                     Op::Ext {
-                        signed: matches!(e, Sext(_)),
+                        signed: matches!(e, Sext(_) | SextN(..)),
                         width: w,
                     },
                     &[a],
@@ -370,6 +388,81 @@ fn sums() -> Vec<(&'static str, E, usize)> {
                 b(Mul(b(Sext(b(In(3)))), b(Sext(b(In(4)))))),
             ),
             5,
+        ),
+        // Exact extensions: the inner sum joins when its integer value fits its width.
+        (
+            "zext4(zext(d)+zext(e))+c",
+            Add(
+                b(ZextN(4, b(Add(b(Zext(b(In(3)))), b(Zext(b(In(4)))))))),
+                b(c()),
+            ),
+            5,
+        ),
+        (
+            "sext4(sext(d)+sext(e))+c",
+            Add(
+                b(SextN(4, b(Add(b(Sext(b(In(3)))), b(Sext(b(In(4)))))))),
+                b(c()),
+            ),
+            5,
+        ),
+        (
+            "(zext6(zext(d)*zext(e))<<1)+c+a",
+            Add(
+                b(Add(
+                    b(Shl(
+                        b(ZextN(6, b(Mul(b(Zext(b(In(3)))), b(Zext(b(In(4)))))))),
+                        1,
+                    )),
+                    b(c()),
+                )),
+                b(a()),
+            ),
+            5,
+        ),
+        (
+            "zext4(zext(d)+9)+c+a: reaches 16",
+            Add(
+                b(Add(
+                    b(ZextN(4, b(Add(b(Zext(b(In(3)))), b(Const(9)))))),
+                    b(c()),
+                )),
+                b(a()),
+            ),
+            5,
+        ),
+        (
+            "zext4(zext(d)-zext(e))+c+a: below zero",
+            Add(
+                b(Add(
+                    b(ZextN(4, b(Sub(b(Zext(b(In(3)))), b(Zext(b(In(4)))))))),
+                    b(c()),
+                )),
+                b(a()),
+            ),
+            5,
+        ),
+        (
+            "zext4(bit*5)+c+a: constant with a 0 top bit",
+            Add(
+                b(Add(
+                    b(ZextN(4, b(Mul(b(Zext(b(In(5)))), b(Const(5)))))),
+                    b(c()),
+                )),
+                b(a()),
+            ),
+            6,
+        ),
+        (
+            "zext4(bit*13)+c+a: constant with the top bit set",
+            Add(
+                b(Add(
+                    b(ZextN(4, b(Mul(b(Zext(b(In(5)))), b(Const(13)))))),
+                    b(c()),
+                )),
+                b(a()),
+            ),
+            6,
         ),
         ("a+b: stays an adder", Add(b(a()), b(bb())), 2),
         ("a+a+b", Add(b(Add(b(a()), b(a()))), b(bb())), 2),

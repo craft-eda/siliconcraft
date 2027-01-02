@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// Bookshelf syntax error.
 pub const BKS0001: Code = Code::error("BKS0001");

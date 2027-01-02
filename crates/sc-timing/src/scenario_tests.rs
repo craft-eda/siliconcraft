@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::{Db, LibSet, PortDir, ScenarioDef};
-use sc_kernel::{Job, run_at};
+use craft_api::diag::Diagnostic;
+use craft_db::{Db, LibSet, PortDir, ScenarioDef};
+use craft_kernel::{Job, run_at};
 
 use crate::codes::{
     CELL_NOT_IN_CORNER, CORNER_LAYOUT, CORNER_OPTION, IMPLICIT_SCENARIO_MODE, SCENARIO_MODES,
@@ -438,7 +438,7 @@ fn observe(t: &mut Timer, s: u16) -> Vec<u64> {
 #[test]
 fn identical_at_1_and_8_threads() {
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut db = design(scaled("tt", 1.0));
             add_sdc(&mut db, "default");
             add_corner(&mut db, "ff", 0.5);
@@ -539,7 +539,8 @@ fn a_sync_to_a_cell_a_corner_lacks_is_an_error() {
             .unwrap();
         let inst = crate::incr::edit::tests::inst(db, "u_inv");
         let mut x = db.begin();
-        x.set_master(inst, sc_db::MasterRef::LibCell(nu)).unwrap();
+        x.set_master(inst, craft_db::MasterRef::LibCell(nu))
+            .unwrap();
         let _ = x.commit("resize");
     };
     // Both corners: the cell is missing in `ff`.
@@ -569,7 +570,8 @@ fn a_sync_to_a_cell_a_corner_lacks_is_an_error() {
         .unwrap();
     let inst = crate::incr::edit::tests::inst(&db, "u_inv");
     let mut x = db.begin();
-    x.set_master(inst, sc_db::MasterRef::LibCell(inv)).unwrap();
+    x.set_master(inst, craft_db::MasterRef::LibCell(inv))
+        .unwrap();
     let _ = x.commit("back");
     t.sync_db(&db, &Job::new(None)).unwrap();
     resize(&mut db);
@@ -614,11 +616,11 @@ fn other_pins_in_a_corner_are_an_error() {
     let lib = Arc::make_mut(&mut ff.libs[0].library);
     let inv = lib.masters.iter_mut().find(|m| m.name == "INV").unwrap();
     inv.pins[0].name = "AA".into();
-    let corner = sc_db::Corner {
+    let corner = craft_db::Corner {
         name: "ff".into(),
         rc: "ff".into(),
         map: (0..base.cell_count())
-            .map(|i| Some(sc_core::id::LibCellId::new(i)))
+            .map(|i| Some(craft_core::id::LibCellId::new(i)))
             .collect(),
         libs: Arc::new(ff),
     };
@@ -689,7 +691,7 @@ fn options_made_from_one_library_are_refused_with_other_corners() {
 /// not read.
 #[test]
 fn stored_parasitics_are_refused_with_other_corners() {
-    use sc_db::{RcNet, RcNode};
+    use craft_db::{RcNet, RcNode};
     let mut db = design(scaled("tt", 1.0));
     add_sdc(&mut db, "default");
     add_corner(&mut db, "ff", 0.5);
@@ -697,7 +699,7 @@ fn stored_parasitics_are_refused_with_other_corners() {
         let snap = db.snapshot();
         let d = &snap.design;
         let net = (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| &*d.net_name(n) == "n_q1")
             .unwrap();
         (net, d.net_pins().row(net.index()).to_vec())
@@ -708,7 +710,7 @@ fn stored_parasitics_are_refused_with_other_corners() {
             .enumerate()
             .map(|(k, &p)| RcNode {
                 pin: Some(p),
-                at: sc_core::geom::Point {
+                at: craft_core::geom::Point {
                     x: i32::try_from(k).unwrap(),
                     y: 0,
                 },
@@ -779,7 +781,7 @@ fn resize_inv(db: &mut Db) {
         .unwrap();
     let u = crate::incr::edit::tests::inst(db, "u_inv");
     let mut x = db.begin();
-    x.set_master(u, sc_db::MasterRef::LibCell(to)).unwrap();
+    x.set_master(u, craft_db::MasterRef::LibCell(to)).unwrap();
     let _ = x.commit("resize");
 }
 
@@ -864,9 +866,14 @@ fn a_renumbering_edit_equals_fresh_for_every_scenario() {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let z = x
-        .add_inst(sc_db::ROOT_SCOPE, "u_z", top, sc_db::MasterRef::LibCell(to))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            "u_z",
+            top,
+            craft_db::MasterRef::LibCell(to),
+        )
         .unwrap();
-    let out = x.add_net(sc_db::ROOT_SCOPE, "u_z_y", top).unwrap();
+    let out = x.add_net(craft_db::ROOT_SCOPE, "u_z_y", top).unwrap();
     let a = x.add_pin(z, "A").unwrap();
     x.connect(a, Some(n)).unwrap();
     let y = x.add_pin(z, "Y").unwrap();
@@ -874,9 +881,9 @@ fn a_renumbering_edit_equals_fresh_for_every_scenario() {
     x.connect(d, Some(out)).unwrap();
     x.place(
         z,
-        sc_core::geom::Point { x: 15_000, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 15_000, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("buffer");
@@ -970,7 +977,7 @@ fn a_full_run_counts_for_each_scenario_it_ran() {
 #[test]
 fn incremental_updates_are_identical_at_1_and_8_threads() {
     let run = |threads| {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut db = two_scenarios();
             let kn = TimingKnobs { grain: 1, ..k() };
             let mut t = new_timer(&db, &kn).unwrap();
@@ -1418,12 +1425,12 @@ fn with_when_arcs(mut s: LibSet, swapped: bool) -> LibSet {
     s
 }
 
-fn corner_of(base: &LibSet, libs: LibSet, name: &str) -> sc_db::Corner {
-    sc_db::Corner {
+fn corner_of(base: &LibSet, libs: LibSet, name: &str) -> craft_db::Corner {
+    craft_db::Corner {
         name: name.into(),
         rc: name.into(),
         map: (0..base.cell_count())
-            .map(|i| Some(sc_core::id::LibCellId::new(i)))
+            .map(|i| Some(craft_core::id::LibCellId::new(i)))
             .collect(),
         libs: Arc::new(libs),
     }
@@ -1562,7 +1569,8 @@ fn clock_edit_in_two_scenarios() -> (Db, Timer, u64) {
         .unwrap();
     let inst = crate::incr::edit::tests::inst(&db, "u_i1");
     let mut x = db.begin();
-    x.set_master(inst, sc_db::MasterRef::LibCell(to)).unwrap();
+    x.set_master(inst, craft_db::MasterRef::LibCell(to))
+        .unwrap();
     let _ = x.commit("clock inverter");
     let before = t.incr_stats().clock_updates;
     t.sync_db(&db, &Job::new(None)).unwrap();
@@ -1602,7 +1610,7 @@ fn clock_edits_with_no_read_between_them_pay_one_pre_pass_for_each_scenario() {
             .unwrap();
         let i = crate::incr::edit::tests::inst(&db, inst);
         let mut x = db.begin();
-        x.set_master(i, sc_db::MasterRef::LibCell(to)).unwrap();
+        x.set_master(i, craft_db::MasterRef::LibCell(to)).unwrap();
         let _ = x.commit("resize");
         t.sync_db(&db, &Job::new(None)).unwrap();
     }

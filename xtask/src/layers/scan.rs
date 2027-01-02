@@ -38,7 +38,7 @@ pub(super) struct Scope<'a> {
     pub iso: &'a Isolated,
     /// The group crate whose files are scanned.
     pub krate: &'a str,
-    /// The workspace crates by their Rust name: `sc_word` is `sc-word`.
+    /// The workspace crates by their Rust name: `craft_word` is `craft-word`.
     pub idents: &'a BTreeMap<String, String>,
     /// The directory of the crate and its name to print, when the files exist: the files that
     /// the sources pull in are then checked and scanned.
@@ -136,7 +136,7 @@ pub(super) fn stays_inside(rel: &Path, lit: &str) -> bool {
 }
 
 /// The paths of a `use` tree, one leaf each. An empty group is a leaf with the segment `{}`,
-/// so that `use sc_word::{};` is not taken for no mention at all.
+/// so that `use craft_word::{};` is not taken for no mention at all.
 fn flatten(tree: &UseTree, at: usize, prefix: &mut Vec<String>, out: &mut Vec<Leaf>) {
     match tree {
         UseTree::Path(p) => {

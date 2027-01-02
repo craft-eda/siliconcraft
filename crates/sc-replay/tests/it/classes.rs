@@ -12,7 +12,7 @@ use sc_replay::{NetClass, Netlist};
 
 use crate::common::{design, design_on, diags, edited_lib, message, net, run, run_with, vcd};
 
-fn class_of(snap: &sc_db::Snapshot, r: &sc_replay::Replay, name: &str) -> NetClass {
+fn class_of(snap: &craft_db::Snapshot, r: &sc_replay::Replay, name: &str) -> NetClass {
     let nl = Netlist::new(&snap.design).unwrap();
     let p = (0..nl.nets.len())
         .find(|&p| nl.net_name(p) == name)
@@ -159,7 +159,7 @@ fn an_output_with_no_function_is_a_class_of_its_own() {
 /// library is given as one, and the counts equal those of the table.
 #[test]
 fn a_function_given_as_an_and_inverter_graph_gives_the_same_counts() {
-    use sc_db::library::{Aig, FnVar, Function};
+    use craft_db::library::{Aig, FnVar, Function};
     let libs = edited_lib(|l| {
         let m = l
             .masters
@@ -391,7 +391,7 @@ fn the_memory_limit_and_the_allocator_have_their_errors() {
         max_ops: first.plan.sizes.max_ops,
         trace_bits: 2,
         sampled: 1,
-        threads: sc_kernel::threads() as u64,
+        threads: craft_kernel::threads() as u64,
     };
     let four = run_with(&snap, &text, |p| {
         p.memory = usize::try_from(sc_replay::memory_bound(
@@ -441,11 +441,11 @@ fn a_small_replay_fits_the_default_memory_on_a_pool_of_64_threads() {
          sky130_fd_sc_hd__buf_1 b (.A(a), .X(y));\nendmodule\n",
     );
     let text = vcd(&[("a", &[0, 1, 0, 0, 1, 1, 0])]);
-    let one = sc_kernel::run_at(1, || run_with(&snap, &text, |_| {}))
+    let one = craft_kernel::run_at(1, || run_with(&snap, &text, |_| {}))
         .unwrap()
         .unwrap();
     for threads in [64, 96] {
-        let r = sc_kernel::run_at(threads, || run_with(&snap, &text, |_| {}))
+        let r = craft_kernel::run_at(threads, || run_with(&snap, &text, |_| {}))
             .unwrap()
             .unwrap_or_else(|e| panic!("{threads} threads: {e:?}"));
         assert_eq!(r.words, sc_replay::run::DEFAULT_WORDS, "{threads} threads");
@@ -501,7 +501,7 @@ fn a_trace_without_a_clock_signal_one_cycle_and_no_edge_have_their_errors() {
 
 #[test]
 fn a_design_without_libraries_or_a_hierarchy_cannot_be_replayed() {
-    let e = Netlist::new(&sc_db::Design::default()).err().unwrap();
+    let e = Netlist::new(&craft_db::Design::default()).err().unwrap();
     assert_eq!(e.code().as_str(), "RPL0002");
     assert!(e.message.contains("no top module"), "{}", e.message);
     let snap = design(
@@ -520,7 +520,7 @@ fn a_design_without_libraries_or_a_hierarchy_cannot_be_replayed() {
 
 #[test]
 fn the_activity_pass_of_a_bit_that_is_not_in_the_trace_is_a_fault_with_the_name() {
-    let w = sc_wave::Wave::from_vcd_bytes(vcd(&[("a", &[0, 1])]).as_bytes()).unwrap();
+    let w = craft_wave::Wave::from_vcd_bytes(vcd(&[("a", &[0, 1])]).as_bytes()).unwrap();
     let mut t = sc_replay::read_trace(&w, "tb/dut").unwrap();
     let at = t.bits.iter().position(|b| b.name == "a").unwrap();
     t.bits[at].position = 9;
@@ -567,10 +567,10 @@ fn a_pin_the_library_cell_does_not_have_is_counted_with_its_name() {
     );
 }
 
-fn swap_libs(snap: &sc_db::Snapshot, libs: &sc_db::LibSet) -> sc_db::Snapshot {
+fn swap_libs(snap: &craft_db::Snapshot, libs: &craft_db::LibSet) -> craft_db::Snapshot {
     let mut d = snap.design.clone();
     d.libs = Some(std::sync::Arc::new(libs.clone()));
-    sc_db::Snapshot {
+    craft_db::Snapshot {
         design: d,
         epoch: snap.epoch,
     }
@@ -618,12 +618,12 @@ fn a_cell_function_of_up_to_six_inputs_is_one_node() {
     assert_eq!((y.toggles, y.ones), (1, 2));
 }
 
-fn one_group() -> sc_db::library::InternalPowerArc {
-    sc_db::library::InternalPowerArc {
+fn one_group() -> craft_db::library::InternalPowerArc {
+    craft_db::library::InternalPowerArc {
         related: vec![],
         when: None,
         pg_pin: None,
-        rise: Some(sc_db::library::Table {
+        rise: Some(craft_db::library::Table {
             var_1: None,
             index_1: vec![],
             var_2: None,
@@ -639,7 +639,7 @@ const NAND_ONLY: &str = "module top(input clk, input a, input b, output y);\n\
 
 #[test]
 fn a_part_larger_than_the_counts_read_and_an_inout_pin_have_their_codes() {
-    use sc_db::library::{Aig, FnVar, Function, LeakageState, PinDirection};
+    use craft_db::library::{Aig, FnVar, Function, LeakageState, PinDirection};
     let cell = "sky130_fd_sc_hd__nand2_1";
     let libs = edited_lib(|l| {
         let m = l.masters.iter_mut().find(|m| m.name == cell).unwrap();
@@ -680,7 +680,7 @@ fn a_part_larger_than_the_counts_read_and_an_inout_pin_have_their_codes() {
 
 #[test]
 fn an_output_change_no_group_applies_to_is_counted_and_warned() {
-    use sc_db::library::{FnVar, Function};
+    use craft_db::library::{FnVar, Function};
     let cell = "sky130_fd_sc_hd__nand2_1";
     let libs = edited_lib(|l| {
         let m = l.masters.iter_mut().find(|m| m.name == cell).unwrap();
@@ -692,7 +692,7 @@ fn an_output_change_no_group_applies_to_is_counted_and_warned() {
             p.internal.clear();
         }
         // The only group: A as the related pin, when B is 0.
-        m.pins[usize::from(y)].internal = vec![sc_db::library::InternalPowerArc {
+        m.pins[usize::from(y)].internal = vec![craft_db::library::InternalPowerArc {
             related: vec![a],
             when: Some(Function::TruthTable {
                 vars: vec![FnVar::Pin(b)],

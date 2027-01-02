@@ -14,11 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit};
-use sc_core::id::LibCellId;
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit};
+use craft_core::id::LibCellId;
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
     SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510,
@@ -45,7 +45,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub(super) fn libs() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -199,7 +199,7 @@ fn verify(db: &Db, work: &BitIr, seq: &SeqMap) {
     let d = &snap.design;
     netlist_sim::check(work, seq, libs(), d).unwrap_or_else(|e| panic!("written netlist: {e}"));
     let text = verilog_of(d);
-    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let (netlist, _) = craft_verilog::read(text.as_bytes(), "mapped.v").unwrap();
     let mut back = new_db();
     let mut t = back.begin();
     let top = d.top.map(|t| module_name(d, t));
@@ -229,11 +229,11 @@ fn the_statistics_of_a_mapping_count_its_gates_and_its_area() {
     assert_eq!(out.stats.seq_area_um2, 0.0);
 }
 
-fn module_name(d: &Design, id: sc_core::id::ModuleId) -> String {
+fn module_name(d: &Design, id: craft_core::id::ModuleId) -> String {
     d.name(*d.modules.name.get(id.raw())).to_owned()
 }
 
-fn net_text(d: &Design, n: sc_core::id::NetId) -> String {
+fn net_text(d: &Design, n: craft_core::id::NetId) -> String {
     let name = d.net_name(n);
     match d.nets.bit_of(n) {
         Some(b) => format!("{name}[{b}]"),
@@ -254,7 +254,7 @@ fn connections(d: &Design) -> BTreeMap<(String, String), String> {
         let port = d.name(*d.pins.port.get(p));
         let pin = d
             .pins
-            .bit_of(sc_core::id::PinId::new(p))
+            .bit_of(craft_core::id::PinId::new(p))
             .map_or(port.to_owned(), |b| format!("{port}[{b}]"));
         let net = d.pins.net.get(p).map_or("-".to_owned(), |n| net_text(d, n));
         out.insert((format!("{m}/{name}"), pin), net);
@@ -317,7 +317,7 @@ fn seq_instance_names() {
         ("a\\[3\\]", "a\\[3\\]_reg"),
         ("a\\[3]", "a\\[3]_reg"),
     ] {
-        assert_eq!(sc_core::reg_name::make(from), to, "{from}");
+        assert_eq!(craft_core::reg_name::make(from), to, "{from}");
     }
     let (db, out) = mapped(&design());
     let snap = db.snapshot();
@@ -457,7 +457,7 @@ fn the_table_gives_the_net_of_each_literal_and_the_gate_of_each_root() {
                 .filter(|&p| {
                     let name = d.name(*d.pins.port.get(p));
                     master.pins.iter().any(|mp| {
-                        mp.name == name && mp.direction == sc_db::library::PinDirection::Output
+                        mp.name == name && mp.direction == craft_db::library::PinDirection::Output
                     })
                 })
                 .collect();
@@ -526,7 +526,7 @@ fn hierarchy_and_tri_state() {
     );
     assert_eq!(d.top.map(|t| module_name(d, t)), Some("top".to_owned()));
     // The callee comes first.
-    assert_eq!(module_name(d, sc_core::id::ModuleId::new(0)), "leaf");
+    assert_eq!(module_name(d, craft_core::id::ModuleId::new(0)), "leaf");
 }
 
 fn verilog_of(d: &Design) -> String {
@@ -538,7 +538,7 @@ fn map_then_write_verilog_then_read_round_trips() {
     let (db, out) = mapped(&design());
     let text = verilog_of(&db.snapshot().design);
     assert!(text.contains("q_reg[5]"), "{text}");
-    let (netlist, _) = sc_verilog::read(text.as_bytes(), "mapped.v").unwrap();
+    let (netlist, _) = craft_verilog::read(text.as_bytes(), "mapped.v").unwrap();
     let mut back = new_db();
     let mut t = back.begin();
     let (summary, _) = sc_io::verilog::load(&[netlist], Some("top"), &mut t).unwrap();
@@ -558,7 +558,7 @@ fn map_then_write_verilog_then_read_round_trips() {
     // Nets that an `assign` joins are one net after the load, so the second text differs from
     // the first; the text is a fixed point from there on.
     let text2 = verilog_of(&snap_back.design);
-    let (netlist2, _) = sc_verilog::read(text2.as_bytes(), "mapped.v").unwrap();
+    let (netlist2, _) = craft_verilog::read(text2.as_bytes(), "mapped.v").unwrap();
     let mut again = new_db();
     let mut t = again.begin();
     sc_io::verilog::load(&[netlist2], Some("top"), &mut t).unwrap();
@@ -651,11 +651,11 @@ fn many_modules_map_like_the_serial_pieces_at_any_thread_count() {
         let _ = t.commit("map");
         (verilog_of(&db.snapshot().design), out.stats.clone())
     };
-    let first = sc_kernel::determinism_check(run);
+    let first = craft_kernel::determinism_check(run);
     assert_eq!(first.0, want);
     for threads in [1, 2, 8, 16] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads} threads"
         );
@@ -695,7 +695,7 @@ fn an_earlier_cover_error_comes_before_a_later_sequential_mapping_error() {
         err[0].clone()
     };
     for threads in [1, 8] {
-        let err = sc_kernel::pool(threads).unwrap().install(run);
+        let err = craft_kernel::pool(threads).unwrap().install(run);
         assert!(err.message.starts_with("module `m0`"), "{}", err.message);
         assert_ne!(err.code(), SYN0404);
     }
@@ -734,11 +734,11 @@ fn the_error_of_the_lowest_module_is_reported_at_any_thread_count() {
         assert_eq!(err.len(), 1);
         err[0].message.clone()
     };
-    let first = sc_kernel::determinism_check(run);
+    let first = craft_kernel::determinism_check(run);
     assert!(first.starts_with("module `m0`"), "{first}");
     for threads in [1, 2, 8, 16] {
         for _ in 0..3 {
-            assert_eq!(sc_kernel::pool(threads).unwrap().install(run), first);
+            assert_eq!(craft_kernel::pool(threads).unwrap().install(run), first);
         }
     }
 }
@@ -763,9 +763,9 @@ fn map_is_deterministic() {
                     .collect::<Vec<_>>(),
             )
         };
-        let first = sc_kernel::determinism_check(run);
+        let first = craft_kernel::determinism_check(run);
         for threads in [1, 8, 16] {
-            let again = sc_kernel::pool(threads).unwrap().install(run);
+            let again = craft_kernel::pool(threads).unwrap().install(run);
             assert_eq!(again, first, "{threads} threads");
         }
         let (db, _) = mapped(&ir);
@@ -822,7 +822,7 @@ fn only_modules_with_registers_are_priced_and_the_result_is_the_serial_one() {
 
 #[test]
 fn every_cut_point_sink_is_priced_at_its_own_capacitance() {
-    use sc_bit::{CutPoint, TriPin};
+    use craft_bit::{CutPoint, TriPin};
     use sc_synth::ModuleTimes;
     use sc_synth::map::DemandSink;
     use sc_synth::map::netlist::demand_caps;
@@ -1044,7 +1044,7 @@ fn the_node_budget_covers_the_whole_pass() {
         ..MapOpts::default()
     };
     let errs = map_design(&ir, match_lib(), libs(), &opts, &mut t).unwrap_err();
-    assert_eq!(errs[0].code(), sc_bit::BIT0002);
+    assert_eq!(errs[0].code(), craft_bit::BIT0002);
     let d = t.design();
     assert!(
         (0..d.modules.len()).all(|i| !*d.modules.alive.get(i)),
@@ -1059,7 +1059,7 @@ fn scalar_nets(d: &Design, module: &str, name: &str) -> usize {
     (0..d.nets.len())
         .filter(|&i| *d.nets.alive.get(i))
         .filter(|&i| module_name(d, *d.nets.parent.get(i)) == module)
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .filter(|&n| d.net_name(n) == name && d.nets.bit_of(n).is_none())
         .count()
 }
@@ -1196,7 +1196,7 @@ fn a_fixed_cell_keeps_its_own_region_tag_also_without_outputs() {
         .find(|&i| d.inst_name(i) == "u_icg")
         .unwrap();
     assert_eq!(
-        d.insts.dp_region_of(sc_core::id::InstId::new(inst)),
+        d.insts.dp_region_of(craft_core::id::InstId::new(inst)),
         Some(region)
     );
 }
@@ -1213,7 +1213,7 @@ fn a_cell_that_is_not_fixed_is_syn0503() {
     let (_, outs) = ir
         .cell(
             m,
-            sc_bit::CellKind::FullAdder,
+            craft_bit::CellKind::FullAdder,
             cell("fa_1"),
             &[a, b, c],
             None,
@@ -1356,7 +1356,7 @@ fn notes_of_many_modules_come_in_module_order() {
             &mut work,
             m,
             &no_low,
-            sc_bit::MAX_NODES,
+            craft_bit::MAX_NODES,
             6,
             8,
             &sc_synth::MinArea::new(&no_low),
@@ -1376,10 +1376,10 @@ fn notes_of_many_modules_come_in_module_order() {
             .map(|n| n.message.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(sc_kernel::determinism_check(run), want);
+    assert_eq!(craft_kernel::determinism_check(run), want);
     for threads in [1, 2, 8, 16] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             want,
             "{threads} threads"
         );
@@ -1417,7 +1417,7 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
 fn check_opts() -> sc_check::CheckOpts {
     sc_check::CheckOpts {
         sim_words: 4,
-        budget: sc_sat::Budget::conflicts(200_000),
+        budget: craft_sat::Budget::conflicts(200_000),
         escalation: 0,
         members: 1,
         local: false,
@@ -1438,8 +1438,13 @@ fn gated_map(
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     let snap = db.snapshot();
-    sc_synth::check_netlist(ir, &snap.design, &check_opts(), &sc_kernel::Job::default())
-        .unwrap_or_else(|d| panic!("the netlist is not the Bit IR: {d:#?}"));
+    sc_synth::check_netlist(
+        ir,
+        &snap.design,
+        &check_opts(),
+        &craft_kernel::Job::default(),
+    )
+    .unwrap_or_else(|d| panic!("the netlist is not the Bit IR: {d:#?}"));
     (instances(&snap.design), out.stats, out.notes)
 }
 
@@ -1507,7 +1512,7 @@ fn out_pos(cell: LibCellId, pin: &str) -> u8 {
     let outs: Vec<&str> = m
         .pins
         .iter()
-        .filter(|p| p.direction == sc_db::library::PinDirection::Output)
+        .filter(|p| p.direction == craft_db::library::PinDirection::Output)
         .map(|p| p.name.as_str())
         .collect();
     u8::try_from(outs.iter().position(|n| *n == pin).unwrap()).unwrap()
@@ -1648,8 +1653,8 @@ fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
     let a = input(&mut ir, m, "a", 0);
     let b = input(&mut ir, m, "b", 0);
     let (r1, r2) = (
-        sc_core::id::DpRegionId::new(0),
-        sc_core::id::DpRegionId::new(1),
+        craft_core::id::DpRegionId::new(0),
+        craft_core::id::DpRegionId::new(1),
     );
     // Half adder: the AND comes first (region 1), the XOR later (region 2).
     let and = ir.and(m, a, b, Some(r1)).unwrap();
@@ -1684,9 +1689,9 @@ fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
 
 #[test]
 fn a_multi_output_netlist_reads_back_and_a_wrong_wiring_is_caught() {
+    use craft_kernel::Job;
+    use craft_sat::Budget;
     use sc_check::{CHK0001, CheckOpts};
-    use sc_kernel::Job;
-    use sc_sat::Budget;
     let opts = CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(200_000),
@@ -1907,7 +1912,7 @@ fn two_copies_of_a_gate_write_two_nets_with_split_readers() {
     // The Bit IR comparison proves the netlist, with the table as hints.
     let opts = sc_check::CheckOpts {
         sim_words: 4,
-        budget: sc_sat::Budget::conflicts(200_000),
+        budget: craft_sat::Budget::conflicts(200_000),
         escalation: 0,
         members: 1,
         local: false,
@@ -1918,7 +1923,7 @@ fn two_copies_of_a_gate_write_two_nets_with_split_readers() {
         d,
         Some(&stats.lit_nets),
         &opts,
-        &sc_kernel::Job::default(),
+        &craft_kernel::Job::default(),
         &|_, _| {},
     )
     .unwrap_or_else(|e| panic!("{e:#?}"));
@@ -2137,10 +2142,13 @@ fn a_boundary_buffer_row_names_its_scope_or_the_write_fails() {
     };
     let (db, _) = mapped(&build(1));
     let snap = db.snapshot();
-    let rec = snap.design.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let rec = snap
+        .design
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
+        .unwrap();
     assert_eq!(rec.buffers().len(), 1);
     assert_eq!(
-        sc_db::hierarchy::scope_path(&snap.design, rec.buffers()[0].inst),
+        craft_db::hierarchy::scope_path(&snap.design, rec.buffers()[0].inst),
         Some("u1")
     );
     let ir = build(7);
@@ -2191,8 +2199,8 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
             && names.iter().any(|n| n.starts_with("u1/v/g")),
         "{names:?}"
     );
-    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
-    let tops = sc_db::TopScopes::of(d);
+    let rec = d.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
+    let tops = craft_db::TopScopes::of(d);
     let paths: Vec<&str> = tops.iter().map(|h| h.path).collect();
     assert_eq!(paths, ["", "u1", "u1/v"]);
     let parents: Vec<u32> = tops
@@ -2215,22 +2223,22 @@ fn a_body_with_a_scope_tree_names_its_gates_by_scope_and_records_the_scopes() {
     assert_eq!(
         states,
         [
-            sc_db::hierarchy::ScopeState::Kept,
-            sc_db::hierarchy::ScopeState::Dissolved,
-            sc_db::hierarchy::ScopeState::Dissolved
+            craft_db::hierarchy::ScopeState::Kept,
+            craft_db::hierarchy::ScopeState::Dissolved,
+            craft_db::hierarchy::ScopeState::Dissolved
         ]
     );
     // The record lists no boundary, so the hierarchy cannot be written back from it.
-    let err = sc_db::unflatten(d).unwrap_err();
+    let err = craft_db::unflatten(d).unwrap_err();
     let diag = Diagnostic::from(err);
-    assert_eq!(*diag.code(), sc_db::error::DB0046, "{diag:?}");
+    assert_eq!(*diag.code(), craft_db::error::DB0046, "{diag:?}");
     assert!(diag.message.contains("3 scopes"), "{}", diag.message);
     // A body with no scope tree has neither the names nor the record.
     let (db, _) = mapped(&and_design());
     assert!(
         db.snapshot()
             .design
-            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .ext::<craft_db::HierRecord>(&craft_db::HIER)
             .is_none()
     );
 }
@@ -2269,16 +2277,16 @@ fn the_scopes_inside_a_module_are_written_and_a_flatten_copies_them() {
     let d = db.snapshot().design;
     // One scope, owned by `blk`, with the module it was an instance of.
     assert_eq!(d.scopes.len(), 1);
-    let gen_scope = sc_core::id::ScopeId::new(1);
+    let gen_scope = craft_core::id::ScopeId::new(1);
     let blk_id = (0..d.modules.len())
         .find(|&m| d.name(*d.modules.name.get(m)) == "blk")
-        .map(sc_core::id::ModuleId::new)
+        .map(craft_core::id::ModuleId::new)
         .unwrap();
     assert_eq!(d.scopes.owner_of(gen_scope), Some(blk_id));
     assert_eq!(d.name(d.scopes.path_of(gen_scope).unwrap()), "gen");
     assert_eq!(
         d.scopes.state_of(gen_scope),
-        sc_db::hierarchy::ScopeState::Dissolved
+        craft_db::hierarchy::ScopeState::Dissolved
     );
     // The instance and the gate of the scope are in it, with local names.
     let in_gen: Vec<(String, String)> = (0..d.insts.len())
@@ -2296,10 +2304,10 @@ fn the_scopes_inside_a_module_are_written_and_a_flatten_copies_them() {
     );
     // The top has no tree of its own, so there is no record; the flatten makes one.
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flatten");
     let d = db.snapshot().design;
-    let paths: Vec<&str> = sc_db::TopScopes::of(&d).iter().map(|h| h.path).collect();
+    let paths: Vec<&str> = craft_db::TopScopes::of(&d).iter().map(|h| h.path).collect();
     // `u_leaf` is an instance too, and its expansion is a scope of the copy of `gen`.
     assert_eq!(
         paths,
@@ -2363,16 +2371,16 @@ fn the_map_replaces_the_rows_of_an_old_record() {
     let mut db = new_db();
     // A record with rows, as a flatten of an earlier design left it, and a block marker.
     let mut t = db.begin();
-    let mut b = sc_db::hierarchy::TreeBuilder::default();
+    let mut b = craft_db::hierarchy::TreeBuilder::default();
     let name = b.pool.id("p");
-    b.ports.push(sc_db::hierarchy::HPort {
+    b.ports.push(craft_db::hierarchy::HPort {
         inst: 0,
         name,
         bit: None,
         dir: 0,
         local: None,
     });
-    let old = sc_db::HierRecord::default()
+    let old = craft_db::HierRecord::default()
         .with_block("top")
         .with_tree(b.finish());
     t.set_extension(std::sync::Arc::new(old)).unwrap();
@@ -2381,7 +2389,7 @@ fn the_map_replaces_the_rows_of_an_old_record() {
     write(&work, &covers, &seq, libs(), &mut t).unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     let snap = db.snapshot();
-    let rec = sc_db::hierarchy::scoped(&snap.design).expect("the map writes a rooted record");
+    let rec = craft_db::hierarchy::scoped(&snap.design).expect("the map writes a rooted record");
     assert!(
         rec.ports().is_empty() && rec.pins().is_empty() && rec.nets().is_empty(),
         "{rec:?}"
@@ -2439,15 +2447,15 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
             .filter(|&i| *d.insts.alive.get(i))
             .map(|i| d.inst_name(i).into_owned())
             .collect();
-        let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        let rec = d.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
         let _ = rec;
-        let paths: Vec<String> = sc_db::TopScopes::of(d)
+        let paths: Vec<String> = craft_db::TopScopes::of(d)
             .iter()
             .map(|h| h.path.to_owned())
             .collect();
         (verilog_of(d), names, paths)
     };
-    let first = sc_kernel::determinism_check(run);
+    let first = craft_kernel::determinism_check(run);
     for scope in ["u_a/g", "u_a/inner/g", "u_b/g"] {
         assert!(
             first.1.iter().any(|n| n.starts_with(scope)),
@@ -2462,7 +2470,7 @@ fn the_names_of_a_scoped_body_are_the_same_at_any_thread_count() {
     assert_eq!(first.2, ["", "u_a", "u_a/inner", "u_b"]);
     for threads in [1, 2, 8, 16] {
         assert_eq!(
-            sc_kernel::pool(threads).unwrap().install(run),
+            craft_kernel::pool(threads).unwrap().install(run),
             first,
             "{threads} threads"
         );
@@ -2539,7 +2547,7 @@ fn vector_register_clashes_add_underscore_after_reg_before_selectors() {
 /// the inlined body has none.
 #[test]
 fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
-    use sc_db::hierarchy::ScopeState::{Dissolved, Kept};
+    use craft_db::hierarchy::ScopeState::{Dissolved, Kept};
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     ir.set_module_scopes(m, 3).unwrap();
@@ -2556,29 +2564,39 @@ fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
     let mapped_snap = db.snapshot();
     let from_map = mapped_snap
         .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
         .unwrap();
 
-    let mut hier = sc_db::Db::new();
+    let mut hier = craft_db::Db::new();
     let mut t = hier.begin();
     let leaf = t.add_module("leaf");
     let mid = t.add_module("mid");
     let top = t.add_module("top");
-    t.add_inst(sc_db::ROOT_SCOPE, "v", mid, sc_db::MasterRef::Module(leaf))
-        .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "u1", top, sc_db::MasterRef::Module(mid))
-        .unwrap();
+    t.add_inst(
+        craft_db::ROOT_SCOPE,
+        "v",
+        mid,
+        craft_db::MasterRef::Module(leaf),
+    )
+    .unwrap();
+    t.add_inst(
+        craft_db::ROOT_SCOPE,
+        "u1",
+        top,
+        craft_db::MasterRef::Module(mid),
+    )
+    .unwrap();
     t.set_top(Some(top)).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("design");
     let flat_snap = hier.snapshot();
     let from_flatten = flat_snap
         .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
         .unwrap();
 
-    let rows = |d: &sc_db::Design| -> Vec<(String, String, u32, String, String, u32, u32)> {
-        sc_db::TopScopes::of(d)
+    let rows = |d: &craft_db::Design| -> Vec<(String, String, u32, String, String, u32, u32)> {
+        craft_db::TopScopes::of(d)
             .iter()
             .map(|h| {
                 (
@@ -2599,8 +2617,8 @@ fn the_map_and_the_flatten_write_the_same_tree_through_one_constructor() {
     };
     let _ = (from_map, from_flatten);
     assert_eq!(rows(&mapped_snap.design), rows(&flat_snap.design));
-    let states = |d: &sc_db::Design| -> Vec<sc_db::hierarchy::ScopeState> {
-        sc_db::TopScopes::of(d).iter().map(|h| h.state).collect()
+    let states = |d: &craft_db::Design| -> Vec<craft_db::hierarchy::ScopeState> {
+        craft_db::TopScopes::of(d).iter().map(|h| h.state).collect()
     };
     assert_eq!(states(&mapped_snap.design), [Kept, Dissolved, Dissolved]);
     assert_eq!(states(&flat_snap.design), [Kept, Kept, Kept]);

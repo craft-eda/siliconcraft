@@ -10,7 +10,7 @@
     reason = "test code"
 )]
 
-use sc_db::library::{FnVar, Function, InternalPowerArc, LeakageState};
+use craft_db::library::{FnVar, Function, InternalPowerArc, LeakageState};
 use sc_power::counted::{InstCounts, Item, PartKind, SPLIT, cell_parts};
 use sc_replay::Netlist;
 
@@ -26,8 +26,8 @@ fn lit(p: u16, positive: bool) -> Function {
     }
 }
 
-fn one() -> sc_db::library::Table {
-    sc_db::library::Table {
+fn one() -> craft_db::library::Table {
+    craft_db::library::Table {
         var_1: None,
         index_1: vec![],
         var_2: None,
@@ -46,7 +46,7 @@ fn group(related: &[u16], when: Function) -> InternalPowerArc {
     }
 }
 
-fn pin(lib: &sc_db::library::Library, name: &str) -> u16 {
+fn pin(lib: &craft_db::library::Library, name: &str) -> u16 {
     let m = lib.masters.iter().find(|m| m.name == CELL).unwrap();
     u16::try_from(m.pins.iter().position(|p| p.name == name).unwrap()).unwrap()
 }
@@ -277,7 +277,7 @@ fn the_counts_equal_a_per_cycle_count_for_any_blocks_threads_and_words() {
 /// are those of the plan it builds when the check passes, and an error of the check stops the plan.
 #[test]
 fn the_plan_gives_the_memory_check_the_exact_sizes_before_it_builds_the_graph() {
-    use sc_api::diag::Diagnostic;
+    use craft_api::diag::Diagnostic;
     use sc_replay::plan::{INST_BYTES, Matches, PART_BYTES, Sizes};
 
     let snap = design_on(
@@ -287,7 +287,7 @@ fn the_plan_gives_the_memory_check_the_exact_sizes_before_it_builds_the_graph() 
     );
     let text = vcd(&[("a", &[0, 1, 0]), ("b", &[1, 1, 0])]);
     let nl = Netlist::new(&snap.design).unwrap();
-    let wave = sc_wave::Wave::from_vcd_bytes(text.as_bytes()).unwrap();
+    let wave = craft_wave::Wave::from_vcd_bytes(text.as_bytes()).unwrap();
     let trace = sc_replay::read_trace(&wave, "tb/dut").unwrap();
     let m = sc_replay::map_names(
         &nl.flop_names(),

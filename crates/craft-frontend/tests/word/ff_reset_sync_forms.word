@@ -1,0 +1,69 @@
+sc.word 1
+module "ff_reset_sync_forms" {
+  %0 = input "clk" : i1 loc "ff_reset_sync_forms.sv" 437..440
+  %1 = input "rst_n" : i1 loc "ff_reset_sync_forms.sv" 466..471
+  %2 = input "rst" : i1 loc "ff_reset_sync_forms.sv" 497..500
+  %3 = input "mode" : i1 loc "ff_reset_sync_forms.sv" 526..530
+  %4 = input "en" : i1 loc "ff_reset_sync_forms.sv" 556..558
+  %5 = input "d" : i8 loc "ff_reset_sync_forms.sv" 584..585
+  %6 = memory "arr[0:1][7:0]" : !array<2 x i8> loc "ff_reset_sync_forms.sv" 753..759
+  %7 = const 0x1 : i32 loc "ff_reset_sync_forms.sv" 1117..1123
+  %8 = read_port %6, %7 : i8 loc "ff_reset_sync_forms.sv" 1117..1123
+  %9 = const 0x0 : i32 loc "ff_reset_sync_forms.sv" 1125..1131
+  %10 = read_port %6, %9 : i8 loc "ff_reset_sync_forms.sv" 1125..1131
+  %11 = concat %8, %10 : i16 loc "ff_reset_sync_forms.sv" 1116..1132
+  %12 = concat %56, %55 : i16 loc "ff_reset_sync_forms.sv" 1409..1427
+  %13 = not %1 : i1 loc "ff_reset_sync_forms.sv" 826..832
+  %14 = not %13 : i1 loc "ff_reset_sync_forms.sv" 822..1091
+  %15 = const 0x11 : i8 loc "ff_reset_sync_forms.sv" 863..868
+  %16 = const 0x22 : i8 loc "ff_reset_sync_forms.sv" 888..893
+  %17 = mux %3, %15, %16 : i8 loc "ff_reset_sync_forms.sv" 846..894
+  %18 = const 0x0 : i8 loc "ff_reset_sync_forms.sv" 916..921
+  %19 = const 0x5 : i8 loc "ff_reset_sync_forms.sv" 967..976
+  %20 = const 0x0 : i32 loc "ff_reset_sync_forms.sv" 957..976
+  %21 = const 0x6 : i8 loc "ff_reset_sync_forms.sv" 967..976
+  %22 = const 0x1 : i32 loc "ff_reset_sync_forms.sv" 957..976
+  %23 = const 0x0 : i32 loc "ff_reset_sync_forms.sv" 1048..1049
+  %24 = extract %23, 0 : i8 loc "ff_reset_sync_forms.sv" 1077..1082
+  %25 = add %5, %24 : i8 loc "ff_reset_sync_forms.sv" 1073..1082
+  %26 = const 0x0 : i32 loc "ff_reset_sync_forms.sv" 1063..1082
+  %27 = const 0x1 : i32 loc "ff_reset_sync_forms.sv" 1058..1061
+  %28 = extract %27, 0 : i8 loc "ff_reset_sync_forms.sv" 1077..1082
+  %29 = add %5, %28 : i8 loc "ff_reset_sync_forms.sv" 1073..1082
+  %30 = const 0x1 : i32 loc "ff_reset_sync_forms.sv" 1063..1082
+  %31 = mux %13, %17, %5 : i8 loc "ff_reset_sync_forms.sv" 822..1091
+  %32 = not %13 : i1 loc "ff_reset_sync_forms.sv" 822..1091
+  %33 = or %32, %4 : i1 loc "ff_reset_sync_forms.sv" 822..1091
+  %34 = mux %13, %18, %5 : i8 loc "ff_reset_sync_forms.sv" 822..1091
+  %35 = const 0xff : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  write_port %6, %0, %20, %13, %19, %35 prio 0 loc "ff_reset_sync_forms.sv" 787..1097
+  %36 = const 0xff : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  write_port %6, %0, %22, %13, %21, %36 prio 1 loc "ff_reset_sync_forms.sv" 787..1097
+  %37 = const 0xff : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  write_port %6, %0, %26, %14, %25, %37 prio 2 loc "ff_reset_sync_forms.sv" 787..1097
+  %38 = const 0xff : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  write_port %6, %0, %30, %14, %29, %38 prio 3 loc "ff_reset_sync_forms.sv" 787..1097
+  %39 = reg "s_q[7:0]" %0, %31 : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  %40 = mux %33, %34, %41 : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  %41 = reg "h_q[7:0]" %0, %40 : i8 loc "ff_reset_sync_forms.sv" 787..1097
+  %42 = const 0xa5 : i8 loc "ff_reset_sync_forms.sv" 1222..1227
+  %43 = const 0x0 : i32 loc "ff_reset_sync_forms.sv" 1339..1340
+  %44 = extract %43, 0 : i8 loc "ff_reset_sync_forms.sv" 1369..1374
+  %45 = add %5, %44 : i8 loc "ff_reset_sync_forms.sv" 1365..1374
+  %46 = const 0x1 : i32 loc "ff_reset_sync_forms.sv" 1349..1352
+  %47 = extract %46, 0 : i8 loc "ff_reset_sync_forms.sv" 1369..1374
+  %48 = add %5, %47 : i8 loc "ff_reset_sync_forms.sv" 1365..1374
+  %49 = reg "a_q[7:0]" %0, %5 rst async %2, %42 : i8 loc "ff_reset_sync_forms.sv" 1137..1389
+  %50 = concat %48, %45 : i16 loc "ff_reset_sync_forms.sv" 1137..1389
+  %51 = bitcast %50 : !array<2 x i8> loc "ff_reset_sync_forms.sv" 1137..1389
+  %52 = const 0xa09 : !array<2 x i8> loc "ff_reset_sync_forms.sv" 1137..1389
+  %53 = reg "aarr[0:1][7:0]" %0, %51 rst async %2, %52 : !array<2 x i8> loc "ff_reset_sync_forms.sv" 1137..1389
+  %54 = bitcast %53 : i16 loc "ff_reset_sync_forms.sv" 1137..1389
+  %55 = extract %54, 0 : i8 loc "ff_reset_sync_forms.sv" 1137..1389
+  %56 = extract %54, 8 : i8 loc "ff_reset_sync_forms.sv" 1137..1389
+  output "s_q" %39 loc "ff_reset_sync_forms.sv" 611..614
+  output "h_q" %41 loc "ff_reset_sync_forms.sv" 640..643
+  output "arr_o" %11 loc "ff_reset_sync_forms.sv" 669..674
+  output "a_q" %49 loc "ff_reset_sync_forms.sv" 700..703
+  output "aarr_o" %12 loc "ff_reset_sync_forms.sv" 729..735
+}

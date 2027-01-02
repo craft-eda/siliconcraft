@@ -14,7 +14,7 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, pl, scl, start};
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_place::check::OVERLAP_PAIR_CAP;
 use sc_place::codes::OVERLAP;
 use sc_place::{check, hpwl};

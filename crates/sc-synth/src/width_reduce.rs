@@ -1,6 +1,6 @@
 //! Narrowing of ops by known bits, value ranges and demanded bits: a Word IR pass.
 //!
-//! The analysis is [`sc_word::facts`] and the rules are [`sc_word::NarrowRule`]; the module page
+//! The analysis is [`craft_word::facts`] and the rules are [`craft_word::NarrowRule`]; the module page
 //! lists them. This pass reads each module into a graph, narrows it and applies the plan.
 //!
 //! - Facts. Known bits and an unsigned interval of each value, and the bits that some reader
@@ -8,7 +8,7 @@
 //!   zero and a `onehot_mux` that may not be one-hot are unknown. Registers, ports and instance
 //!   outputs are unknown.
 //! - Off. With `facts` off only the dividends of guarded divisions are narrowed (the
-//!   conditions around the result of a `divu` or `modu`, [`sc_word::guards`]).
+//!   conditions around the result of a `divu` or `modu`, [`craft_word::guards`]).
 //! - Marks. An op with a datapath region tag and the read of an array are never changed, and
 //!   a narrowed op keeps its kind, so an arithmetic op stays one, of the smaller width.
 //! - Order. A plan adds its ops at the end of the module, so each module that got an op is put
@@ -24,10 +24,10 @@
 //! `elaborate` runs the pass through the runner after the register controls, before it
 //! freezes the Word IR.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     Facts, FoldGraph, NarrowOpts, NarrowStats, ValueRank, WModuleId, WordIr,
     guards::dividend_widths,
 };
@@ -112,9 +112,9 @@ pub struct WidthReduce {
     /// Whether the facts are used; off, only guarded divisions are narrowed.
     pub facts: bool,
     /// The narrowing rule to break (tests only).
-    pub mutant: Option<sc_word::NarrowRule>,
+    pub mutant: Option<craft_word::NarrowRule>,
     /// The analysis rule to break (tests only).
-    pub fact_mutant: Option<sc_word::FactRule>,
+    pub fact_mutant: Option<craft_word::FactRule>,
     /// What the last run did.
     pub counts: NarrowCounts,
 }
@@ -137,10 +137,14 @@ impl WidthReduce {
         "Narrow ops to the bits that their values and readers need",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["ff_extract"])
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

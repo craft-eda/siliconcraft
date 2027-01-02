@@ -1,0 +1,21 @@
+sc.word 1
+module "array_reg_ports" {
+  %0 = input "clk" : i1 loc "array_reg_ports.sv" 323..326
+  %1 = input "a" : i2 loc "array_reg_ports.sv" 351..352
+  %2 = input "b" : i2 loc "array_reg_ports.sv" 377..378
+  %3 = input "x" : i8 loc "array_reg_ports.sv" 403..404
+  %4 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "array_reg_ports.sv" 448..457
+  %5 = zext %2 : i34 loc "array_reg_ports.sv" 553..559
+  %6 = read_port %4, %5 : i8 loc "array_reg_ports.sv" 553..559
+  %7 = zext %1 : i34 loc "array_reg_ports.sv" 484..490
+  %8 = zext %1 : i34 loc "array_reg_ports.sv" 531..537
+  %9 = read_port %4, %8 : i8 loc "array_reg_ports.sv" 531..537
+  %10 = zext %2 : i34 loc "array_reg_ports.sv" 521..527
+  %11 = const 0x1 : i1 loc "array_reg_ports.sv" 462..496
+  %12 = const 0xff : i8 loc "array_reg_ports.sv" 462..496
+  write_port %4, %0, %7, %11, %3, %12 prio 0 loc "array_reg_ports.sv" 462..496
+  %13 = const 0x1 : i1 loc "array_reg_ports.sv" 462..496
+  %14 = const 0xff : i8 loc "array_reg_ports.sv" 462..496
+  write_port %4, %0, %10, %13, %9, %14 prio 1 loc "array_reg_ports.sv" 462..496
+  output "q" %6 loc "array_reg_ports.sv" 429..430
+}

@@ -1,6 +1,6 @@
 //! The knobs of the prototyping placer (namespace `floorplan.macro_re2map`).
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The knobs of the prototyping macro placer, as the registry declares them.
     /// [`MacroRe2mapKnobs::settings`] converts them to [`Settings`].
     pub struct MacroRe2mapKnobs in "floorplan.macro_re2map" {

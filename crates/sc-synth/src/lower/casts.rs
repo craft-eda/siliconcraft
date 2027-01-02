@@ -1,9 +1,9 @@
 //! `bitcast` between integers, a wire. `freeze` and `undef` never get here: `lower` refuses them first
 //! (`WRD0140`; the pass `refine_undef` removes them). Array and memory ops never get here:
-//! `lower` refuses them first (`sc_word::check_stage`, `WRD0140`).
+//! `lower` refuses them first (`craft_word::check_stage`, `WRD0140`).
 
-use sc_bit::Lit;
-use sc_word::OpId;
+use craft_bit::Lit;
+use craft_word::OpId;
 
 use super::{Lowerer, ModState, R};
 

@@ -1,13 +1,13 @@
 //! The equivalence `Runner`: the pinned tools of the manifest. The pin check is the blake3 digest of
-//! `sc_worker::pin`.
+//! `craft_worker::pin`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_equiv::codes::EQV0008;
-use sc_equiv::runner::{Runner, Tool, ToolIdentity};
-use sc_worker::digest_file;
+use craft_api::diag::Diagnostic;
+use craft_worker::digest_file;
+use fc_equiv::codes::EQV0008;
+use fc_equiv::runner::{Runner, Tool, ToolIdentity};
 use serde::Deserialize;
 
 /// The variable that names the tool manifest.

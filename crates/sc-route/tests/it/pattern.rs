@@ -1,7 +1,7 @@
 //! The pattern dynamic program: hand-computed costs, demand and lengths, and the minimum
 //! against brute force over every pattern and layer.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 use sc_route::cost::LogisticCost;
 use sc_route::grid::{DemandMap, RouteGrid};
 use sc_route::pattern::{

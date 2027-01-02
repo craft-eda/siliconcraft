@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 
 use crate::legalize_booth::{BoothCfg, BoothDelays, BoothMode};
 
@@ -543,16 +543,16 @@ impl Extension for Tops {
 /// of the frontend, and the copies of the stage `uniquify`). The name is never read for a
 /// definition: a module without a link is its own definition.
 #[must_use]
-pub fn is_module_of(hier: Option<&sc_db::HierRecord>, name: &str, def: &str) -> bool {
+pub fn is_module_of(hier: Option<&craft_db::HierRecord>, name: &str, def: &str) -> bool {
     name == def || hier.is_some_and(|h| h.definition(name) == def)
 }
 
 /// The modules of `bit` that are blocks: every module elaborated from a definition of
-/// `sc_db::blocks` (each copy of it, see [`is_module_of`]). Nothing is marked unless the user
+/// `craft_db::blocks` (each copy of it, see [`is_module_of`]). Nothing is marked unless the user
 /// asked for it. Sorted by module ID.
 #[must_use]
-pub fn blocks_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BModuleId> {
-    let Some(hier) = design.ext::<sc_db::HierRecord>(&sc_db::HIER) else {
+pub fn blocks_in(bit: &craft_bit::BitIr, design: &craft_db::Design) -> Vec<craft_bit::BModuleId> {
+    let Some(hier) = design.ext::<craft_db::HierRecord>(&craft_db::HIER) else {
         return Vec::new();
     };
     bit.modules()
@@ -566,10 +566,10 @@ pub fn blocks_in(bit: &sc_bit::BitIr, design: &sc_db::Design) -> Vec<sc_bit::BMo
 /// The stage `lower` runs again. Without a record there are none.
 #[must_use]
 pub fn applied_in(
-    bit: &sc_bit::BitIr,
-    word: &sc_word::WordIr,
+    bit: &craft_bit::BitIr,
+    word: &craft_word::WordIr,
     tops: Option<&Tops>,
-) -> Vec<sc_bit::BModuleId> {
+) -> Vec<craft_bit::BModuleId> {
     let Some(tops) = tops else {
         return Vec::new();
     };
@@ -592,8 +592,8 @@ pub fn applied_in(
 /// is left out.
 #[must_use]
 pub fn pins_in(
-    bit: &sc_bit::BitIr,
-    word: &sc_word::WordIr,
+    bit: &craft_bit::BitIr,
+    word: &craft_word::WordIr,
     tops: Option<&Tops>,
 ) -> crate::specialise::PinKeep {
     let Some(tops) = tops else {
@@ -608,7 +608,7 @@ pub fn pins_in(
         .into_iter()
         .map(|m| (m.raw(), word.module_name(m)))
         .collect();
-    let by_name: std::collections::BTreeMap<&str, sc_bit::BModuleId> = bit
+    let by_name: std::collections::BTreeMap<&str, craft_bit::BModuleId> = bit
         .modules()
         .into_iter()
         .map(|m| (bit.module_name(m), m))
@@ -627,11 +627,11 @@ pub fn pins_in(
 /// Ascending.
 #[must_use]
 pub fn sealed_in(
-    bit: &sc_bit::BitIr,
-    word: &sc_word::WordIr,
+    bit: &craft_bit::BitIr,
+    word: &craft_word::WordIr,
     tops: Option<&Tops>,
-) -> Vec<sc_bit::BModuleId> {
-    let set: std::collections::BTreeSet<sc_bit::BModuleId> = pins_in(bit, word, tops)
+) -> Vec<craft_bit::BModuleId> {
+    let set: std::collections::BTreeSet<craft_bit::BModuleId> = pins_in(bit, word, tops)
         .into_iter()
         .map(|(m, _, _)| m)
         .chain(applied_in(bit, word, tops))
@@ -643,8 +643,8 @@ pub fn sealed_in(
 /// (found by name; a module the Word IR does not have is left out) and the code of the bit.
 #[must_use]
 pub fn pin_rows(
-    bit: &sc_bit::BitIr,
-    word: &sc_word::WordIr,
+    bit: &craft_bit::BitIr,
+    word: &craft_word::WordIr,
     keep: &crate::specialise::PinKeep,
 ) -> Vec<(u32, u32)> {
     let ids: std::collections::BTreeMap<&str, u32> = word
@@ -663,16 +663,16 @@ pub fn pin_rows(
 /// The Word IR module IDs of the Bit IR modules `kept`, found by name.
 #[must_use]
 pub fn word_ids_of(
-    bit: &sc_bit::BitIr,
-    word: &sc_word::WordIr,
-    kept: &[sc_bit::BModuleId],
+    bit: &craft_bit::BitIr,
+    word: &craft_word::WordIr,
+    kept: &[craft_bit::BModuleId],
 ) -> Vec<u32> {
     let names: std::collections::BTreeSet<&str> =
         kept.iter().map(|&m| bit.module_name(m)).collect();
     word.modules()
         .into_iter()
         .filter(|&m| names.contains(word.module_name(m)))
-        .map(sc_word::WModuleId::raw)
+        .map(craft_word::WModuleId::raw)
         .collect()
 }
 
@@ -683,7 +683,7 @@ mod tests {
     /// A module is of its definition by its copy link, never by its spelling.
     #[test]
     fn a_module_is_of_its_definition_and_of_no_other() {
-        let hier = sc_db::HierRecord::default().with_origins(&[
+        let hier = craft_db::HierRecord::default().with_origins(&[
             ("leaf_1".to_owned(), "leaf".to_owned()),
             ("leaf_1_1".to_owned(), "leaf_1".to_owned()),
             ("other_1".to_owned(), "other".to_owned()),
@@ -705,7 +705,7 @@ mod tests {
     }
 
     /// A checkpoint of a `Tops` with the copy record `rows` written and read again.
-    fn round_trip(rows: &[u32]) -> Result<Tops, sc_db::checkpoint::CheckpointError> {
+    fn round_trip(rows: &[u32]) -> Result<Tops, craft_db::checkpoint::CheckpointError> {
         round_trip_with(|tops| {
             for &r in rows {
                 tops.copied.push(r);
@@ -716,25 +716,25 @@ mod tests {
     /// A checkpoint of the `Tops` that `fill` makes, written and read again.
     fn round_trip_with(
         fill: impl FnOnce(&mut Tops),
-    ) -> Result<Tops, sc_db::checkpoint::CheckpointError> {
+    ) -> Result<Tops, craft_db::checkpoint::CheckpointError> {
         let mut tops = Tops::default();
         fill(&mut tops);
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         t.set_extension(std::sync::Arc::new(tops)).unwrap();
         let _ = t.commit("tops");
         let dir = tempfile::tempdir().unwrap();
-        let written = sc_db::checkpoint::write(
+        let written = craft_db::checkpoint::write(
             &db,
-            sc_db::checkpoint::CheckpointHash::root(b"tops"),
+            craft_db::checkpoint::CheckpointHash::root(b"tops"),
             "t",
-            sc_api::fact::FactSet::new(),
+            craft_api::fact::FactSet::new(),
             &dir.path().join("t.sccp"),
         )
         .unwrap();
-        let mut reg = sc_db::ext::SectionRegistry::core();
+        let mut reg = craft_db::ext::SectionRegistry::core();
         reg.register(&TOPS).unwrap();
-        let (loaded, _) = sc_db::checkpoint::read_owned(&written.file, &reg)?;
+        let (loaded, _) = craft_db::checkpoint::read_owned(&written.file, &reg)?;
         let tops = loaded
             .snapshot()
             .design
@@ -755,12 +755,12 @@ mod tests {
             let Err(err) = round_trip(rows) else {
                 panic!("{rows:?} loaded");
             };
-            let sc_db::checkpoint::CheckpointError::Malformed { what } = &err else {
+            let craft_db::checkpoint::CheckpointError::Malformed { what } = &err else {
                 panic!("{err:?}");
             };
             assert!(what.contains("tops.copied"), "{what}");
             assert_eq!(
-                sc_api::diag::Diagnostic::from(err).code().as_str(),
+                craft_api::diag::Diagnostic::from(err).code().as_str(),
                 "DB0106",
                 "{rows:?}"
             );
@@ -793,7 +793,7 @@ mod tests {
             }) else {
                 panic!("{rows:?} loaded");
             };
-            let sc_db::checkpoint::CheckpointError::Malformed { what } = &err else {
+            let craft_db::checkpoint::CheckpointError::Malformed { what } = &err else {
                 panic!("{err:?}");
             };
             assert!(what.contains("tops.arrays"), "{what}");

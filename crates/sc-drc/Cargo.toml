@@ -11,10 +11,10 @@ workspace = true
 
 [dependencies]
 rstar = "=0.13.0"
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
 
 [[test]]
 name = "it"

@@ -1,0 +1,25 @@
+sc.word 1
+module "array_names_desc" {
+  %0 = input "clk" : i1 loc "array_names_desc.sv" 239..242
+  %1 = input "we" : i1 loc "array_names_desc.sv" 267..269
+  %2 = input "waddr" : i3 loc "array_names_desc.sv" 294..299
+  %3 = input "raddr" : i3 loc "array_names_desc.sv" 324..329
+  %4 = input "wdata" : i2 loc "array_names_desc.sv" 354..359
+  %5 = memory "mem[3:0][1:0]" : !array<4 x i2> loc "array_names_desc.sv" 466..475
+  %6 = zext %3 : i34 loc "array_names_desc.sv" 568..578
+  %7 = const 0x3 : i34 loc "array_names_desc.sv" 568..578
+  %8 = sub %7, %6 : i34 loc "array_names_desc.sv" 568..578
+  %9 = read_port %5, %8 : i2 loc "array_names_desc.sv" 568..578
+  %10 = const 0x0 : i32 loc "array_names_desc.sv" 597..603
+  %11 = read_port %5, %10 : i2 loc "array_names_desc.sv" 597..603
+  %12 = const 0x3 : i32 loc "array_names_desc.sv" 622..628
+  %13 = read_port %5, %12 : i2 loc "array_names_desc.sv" 622..628
+  %14 = zext %2 : i34 loc "array_names_desc.sv" 523..533
+  %15 = const 0x3 : i34 loc "array_names_desc.sv" 523..533
+  %16 = sub %15, %14 : i34 loc "array_names_desc.sv" 523..533
+  %17 = const 0x3 : i2 loc "array_names_desc.sv" 480..549
+  write_port %5, %0, %16, %1, %4, %17 prio 0 loc "array_names_desc.sv" 480..549
+  output "rdata" %9 loc "array_names_desc.sv" 384..389
+  output "first" %11 loc "array_names_desc.sv" 414..419
+  output "last" %13 loc "array_names_desc.sv" 444..448
+}

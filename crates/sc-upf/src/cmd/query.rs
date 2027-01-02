@@ -12,8 +12,8 @@
 
 use std::collections::BTreeSet;
 
-use sc_core::hier_name::{Form, HierPath};
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::{Form, HierPath};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::strategy::shown;
 use crate::cmd::supply::bad_value;
@@ -233,9 +233,9 @@ struct Found {
 
 /// The text of the handle of `path` with `handle` parts: the design top module first.
 fn handle_text(top: &str, path: &HierPath, handle: &[String]) -> String {
-    let mut out = sc_core::hier_name::rooted(top);
+    let mut out = craft_core::hier_name::rooted(top);
     if !path.is_root() {
-        sc_core::hier_name::push_join(&mut out);
+        craft_core::hier_name::push_join(&mut out);
         out.push_str(path.as_flat());
     }
     for h in handle {
@@ -307,7 +307,7 @@ fn lookup(h: &mut Host, text: &str) -> Result<Found, Exception> {
         Some((b, c)) => (b, Some(c)),
         None => (text, None),
     };
-    if !sc_core::hier_name::starts_with_sep(base) {
+    if !craft_core::hier_name::starts_with_sep(base) {
         return Err(bad(h, "does not start with `/`"));
     }
     let found = lookup_base(h, base, &top);
@@ -326,7 +326,7 @@ fn lookup(h: &mut Host, text: &str) -> Result<Found, Exception> {
 fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
     // A power model: `/name`.
     let single = &base[1..];
-    if !(sc_core::hier_name::has_sep(single) || single.contains('.')) && single != top {
+    if !(craft_core::hier_name::has_sep(single) || single.contains('.')) && single != top {
         let cmds = &h.model.commands;
         for rec in cmds {
             if let CommandKind::DefinePowerModel(d) = &rec.kind
@@ -353,7 +353,7 @@ fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
         (HierPath::root(), Vec::new())
     } else {
         let rel = base.strip_prefix(&format!("/{top}"))?;
-        if !sc_core::hier_name::starts_with_sep(rel) {
+        if !craft_core::hier_name::starts_with_sep(rel) {
             return None;
         }
         let r = crate::cmd::supply::ref_in(&Scope::root(top), rel).ok()?;
@@ -365,7 +365,7 @@ fn lookup_base(h: &Host, base: &str, top: &str) -> Option<Found> {
         let base = domain
             .and_then(|d| d.path.split_leaf().map(|(p, _)| p))
             .unwrap_or_else(|| scope.clone());
-        sc_core::hier_name::seg(name).ok().map(|l| base.join(l))
+        craft_core::hier_name::seg(name).ok().map(|l| base.join(l))
     };
     if handle.is_empty() {
         for rec in cmds {
@@ -841,7 +841,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
             return Err(h.raise(code, &msg));
         }
         let skip = cur.segments().count();
-        let rel = sc_core::hier_name::join(abs.segments().skip(skip));
+        let rel = craft_core::hier_name::join(abs.segments().skip(skip));
         starts.push((abs, rel, false));
     }
     if types.0 != 0 {
@@ -869,7 +869,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         for rec in &h.model.commands {
             let (name, is_net) = match &rec.kind {
                 CommandKind::CreateSupplyNet(n) => (
-                    sc_core::hier_name::seg(&n.name).ok().map(|l| {
+                    craft_core::hier_name::seg(&n.name).ok().map(|l| {
                         n.domain
                             .as_ref()
                             .and_then(|d| d.path.split_leaf().map(|(p, _)| p))
@@ -904,7 +904,7 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
                 if ok {
                     let mut name = rel.clone();
                     for s in &below {
-                        sc_core::hier_name::push_join(&mut name);
+                        craft_core::hier_name::push_join(&mut name);
                         name.push_str(s);
                     }
                     results.push(if *rooted_names {
@@ -938,24 +938,29 @@ pub(super) fn query_upf(interp: &mut I, argv: &[Value]) -> MoltResult {
         }
         let cur_flat = cur.as_flat().to_owned();
         results.retain(|n| {
-            let abs = if sc_core::hier_name::starts_with_sep(n) {
+            let abs = if craft_core::hier_name::starts_with_sep(n) {
                 // Rooted in the design top instance.
-                h.scope.top_instance.concat_flat(&sc_core::hier_name::join(
-                    sc_core::hier_name::split(n).skip(1),
-                ))
+                h.scope
+                    .top_instance
+                    .concat_flat(&craft_core::hier_name::join(
+                        craft_core::hier_name::split(n).skip(1),
+                    ))
             } else if cur_flat.is_empty() {
                 n.clone()
             } else {
-                sc_core::hier_name::object(&cur_flat, n)
+                craft_core::hier_name::object(&cur_flat, n)
             };
             named.contains(&abs)
         });
     }
     if !excludes.is_empty() {
         results.retain(|n| {
-            let abs = h.scope.top_instance.concat_flat(&sc_core::hier_name::join(
-                sc_core::hier_name::split(n).skip_while(|s| s.is_empty()),
-            ));
+            let abs = h
+                .scope
+                .top_instance
+                .concat_flat(&craft_core::hier_name::join(
+                    craft_core::hier_name::split(n).skip_while(|s| s.is_empty()),
+                ));
             let path = HierPath::parse(Form::Flat, &abs);
             !excludes.iter().any(|e| {
                 let ef = e.as_flat();
@@ -985,7 +990,7 @@ impl ConcatFlat for HierPath {
         if rel.is_empty() {
             base.to_owned()
         } else {
-            sc_core::hier_name::object(base, rel)
+            craft_core::hier_name::object(base, rel)
         }
     }
 }

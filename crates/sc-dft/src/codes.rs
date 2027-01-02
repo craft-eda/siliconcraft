@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A cell of a chain was deleted.
 pub const CHAIN_CELL_GONE: Code = Code::error("DFT0001");

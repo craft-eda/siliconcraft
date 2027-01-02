@@ -3,7 +3,7 @@
 //! [`Inline`] reads the scope plan from its fields and its [`BitSubject`]: `shared` says whether
 //! the instances of the boundaries in [`BitSubject::kept`] stay or every
 //! instance is copied (`flat`), `tops` has the one top, and [`BoundaryPins`] says which port
-//! bits of the scopes a constraint names and keep as buffers. The copy is `sc_bit::flat` (parallel
+//! bits of the scopes a constraint names and keep as buffers. The copy is `craft_bit::flat` (parallel
 //! by block of rows, the same at any thread count); the pass adds no region itself, because
 //! the regions of the copy are rows of the design that a transaction makes: it numbers them
 //! from the end of [`BitSubject::regions`], in the order of the plans, and lists in
@@ -15,14 +15,14 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_bit::flat::{FlatPlan, PinBuffer};
-use sc_bit::{BModuleId, BitIr};
-use sc_core::id::DpRegionId;
-use sc_db::LibSet;
-use sc_kernel::Env;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_bit::flat::{FlatPlan, PinBuffer};
+use craft_bit::{BModuleId, BitIr};
+use craft_core::id::DpRegionId;
+use craft_db::LibSet;
+use craft_kernel::Env;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::dce::BitSubject;
 use crate::inline::{
@@ -224,7 +224,7 @@ impl Pass<BitSubject> for Inline {
         for note in arc_notes(&subject.ir, top, libs) {
             env.emit(note);
         }
-        for warn in sc_bit::no_arc_loop_warnings(&subject.ir, libs) {
+        for warn in craft_bit::no_arc_loop_warnings(&subject.ir, libs) {
             env.emit(warn);
         }
         let base = subject.regions.len();
@@ -287,7 +287,7 @@ impl Pass<BitSubject> for Inline {
         match self.fault {
             Some(PinFault::OriginNotCarried) => {
                 for i in 0..flat.node_count() {
-                    let n = sc_bit::NodeId::new(i);
+                    let n = craft_bit::NodeId::new(i);
                     if flat.is_alive(n) {
                         flat.set_node_origin(n, 0)?;
                     }

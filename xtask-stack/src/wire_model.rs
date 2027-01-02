@@ -29,8 +29,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use sc_core::id::{LayerId, NetId, PinId};
-use sc_db::library::model::LayerKind;
+use craft_core::id::{LayerId, NetId, PinId};
+use craft_db::library::model::LayerKind;
 use sc_grid::rates::{LayerOcc, LayerRate, RateField};
 use sc_rcx_rules::{Expect, Fill};
 use sc_route::groute::{GROUTE, Groute};
@@ -180,11 +180,11 @@ fn neighbour_occupancy(occ: &[LayerOcc], gl: usize, tile: usize) -> f64 {
 /// What the phases of the command share: the design, its stored global route and the inputs of
 /// the model.
 struct Ctx<'a> {
-    d: &'a sc_db::Design,
+    d: &'a craft_db::Design,
     g: &'a Groute,
     rg: sc_route::RouteGrid,
     grid: sc_grid::TileGrid,
-    lib_layers: &'a [sc_db::library::model::Layer],
+    lib_layers: &'a [craft_db::library::model::Layer],
     /// The library position of each layer of the route.
     positions: Vec<usize>,
     layers: Vec<LayerRate>,
@@ -197,16 +197,20 @@ struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     /// The model inputs of the design of `snap` (`sc_app::wire_table::inputs`).
     fn load(
-        snap: &'a sc_db::Snapshot,
+        snap: &'a craft_db::Snapshot,
         rules: &sc_rcx_rules::Rules,
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<Self> {
         let d = &snap.design;
         let lib_layers = d.libs.as_ref().context("no library")?.layers();
         let g = d
             .ext::<Groute>(&GROUTE)
             .context("the checkpoint has no global route")?;
-        let inp = sc_app::wire_table::inputs(snap, g, rules, job).map_err(|e| anyhow!("{e}"))?;
+        let inp =
+            sc_app::wire_table::inputs(snap, g, rules.into(), job).map_err(|e| anyhow!("{e}"))?;
+        let sc_app::wire_table::Rates::Tables(expect) = inp.expect else {
+            bail!("the comparison is for the extraction tables");
+        };
         Ok(Self {
             d,
             g,
@@ -217,7 +221,7 @@ impl<'a> Ctx<'a> {
             layers: inp.layers,
             occ: inp.occ,
             laws: inp.laws,
-            expect: inp.expect,
+            expect,
             n_nets: d.nets.len() as usize,
         })
     }
@@ -246,7 +250,7 @@ impl<'a> Ctx<'a> {
 
 /// Metal numbers from the bottom: the routing layers of the library in order.
 fn metal_numbers(
-    lib_layers: &[sc_db::library::model::Layer],
+    lib_layers: &[craft_db::library::model::Layer],
     rules: &sc_rcx_rules::Rules,
 ) -> Result<Vec<Option<u8>>> {
     let mut metal_of_layer: Vec<Option<u8>> = Vec::new();
@@ -272,7 +276,7 @@ fn metal_numbers(
 /// The extraction of the design: the networks, the capacitance and resistance of each net, the
 /// terms of each net and the probe sums by class of fill.
 struct Extraction {
-    nets: Vec<(NetId, sc_db::RcNet)>,
+    nets: Vec<(NetId, craft_db::RcNet)>,
     /// Per net: the capacitance and the resistance, `None` for a net with no network.
     ext: Vec<Option<(f64, f64)>>,
     group_terms: Vec<(NetId, sc_extract::Terms)>,
@@ -287,10 +291,10 @@ struct Extraction {
 fn extract_design(
     o: &Options,
     ctx: &Ctx<'_>,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     rules: &sc_rcx_rules::Rules,
     metal_of: &dyn Fn(LayerId) -> Option<u8>,
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<Extraction> {
     let t = Instant::now();
     let (grid, occ, layers) = (&ctx.grid, &ctx.occ, &ctx.layers);
@@ -324,7 +328,7 @@ fn extract_design(
 }
 
 /// The pins of every net in DBU: cell pins and ports.
-fn pins_by_net(d: &sc_db::Design, n_nets: usize) -> Vec<Vec<(i64, i64)>> {
+fn pins_by_net(d: &craft_db::Design, n_nets: usize) -> Vec<Vec<(i64, i64)>> {
     let mut pins_of: Vec<Vec<(i64, i64)>> = vec![Vec::new(); n_nets];
     for i in 0..d.pins.len() {
         if !*d.pins.alive.get(i) {
@@ -406,7 +410,7 @@ fn run_model(
         for _ in 0..3 {
             let c0 = cpu_seconds();
             let t = Instant::now();
-            let (f, m) = sc_kernel::pool::run_at(threads, || {
+            let (f, m) = craft_kernel::pool::run_at(threads, || {
                 let f = RateField::build(grid, &ctx.expect, layers, &ctx.occ, &ctx.laws);
                 let m = net_rcs_pins(g, rg, &f, &pins_fn).map_err(|e| anyhow!("{}", e.message));
                 m.map(|m| (f, m))
@@ -508,7 +512,7 @@ impl Detailed {
     fn add_wire(&mut self, w: &Walk<'_>, gl: usize, r: u32) {
         let (ctx, field) = (w.ctx, w.field);
         let d = ctx.d;
-        if *d.segs.kind.get(r) != sc_db::RouteKind::Regular {
+        if *d.segs.kind.get(r) != craft_db::RouteKind::Regular {
             return;
         }
         let [ax, ay] = ctx.grid.axis();
@@ -876,7 +880,7 @@ fn write_table(path: &PathBuf, rows: &[Row]) -> Result<()> {
 pub fn run(o: &Options) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let t0 = Instant::now();
-    let (db, _) = sc_db::checkpoint::read(
+    let (db, _) = craft_db::checkpoint::read(
         &o.checkpoint,
         scratch.path(),
         &sc_app::sections::section_registry(),
@@ -895,7 +899,7 @@ pub fn run(o: &Options) -> Result<()> {
     let libs = snap.design.libs.as_ref().context("no library")?;
     let metal_of_layer = metal_numbers(libs.layers(), &rules)?;
     let metal_of = |l: LayerId| metal_of_layer.get(l.index()).copied().flatten();
-    let job = sc_kernel::Job::default();
+    let job = craft_kernel::Job::default();
     let ctx = Ctx::load(&snap, &rules, &job)?;
     let ex = extract_design(o, &ctx, &snap, &rules, &metal_of, &job)?;
     let pins_of = pins_by_net(ctx.d, ctx.n_nets);
@@ -1172,7 +1176,7 @@ fn real_laws(
 }
 
 /// For each resistor of the network, whether it dangles: no pin is behind it.
-fn dangling(rc: &sc_db::RcNet) -> Vec<bool> {
+fn dangling(rc: &craft_db::RcNet) -> Vec<bool> {
     let n = rc.nodes.len();
     let mut degree = vec![0_u32; n];
     for &(a, b, _) in &rc.res {
@@ -1207,8 +1211,8 @@ fn dangling(rc: &sc_db::RcNet) -> Vec<bool> {
 /// The resistance of the extraction per class (wire on a layer or a via between two layers):
 /// the total, the part on a resistor next to a pin node, the part that dangles.
 fn extraction_resistance(
-    nets: &[(NetId, sc_db::RcNet)],
-    lib_layers: &[sc_db::library::model::Layer],
+    nets: &[(NetId, craft_db::RcNet)],
+    lib_layers: &[craft_db::library::model::Layer],
 ) -> BTreeMap<String, [f64; 3]> {
     let mut ext: BTreeMap<String, [f64; 3]> = BTreeMap::new();
     let name =
@@ -1260,7 +1264,7 @@ fn model_resistance(model: &[NetRc], ctx: &Ctx<'_>) -> BTreeMap<String, f64> {
 
 /// Splits the resistance of the extraction by wire layer, via and dangling end, and the
 /// resistance of the model by the same classes.
-fn print_resistance(nets: &[(NetId, sc_db::RcNet)], model: &[NetRc], ctx: &Ctx<'_>) {
+fn print_resistance(nets: &[(NetId, craft_db::RcNet)], model: &[NetRc], ctx: &Ctx<'_>) {
     let ext = extraction_resistance(nets, ctx.lib_layers);
     let mdl = model_resistance(model, ctx);
     println!(

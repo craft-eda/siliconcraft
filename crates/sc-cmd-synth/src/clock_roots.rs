@@ -24,10 +24,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_core::id::PinId;
-use sc_db::{LibSet, Snapshot};
-use sc_kernel::Ctx;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_core::id::PinId;
+use craft_db::{LibSet, Snapshot};
+use craft_kernel::Ctx;
 use sc_netlist_logic::trace::Roots;
 use sc_timing::TimingSource as _;
 use sc_timing::cons::{
@@ -76,7 +76,7 @@ pub(crate) fn constraint_roots(
         let _p = ctx.env.live.phase("source");
         match NetlistSource::new_with_job(snap, job) {
             Ok(s) => s,
-            Err(d) if d.code().as_str() == sc_db::error::DB0225.as_str() => {
+            Err(d) if d.code().as_str() == craft_db::error::DB0225.as_str() => {
                 return Ok(ClockRoots::SharedModules);
             }
             Err(d) => return Err(d),

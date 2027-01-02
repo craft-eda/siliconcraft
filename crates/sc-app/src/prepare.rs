@@ -4,9 +4,9 @@
 //! step, the Python hooks, the hermetic rules, the step hashes and the step contracts. It
 //! runs before any step runs and before a run directory is claimed.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobClass, KnobValue};
-use sc_worker::Workers;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobClass, KnobValue};
+use craft_worker::Workers;
 
 use crate::codes;
 use crate::config::{Identity, StepHashes, step_hashes_seeded};
@@ -15,9 +15,9 @@ use crate::flow::{Flow, Hook};
 use crate::policy::Policy;
 use crate::registry::Registry;
 use crate::resolve::{Resolution, resolve};
-use sc_api::fact::FactSet;
-use sc_cmd_base::BuildId;
-use sc_db::checkpoint::CheckpointHash;
+use craft_api::fact::FactSet;
+use craft_cmd_base::BuildId;
+use craft_db::checkpoint::CheckpointHash;
 
 /// The options of one run.
 #[derive(Debug, Clone)]
@@ -231,17 +231,17 @@ pub(crate) fn prepare_seeded(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_api::fact::Fact;
-    use sc_api::knob::Knobs;
-    use sc_kernel::Ctx;
+    use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use craft_api::fact::Fact;
+    use craft_api::knob::Knobs;
+    use craft_kernel::Ctx;
     use serde::Deserialize;
 
     use super::*;
     use crate::knobs::{DiagKnobs, RunKnobs};
-    use sc_cmd_base::parse_set;
+    use craft_cmd_base::parse_set;
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Demo knobs.
         pub struct DemoKnobs in "demo" {
             /// Density.
@@ -249,7 +249,7 @@ mod tests {
         }
     }
 
-    sc_api::knobs! {
+    craft_api::knobs! {
         /// Opt-out knobs.
         pub struct KernelKnobs in "kernel.nondeterministic" {
             /// Demo opt-out.
@@ -296,7 +296,7 @@ mod tests {
 
     fn reg() -> Registry {
         let mut r = Registry::new();
-        r.add_codes(sc_api::diag::CODES);
+        r.add_codes(craft_api::diag::CODES);
         r.add_knobs(RunKnobs::defs());
         r.add_knobs(DiagKnobs::defs());
         r.add_knobs(DemoKnobs::defs());
@@ -423,7 +423,7 @@ mod tests {
         };
         let d = go(&two(""), &hermetic).err().unwrap();
         assert_eq!(d.code().as_str(), "APP0307");
-        assert_eq!(d.severity(), sc_api::diag::Severity::Error);
+        assert_eq!(d.severity(), craft_api::diag::Severity::Error);
         let soft = RunOptions {
             build: unknown,
             workers: Workers::default(),

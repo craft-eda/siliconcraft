@@ -1,12 +1,12 @@
 //! Track assignment through its public entry: the tracks of small guides, the report, and the
 //! same result at any thread count over strips of 50 `GCell`s.
 
-use sc_api::live::Live;
-use sc_core::geom::Point;
-use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+use craft_kernel::Job;
 use sc_drc::shape::rect;
 use sc_drc::{Scope, Store, Tech};
-use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::{DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, Terminal};
 use sc_route::ta::{TaResult, assign_tracks};
@@ -114,6 +114,7 @@ fn net(
         wires,
         vias,
         class: sc_route::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 
@@ -212,7 +213,7 @@ fn random_input(side: u16, count: u32, seed: u64) -> DetailedInput {
 fn the_tracks_are_the_same_at_any_thread_count_over_strips_and_batches() {
     // 60 rows and columns: two strips of each direction; a fixed seed.
     let i = random_input(60, 300, 7);
-    let at = |threads| sc_kernel::run_at(threads, || run(&i)).unwrap();
+    let at = |threads| craft_kernel::run_at(threads, || run(&i)).unwrap();
     let one = at(1);
     assert_eq!(one.report.units, 8);
     assert!(one.report.iroutes > 300, "{:?}", one.report);

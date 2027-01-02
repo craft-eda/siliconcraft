@@ -10,11 +10,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-format = { path = "../sc-format" }
+craft-api = { path = "../craft-api" }
+craft-format = { path = "../craft-format" }
 
 [dev-dependencies]
-sc-format = { path = "../sc-format", features = ["testing"] }
+craft-format = { path = "../craft-format", features = ["testing"] }
 
 [[test]]
 name = "it"

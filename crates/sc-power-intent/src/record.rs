@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, Design, ExtReader, Extension, ExtensionDef};
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, Design, ExtReader, Extension, ExtensionDef};
 use sc_upf::Intent;
 
 /// The format byte of the section `power_intent.record`. A change of the layout of an existing
@@ -130,7 +130,7 @@ impl Extension for PowerIntent {
         true
     }
 
-    fn absorb(&self, cx: &sc_db::CommitCx<'_>) -> sc_db::Absorbed {
+    fn absorb(&self, cx: &craft_db::CommitCx<'_>) -> craft_db::Absorbed {
         crate::hook::absorb(self, cx)
     }
 }

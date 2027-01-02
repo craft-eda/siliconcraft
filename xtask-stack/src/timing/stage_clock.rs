@@ -24,12 +24,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use sc_core::geom::Point;
-use sc_core::id::PinId;
-use sc_core::names::NameLookup as _;
-use sc_db::Db;
-use sc_db::library::{ArcKind, Sense};
-use sc_kernel::Job;
+use craft_core::geom::Point;
+use craft_core::id::PinId;
+use craft_core::names::NameLookup as _;
+use craft_db::Db;
+use craft_db::library::{ArcKind, Sense};
+use craft_kernel::Job;
 use sc_timing::stage::{StageDetail, StageWire};
 use sc_timing::{El, Scenario, TimingKnobs, VertexId, WireKnobs};
 use serde::Serialize;
@@ -166,7 +166,7 @@ struct Cand {
     net: u32,
     driver: VertexId,
     port: bool,
-    cell: Option<(sc_core::id::LibCellId, u16, bool)>,
+    cell: Option<(craft_core::id::LibCellId, u16, bool)>,
     arcs: Vec<(u16, VertexId, bool)>,
 }
 
@@ -177,14 +177,14 @@ struct Found {
     kind: Kind,
     /// The driver cell, its clock input and output pin (indices of the pins of the master), and
     /// whether the arc inverts; `None` for a port.
-    arc: Option<(sc_core::id::LibCellId, u16, u16, bool)>,
+    arc: Option<(craft_core::id::LibCellId, u16, u16, bool)>,
     /// The vertex of the clock input (the port itself for a port).
     input: VertexId,
 }
 
 /// The database of a checkpoint file, loaded from a copy under `scratch`.
 fn open_db(path: &Path, scratch: &Path) -> Result<Db> {
-    let reader = sc_db::checkpoint::Reader::open_copy(path, scratch)
+    let reader = craft_db::checkpoint::Reader::open_copy(path, scratch)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Db::from_checkpoint(&reader, &sc_app::sections::section_registry())
         .map_err(|e| anyhow::anyhow!("{e:?}"))
@@ -226,7 +226,7 @@ pub(crate) fn measure(
         ..WireKnobs::default()
     };
     let job = Job::new(None);
-    let e = |d: sc_api::diag::Diagnostic| anyhow::anyhow!("{:?}: {}", d.code(), d.message);
+    let e = |d: craft_api::diag::Diagnostic| anyhow::anyhow!("{:?}: {}", d.code(), d.message);
     let (mut t, _para) = super::bench::timer_of(&db, &k, &w, &job).map_err(e)?;
     t.update(&job).map_err(e)?;
     let sc = Scenario(0);
@@ -264,7 +264,7 @@ pub(crate) fn measure(
             continue;
         };
         let inst = *d.pins.inst.get(pin.raw());
-        let sc_db::MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
+        let craft_db::MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
             left_out += 1;
             continue;
         };
@@ -335,7 +335,7 @@ pub(crate) fn measure(
     }
 
     // The stages as the timer has them: driver place, sinks, and the clock times of the pins.
-    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let placement = craft_db::DesignPlacement::of(db.id(), &snap);
     let stages: Vec<sc_timing::stage::NetStage> = {
         let guard = t.drc_ready(sc).map_err(e)?;
         found
@@ -381,7 +381,7 @@ pub(crate) fn measure(
     let place_of = |v: u32, north: bool| -> Option<Point> {
         let pin = *pin_of.get(&v)?;
         let inst = *d.pins.inst.get(pin.raw());
-        let sc_db::MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
+        let craft_db::MasterRef::LibCell(cell) = d.insts.master.get(inst.raw()).to_owned() else {
             return None;
         };
         let m = libs.master(cell);
@@ -392,7 +392,7 @@ pub(crate) fn measure(
             y: *d.insts.y.get(inst.raw()),
         };
         let o = if north {
-            sc_core::geom::Orient::N
+            craft_core::geom::Orient::N
         } else {
             *d.insts.orient.get(inst.raw())
         };

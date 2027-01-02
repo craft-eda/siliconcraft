@@ -14,7 +14,7 @@
 //! until the end of its part, and its loads stay on the driver net if the second try fails
 //! as well.
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 
 use super::super::buftree::Item;
 

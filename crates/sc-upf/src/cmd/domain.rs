@@ -10,9 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use sc_api::diag::Code;
-use sc_core::hier_name::{HierPath, seg};
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_api::diag::Code;
+use craft_core::hier_name::{HierPath, seg};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::supply::{
     bad_value, has_power_or_ground, parse_ref, refs, require_set, simple_name, words,
@@ -539,7 +539,7 @@ pub(crate) fn domain_problems(
             for (path, list) in roots.range(root.clone()..) {
                 // The paths whose text starts with the root are one run; not all of them are
                 // below it in the design.
-                if sc_core::hier_name::below(root.as_flat(), path.as_flat()).is_none() {
+                if craft_core::hier_name::below(root.as_flat(), path.as_flat()).is_none() {
                     break;
                 }
                 if !view.at_or_below(path, root) {
@@ -685,7 +685,7 @@ pub(super) fn connect_logic_net(interp: &mut I, argv: &[Value]) -> MoltResult {
     };
     let mut ports: Vec<PortRef> = Vec::new();
     for w in words(h, cmd, "`-ports`", list)? {
-        let p = if sc_core::hier_name::has_sep(&w) {
+        let p = if craft_core::hier_name::has_sep(&w) {
             let abs = match h.scope.resolve(&w) {
                 Ok(p) => p,
                 Err(e) => return Err(name_error(h, &w, &e)),

@@ -7,8 +7,8 @@
     reason = "d is a design, f a flop, n a net, x a transaction"
 )]
 
-use sc_db::Db;
-use sc_kernel::Job;
+use craft_db::Db;
+use craft_kernel::Job;
 
 use super::edit::tests::{add_sdc_rows, assert_fresh, insert_buffer, knobs, remove_buf, timer};
 use super::tests::{chain, chain_with, common, hits};
@@ -181,7 +181,7 @@ fn a_stale_io_delay_range_is_tim0613() {
 fn a_stale_resolution_note_is_tim0613() {
     let e = derived_check(|t| {
         let at = t.notes_res.start;
-        t.build_notes[at] = sc_api::diag::Diagnostic::new(crate::codes::UNCONSTRAINED, "x");
+        t.build_notes[at] = craft_api::diag::Diagnostic::new(crate::codes::UNCONSTRAINED, "x");
     })
     .unwrap_err();
     assert!(e.starts_with("TIM0613") && e.contains("notes"), "{e}");
@@ -234,9 +234,9 @@ fn every_fault_of_the_flat_run_is_seen() {
 /// The run is the same at 1, 8 and 16 threads: the statistics and the resolved constraints.
 #[test]
 fn the_local_check_is_identical_at_any_thread_count() {
-    let one = sc_kernel::run_at(1, || random_run().unwrap()).unwrap();
+    let one = craft_kernel::run_at(1, || random_run().unwrap()).unwrap();
     for threads in [8, 16] {
-        let again = sc_kernel::run_at(threads, || random_run().unwrap()).unwrap();
+        let again = craft_kernel::run_at(threads, || random_run().unwrap()).unwrap();
         assert!(again == one, "{threads} threads differ from 1 thread");
     }
 }
@@ -248,21 +248,26 @@ fn add_loose_inverter(db: &mut Db, name: &str, bare: bool) {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let i = x
-        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(inv))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            name,
+            top,
+            craft_db::MasterRef::LibCell(inv),
+        )
         .unwrap();
     x.add_pin(i, "A").unwrap();
     let y = x.add_pin(i, "Y").unwrap();
     if !bare {
         let out = x
-            .add_net(sc_db::ROOT_SCOPE, &format!("{name}_y"), top)
+            .add_net(craft_db::ROOT_SCOPE, &format!("{name}_y"), top)
             .unwrap();
         x.connect(y, Some(out)).unwrap();
     }
     x.place(
         i,
-        sc_core::geom::Point { x: 2760, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 2760, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("loose inverter");
@@ -275,7 +280,7 @@ fn connect_pin(db: &mut Db, inst: &str, pin: &str, net: Option<&str>) {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&i| d.nets.is_alive(i) && d.net_name(i) == n)
             .unwrap()
     });
@@ -408,7 +413,7 @@ fn add_flop(db: &mut Db, name: &str) {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&i| d.nets.is_alive(i) && d.net_name(i) == n)
             .unwrap()
     };
@@ -416,10 +421,15 @@ fn add_flop(db: &mut Db, name: &str) {
     let mut x = db.begin();
     let top = x.design().top.unwrap();
     let f = x
-        .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(dff))
+        .add_inst(
+            craft_db::ROOT_SCOPE,
+            name,
+            top,
+            craft_db::MasterRef::LibCell(dff),
+        )
         .unwrap();
     let q = x
-        .add_net(sc_db::ROOT_SCOPE, &format!("{name}_q"), top)
+        .add_net(craft_db::ROOT_SCOPE, &format!("{name}_q"), top)
         .unwrap();
     for (pin, n) in [("CLK", clk), ("D", d), ("Q", q)] {
         let p = x.add_pin(f, pin).unwrap();
@@ -427,9 +437,9 @@ fn add_flop(db: &mut Db, name: &str) {
     }
     x.place(
         f,
-        sc_core::geom::Point { x: 1840, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x: 1840, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("add flop");
@@ -633,8 +643,8 @@ fn the_patch_hooks_the_flat_run_reaches_are_seen() {
 /// comparison of `the_local_check_is_identical_at_any_thread_count` can fail.
 #[test]
 fn the_thread_count_comparison_can_fail() {
-    let one = sc_kernel::run_at(1, || random_run().unwrap()).unwrap();
+    let one = craft_kernel::run_at(1, || random_run().unwrap()).unwrap();
     let _on = set(Fault::PatchMarksLostAtManyThreads);
-    let many = sc_kernel::run_at(8, || random_run().unwrap()).unwrap();
+    let many = craft_kernel::run_at(8, || random_run().unwrap()).unwrap();
     assert!(many != one, "the run did not change with the threads");
 }

@@ -12,10 +12,10 @@
 //! The fields of a node (`model.rs`) come from the record and the design; the arrivals of the
 //! timer are not here, they are asked from `timing.clock_latency` for the pins of a page.
 
-use sc_core::names::NameLookup;
+use craft_core::names::NameLookup;
+use craft_db::{Design, MasterRef};
 use sc_ctree::record::{Role, Tree};
 use sc_ctree::{ClockTreeRecord, Obj};
-use sc_db::{Design, MasterRef};
 
 use super::find::Sink;
 use super::model::ref_text;
@@ -31,7 +31,7 @@ pub(super) const KEY: u8 = b'5';
 /// `InvalidParams` when it is not one or two numbers.
 pub(super) fn parse(name: &str) -> Result<(u32, Option<u32>), Error> {
     let bad = || invalid("a ctree reference is `ctree:<tree>` or `ctree:<tree>/<node>`");
-    let (t, n) = match sc_core::hier_name::split_pin(name) {
+    let (t, n) = match craft_core::hier_name::split_pin(name) {
         Some((t, n)) => (t, Some(n)),
         None => (name, None),
     };
@@ -43,7 +43,7 @@ pub(super) fn parse(name: &str) -> Result<(u32, Option<u32>), Error> {
 /// The text of a node after `ctree:`.
 #[must_use]
 pub(super) fn name(tree: u32, node: u32) -> String {
-    sc_core::hier_name::object_parts(&tree.to_string(), &node.to_string()).concat()
+    craft_core::hier_name::object_parts(&tree.to_string(), &node.to_string()).concat()
 }
 
 /// The live clock tree record of the design.
@@ -133,7 +133,7 @@ pub fn cell_of(d: &Design, obj: Obj) -> Option<String> {
 fn gate_pin(
     d: &Design,
     obj: Obj,
-    which: fn(&sc_db::library::ClockGate) -> Option<u16>,
+    which: fn(&craft_db::library::ClockGate) -> Option<u16>,
 ) -> Option<(String, Option<String>)> {
     let Obj::Pin(p) = obj else { return None };
     let inst = *d.pins.inst.get(p.raw());
@@ -204,8 +204,8 @@ pub(super) fn fields(
     put("wire", &|| Some(t.wire(node).to_string()));
     put("detour", &|| Some(t.detour(node).to_string()));
     put("children", &|| Some(t.children(node).len().to_string()));
-    let enable = |g: &sc_db::library::ClockGate| Some(g.enable);
-    let test = |g: &sc_db::library::ClockGate| g.test_pin;
+    let enable = |g: &craft_db::library::ClockGate| Some(g.enable);
+    let test = |g: &craft_db::library::ClockGate| g.test_pin;
     put("enable_pin", &|| gate_pin(d, obj, enable).map(|x| x.0));
     put("enable_net", &|| gate_pin(d, obj, enable).and_then(|x| x.1));
     put("test_pin", &|| gate_pin(d, obj, test).map(|x| x.0));

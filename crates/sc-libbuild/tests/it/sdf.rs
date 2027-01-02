@@ -5,7 +5,7 @@
 //! `min_pulse_width` or `minimum_period` group on one compiled group.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::Library;
+use craft_db::library::Library;
 
 use super::asap7::seq;
 use super::sky130::built;
@@ -73,7 +73,7 @@ fn in_files(dir: &std::path::Path, names: &[&str]) -> [usize; 5] {
 #[test]
 fn asap7_arcs_have_the_sdf_conditions_of_the_file() {
     let want = in_files(
-        &sc_testdata::asap7(),
+        &craft_testdata::asap7(),
         &[
             "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
             "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
@@ -90,7 +90,7 @@ fn asap7_arcs_have_the_sdf_conditions_of_the_file() {
 #[test]
 fn sky130_has_no_sdf_attributes_and_the_library_has_none() {
     let want = in_files(
-        &sc_testdata::sky130_hd(),
+        &craft_testdata::sky130_hd(),
         &["sky130_fd_sc_hd__tt_025C_1v80.lib"],
     );
     assert_eq!(want, [0; 5]);

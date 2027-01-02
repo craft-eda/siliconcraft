@@ -9,16 +9,16 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use sc_power::annotation::SourceKind;
 use sc_replay::{NetClass, Netlist, Params, Replay};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReplayCmd));
 }
 
@@ -564,10 +564,10 @@ power.replay -waveform crates/sc-app/help/data/rtl.vcd -scope top -clock clk -la
     }
 
     fn run(&self, ctx: &mut Ctx, p: ReplayParams) -> Result<ReplayOut, Diagnostic> {
-        let wave = sc_wave::Wave::open(&p.waveform)?;
+        let wave = craft_wave::Wave::open(&p.waveform)?;
         let format = match wave.format() {
-            sc_wave::Format::Vcd => "vcd",
-            sc_wave::Format::Fst => "fst",
+            craft_wave::Format::Vcd => "vcd",
+            craft_wave::Format::Fst => "fst",
         };
         sc_replay::check_min_share(p.min_simulated_share)?;
         let snap = ctx.db.snapshot();

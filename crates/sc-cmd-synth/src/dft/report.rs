@@ -6,24 +6,24 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_kernel::Ctx;
+use craft_sat::SatKnobs;
+use craft_text::glob::Pattern;
 use sc_dft::codes::{CELL_UNPLACED, NO_LIBRARY, NO_RECORD, NOT_FLAT, WL_LEFT_OUT};
 use sc_dft::reorder::measure;
 use sc_dft::{RuleOpts, ScanEnd, ScanRecord, TestConstants};
-use sc_kernel::Ctx;
-use sc_sat::SatKnobs;
 use sc_synth::NoScanTwin;
-use sc_text::glob::Pattern;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::DftKnobs;
 use super::check::UnscannedOut;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ReportCmd));
 }
 

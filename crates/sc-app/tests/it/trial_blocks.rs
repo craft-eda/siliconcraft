@@ -12,12 +12,12 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::{KnobValue, Knobs as _};
-use sc_core::id::{InstId, ModuleId};
-use sc_core::names::NameLookup as _;
-use sc_db::block::BlockCopy;
-use sc_db::{BlockFrame, BlockFrames, MasterRef};
-use sc_kernel::{Ctx, Job, run_at};
+use craft_api::knob::{KnobValue, Knobs as _};
+use craft_core::id::{InstId, ModuleId};
+use craft_core::names::NameLookup as _;
+use craft_db::block::BlockCopy;
+use craft_db::{BlockFrame, BlockFrames, MasterRef};
+use craft_kernel::{Ctx, Job, run_at};
 use sc_opt::trial::{block_frame, trial_placement, trial_placement_blocks};
 use sc_synth::WireTrialKnobs;
 use sc_timing::{Boundary, Scenario, Seeding, Timer, TimingKnobs, WireKnobs};
@@ -52,7 +52,7 @@ pub(crate) fn trial_knobs(c: &mut Ctx) {
     let _ = c.env.events.take_sorted();
 }
 
-fn module_named(d: &sc_db::Design, name: &str) -> ModuleId {
+fn module_named(d: &craft_db::Design, name: &str) -> ModuleId {
     (0..d.modules.len())
         .map(ModuleId::new)
         .find(|&m| d.name(*d.modules.name.get(m.raw())) == name)
@@ -158,7 +158,7 @@ fn two_instances_of_a_block_are_two_legal_footprints_at_any_thread_count() {
             .overlay
             .inst_place(i)
             .expect("a block instance is placed");
-        let (w, h) = if sc_core::geom::sideways(p.orient) {
+        let (w, h) = if craft_core::geom::sideways(p.orient) {
             (f.footprint.y, f.footprint.x)
         } else {
             (f.footprint.x, f.footprint.y)
@@ -204,13 +204,13 @@ fn the_pins_of_the_overlay_are_set_and_a_placed_timer_reads_them() {
     let f = frames.values().next().unwrap();
     for &i in &insts {
         let p = t.overlay.inst_place(i).unwrap();
-        let (w, h) = if sc_core::geom::sideways(p.orient) {
+        let (w, h) = if craft_core::geom::sideways(p.orient) {
             (f.footprint.y, f.footprint.x)
         } else {
             (f.footprint.x, f.footprint.y)
         };
         for pin in d.pins_of(i) {
-            let at = sc_db::PlacementView::block_pin(&t.overlay, pin).expect("a place");
+            let at = craft_db::PlacementView::block_pin(&t.overlay, pin).expect("a place");
             let (dx, dy) = (at.x - p.at.x, at.y - p.at.y);
             assert!(
                 (0..=w).contains(&dx) && (0..=h).contains(&dy),
@@ -258,7 +258,7 @@ fn the_pins_of_the_overlay_are_set_and_a_placed_timer_reads_them() {
         &snap,
         &knobs,
         &WireKnobs::default(),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         seeding(),
         &job,
     )

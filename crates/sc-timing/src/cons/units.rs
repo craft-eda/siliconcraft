@@ -6,8 +6,8 @@
 //! recorded in the libraries (`Library::source_units`) with note `TIM0207`: SDC 2.2 publishes no
 //! default.
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{Cmd, Constraints, SrcSpan, Unit};
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{Cmd, Constraints, SrcSpan, Unit};
 
 use super::Cx;
 use crate::codes::{UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN};
@@ -147,8 +147,8 @@ impl Units {
 }
 
 /// The location of a span in a file of `cons`.
-pub(super) fn span(cons: &Constraints, file: u32, at: SrcSpan) -> sc_api::diag::Location {
-    sc_api::diag::Location::Span {
+pub(super) fn span(cons: &Constraints, file: u32, at: SrcSpan) -> craft_api::diag::Location {
+    craft_api::diag::Location::Span {
         file: cons.files.get(file as usize).cloned().unwrap_or_default(),
         start: at.start.into(),
         end: at.end.into(),

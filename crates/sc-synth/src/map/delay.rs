@@ -13,7 +13,7 @@
 //! Harris, *Logical Effort*, 1999). It ignores the load in [`MatchDelay::pin_delay`]. Its
 //! fanout term gives a candidate whose node load `C` exceeds `h_t` times the largest input
 //! capacitance `C_in` of its cell the delay of an ideal buffer tree: `n` stages of the reference
-//! buffer at `h_t`, with `n` from [`sc_db::library::ideal_tree_stages`] (the function of the
+//! buffer at `h_t`, with `n` from [`craft_db::library::ideal_tree_stages`] (the function of the
 //! timer's gain mode) (Rezvani and Pedram, 2003).
 //!
 //! With [`CellGain::Load`] the line reads the load ([`CellLine::priced_at`]). Sizing brings a
@@ -32,10 +32,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::Lit;
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
+use craft_bit::Lit;
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
 use crate::matchlib::{
     MatchLib,

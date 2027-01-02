@@ -3,7 +3,7 @@ title: Netlist mapping
 description: How a gate-level Verilog netlist becomes the implementation side of the equivalence model.
 ---
 
-`sc-equiv-net` reads a netlist with `sc_verilog::read` and maps the parse model onto the equivalence model. The loader of `sc-io` is not used (the group never uses `sc-io`): it joins nets and ties constants by its own rules, and the check owns the meaning of the netlist.
+`fc-netlist` reads a netlist with `craft_verilog::read` and maps the parse model onto the equivalence model. The loader of `sc-io` is not used (the group never uses `sc-io`): it joins nets and ties constants by its own rules, and the check owns the meaning of the netlist.
 
 ## Rules
 
@@ -19,7 +19,7 @@ description: How a gate-level Verilog netlist becomes the implementation side of
 
 ## Cells that are left out
 
-The back end adds cells that cannot change a logic value: taps, fillers, decaps and antenna diodes. Gold has none of them, so they have no partner. The rule (`sc_equiv_model::left_out`) reads what the library says of the pins, never the name of a cell:
+The back end adds cells that cannot change a logic value: taps, fillers, decaps and antenna diodes. Gold has none of them, so they have no partner. The rule (`craft_model::left_out`) reads what the library says of the pins, never the name of a cell:
 
 | Cell | Gold | Netlist |
 |---|---|---|
@@ -47,7 +47,7 @@ What would change it: a library whose cells with inputs only act on another net,
 
 ## Memory black boxes
 
-The `black_boxes` of `equiv.netlist` and `equiv.frontend` are the entries that `elaborate` of the implementation took, and the Liberty files of their views are in `liberty`. On the gold side the mapping (`sc_equiv_rtl::map::cells`, its own reading of the entries, not the code of the frontend) maps an instance of a matching module as the library cell of the entry, in the scope of the instance, with the expressions of its connections; the module body stays unread. No single matching entry is `EQV0195`. An entry lists the type parameters of the module too (IEEE 1800-2023 6.20.3), with the type as slang prints it; the mapping writes that text itself for scalars, predefined integers, packed arrays and named types, and a type without a name matches only an entry that ignores the parameter. An entry binds a module to a cell; what the cell is, its function or a black box, is [one rule for every side](/design/equivalence-check/liberty-cells/#what-an-instance-of-a-cell-is). The rest of this section is about cells that stay black boxes.
+The `black_boxes` of `equiv.netlist` and `equiv.frontend` are the entries that `elaborate` of the implementation took, and the Liberty files of their views are in `liberty`. On the gold side the mapping (`fc_rtl::map::cells`, its own reading of the entries, not the code of the frontend) maps an instance of a matching module as the library cell of the entry, in the scope of the instance, with the expressions of its connections; the module body stays unread. No single matching entry is `EQV0195`. An entry lists the type parameters of the module too (IEEE 1800-2023 6.20.3), with the type as slang prints it; the mapping writes that text itself for scalars, predefined integers, packed arrays and named types, and a type without a name matches only an entry that ignores the parameter. An entry binds a module to a cell; what the cell is, its function or a black box, is [one rule for every side](/design/equivalence-check/liberty-cells/#what-an-instance-of-a-cell-is). The rest of this section is about cells that stay black boxes.
 
 The cells are paired by path as for any cell without a function: their outputs are shared inputs of the miter and each input bit is a property, so the check proves that every memory sees the same request, address, data and mask in every step and that the logic around it agrees.
 

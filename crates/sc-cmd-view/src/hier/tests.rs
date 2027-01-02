@@ -9,23 +9,23 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{FootprintId, LibCellId};
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{FootprintId, LibCellId};
+use craft_db::library::{
     DelayKind, DesignRules, Footprint, Library, Master, MasterClass, RouteRules, Symmetry,
     Thresholds, WireLoads,
 };
-use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_tiles::{TileId, World};
 use serde_json::{Value, json};
 
 use super::ViewHier;
 use super::colour::{ColourState, Op};
 use super::index::{HierIndex, Sort};
-use sc_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
-use sc_cmd_base::testing::Runner;
+use craft_cmd_base::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+use craft_cmd_base::testing::Runner;
 
 use crate::codes::HIER_NONE;
 
@@ -53,10 +53,10 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
         family: None,
         footprint: FootprintId::new(fp),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -66,6 +66,8 @@ fn libs() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -137,35 +139,35 @@ fn flat(extra: usize) -> Db {
         t.add_module("C"),
     );
     t.set_top(Some(top)).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, buf).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "alpha", top, MasterRef::Module(a))
+    t.add_inst(craft_db::ROOT_SCOPE, "u0", top, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "alpha", top, MasterRef::Module(a))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "beta", top, MasterRef::Module(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "beta", top, MasterRef::Module(c))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "g[10]", top, MasterRef::Module(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "g[10]", top, MasterRef::Module(c))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "g[2]", top, MasterRef::Module(c))
+    t.add_inst(craft_db::ROOT_SCOPE, "g[2]", top, MasterRef::Module(c))
         .unwrap();
     for i in 0..extra {
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             &format!("m{i}"),
             top,
             MasterRef::Module(c),
         )
         .unwrap();
     }
-    t.add_inst(sc_db::ROOT_SCOPE, "a1", a, buf).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "a2", a, buf).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "inner", a, MasterRef::Module(b))
+    t.add_inst(craft_db::ROOT_SCOPE, "a1", a, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "a2", a, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "inner", a, MasterRef::Module(b))
         .unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "b1", b, buf).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "b2", b, buf).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "blk", b, blk).unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "c1", c, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "b1", b, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "b2", b, buf).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "blk", b, blk).unwrap();
+    t.add_inst(craft_db::ROOT_SCOPE, "c1", c, buf).unwrap();
     let _ = t.commit("d");
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flat");
     let rows: Vec<u32> = {
         let snap = db.snapshot();
@@ -179,7 +181,7 @@ fn flat(extra: usize) -> Db {
     let mut t = db.begin();
     for (k, row) in rows.into_iter().enumerate() {
         t.place(
-            sc_core::id::InstId::new(row),
+            craft_core::id::InstId::new(row),
             Point {
                 x: 30_000 * i32::try_from(k).unwrap(),
                 y: 0,
@@ -1175,16 +1177,16 @@ fn the_index_and_its_tiles_do_not_depend_on_the_thread_count_or_the_chunks() {
     let snap = f.ctx.db.snapshot();
     let d = &snap.design;
     // Chunks of two instance rows: the join of the chunks is exercised, not one chunk.
-    let one = sc_kernel::run_at(1, || HierIndex::build_with(d, 2))
+    let one = craft_kernel::run_at(1, || HierIndex::build_with(d, 2))
         .unwrap()
         .unwrap();
-    let many = sc_kernel::run_at(4, || HierIndex::build_with(d, 2))
+    let many = craft_kernel::run_at(4, || HierIndex::build_with(d, 2))
         .unwrap()
         .unwrap();
     let whole = HierIndex::build(d).unwrap();
     let (a, b, c) = (
-        sc_kernel::run_at(1, || fingerprint(&one)).unwrap(),
-        sc_kernel::run_at(4, || fingerprint(&many)).unwrap(),
+        craft_kernel::run_at(1, || fingerprint(&one)).unwrap(),
+        craft_kernel::run_at(4, || fingerprint(&many)).unwrap(),
         fingerprint(&whole),
     );
     assert!(a.len() > 500);
@@ -1599,13 +1601,13 @@ fn cva6_like() -> Fixture {
         ("csr_regfile_i", "csr_regfile"),
     ] {
         let m = t.add_module(module);
-        t.add_inst(sc_db::ROOT_SCOPE, "c0", m, buf).unwrap();
-        t.add_inst(sc_db::ROOT_SCOPE, inst, top, MasterRef::Module(m))
+        t.add_inst(craft_db::ROOT_SCOPE, "c0", m, buf).unwrap();
+        t.add_inst(craft_db::ROOT_SCOPE, inst, top, MasterRef::Module(m))
             .unwrap();
     }
     let _ = t.commit("d");
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("flat");
     let mut ctx = Ctx::new(db);
     let view = Arc::new(ViewHier::default());
@@ -1767,7 +1769,7 @@ fn the_fuzzy_matches_are_the_same_at_any_thread_count() {
     let f = fixture(9000);
     let h = f.index();
     for pat in ["m12", "g1", "c", "m"] {
-        let one = sc_kernel::serial(|| h.matched(crate::inspect::Mode::Fuzzy, pat));
+        let one = craft_kernel::serial(|| h.matched(crate::inspect::Mode::Fuzzy, pat));
         // The cache would answer the second call: a fresh index matches again.
         let f2 = fixture(9000);
         let many = f2.index().matched(crate::inspect::Mode::Fuzzy, pat);
@@ -1949,7 +1951,7 @@ fn the_levels_and_the_pyramid_do_not_depend_on_the_thread_count() {
         zmax: 10,
     };
     let run = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || {
+        craft_kernel::pool::run_at(threads, || {
             let most = super::cover::densest(h.cells(), &w).unwrap();
             let cover = super::cover::Cover::build(h.cells(), &w, 6)
                 .unwrap()

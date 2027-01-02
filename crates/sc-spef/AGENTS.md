@@ -4,7 +4,7 @@
 
 Layer 1, see `xtask/layers.toml`. The SPEF model (`model.rs`: header, nets, connections, ground and coupling capacitors, resistors), the SPEF writer (`write.rs`) and the SPEF reader (`read.rs`), without the database.
 
-- Depends on `sc-api` only; never on `sc-db`. Users convert their own data to the model.
+- Depends on `craft-api` only; never on `craft-db`. Users convert their own data to the model.
 - Units inside the model: fF, kOhm, um. The writer writes `PS`, `FF` and `KOHM`.
 - Codes keep the prefix `SPF` (`codes.rs`): `SPF00xx` for the writer, `SPF01xx` for the reader.
 - The reader takes the class of each keyword from `CONSTRUCTS` (`constructs.rs`); `data/spef-inventory.tsv` lists the tokens and sections of the `OpenSTA` grammar. A new keyword needs a row and an inventory line.

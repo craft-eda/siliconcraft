@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sc_api::knob::{KnobValues, Knobs as _};
+use craft_api::knob::{KnobValues, Knobs as _};
 use sc_app::PdnKnobs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -232,7 +232,7 @@ fn pdn_knobs(sets: &[String]) -> Result<PdnKnobs> {
     }
     for arg in sets.iter().filter(|a| a.trim_start().starts_with("pdn.")) {
         let (name, value) =
-            sc_cmd_base::parse_set(arg).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+            craft_cmd_base::parse_set(arg).map_err(|d| anyhow::anyhow!("{}", d.message))?;
         if !PdnKnobs::defs().iter().any(|d| d.name == name) {
             bail!("`--set {arg}`: `{name}` is not a `pdn` knob");
         }

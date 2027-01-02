@@ -1129,9 +1129,9 @@ mod tests {
 
     // Lines of `cargo check --message-format=json-render-diagnostics` (trimmed to the fields
     // the scan reads; the rest is ignored by serde).
-    const LIB_FRESH: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/sc-core#0.0.0","manifest_path":"/w/crates/sc-core/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"sc_core","src_path":"/w/crates/sc-core/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"1","debuginfo":1,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libsc_core.rmeta"],"executable":null,"fresh":true}"#;
-    const LIB_COMPILED: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/sc-db#sc-db@0.0.0","manifest_path":"/w/crates/sc-db/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"sc_db","src_path":"/w/crates/sc-db/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"1"},"features":[],"filenames":[],"executable":null,"fresh":false}"#;
-    const TEST_COMPILED: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/sc-db#sc-db@0.0.0","manifest_path":"/w/crates/sc-db/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"it","src_path":"/w/crates/sc-db/tests/it/main.rs","edition":"2024","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"1"},"features":[],"filenames":[],"executable":null,"fresh":false}"#;
+    const LIB_FRESH: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/craft-core#0.0.0","manifest_path":"/w/crates/craft-core/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"craft_core","src_path":"/w/crates/craft-core/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"1","debuginfo":1,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libsc_core.rmeta"],"executable":null,"fresh":true}"#;
+    const LIB_COMPILED: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/craft-db#craft-db@0.0.0","manifest_path":"/w/crates/craft-db/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"craft_db","src_path":"/w/crates/craft-db/src/lib.rs","edition":"2024","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"1"},"features":[],"filenames":[],"executable":null,"fresh":false}"#;
+    const TEST_COMPILED: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/craft-db#craft-db@0.0.0","manifest_path":"/w/crates/craft-db/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"it","src_path":"/w/crates/craft-db/tests/it/main.rs","edition":"2024","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"1"},"features":[],"filenames":[],"executable":null,"fresh":false}"#;
     const REGISTRY_COMPILED: &str = r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229","manifest_path":"/h/.cargo/registry/src/serde/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"serde","src_path":"/h/serde/src/lib.rs","edition":"2018","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"2"},"features":["derive"],"filenames":[],"executable":null,"fresh":false}"#;
     const REGISTRY_FRESH: &str = r#"{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#anyhow@1.0.104","target":{"kind":["lib"],"name":"anyhow"},"fresh":true}"#;
     const NOT_ARTIFACT: &str = r#"{"reason":"build-finished","success":true}"#;
@@ -1151,22 +1151,22 @@ mod tests {
             s.line(l);
         }
         let seen = s.seen();
-        // sc-db (two units) and serde compiled; sc-core and anyhow fresh.
+        // craft-db (two units) and serde compiled; craft-core and anyhow fresh.
         assert_eq!(seen.compiled, Some(2));
         assert_eq!(seen.fresh, Some(2));
         // Only the path package is listed, with the kind of each compiled target.
-        assert_eq!(seen.crates, ["sc-db (lib)", "sc-db (test)"]);
+        assert_eq!(seen.crates, ["craft-db (lib)", "craft-db (test)"]);
     }
 
     #[test]
     fn package_names_come_from_both_id_forms() {
         assert_eq!(
-            package_name("path+file:///w/crates/sc-core#0.0.0").as_deref(),
-            Some("sc-core")
+            package_name("path+file:///w/crates/craft-core#0.0.0").as_deref(),
+            Some("craft-core")
         );
         assert_eq!(
-            package_name("path+file:///w/crates/dir#sc-db@0.0.0").as_deref(),
-            Some("sc-db")
+            package_name("path+file:///w/crates/dir#craft-db@0.0.0").as_deref(),
+            Some("craft-db")
         );
         assert_eq!(package_name("no fragment"), None);
     }
@@ -1175,15 +1175,15 @@ mod tests {
     fn the_line_scan_reads_compiling_and_starting_lines() {
         let mut s = LineScan::new(Instant::now());
         // Split in the middle of a line and coloured, as it arrives from a terminal.
-        s.feed(b"\x1b[1m\x1b[92m   Compiling\x1b[0m sc-core v0.0.0 (/w/cr");
-        s.feed(b"ates/sc-core)\n   Compiling serde v1.0.229\r");
-        s.feed(b"   Compiling sc-core v0.0.0 (/w/crates/sc-core)\n");
+        s.feed(b"\x1b[1m\x1b[92m   Compiling\x1b[0m craft-core v0.0.0 (/w/cr");
+        s.feed(b"ates/craft-core)\n   Compiling serde v1.0.229\r");
+        s.feed(b"   Compiling craft-core v0.0.0 (/w/crates/craft-core)\n");
         s.feed(b"\x1b[1;32m     Starting\x1b[0m 42 tests across 7 binaries\n");
         s.feed(b"     Starting 5 tests across 1 binary\n");
         let seen = s.seen();
         assert_eq!(seen.compiled, Some(2));
         assert_eq!(seen.fresh, None);
-        assert_eq!(seen.crates, ["sc-core"]);
+        assert_eq!(seen.crates, ["craft-core"]);
         assert_eq!(seen.starting.map(|(_, n)| n), Some(42));
     }
 
@@ -1396,7 +1396,7 @@ mod tests {
         assert_eq!(exit_code(status), 2);
         assert_eq!(out.len(), 0);
         assert_eq!((seen.compiled, seen.fresh), (Some(1), Some(1)));
-        assert_eq!(seen.crates, ["sc-db (lib)"]);
+        assert_eq!(seen.crates, ["craft-db (lib)"]);
     }
 
     #[test]

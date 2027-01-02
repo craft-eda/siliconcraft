@@ -3,113 +3,113 @@ title: Equivalence
 description: The isolated crates that check a synthesised design against its RTL, and the rule that keeps them independent.
 ---
 
-The equivalence checker is a set of crates named `sc-equiv*`. It decides whether an implementation (a netlist, or the Word IR of the frontend) equals the golden RTL, and it backs a proof with a certificate that a separate checker accepts. Its verdict must not depend on the code it checks, so the crates are isolated from the frontend, the Word IR evaluation, the Bit IR and synthesis.
+The equivalence checker is a set of crates (the group `[isolated.equiv]` of `xtask/layers.toml`). It decides whether an implementation (a netlist, or the Word IR of the frontend) equals the golden RTL, and it backs a proof with a certificate that a separate checker accepts. Its verdict must not depend on the code it checks, so the crates are isolated from the frontend, the Word IR evaluation, the Bit IR and synthesis.
 
 ## Crates
 
 | Crate | Holds |
 |---|---|
-| [sc-equiv](/crates/sc-equiv/) | The run API (budgets, `Runner`, verdict, outputs), the check itself (`cones`, [one check for each cone](/design/equivalence-check/cones/)) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
-| [sc-equiv-aig](/crates/sc-equiv-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader, evaluation and check (through `sc_aiger::read`), and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
-| [sc-equiv-rtl](/crates/sc-equiv-rtl/) | The reader of the slang AST JSON, the mapping of the RTL onto the model and the construct table ([RTL mapping](/design/equivalence-check/rtl-mapping/)). |
-| [sc-equiv-word](/crates/sc-equiv-word/) | The mapping of the Word IR onto the model. |
-| [sc-equiv-model](/crates/sc-equiv-model/) | The model IR, the x rules, bit-blasting, the sequential encoding, the graph of one step, the miter, the cover model and the cell models. |
-| [sc-equiv-net](/crates/sc-equiv-net/) | The mapping of a gate-level Verilog netlist onto the model ([netlist mapping](/design/equivalence-check/netlist/)). |
-| [sc-equiv-search](/crates/sc-equiv-search/) | What is not trusted: the register pairs by name, the reader of the record, the random simulation and the bounded search for traces ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
-| [sc-equiv-cert](/crates/sc-equiv-cert/) | The checker of the certificate (`cones`), and the checkers of witness circuits that the tests compare it with ([certificates](/design/equivalence-check/certificates/)). |
+| [fc-equiv](/crates/fc-equiv/) | The run API (budgets, `Runner`, verdict, outputs), the check itself (`cones`, [one check for each cone](/design/equivalence-check/cones/)) and `ALL_CODES`, the code tables of the group (prefix `EQV`). |
+| [craft-model-aig](/crates/craft-model-aig/) | The AIG builder, the literal type, the name tables (`NameTable`, `RailMap`), the AIGER writer, the trace reader, evaluation and check (through `craft_aiger::read`), and the VCD output ([certificates](/design/equivalence-check/certificates/)). |
+| [fc-rtl](/crates/fc-rtl/) | The reader of the slang AST JSON, the mapping of the RTL onto the model and the construct table ([RTL mapping](/design/equivalence-check/rtl-mapping/)). |
+| [craft-word-model](/crates/craft-word-model/) | The mapping of the Word IR onto the model. |
+| [craft-model](/crates/craft-model/) | The model IR, the x rules, bit-blasting, the sequential encoding, the graph of one step, the miter, the cover model and the cell models. |
+| [fc-netlist](/crates/fc-netlist/) | The mapping of a gate-level Verilog netlist onto the model ([netlist mapping](/design/equivalence-check/netlist/)). |
+| [fc-search](/crates/fc-search/) | What is not trusted: the register pairs by name, the reader of the record, the random simulation and the bounded search for traces ([search](/design/equivalence-check/search/), [traces](/design/equivalence-check/traces/)). |
+| [fc-cert](/crates/fc-cert/) | The checker of the certificate (`cones`), and the checkers of witness circuits that the tests compare it with ([certificates](/design/equivalence-check/certificates/)). |
 
-The codes of the group use the prefix `EQV`. `sc-equiv` takes EQV 0001 to EQV 0099, `sc-equiv-rtl` EQV 0100 to EQV 0199, `sc-equiv-word` EQV 0200 to EQV 0299, `sc-equiv-model` EQV 0300 to EQV 0399 and `sc-equiv-net` EQV 0400 to EQV 0499. The other three crates raise no codes: they return typed results that `sc-equiv` maps to codes. `sc-app` depends on `sc-equiv` only and registers the five tables.
+The codes of the group use the prefix `EQV`. `fc-equiv` takes EQV 0001 to EQV 0099, `fc-rtl` EQV 0100 to EQV 0199, `craft-word-model` EQV 0200 to EQV 0299, `craft-model` EQV 0300 to EQV 0399 and `fc-netlist` EQV 0400 to EQV 0499. The other three crates raise no codes: they return typed results that `fc-equiv` maps to codes. `sc-app` depends on `fc-equiv` only and registers the five tables.
 
 ```mermaid
 flowchart TD
-  app["sc-app"] --> equiv["sc-equiv"]
-  equiv --> rtl["sc-equiv-rtl"]
-  equiv --> word["sc-equiv-word"]
-  equiv --> model["sc-equiv-model"]
-  equiv --> net["sc-equiv-net"]
-  equiv --> search["sc-equiv-search"]
-  equiv --> cert["sc-equiv-cert"]
-  equiv --> aig["sc-equiv-aig"]
+  app["sc-app"] --> equiv["fc-equiv"]
+  equiv --> rtl["fc-rtl"]
+  equiv --> word["craft-word-model"]
+  equiv --> model["craft-model"]
+  equiv --> net["fc-netlist"]
+  equiv --> search["fc-search"]
+  equiv --> cert["fc-cert"]
+  equiv --> aig["craft-model-aig"]
   rtl --> model
   word --> model
   net --> model
   model --> aig
   search --> aig
-  cert --> lrat["sc-lrat"]
-  group["sc-api, sc-core, sc-aiger, sc-format, sc-lef, sc-liberty, sc-verilog"]
+  cert --> lrat["craft-lrat"]
+  group["craft-api, craft-core, craft-aiger, craft-format, craft-lef, craft-liberty, craft-verilog"]
   equiv -.-> group
   model -.-> group
 ```
 
-`sc-equiv-cert` has one arrow out: it depends on no workspace crate but [sc-lrat](/crates/sc-lrat/), the formally proved checker of the proofs of the solver, which depends on none.
+`fc-cert` has one arrow out: it depends on no workspace crate but [craft-lrat](/crates/craft-lrat/), the formally proved checker of the proofs of the solver, which depends on none.
 
 ## Dependency rule
 
-The checker owns the meaning of its verdict and shares only plumbing, with one exception: the register name rule `sc_core::reg_name`. The search crate pairs names with it (`regpair`) and the model crate names library flops with its `is_instance`. Both give names only, which propose pairs, so no verdict depends on them. The record file `equiv-record` ([Equivalence record](/formats/equiv-record/)) is an untrusted input of the same kind: the search crate reads it (`record`, std only, never panics, allocates by no count read from the file) and its entries only propose entries of the register map, paired through `regpair`, so a wrong entry never makes a wrong verdict. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `sc-equiv-cert` may depend on no workspace crate, dev-dependencies included. `sc-equiv-model` never uses `sc-equiv-search`; a test that needs both lives in `sc-equiv/tests/`.
+The checker owns the meaning of its verdict and shares only plumbing, with one exception: the register name rule `craft_core::reg_name`. The search crate pairs names with it (`regpair`) and the model crate names library flops with its `is_instance`. Both give names only, which propose pairs, so no verdict depends on them. The record file `equiv-record` ([Equivalence record](/formats/equiv-record/)) is an untrusted input of the same kind: the search crate reads it (`record`, std only, never panics, allocates by no count read from the file) and its entries only propose entries of the register map, paired through `regpair`, so a wrong entry never makes a wrong verdict. The rule is default deny: a crate of the group may use the workspace crates that its own list in `xtask/layers.toml` names, plus the other crates of the group that `same-layer` lists for it and the external crates that its `[isolated.equiv.external]` list names (they pass `cargo deny` too); a workspace crate that no list names is forbidden. `fc-cert` may depend on no workspace crate, dev-dependencies included. `craft-model` never uses `fc-search`; a test that needs both lives in `fc-equiv/tests/`.
 
-`sc-api` is plumbing that every crate of the group but `sc-equiv-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `sc-db`; the Liberty parse model comes from `sc-liberty`, the Verilog one from `sc-verilog`, and the Word IR text from `sc-word`.
+`craft-api` is plumbing that every crate of the group but `fc-cert` may use (diagnostics, knobs and json), with no path rule. No equivalence crate uses `craft-db`; the Liberty parse model comes from `craft-liberty`, the Verilog one from `craft-verilog`, and the Word IR text from `craft-word`.
 
 | Crate | May use outside the group |
 |---|---|
-| `sc-equiv-aig` | `sc-api`, `sc-core`, `sc-aiger` |
-| `sc-equiv-model` | `sc-api`, `sc-core`, `sc-aiger`, `sc-format`, `sc-liberty` |
-| `sc-equiv-net` | `sc-api`, `sc-core`, `sc-liberty`, `sc-verilog` |
-| `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-word` |
-| `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-slang`, `sc-worker` |
-| `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-sat`, `sc-kernel`, `sc-sim` |
-| `sc-equiv` | `sc-api`, `sc-lef`, `sc-liberty`, `sc-verilog`, `sc-worker`, `sc-kernel`, `sc-prove` |
-| `sc-equiv-cert` | `sc-lrat` |
+| `craft-model-aig` | `craft-api`, `craft-core`, `craft-aiger` |
+| `craft-model` | `craft-api`, `craft-core`, `craft-aiger`, `craft-format`, `craft-liberty` |
+| `fc-netlist` | `craft-api`, `craft-core`, `craft-liberty`, `craft-verilog` |
+| `craft-word-model` | `craft-api`, `craft-core`, `craft-aiger`, `craft-word` |
+| `fc-rtl` | `craft-api`, `craft-core`, `craft-aiger`, `craft-slang`, `craft-worker` |
+| `fc-search` | `craft-api`, `craft-core`, `craft-aiger`, `craft-sat`, `craft-kernel`, `craft-sim` |
+| `fc-equiv` | `craft-api`, `craft-lef`, `craft-liberty`, `craft-verilog`, `craft-worker`, `craft-kernel`, `craft-prove` |
+| `fc-cert` | `craft-lrat` |
 
-External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
+External crates: `craft-model-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `fc-cert` may use `rustc-hash`, `serde_json`, `tempfile`; `fc-equiv` may use `blake3`, `serde_json`, `tempfile`; `fc-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 
-As a dev-dependency only: `sc-alloc-probe`.
+As a dev-dependency only: `craft-alloc-probe`.
 
-Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`, `sc-place`, `sc-io`, and every crate on layer 4 or above (the command crates, `sc-app`, `sc-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
+Forbidden to the group: `sc-synth`, `sc-libbuild`, `craft-frontend`, `sc-floorplan`, `sc-place`, `sc-io`, and every crate on layer 4 or above (the command crates, `sc-app`, `craft-cli` and the UI crates), directly, through any crate or as a dev-dependency. A crate that no list names is forbidden too, `sc-timing` among them.
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 
-- `sc-word`: `Ext`, `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
-- `sc-frontend`: no path at all.
-- `sc-bit`: no path at all.
-- `sc-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
-- `sc-db`: no path at all.
-- `sc-prove`: `Adder`, `Budget`, `Carries`, `Cause`, `Cone`, `ConeError`, `Conflicts`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Spent`, `Task`, `Verdict`, `add_low_sums`, `prove_shared`, `prove_shared_so_far`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
-- `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
-- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `map_range`, `rng`, `run_at`, `try_map`, `try_map_costed`.
-- `sc-format`: `Span`, `Spanned`, `span`.
-- `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `FolderIncludes`, `Includes`, `Library`, `OpenedFile`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`, `read_with`.
-- `sc-lef`: `Lef`, `Macro`, `read`.
-- `sc-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
+- `craft-word`: `Ext`, `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
+- `craft-frontend`: no path at all.
+- `craft-bit`: no path at all.
+- `craft-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
+- `craft-db`: no path at all.
+- `craft-prove`: `Adder`, `Budget`, `Carries`, `Cause`, `Cone`, `ConeError`, `Conflicts`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Spent`, `Task`, `Verdict`, `add_low_sums`, `prove_shared`, `prove_shared_so_far`. Only `fc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
+- `craft-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
+- `craft-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `map_range`, `rng`, `run_at`, `try_map`, `try_map_costed`.
+- `craft-format`: `Span`, `Spanned`, `span`.
+- `craft-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `FolderIncludes`, `Includes`, `Library`, `OpenedFile`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`, `read_with`.
+- `craft-lef`: `Lef`, `Macro`, `read`.
+- `craft-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
 - `sc-io`: no path at all.
 
 Why:
 
-- `sc-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
-- `sc-frontend`: the frontend is the code under check.
-- `sc-bit`: no equivalence crate reads the Bit IR.
-- `sc-sim`: the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search.
-- `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word.
-- `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
-- `sc-kernel`: the checker uses the job runner, the random streams and the ordered parallel maps (`map_range` in the search for chosen values, which the checker does not trust), the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers.
-- `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
-- `sc-liberty`: the checker uses the Liberty reader and its parse model only.
-- `sc-lef`: the netlist run reads the class and the pins of the cells that no Liberty file has, from the parse model; what such a cell is for the check is decided in `sc-equiv`.
-- `sc-verilog`: the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself.
+- `craft-word`: the word mapping reads the text form and the IR data and codes, never the evaluators, the verifier or the register name helpers.
+- `craft-frontend`: the frontend is the code under check.
+- `craft-bit`: no equivalence crate reads the Bit IR.
+- `craft-sim`: the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search.
+- `craft-db`: no equivalence crate reads the database: it gets the Liberty parse model from craft-liberty, the Verilog one from craft-verilog and the Word IR text from craft-word.
+- `craft-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
+- `craft-kernel`: the checker uses the job runner, the random streams and the ordered parallel maps (`map_range` in the search for chosen values, which the checker does not trust), the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers.
+- `craft-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
+- `craft-liberty`: the checker uses the Liberty reader and its parse model only.
+- `craft-lef`: the netlist run reads the class and the pins of the cells that no Liberty file has, from the parse model; what such a cell is for the check is decided in `fc-equiv`.
+- `craft-verilog`: the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself.
 - `sc-io`: the checker reads files through the format crates, never the database mapping layer.
 
-Edges are judged where they are reached, per crate, not as one closure of the group: `sc-equiv` to `sc-sat` fails, while `sc-equiv` to `sc-equiv-search`, which uses `sc-sat`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`). A crate that a group crate reaches and that has no list fails, even when it has no workspace dependency. The external crates of each shared crate are on `[isolated.equiv.shared-external]`, default deny like `external`. So `sc-worker` to `sc-frontend`, `sc-io` to `sc-libbuild`, `sc-slang` to `sc-frontend` or `sc-prove` to `sc-synth` fails for every crate that reaches them.
+Edges are judged where they are reached, per crate, not as one closure of the group: `fc-equiv` to `craft-sat` fails, while `fc-equiv` to `fc-search`, which uses `craft-sat`, passes. The shared crates have lists of their own (`[isolated.equiv.shared]`). A crate that a group crate reaches and that has no list fails, even when it has no workspace dependency. The external crates of each shared crate are on `[isolated.equiv.shared-external]`, default deny like `external`. So `craft-worker` to `craft-frontend`, `sc-io` to `sc-libbuild`, `craft-slang` to `craft-frontend` or `craft-prove` to `sc-synth` fails for every crate that reaches them.
 
 ## Three checks
 
 `cargo xtask layers`, part of `cargo xtask ci`, enforces the rule three times. The scan keeps the equivalence crates from reusing producer code by accident: every route it knows is closed and fails closed, and it is not a sandbox against hostile code. Its cost is linear in the size of the sources: each file is parsed once, each token stream is read once, in place, and a file that a crate pulls in is read once per crate.
 
-1. The edges. For each package of the group (found by its manifest path in `cargo metadata`, not by folder name) it takes the normal, build and dev dependencies and judges them against the list of the crate; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself. A closed crate (`sc-equiv-cert`) reaches no workspace crate at all. The external (non-workspace) dependencies of a group crate must be on its `[isolated.equiv.external]` list, and a listed one the crate lacks is reported. Every source path of a cargo target must lie inside the package directory, a library target must be named after its package (`-` as `_`), and a build script or a proc-macro target is refused unless the crate is on `build-allow` (none is). A dependency that renames a workspace crate (also one inherited from `[workspace.dependencies]`) is refused, and so is a path dependency that is not the directory of the workspace crate of that name. A package that has the name of a workspace crate but is no member (a registry or repository package) is reported.
+1. The edges. For each package of the group (found by its manifest path in `cargo metadata`, not by folder name) it takes the normal, build and dev dependencies and judges them against the list of the crate; then it follows the normal and build edges of each crate outside the group that the crate reaches and judges them against the `shared` list of that crate. A crate of the group is not entered: its own list judges it. A dev-dependency counts only for the crate itself. A closed crate (`fc-cert`) reaches no workspace crate at all. The external (non-workspace) dependencies of a group crate must be on its `[isolated.equiv.external]` list, and a listed one the crate lacks is reported. Every source path of a cargo target must lie inside the package directory, a library target must be named after its package (`-` as `_`), and a build script or a proc-macro target is refused unless the crate is on `build-allow` (none is). A dependency that renames a workspace crate (also one inherited from `[workspace.dependencies]`) is refused, and so is a path dependency that is not the directory of the workspace crate of that name. A package that has the name of a workspace crate but is no member (a registry or repository package) is reported.
 2. The names. `syn` parses every `.rs` file under the directory of each group package (symbolic links are refused, a `target` directory directly under the package directory is a finding; the source file of every cargo target is read like a pulled-in file; a directory, an entry or a file that cannot be read and a file that does not parse are findings). Every path, `use` tree, `extern crate`, macro body, macro call and attribute argument that names a workspace crate must name one that the group crate may use. The files that a crate pulls in with `#[path]` (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, in any delimiter, must name a plain string literal. The file must exist, be a regular file and no symbolic link, and lie inside the directory of the crate; an `include!` or `#[path]` target is scanned too, whatever its extension. `use` of an `include` macro under another name, an `include` macro or `path` attribute with another argument, in a macro body too, and a `macro_rules!` metavariable next to `::` (except `$crate`) are findings. A `pub` re-export of a workspace crate outside the group is a finding, in a macro body too. `#[path]` inside an inline module, and `include!` or `#[path]` inside a `macro_rules!` body, are findings (rustc resolves them from another base); `r#include` and `r#path` are read as the plain names; a macro metavariable in a `use` or `extern crate` item, in an attribute or as a `:meta` fragment is a finding, and so is one that breaks a `$crate::` path. The library target of every workspace member is named after its package. The syntax that `syn` keeps as raw tokens (`Verbatim`) is read as a token stream. Forms that need nightly features and that `syn` cannot read (a `~const` bound) are not read.
-3. The paths. One scan, the same parse. Every mention of a crate with a `paths` rule must be a listed path. A rename (`use sc_word as w;`, `extern crate`), a glob, `self`, the bare name, a root re-export that is not listed and the import of a module that only leads to a listed path (`use sc_word::text;`) fail. Macro bodies and attribute arguments are read as tokens: every identifier that names a workspace crate starts a path, and a form that does not read fails closed. Comments and strings are not code and are not read.
+3. The paths. One scan, the same parse. Every mention of a crate with a `paths` rule must be a listed path. A rename (`use craft_word as w;`, `extern crate`), a glob, `self`, the bare name, a root re-export that is not listed and the import of a module that only leads to a listed path (`use craft_word::text;`) fail. Macro bodies and attribute arguments are read as tokens: every identifier that names a workspace crate starts a path, and a form that does not read fails closed. Comments and strings are not code and are not read.
 
-Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `sc-word` outside `sc-equiv-word`, `sc-sat` outside the search, `sc-bit` anywhere, the shared crates growing forbidden edges, `sc-equiv-cert` on a workspace crate, a rename of any workspace crate, a path dependency shim, a package that is no member, each path rule and each listed path, `include` and `#[path]` in every form, a renamed folder, a symbolic link, and a test that compares the lists of this page and of the crate pages with `layers.toml`.
+Tests seed each failure on the real table: every forbidden crate as a direct, dev and build edge of every group crate, `craft-word` outside `craft-word-model`, `craft-sat` outside the search, `craft-bit` anywhere, the shared crates growing forbidden edges, `fc-cert` on a workspace crate, a rename of any workspace crate, a path dependency shim, a package that is no member, each path rule and each listed path, `include` and `#[path]` in every form, a renamed folder, a symbolic link, and a test that compares the lists of this page and of the crate pages with `layers.toml`.
 
 ## Values
 
@@ -132,7 +132,7 @@ Both sides are unrolled by the same code, and the unrolled nodes have the functi
 
 So the unrolling hides no difference: the last copy, which the outputs and registers read, is the design itself for every input. Too few copies would let the constant 0 reach a result on both sides, and that could hide one. For this reason the count comes from the bit graph and is never cut: a component over the bound is refused, and so is a cycle that is a loop of bits, for which no number of copies is enough. In a netlist the cells work on single bits, so its cycles of words pass wiring only. They are ordered without copies, by letting each slice read the source of its bits.
 
-Tests hold the result to the values of the bits: for random cycles on the gold side (`rules/loops.rs`), and in the miter for a cycle on the implementation side, with a wrong gate at each depth, a loop of bits and a free value that two copies read (`sc-equiv`, `tests/it/miter.rs`).
+Tests hold the result to the values of the bits: for random cycles on the gold side (`rules/loops.rs`), and in the miter for a cycle on the implementation side, with a wrong gate at each depth, a loop of bits and a free value that two copies read (`fc-equiv`, `tests/it/miter.rs`).
 
 A bit graph of more than 2^27 nodes or 2^27 edges, or a summary of more than 2^26 words, ends the check with `EQV0321`, or with `EQV0341` for a cycle without instances. Every set that a summary holds counts against the word bound while it is built, with four words of overhead for each set; a class counts one word for each pair of a port and a bit. A callee past a bound is read as every input in every output, which only adds edges: a cycle through such an instance is reported with `EQV0321`, and every other cycle is decided exactly. The one known quadratic case is a prefix op: an adder of N bits has N(N+1)/2 pairs. Measured on an AMD Ryzen 7 7700, an adder summary takes 8.7 million words and 0.34 s at 4096 bits, 34.6 million words and 1.7 s at 8192 bits, and passes the bound between 8192 and 12288 bits (about 11400 bits by the fit 0.52 N^2). The summary stores explicit pairs, not intervals.
 
@@ -168,7 +168,7 @@ What would change it: a need to cover the test mode itself, which this claim doe
 
 ## The run in frontend mode
 
-`sc_equiv::run::run_frontend` takes a `FrontendJob` (the slang AST JSON of gold, the hash of its bundle, the Word IR text of the implementation, the top, clock, resets, optional Liberty files, the run directory, the budget, simulation rounds, search depth, x-rate limit and seed) and returns a `Report` (diagnostics, verdict, stats).
+`fc_equiv::run::run_frontend` takes a `FrontendJob` (the slang AST JSON of gold, the hash of its bundle, the Word IR text of the implementation, the top, clock, resets, optional Liberty files, the run directory, the budget, simulation rounds, search depth, x-rate limit and seed) and returns a `Report` (diagnostics, verdict, stats).
 
 ```mermaid
 flowchart TD
@@ -182,7 +182,7 @@ flowchart TD
 ```
 
 1. **Start.** The run removes its `equiv/` directory when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty, so no file of an earlier run stays next to the new verdict. A folder of another owner is `EQV0023`. The commands do this before they write `bundle.json` and `word.golden.txt` beside `equiv/`, and refuse with `EQV0043` when one of these files is there without the marker.
-2. **Read.** The Liberty files, if any, are read with the `sc-liberty` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched. The [pad wires](/design/equivalence-check/wires/) of the two models are compared.
+2. **Read.** The Liberty files, if any, are read with the `craft-liberty` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched. The [pad wires](/design/equivalence-check/wires/) of the two models are compared.
 3. **Claims.** The graph of one step and the cover model are built. The register map, the claims, the reset phase and the runs that show that gold defines an output are on the page [One check for each cone](/design/equivalence-check/cones/). `equiv/points.tsv` has a row for each claim. No output bit is `EQV0012`. Claims that are not proved are `EQV0033`.
 4. **Certificate.** When some bit is proved, `step.aig`, `step.claims` and `cones.cert` are written to `equiv/cert/` and the checker reads them from there. Its log is `equiv/cert/checker.log`. A certificate that it does not accept proves nothing and is `EQV0006`, an internal error.
 5. **Difference.** When a claim is not proved, the [search for a difference](/design/equivalence-check/cones/#the-search-for-a-difference) looks for a run from reset. With a run, the inputs are read again, the miter is built (`equiv/cert/model.aig`) and the run is replayed on it. A bit whose bad holds in the last step has its trace in `equiv/cex/b<i>.witness`; one that the trace check does not confirm is kept as `b<i>.unconfirmed` and is `EQV0007`, an internal error.
@@ -226,7 +226,7 @@ What would change it: a design whose bounded search needs more than 100,000 conf
 
 ## The run in netlist mode
 
-`sc_equiv::run::run_netlist` takes a `NetlistJob`: the fields of a `FrontendJob`, with the path of a gate-level Verilog netlist instead of the Word IR text, at least one Liberty file (a run without one is `EQV0005`) and the LEF files of the cells that no Liberty file has, optional. Gold is mapped as in frontend mode, with the cells of the Liberty library. The netlist is read with `sc_verilog::read` and mapped by `sc-equiv-net` with the cells and the combinational dependencies of the library; a refusal of the reader or of the mapping is `EQV0005` with its reasons.
+`fc_equiv::run::run_netlist` takes a `NetlistJob`: the fields of a `FrontendJob`, with the path of a gate-level Verilog netlist instead of the Word IR text, at least one Liberty file (a run without one is `EQV0005`) and the LEF files of the cells that no Liberty file has, optional. Gold is mapped as in frontend mode, with the cells of the Liberty library. The netlist is read with `craft_verilog::read` and mapped by `fc-netlist` with the cells and the combinational dependencies of the library; a refusal of the reader or of the mapping is `EQV0005` with its reasons.
 
 Everything after the mapping is the same as in frontend mode, with two differences: the input hashes hold `netlist` instead of `word`, and the run may have a [record](/formats/equiv-record/) of the registers that synthesis removed or merged. The record gives entries of the [register map](/design/equivalence-check/cones/#the-register-map), and its hash is one of the input hashes.
 
@@ -242,7 +242,7 @@ What would change it: dropping every unread variable before the block is lowered
 
 ## Instance paths
 
-Black-box and sub-module instances on both Gold and Impl are keyed by `sc_core::hier_name::HierPath` ([Names and buses](/design/platform/names-and-buses/#hierarchical-names)). On the Gold side (RTL and Word IR), each instance name is one segment: an instance name containing `/` is refused (`EQV0353`) and an empty name is refused (`EQV0354`). On the Impl netlist side, `/` is always the flat path separator and an empty segment is refused (`EQV0354`). Pairing matches equal `HierPath` keys and equal cell kinds (`EQV0325` when unpaired, `EQV0327` on cell kind mismatch, `EQV0328` on a same-side collision), and every paired black-box input is a proof obligation of the miter, so a shared path bug cannot pair two different instances as equivalent.
+Black-box and sub-module instances on both Gold and Impl are keyed by `craft_core::hier_name::HierPath` ([Names and buses](/design/platform/names-and-buses/#hierarchical-names)). On the Gold side (RTL and Word IR), each instance name is one segment: an instance name containing `/` is refused (`EQV0353`) and an empty name is refused (`EQV0354`). On the Impl netlist side, `/` is always the flat path separator and an empty segment is refused (`EQV0354`). Pairing matches equal `HierPath` keys and equal cell kinds (`EQV0325` when unpaired, `EQV0327` on cell kind mismatch, `EQV0328` on a same-side collision), and every paired black-box input is a proof obligation of the miter, so a shared path bug cannot pair two different instances as equivalent.
 
 ## Pages, in reading order
 

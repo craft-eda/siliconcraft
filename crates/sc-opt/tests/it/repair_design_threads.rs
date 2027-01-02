@@ -5,12 +5,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_kernel::Ctx;
+use craft_pass::{NoCheck, run_pass};
 use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::RepairDesign;
-use sc_pass::{NoCheck, run_pass};
 
 use crate::netlist_host::print_at;
 
@@ -178,8 +178,8 @@ fn opt_ctx(text: &mut NetlistText, self_check: bool, overflow_rebuild: f64) -> C
     defs.extend(sc_synth::knobs::SynthKnobs::defs());
     defs.extend(sc_synth::MapKnobs::defs());
     defs.extend(sc_check::CheckKnobs::defs());
-    defs.extend(sc_sat::SatKnobs::defs());
-    defs.push(sc_kernel::backend_knob("sta"));
+    defs.extend(craft_sat::SatKnobs::defs());
+    defs.push(craft_kernel::backend_knob("sta"));
     let mut ctx = Ctx::new(std::mem::replace(text.db_mut(), Db::new()));
     for d in &defs {
         ctx.env.knobs.insert(d.name.clone(), d.default.clone());
@@ -222,7 +222,7 @@ fn run_pass_on_sn(
         );
     }
     let mut pass = RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, false).unwrap();
-    let (out, ctx) = sc_kernel::run_at(threads, || {
+    let (out, ctx) = craft_kernel::run_at(threads, || {
         sc_synth::with_subject(&mut ctx.db, |s| {
             let _guard = fault.map(sc_opt::hooks::arm);
             run_pass(&mut ctx.env, &mut pass, s, &NoCheck).unwrap();
@@ -440,16 +440,16 @@ fn run_legalized_case(sn: &str, nb_count: usize, threads: usize) -> (String, Vec
     txn.add_row(
         "r0",
         "unithd",
-        sc_core::geom::Point { x: 0, y: 0 },
-        sc_core::geom::Orient::N,
+        craft_core::geom::Point { x: 0, y: 0 },
+        craft_core::geom::Orient::N,
         4500,
-        sc_core::geom::Point { x: 460, y: 0 },
+        craft_core::geom::Point { x: 460, y: 0 },
     );
     let _ = txn.commit("row");
 
     let mut ctx = opt_ctx(&mut text, true, 0.01);
     let mut pass = RepairDesign::from_knobs(&ctx.db, &ctx.env.knobs, true).unwrap();
-    let (_out, ctx) = sc_kernel::run_at(threads, || {
+    let (_out, ctx) = craft_kernel::run_at(threads, || {
         sc_synth::with_subject(&mut ctx.db, |s| {
             run_pass(&mut ctx.env, &mut pass, s, &NoCheck).unwrap();
         });
@@ -461,7 +461,7 @@ fn run_legalized_case(sn: &str, nb_count: usize, threads: usize) -> (String, Vec
     for i in 0..nb_count {
         let name = format!("nb{i}");
         let nb = (0..snap.design.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&id| {
                 snap.design.insts.is_alive(id) && snap.design.inst_name(id).as_ref() == name
             })

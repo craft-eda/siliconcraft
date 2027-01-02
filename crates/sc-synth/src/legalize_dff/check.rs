@@ -22,15 +22,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use sc_api::knob::Knobs;
+use craft_api::knob::Knobs;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::hash::HashTable;
-use sc_bit::{BitIr, Lit, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_api::diag::Diagnostic;
+use craft_bit::hash::HashTable;
+use craft_bit::{BitIr, Lit, NodeKind, SeqId, SeqInfo, SetReset};
+use craft_kernel::{Env, try_map, try_map_costed};
+use craft_pass::{Check, Mismatch};
+use craft_sat::Budget;
 use sc_check::CheckOpts;
-use sc_kernel::{Env, try_map, try_map_costed};
-use sc_pass::{Check, Mismatch};
-use sc_sat::Budget;
 
 use super::{HoldEvidence, async_kind, enable_stays, sync_stays};
 use crate::adders::BitSink;
@@ -185,7 +185,7 @@ impl LegalizeRefinement {
         if evidence.flops.is_empty() {
             return Ok(Vec::new());
         }
-        let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
+        let sat = craft_sat::SatKnobs::from_values(&env.knobs)?;
         let opts = CheckOpts {
             sim_words: 0,
             budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),

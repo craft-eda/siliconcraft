@@ -19,10 +19,10 @@
 
 use std::cell::OnceCell;
 
-use sc_db::library::{
+use craft_db::library::{
     DriverWaves, Nldm, Table as DbTable, TableVar, Thresholds, WaveAbsent, WaveSource,
 };
-use sc_liberty::{CurrentVector, Library, OutputCurrent, Timing};
+use craft_liberty::{CurrentVector, Library, OutputCurrent, Timing};
 
 use crate::codes::{LB0161, LB0162, LB0163};
 use crate::ctx::Ctx;
@@ -282,7 +282,7 @@ struct Vec1 {
 /// A vector on its own axes, or `None` when it has no single slew, no single load, no time
 /// axis of the length of its values or no reference time.
 fn read_vector(lib: &Library, units: LibertyUnits, u: &Units, v: &CurrentVector) -> Option<Vec1> {
-    let one = |i: &Option<Vec<sc_text::num::Num>>, exp: i32| match i.as_deref() {
+    let one = |i: &Option<Vec<craft_text::num::Num>>, exp: i32| match i.as_deref() {
         Some([n]) => Some(n.scaled(exp)),
         _ => None,
     };

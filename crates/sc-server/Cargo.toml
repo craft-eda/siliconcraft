@@ -11,20 +11,20 @@ workspace = true
 
 [features]
 # Fixtures for tests: a small checkpoint and a private run directory.
-testing = ["dep:sc-core"]
+testing = ["dep:craft-core"]
 
 [dependencies]
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 rayon = "1.12.0"
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-app = { path = "../sc-app" }
-sc-cmd-base = { path = "../sc-cmd-base" }
+craft-cmd-base = { path = "../craft-cmd-base" }
 sc-cmd-view = { path = "../sc-cmd-view" }
-sc-core = { path = "../sc-core", optional = true }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
+craft-core = { path = "../craft-core", optional = true }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
 sc-tiles = { path = "../sc-tiles" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
@@ -42,10 +42,10 @@ tokio = { version = "1", default-features = false, features = [
 rustix = { version = "1.1.5", features = ["fs", "process", "std"] }
 
 [dev-dependencies]
-sc-api = { path = "../sc-api", features = ["testing"] }
-sc-core = { path = "../sc-core" }
+craft-api = { path = "../craft-api", features = ["testing"] }
+craft-core = { path = "../craft-core" }
 sc-route = { path = "../sc-route" }
-sc-worker = { path = "../sc-worker" }
+craft-worker = { path = "../craft-worker" }
 schemars = "1.2.3"
 tokio = { version = "1", features = ["test-util"] }
 # The tests use the fixtures of the crate itself.

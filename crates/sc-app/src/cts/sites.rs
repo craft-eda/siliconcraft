@@ -8,11 +8,11 @@
 //! multi-row objects and the clock gates. The other cells are not obstacles; they make room
 //! (`cmd.rs::place_clock_cells`).
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::Snapshot;
 use sc_ctree::{Adopted, Obj, Role};
-use sc_db::Snapshot;
 use sc_place::{FreeSites, ObjSrc, PlaceModel};
 
 use super::build::Cells;
@@ -21,7 +21,7 @@ use super::build::Cells;
 pub(super) struct Sites<'a> {
     free: FreeSites,
     cells: &'a Cells,
-    libs: std::sync::Arc<sc_db::LibSet>,
+    libs: std::sync::Arc<craft_db::LibSet>,
 }
 
 /// A buffer on its site: the lower-left corner, the orientation of its row and the point of
@@ -42,7 +42,7 @@ impl<'a> Sites<'a> {
         snap: &Snapshot,
         a: &Adopted,
         cells: &'a Cells,
-        job: &sc_kernel::Job,
+        job: &craft_kernel::Job,
     ) -> Result<(Sites<'a>, Vec<Diagnostic>), Diagnostic> {
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
@@ -95,7 +95,7 @@ impl<'a> Sites<'a> {
             let Some(pin) = pin_at(origin, orient) else {
                 continue;
             };
-            let d = sc_core::geom::manhattan(pin, at);
+            let d = craft_core::geom::manhattan(pin, at);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((
                     d,

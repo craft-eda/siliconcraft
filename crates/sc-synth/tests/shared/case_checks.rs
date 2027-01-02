@@ -20,18 +20,18 @@ pub mod word_oracle;
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, SeqPin, name_key};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, SeqPin, name_key};
+use craft_db::LibSet;
+use craft_kernel::Job;
+use craft_lit::Failure;
+use craft_pass::{Item, Pipeline};
+use craft_sat::{BatSolver, Budget};
+use craft_word::{Bits, Evaluator, OpKind, StrId, WordIr};
 use sc_check::{
     CheckOpts, Cut, CutPoint, OutStatus, Patterns, check_comb, comb_cut, pair, simulate,
 };
-use sc_db::LibSet;
-use sc_kernel::Job;
 use sc_libbuild::netlist_text::NetlistText;
-use sc_lit::Failure;
-use sc_pass::{Item, Pipeline};
-use sc_sat::{BatSolver, Budget};
-use sc_word::{Bits, Evaluator, OpKind, StrId, WordIr};
 
 pub type Res<T> = Result<T, String>;
 
@@ -103,15 +103,15 @@ pub fn word_same_function(before: &WordIr, after: &WordIr) -> Res<()> {
 /// The flat registers of `before` whose name is gone in `after` where an array register of
 /// element width `w` has the name `array_name_of_flat(flat, w)`: name and `w`.
 fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<String, u32> {
-    let regs = |ir: &WordIr| -> Vec<(String, sc_word::Ty)> {
+    let regs = |ir: &WordIr| -> Vec<(String, craft_word::Ty)> {
         ir.modules()
             .into_iter()
             .flat_map(|m| ir.ops_of(m))
             .filter(|o| ir.op_kind(*o) == OpKind::Reg)
             .map(|o| {
                 (
-                    ir.str(sc_word::StrId::new(ir.op_attr(o)[1])).to_owned(),
-                    ir.value_ty(sc_word::ValueId::new(ir.op_results(o).start)),
+                    ir.str(craft_word::StrId::new(ir.op_attr(o)[1])).to_owned(),
+                    ir.value_ty(craft_word::ValueId::new(ir.op_results(o).start)),
                 )
             })
             .collect()
@@ -120,12 +120,12 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
     let mut out = std::collections::BTreeMap::new();
     for (name, ty) in regs(before) {
         // An array register that keeps its name with another element width (`flatten_array_reg`).
-        if let sc_word::Ty::Array { elem, .. } = ty {
+        if let craft_word::Ty::Array { elem, .. } = ty {
             let total = ir_width(&ty);
             for (n, t) in &after_regs {
                 let w = match t {
-                    sc_word::Ty::Array { elem: e2, .. } => *e2,
-                    sc_word::Ty::Int(w) => *w,
+                    craft_word::Ty::Array { elem: e2, .. } => *e2,
+                    craft_word::Ty::Int(w) => *w,
                 };
                 if w == elem || w == 0 || !total.is_multiple_of(w) || !elem.is_multiple_of(w) {
                     continue;
@@ -133,11 +133,11 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
                 // The name of the grid, or the name of an element of it (`flatten_array_reg`
                 // and `sroa` after it): the slots keep the names they had in their row.
                 let len = total / elem;
-                let first = sc_word::slot_array_name(&name, len, elem / w, w)
-                    .and_then(|c| sc_word::array_element_name(&c, total / w, w, 0));
-                let composite = sc_word::slot_array_name(&name, len, elem / w, w);
+                let first = craft_word::slot_array_name(&name, len, elem / w, w)
+                    .and_then(|c| craft_word::array_element_name(&c, total / w, w, 0));
+                let composite = craft_word::slot_array_name(&name, len, elem / w, w);
                 if (composite.as_deref() == Some(n.as_str())
-                    && matches!(t, sc_word::Ty::Array { .. }))
+                    && matches!(t, craft_word::Ty::Array { .. }))
                     || first.as_deref() == Some(n.as_str())
                 {
                     out.insert(name.clone(), w);
@@ -145,21 +145,21 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
             }
             continue;
         }
-        if !matches!(ty, sc_word::Ty::Int(_)) || after_regs.iter().any(|(n, _)| *n == name) {
+        if !matches!(ty, craft_word::Ty::Int(_)) || after_regs.iter().any(|(n, _)| *n == name) {
             continue;
         }
         for (new, t) in &after_regs {
-            if let sc_word::Ty::Array { elem, .. } = t
-                && sc_word::array_name_of_flat(&name, *elem).as_deref() == Some(new.as_str())
+            if let craft_word::Ty::Array { elem, .. } = t
+                && craft_word::array_name_of_flat(&name, *elem).as_deref() == Some(new.as_str())
             {
                 out.insert(name.clone(), *elem);
             }
             // A register that `split_hold_runs` cut into runs of one width: the runs are the
             // elements of the grid of that width.
-            if let sc_word::Ty::Int(w) = t
+            if let craft_word::Ty::Int(w) = t
                 && *w > 0
-                && sc_word::element_name(&name, 0, *w).as_deref() == Some(new.as_str())
-                && matches!(ty, sc_word::Ty::Int(total) if total.is_multiple_of(*w))
+                && craft_word::element_name(&name, 0, *w).as_deref() == Some(new.as_str())
+                && matches!(ty, craft_word::Ty::Int(total) if total.is_multiple_of(*w))
             {
                 out.insert(name.clone(), *w);
             }
@@ -168,10 +168,10 @@ fn retyped_grids(before: &WordIr, after: &WordIr) -> std::collections::BTreeMap<
     out
 }
 
-fn ir_width(t: &sc_word::Ty) -> u32 {
+fn ir_width(t: &craft_word::Ty) -> u32 {
     match t {
-        sc_word::Ty::Array { len, elem } => len * elem,
-        sc_word::Ty::Int(w) => *w,
+        craft_word::Ty::Array { len, elem } => len * elem,
+        craft_word::Ty::Int(w) => *w,
     }
 }
 
@@ -228,12 +228,15 @@ pub fn has_pass(run: &str, pass: &str) -> bool {
 }
 
 /// The input bits of a Word IR case: the name, the value and the width of each `input`.
-pub fn word_inputs(ir: &WordIr, m: sc_word::WModuleId) -> Vec<(String, sc_word::ValueId, u32)> {
+pub fn word_inputs(
+    ir: &WordIr,
+    m: craft_word::WModuleId,
+) -> Vec<(String, craft_word::ValueId, u32)> {
     ir.ops_of(m)
         .into_iter()
         .filter(|o| ir.op_kind(*o) == OpKind::Input)
         .map(|o| {
-            let v = sc_word::ValueId::new(ir.op_results(o).start);
+            let v = craft_word::ValueId::new(ir.op_results(o).start);
             (
                 ir.str(StrId::new(ir.op_attr(o)[0])).to_owned(),
                 v,
@@ -248,7 +251,7 @@ pub fn word_inputs(ir: &WordIr, m: sc_word::WModuleId) -> Vec<(String, sc_word::
 fn exhaustive_patterns(
     cut: &Cut,
     key: &dyn Fn(&CutPoint) -> Option<String>,
-    inputs: &[(String, sc_word::ValueId, u32)],
+    inputs: &[(String, craft_word::ValueId, u32)],
     n: u64,
     words: u32,
 ) -> Res<Patterns> {
@@ -317,7 +320,7 @@ pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
     let pats = exhaustive_patterns(&cut, &key, &inputs, n, words)?;
     let vals = simulate(bit, bm, &cut, &pats).map_err(|d| show(&d))?;
     let ev = Evaluator::new(before, wm).map_err(|d| show(&d))?;
-    let outs: Vec<(String, sc_word::ValueId)> = before
+    let outs: Vec<(String, craft_word::ValueId)> = before
         .ops_of(wm)
         .into_iter()
         .filter(|o| before.op_kind(*o) == OpKind::Output)
@@ -376,11 +379,11 @@ pub fn lower_same_function(before: &WordIr, after: &BitIr) -> Res<()> {
 }
 
 pub fn common(
-    c: &[(CutPoint, sc_bit::Lit)],
+    c: &[(CutPoint, craft_bit::Lit)],
     key: &dyn Fn(&CutPoint) -> Option<String>,
-    other: &[(CutPoint, sc_bit::Lit)],
+    other: &[(CutPoint, craft_bit::Lit)],
     other_key: &dyn Fn(&CutPoint) -> Option<String>,
-) -> Vec<(CutPoint, sc_bit::Lit)> {
+) -> Vec<(CutPoint, craft_bit::Lit)> {
     let keys: Vec<Option<String>> = other.iter().map(|p| other_key(&p.0)).collect();
     c.iter()
         .filter(|p| keys.contains(&key(&p.0)))
@@ -409,13 +412,13 @@ pub fn inline_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
             .nodes_of(m)
             .into_iter()
             .find(|&n| {
-                after.node_kind(n) == sc_bit::NodeKind::CellOut
+                after.node_kind(n) == craft_bit::NodeKind::CellOut
                     && after.fanins(n)[0].raw() == c.raw()
             })
             .ok_or("a pin buffer has no output node")?;
         let input = stripped.cell_inputs(c)[0];
         stripped
-            .replace_uses(sc_bit::Lit::new(out, false), input)
+            .replace_uses(craft_bit::Lit::new(out, false), input)
             .map_err(|d| show(&d))?;
     }
     bit_same_function(&plain, &stripped, false)
@@ -447,13 +450,13 @@ pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
                 .nodes_of(m)
                 .into_iter()
                 .find(|&n| {
-                    after.node_kind(n) == sc_bit::NodeKind::CellOut
+                    after.node_kind(n) == craft_bit::NodeKind::CellOut
                         && after.fanins(n)[0].raw() == c.raw()
                 })
                 .ok_or("a pin buffer has no output node")?;
             let input = stripped.cell_inputs(c)[0];
             stripped
-                .replace_uses(sc_bit::Lit::new(out, false), input)
+                .replace_uses(craft_bit::Lit::new(out, false), input)
                 .map_err(|d| show(&d))?;
             stripped.kill_cell(c).map_err(|d| show(&d))?;
         }
@@ -470,7 +473,7 @@ pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
 fn mask_gated_data(
     (b, a): (&BitIr, &BitIr),
     (b2, a2): (&mut BitIr, &mut BitIr),
-    m: sc_bit::BModuleId,
+    m: craft_bit::BModuleId,
     (before, after): (&mut Cut, &mut Cut),
 ) -> Res<()> {
     let (kb, ka) = (name_key(b, m), name_key(a, m));
@@ -497,12 +500,12 @@ fn mask_gated_data(
             .clk
             .and_then(|c| a.seq_of(c.node()))
             .map(|g| a.seq_info(g))
-            .filter(|g| g.kind == sc_bit::NodeKind::ClockGate);
+            .filter(|g| g.kind == craft_bit::NodeKind::ClockGate);
         let Some(ge) = gate.and_then(|g| g.en) else {
             continue;
         };
-        let r = info.sync_ctrl.map_or(sc_bit::Lit::FALSE, |(r, _)| r);
-        let q = sc_bit::Lit::new(now.node, false);
+        let r = info.sync_ctrl.map_or(craft_bit::Lit::FALSE, |(r, _)| r);
+        let q = craft_bit::Lit::new(now.node, false);
         let load = a2.and(m, ge, *la, None).map_err(|e| show(&e))?;
         let keep = a2.and(m, ge.not(), q, None).map_err(|e| show(&e))?;
         let mux = a2
@@ -529,7 +532,7 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
             mask_gated_data((b, a), (&mut b2, &mut a2), m, (&mut ca, &mut cb))?;
             // The pass moves the enable of a register to a gate and its clock to the gate
             // output: those pins differ by design.
-            let kept = |p: &(CutPoint, sc_bit::Lit)| {
+            let kept = |p: &(CutPoint, craft_bit::Lit)| {
                 !matches!(
                     p.0,
                     CutPoint::Seq {
@@ -626,9 +629,9 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
 /// The netlist of a `techmap` case: the header, the Verilog of the database and the notes of
 /// the mapping as comment lines (`// SYN0421: ...`), so a `CHECK` line can name a note.
 /// The constant that the output pin `pin` of the cell `master` gives, from its Liberty function.
-pub fn pin_constant(d: &sc_db::Design, inst: sc_core::id::InstId, pin: &str) -> Option<bool> {
-    use sc_db::library::Function;
-    let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+pub fn pin_constant(d: &craft_db::Design, inst: craft_core::id::InstId, pin: &str) -> Option<bool> {
+    use craft_db::library::Function;
+    let craft_db::MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
         return None;
     };
     let m = d.libs.as_deref()?.master(c);
@@ -641,10 +644,10 @@ pub fn pin_constant(d: &sc_db::Design, inst: sc_core::id::InstId, pin: &str) -> 
 /// The loads of the constant nets of `before` are, in `after`, on nets that a tie cell of that
 /// constant drives and nothing else drives, and `after` has no constant net with a load.
 pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<()> {
-    use sc_core::names::NameLookup;
+    use craft_core::names::NameLookup;
     let (b, a) = (before.db().snapshot().design, after.db().snapshot().design);
     let (bp, ap) = (b.net_pins(), a.net_pins());
-    let key = |d: &sc_db::Design, p: u32| {
+    let key = |d: &craft_db::Design, p: u32| {
         let inst = *d.pins.inst.get(p);
         (
             d.name(*d.modules.name.get(d.insts.parent.get(inst.raw()).raw()))
@@ -655,7 +658,7 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
     };
     let mut expect = std::collections::BTreeMap::new();
     for n in 0..b.nets.len() {
-        let id = sc_core::id::NetId::new(n);
+        let id = craft_core::id::NetId::new(n);
         if let Some(v) = b.nets.constant_of(id).filter(|_| b.nets.is_alive(id)) {
             for &p in bp.row(n as usize) {
                 expect.insert(key(&b, p.raw()), v);
@@ -663,7 +666,7 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
         }
     }
     for n in 0..a.nets.len() {
-        let id = sc_core::id::NetId::new(n);
+        let id = craft_core::id::NetId::new(n);
         if !a.nets.is_alive(id) {
             continue;
         }
@@ -704,7 +707,7 @@ pub fn netlist_same_function(before: &NetlistText, after: &NetlistText) -> Res<(
         }
     }
     for i in 0..a.ports.len() {
-        let id = sc_core::id::PortId::new(i);
+        let id = craft_core::id::PortId::new(i);
         if a.ports.is_alive(id)
             && a.ports
                 .net_of(id)

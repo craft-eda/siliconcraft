@@ -4,12 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
+use craft_cmd_base::BuildId;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
 use sc_tiles::http::{Conn, Target};
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ fn hier_session(dir: &Path) -> (Registry, Ctx) {
         .collect();
     cells.sort();
     let sclib = dir.join("hd.sclib").display().to_string();
-    let mut ctx = Ctx::new(sc_db::Db::new());
+    let mut ctx = Ctx::new(craft_db::Db::new());
     for def in reg.knobs() {
         ctx.env.knobs.insert(def.name.clone(), def.default.clone());
     }
@@ -75,7 +75,7 @@ fn hier_session(dir: &Path) -> (Registry, Ctx) {
         (0..d.insts.len())
             .filter(|&i| {
                 *d.insts.alive.get(i)
-                    && matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+                    && matches!(*d.insts.master.get(i), craft_db::MasterRef::LibCell(_))
             })
             .collect()
     };

@@ -37,9 +37,9 @@
 use dary_heap::QuaternaryHeap;
 use std::cmp::Reverse;
 
+use craft_api::diag::Diagnostic;
+use craft_kernel::{map_range, try_map_costed};
 use rustc_hash::{FxHashMap, FxHashSet};
-use sc_api::diag::Diagnostic;
-use sc_kernel::{map_range, try_map_costed};
 
 use super::par::{self, Path};
 
@@ -1518,17 +1518,20 @@ impl Plane {
     fn largest_congestion(&self) -> f64 {
         let n = self.dem.len();
         let chunk = |c: usize| {
-            let (lo, hi) = (c * sc_kernel::GRAIN, ((c + 1) * sc_kernel::GRAIN).min(n));
+            let (lo, hi) = (
+                c * craft_kernel::GRAIN,
+                ((c + 1) * craft_kernel::GRAIN).min(n),
+            );
             (lo..hi)
                 .filter_map(|e| self.congestion(e))
                 .fold(1.0_f64, f64::max)
         };
         if par::big(n, Path::Congestion) {
-            map_range(n.div_ceil(sc_kernel::GRAIN), chunk)
+            map_range(n.div_ceil(craft_kernel::GRAIN), chunk)
                 .into_iter()
                 .fold(1.0_f64, f64::max)
         } else {
-            (0..n.div_ceil(sc_kernel::GRAIN))
+            (0..n.div_ceil(craft_kernel::GRAIN))
                 .map(chunk)
                 .fold(1.0_f64, f64::max)
         }
@@ -1842,11 +1845,11 @@ impl Plane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_kernel::run_at;
+    use craft_kernel::run_at;
     use std::sync::atomic::Ordering;
 
     fn rng(s: &mut u64) -> u64 {
-        sc_core::rng::step(s)
+        craft_core::rng::step(s)
     }
 
     /// A plane of 520 by 520 tiles with 20000 nets of 2 to 4 pins within 8 tiles of each other,

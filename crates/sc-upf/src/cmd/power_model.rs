@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::hier_name::HierPath;
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::HierPath;
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::strategy::{choice, need, pairs};
 use crate::cmd::supply::{

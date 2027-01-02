@@ -8,9 +8,9 @@
     reason = "literals read best as a, b, c, p, x"
 )]
 
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_word::OpKind;
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_word::OpKind;
 
 use super::logic::Gate;
 use super::{Lowerer, R};
@@ -165,9 +165,9 @@ impl Lowerer<'_> {
     reason = "tests on small widths"
 )]
 mod tests {
-    use sc_bit::{BitIr, Lit, NodeKind};
-    use sc_db::LibSet;
-    use sc_word::{OpKind, WordIr};
+    use craft_bit::{BitIr, Lit, NodeKind};
+    use craft_db::LibSet;
+    use craft_word::{OpKind, WordIr};
 
     use super::target;
     use crate::lower::Lowerer;
@@ -206,7 +206,7 @@ mod tests {
         (WordIr::new(), libs, MatchLib::cellless())
     }
 
-    fn gates(bit: &BitIr, m: sc_bit::BModuleId) -> usize {
+    fn gates(bit: &BitIr, m: craft_bit::BModuleId) -> usize {
         bit.nodes_of(m)
             .into_iter()
             .filter(|n| matches!(bit.node_kind(*n), NodeKind::And | NodeKind::Xor))

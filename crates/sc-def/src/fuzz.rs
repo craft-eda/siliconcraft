@@ -4,7 +4,7 @@
 //! never panics otherwise. The `fuzz/` crate (cargo-fuzz) and the bounded proptest runs in this
 //! module both call it.
 
-use sc_api::diag::{Diagnostic, Location};
+use craft_api::diag::{Diagnostic, Location};
 
 /// Small valid DEF snippets that cover every supported construct.
 pub const SEEDS_DEF: &[&str] = &[
@@ -142,7 +142,7 @@ fn check(diags: &[Diagnostic], len: usize) {
                 panic!("diagnostic {} has a non-span location", d.code().as_str());
             };
             assert!(
-                start <= end && sc_api::diag::text_index(*end) <= len,
+                start <= end && craft_api::diag::text_index(*end) <= len,
                 "diagnostic {} span {start}..{end} is out of bounds for length {len}",
                 d.code().as_str()
             );
@@ -163,8 +163,8 @@ pub fn def(data: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use craft_format::coverage::{Construct, Support};
     use proptest::prelude::*;
-    use sc_format::coverage::{Construct, Support};
 
     use super::*;
 

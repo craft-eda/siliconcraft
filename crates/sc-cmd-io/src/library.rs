@@ -1,21 +1,21 @@
 //! `lib.load`: loads compiled libraries into the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_db::library::{
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_db::library::{
     Domain, InputLevels, IoRole, Library, Master, OutputLevels, PinDirection, PinUse, Polarity,
     Role,
 };
-use sc_db::{DbError, LibSet, match_cells};
-use sc_kernel::Ctx;
+use craft_db::{DbError, LibSet, match_cells};
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use sc_db::checkpoint::hash::blake3_text;
-use sc_kernel::codes::NO_LIBRARY;
+use craft_db::checkpoint::hash::blake3_text;
+use craft_kernel::codes::NO_LIBRARY;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(LibLoadCmd));
     reg.add(Box::new(LibIoCellsCmd));
 }
@@ -281,19 +281,19 @@ fn class_words(m: &Master) -> String {
     match m.io.as_ref().and_then(|i| i.sub) {
         Some(s) => s.lef_words().to_owned(),
         None => match m.class {
-            sc_db::library::MasterClass::Pad => "PAD".to_owned(),
-            sc_db::library::MasterClass::Cover => "COVER".to_owned(),
+            craft_db::library::MasterClass::Pad => "PAD".to_owned(),
+            craft_db::library::MasterClass::Cover => "COVER".to_owned(),
             c => format!("{c:?}"),
         },
     }
 }
 
 /// The name of the supply pin at `index` of the master.
-fn related_name(m: &sc_db::library::Master, index: Option<u16>) -> Option<String> {
+fn related_name(m: &craft_db::library::Master, index: Option<u16>) -> Option<String> {
     m.pins.get(usize::from(index?)).map(|q| q.name.clone())
 }
 
-fn cell_out(lib: &Library, c: &sc_db::library::IoCell) -> IoCellOut {
+fn cell_out(lib: &Library, c: &craft_db::library::IoCell) -> IoCellOut {
     let m = &lib.masters[c.master];
     let um = |d: i32| f64::from(d) / f64::from(lib.dbu_per_micron);
     let io = m.io.clone().unwrap_or_default();

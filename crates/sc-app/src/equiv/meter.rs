@@ -1,8 +1,8 @@
 //! The equivalence `Meter` over a kernel job.
 
-use sc_api::diag::Diagnostic;
-use sc_equiv::budget::Meter;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_kernel::Job;
+use fc_equiv::budget::Meter;
 
 /// Stops a run when a kernel job is cancelled (`KRN0003`).
 #[derive(Debug)]

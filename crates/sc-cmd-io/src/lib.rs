@@ -25,12 +25,12 @@ mod write_spef;
 
 pub use codes::CODES;
 pub use gds::write_stream as write_gds_stream;
-pub(crate) use spef::spef_net;
+pub use spef::{WrittenNet, spef_nets};
 
 /// Adds the commands and the knobs of every format to `reg`. `tool_version` is the text of the
 /// build id, which `io.read_bookshelf` records in its synthetic library.
-pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>, tool_version: &str) {
-    use sc_api::knob::Knobs as _;
+pub fn register(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>, tool_version: &str) {
+    use craft_api::knob::Knobs as _;
 
     reg.add_knobs(sc_libbuild::LibFitKnobs::defs());
     reg.add_knobs(sc_libbuild::LibSyntheticKnobs::defs());

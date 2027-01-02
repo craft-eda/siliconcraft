@@ -8,10 +8,10 @@
 //! wire adds, scaled by the factors that bring the trees to the slews the timer has now. The
 //! change of the delay through each cell that is a load of either net, or a side input, follows.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::InstId;
 use sc_buffer::StageSink;
-use sc_core::geom::Point;
-use sc_core::id::InstId;
 use sc_timing::Scenario;
 use sc_timing::types::{El, Rf, VertexId};
 
@@ -332,7 +332,7 @@ fn loads_keep_slack(
 fn side_inputs_ok(
     env: &MoveEnv<'_>,
     s: &crate::setup::Stage,
-    in_net: sc_core::id::NetId,
+    in_net: craft_core::id::NetId,
     old: &sc_buffer::StageDetail,
     new: &sc_buffer::StageDetail,
     degrad: f64,
@@ -376,7 +376,7 @@ fn removable(env: &MoveEnv<'_>, hier: &crate::segment::Hier<'_>, inst: InstId) -
         &[inst],
         &routed,
         crate::remove::Scope::All(env.guard),
-        sc_db::InstOrigin::Repair,
+        craft_db::InstOrigin::Repair,
     );
     let r: Vec<_> = (0..g.trees()).map(|k| g.tree(k)).collect();
     !g.finish(r).trees.is_empty()
@@ -388,7 +388,7 @@ fn slews_after(
     env: &MoveEnv<'_>,
     t: &Target<'_>,
     f: &FanIn,
-    ip: sc_core::id::PinId,
+    ip: craft_core::id::PinId,
     after: f64,
 ) -> Result<Option<Vec<(Load, f64)>>, Diagnostic> {
     let calc = env.calc;

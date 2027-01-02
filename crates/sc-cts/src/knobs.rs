@@ -1,6 +1,6 @@
 //! The knobs of clock tree building, registered by `sc-app`.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of clock tree synthesis.
     pub struct CtsKnobs in "cts" {
         /// The buffers clock tree synthesis may insert, as library cell names. The library marks
@@ -30,7 +30,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the leaf clusters of clock tree synthesis.
     pub struct CtsClusterKnobs in "cts.cluster" {
         /// The most sinks of a leaf cluster.
@@ -41,7 +41,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of clock tree refinement.
     pub struct CtsRefineKnobs in "cts.refine" {
         /// How far below the latest latency the model predicts for a pass of sizing for latency
@@ -76,7 +76,7 @@ sc_api::knobs! {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::Knobs;
+    use craft_api::knob::Knobs;
 
     use super::*;
 

@@ -8,20 +8,20 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::turn_rect;
-use sc_core::id::{IoPinId, NetId};
-use sc_db::{Design, PlaceStatus};
-use sc_format::IO0002;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::turn_rect;
+use craft_core::id::{IoPinId, NetId};
+use craft_db::{Design, PlaceStatus};
+use craft_format::IO0002;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use sc_route::groute::{GROUTE, Groute};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteGuidesCmd));
 }
 

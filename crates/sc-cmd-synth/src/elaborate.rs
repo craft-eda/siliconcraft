@@ -1,35 +1,35 @@
 //! `elaborate`: the slang worker, the exchange check and the lowering to the Word IR, or
-//! `sc-astli` in place of the three (`astli.rs`).
+//! `craft-astli` in place of the three (`astli.rs`).
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::{Fact, FrameFacts};
-use sc_api::knob::Knobs;
-use sc_frontend::SvReader;
-use sc_frontend::cells::parameter_twice;
-use sc_frontend::codes::{BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
-use sc_frontend::elab_bundle::ElabBundle;
-use sc_frontend::lower::{BlackBox, LowerOptions, Lowered, lower_black_boxes};
-use sc_frontend::rtl::{RTL, Rtl};
-use sc_frontend::slang;
-use sc_frontend::vhdl::VhdlOptions;
-use sc_kernel::Ctx;
-use sc_pass::{run_pass, run_pass_at};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::{Fact, FrameFacts};
+use craft_api::knob::Knobs;
+use craft_frontend::SvReader;
+use craft_frontend::cells::parameter_twice;
+use craft_frontend::codes::{BLACK_BOX_ENTRY, NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use craft_frontend::elab_bundle::ElabBundle;
+use craft_frontend::lower::{BlackBox, LowerOptions, Lowered, lower_black_boxes};
+use craft_frontend::rtl::{RTL, Rtl};
+use craft_frontend::slang;
+use craft_frontend::vhdl::VhdlOptions;
+use craft_kernel::Ctx;
+use craft_pass::{run_pass, run_pass_at};
+use craft_word::{VerifyOptions, WordKnobs, verify};
+use craft_worker::WorkerEnv;
 use sc_synth::{
     Canonicalize, FfExtract, Gvn, MarkArrayReads, ResourceShare, WidthReduce, WordPassKnobs,
     WordRefinement, WordSubject,
 };
-use sc_word::{VerifyOptions, WordKnobs, verify};
-use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ElaborateCmd));
 }
 
@@ -91,7 +91,7 @@ type Checked = (Vec<(String, String)>, Vec<BlackBox>);
 ///
 /// # Errors
 /// `RTL0010` when it has none.
-pub(super) fn sources(design: &sc_db::Design) -> Result<&Rtl, Diagnostic> {
+pub(super) fn sources(design: &craft_db::Design) -> Result<&Rtl, Diagnostic> {
     design.ext::<Rtl>(&RTL).ok_or_else(|| {
         let message = "the design holds no RTL sources: run `read` first";
         Diagnostic::new(NO_RTL, message)
@@ -199,11 +199,12 @@ elaborate -top mac4 -label elaborate
         let rtl = sources(design)?;
         let job = ctx.env.job.clone();
         if rtl.has_sv() && SvReader::from_knobs(&ctx.env.knobs)? == SvReader::Astli {
-            let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
+            let options =
+                craft_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
             // The request that the slang worker would get: `equiv.frontend` reads the RTL from it.
             let bundle = slang::request(rtl, &p.top, &params, &options);
             job.check()?;
-            let library = sc_astli::Library {
+            let library = craft_astli::Library {
                 libs: design.libs.as_deref(),
                 black_boxes: &black_boxes,
             };
@@ -213,9 +214,9 @@ elaborate -top mac4 -label elaborate
         let wenv = WorkerEnv::of(&ctx.env)?;
         let (bundle, done) = if rtl.is_mixed() {
             let slang_opts =
-                sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
+                craft_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
             let vhdl_opts = VhdlOptions::from_knobs(&ctx.env.knobs)?;
-            match sc_frontend::mixed::elaborate(
+            match craft_frontend::mixed::elaborate(
                 &wenv,
                 rtl,
                 &p.top,
@@ -227,7 +228,8 @@ elaborate -top mac4 -label elaborate
                 Err(d) => (Vec::new(), Err(d)),
             }
         } else {
-            let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
+            let options =
+                craft_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
             let bundle = slang::request(rtl, &p.top, &params, &options);
             let done = slang::elaborate_bundle(&wenv, bundle.clone());
             (bundle, done)
@@ -242,8 +244,8 @@ elaborate -top mac4 -label elaborate
 
 /// The number of module instances in `modules`.
 /// The output of `elaborate` holds no op that a later pass makes: `Stage::Elaborate` (`macc`).
-fn check_elaborated(ir: &sc_word::WordIr) -> Result<(), Diagnostic> {
-    match sc_word::check_stage(ir, sc_word::Stage::Elaborate)
+fn check_elaborated(ir: &craft_word::WordIr) -> Result<(), Diagnostic> {
+    match craft_word::check_stage(ir, craft_word::Stage::Elaborate)
         .into_iter()
         .next()
     {
@@ -252,13 +254,13 @@ fn check_elaborated(ir: &sc_word::WordIr) -> Result<(), Diagnostic> {
     }
 }
 
-fn instance_ops(ir: &sc_word::WordIr, modules: &[sc_word::WModuleId]) -> usize {
+fn instance_ops(ir: &craft_word::WordIr, modules: &[craft_word::WModuleId]) -> usize {
     modules
         .iter()
         .map(|m| {
             ir.ops_of(*m)
                 .into_iter()
-                .filter(|o| ir.op_kind(*o) == sc_word::OpKind::Inst)
+                .filter(|o| ir.op_kind(*o) == craft_word::OpKind::Inst)
                 .count()
         })
         .sum()
@@ -327,7 +329,7 @@ pub(super) fn finish_word(
     // The hold multiplexers and constant reset branches become register controls, checked by
     // the runner against the Word IR of the frontend, before the copy is frozen.
     let mut word = lowered.ir;
-    sc_frontend::lower::anchor_undefs(&mut word);
+    craft_frontend::lower::anchor_undefs(&mut word);
     let mut subject = WordSubject {
         ir: word,
         regions: design.dp_regions.clone(),
@@ -336,21 +338,9 @@ pub(super) fn finish_word(
     // The passes run in the order of the step's pipeline, or of the default one.
     // A pass with a switch (`synth.word.*`) is in the default list only while its knob is on.
     let switches = WordPassKnobs::from_values(&ctx.env.knobs)?;
-    let mut default = vec![
-        MarkArrayReads::META.name,
-        FfExtract::META.name,
-        WidthReduce::META.name,
-    ];
-    if switches.gvn {
-        default.push(Gvn::META.name);
-    }
-    if switches.canonicalize {
-        default.push(Canonicalize::META.name);
-    }
-    if switches.resource_share {
-        default.push(ResourceShare::META.name);
-    }
-    let plan = ctx.env.pipeline_plan(&default);
+    let plan = ctx
+        .env
+        .pipeline_plan_or(crate::pipelines::ELABORATE.default_plan_for(&ctx.env.knobs));
     for (at, named) in plan.passes.iter().enumerate() {
         match named.name.as_str() {
             n if n == MarkArrayReads::META.name => {
@@ -414,34 +404,7 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "narrowing the ops"));
                 }
-                let c = &narrow.counts;
-                for (name, v) in [
-                    ("divisions", f64::from(c.stats.divisions)),
-                    (
-                        "dividend_bits",
-                        f64::from(u32::try_from(c.stats.dividend_bits).unwrap_or(u32::MAX)),
-                    ),
-                    (
-                        "bits",
-                        f64::from(u32::try_from(c.stats.bits).unwrap_or(u32::MAX)),
-                    ),
-                    ("visited", f64::from(c.visited)),
-                    ("cyclic", f64::from(c.cyclic)),
-                    ("added", f64::from(c.added)),
-                    ("killed", f64::from(c.killed)),
-                    ("arith_removed", f64::from(c.arith_removed())),
-                ] {
-                    ctx.env
-                        .events
-                        .metric(None, &format!("elaborate.width_reduce.{name}"), v);
-                }
-                for rule in sc_word::NarrowRule::ALL {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.width_reduce.rule.{}", rule.name()),
-                        f64::from(c.stats.count(*rule)),
-                    );
-                }
+                crate::word_counts::width_reduce(&mut ctx.env, ("elaborate", 0), &narrow);
             }
             n if n == Gvn::META.name => {
                 // Equal values of a module become one value, checked by the runner like the passes before.
@@ -452,59 +415,17 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "numbering the values"));
                 }
-                for (name, v) in [
-                    ("numbered", numbering.counts.numbered),
-                    ("merged", numbering.counts.merged),
-                    ("cyclic", numbering.counts.cyclic),
-                    ("tree_cuts", numbering.counts.tree_cuts),
-                ] {
-                    ctx.env
-                        .events
-                        .metric(None, &format!("elaborate.gvn.{name}"), f64::from(v));
-                }
+                crate::word_counts::gvn(&mut ctx.env, ("elaborate", 0), &numbering);
             }
             n if n == Canonicalize::META.name => {
                 // Constants fold and every op takes its canonical form, checked by the runner like the
                 // passes before.
-                let rules = switches.compare_rules;
-                let mut canon = Canonicalize::with(
-                    sc_word::FoldOpts::default()
-                        .with(sc_word::FoldFlag::Arms, switches.arm_specialise)
-                        .with(sc_word::FoldFlag::Decoders, rules)
-                        .with(sc_word::FoldFlag::MinMax, rules)
-                        .with(sc_word::FoldFlag::SubCompare, rules)
-                        .with(sc_word::FoldFlag::AddEq, rules)
-                        .with(sc_word::FoldFlag::AddEqShared, switches.add_eq_shared)
-                        .with(sc_word::FoldFlag::AddUlt, rules)
-                        .with(sc_word::FoldFlag::NoUndefArm, !switches.canonicalize_undef),
-                );
+                let mut canon = canonicalize_of(&switches);
                 if let Err(e) = run_pass(&mut ctx.env, &mut canon, &mut subject, &WordRefinement) {
                     diags.push(e);
                     return Err(fail(ctx, diags, "canonicalizing the ops"));
                 }
-                let c = &canon.counts;
-                for (name, v) in [
-                    ("arm_over_budget", c.stats.arm_over_budget),
-                    ("visited", c.stats.visited),
-                    ("cyclic", c.stats.cyclic),
-                    ("added", c.added),
-                    ("killed", c.killed),
-                    ("arith_removed", c.arith_removed()),
-                    ("over_budget", u32::from(c.stats.over_budget)),
-                ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.canonicalize.{name}"),
-                        f64::from(v),
-                    );
-                }
-                for rule in sc_word::Rule::ALL {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.canonicalize.rule.{}", rule.name()),
-                        f64::from(c.stats.count(*rule)),
-                    );
-                }
+                crate::word_counts::canonicalize(&mut ctx.env, ("elaborate", 0), &canon);
             }
             n if n == ResourceShare::META.name => {
                 // Operators that are never observed together become one, each exclusion proved
@@ -514,31 +435,7 @@ pub(super) fn finish_word(
                     diags.push(e);
                     return Err(fail(ctx, diags, "sharing the exclusive operators"));
                 }
-                let c = &share.counts;
-                for (name, v) in [
-                    ("candidates", c.candidates),
-                    ("shared", c.shared),
-                    ("clusters", c.clusters),
-                    ("muxes", c.muxes),
-                    ("proofs", c.proofs),
-                    ("overlapping", c.overlapping),
-                    ("open", c.open),
-                    ("loops", c.loops),
-                    ("no_gain", c.no_gain),
-                    ("signed", c.signed),
-                    ("over_budget", c.over_budget),
-                ] {
-                    ctx.env.events.metric(
-                        None,
-                        &format!("elaborate.resource_share.{name}"),
-                        f64::from(v),
-                    );
-                }
-                ctx.env.events.metric(
-                    None,
-                    "elaborate.resource_share.saved",
-                    f64::from(u32::try_from(c.saved.max(0)).unwrap_or(u32::MAX)),
-                );
+                crate::word_counts::resource_share(&mut ctx.env, ("elaborate", 0), &share);
             }
             _ => {}
         }
@@ -551,7 +448,7 @@ pub(super) fn finish_word(
         // one value with two or more constants, where the gate count of a split wins.
         let (mut groups, mut shared) = (0u32, 0u32);
         for m in modules.iter().filter(|m| !ir.is_library(**m)) {
-            for g in sc_word::decoder_groups(&ir, &ir.ops_of(*m)) {
+            for g in craft_word::decoder_groups(&ir, &ir.ops_of(*m)) {
                 groups += 1;
                 shared += u32::from(g.shared());
             }
@@ -582,7 +479,7 @@ pub(super) fn finish_word(
     // The module made for a later parameter set of a definition is a module of that definition:
     // the parameter-set link says so, and no reader takes it from the name. The links of this
     // run replace those of an earlier one (they name the modules of the old Word IR).
-    let old_record = design.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let old_record = design.ext::<craft_db::HierRecord>(&craft_db::HIER);
     let record = (old_record.is_some() || !lowered.parameter_sets.is_empty()).then(|| {
         old_record
             .cloned()
@@ -606,7 +503,7 @@ pub(super) fn finish_word(
     t.remove_extension(&sc_synth::CLOCK_GATING);
     t.remove_extension(&sc_synth::RELAX_AREA);
     t.remove_extension(&sc_synth::TREE_ARRIVAL);
-    t.remove_extension(&sc_word::UNDEF_RECORDS);
+    t.remove_extension(&craft_word::UNDEF_RECORDS);
     let _ = t.commit("elaborate");
     for d in diags {
         ctx.env.emit(d);
@@ -672,7 +569,7 @@ fn entries(list: &[BlackBoxParam], names: ModuleNames) -> Result<Vec<BlackBox>, 
 fn name_values(
     texts: &[String],
     what: &str,
-    code: sc_api::diag::Code,
+    code: craft_api::diag::Code,
 ) -> Result<Vec<(String, String)>, Diagnostic> {
     let mut out = Vec::with_capacity(texts.len());
     for o in texts {
@@ -698,15 +595,35 @@ pub(super) fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
+/// The pass `canonicalize` with the rules that the switches of `synth.word` choose: the one
+/// place that makes it, for `elaborate` and for the second instance in the stage `lower`.
+pub(crate) fn canonicalize_of(switches: &WordPassKnobs) -> Canonicalize {
+    let rules = switches.compare_rules;
+    Canonicalize::with(
+        craft_word::FoldOpts::default()
+            .with(craft_word::FoldFlag::Arms, switches.arm_specialise)
+            .with(craft_word::FoldFlag::Decoders, rules)
+            .with(craft_word::FoldFlag::MinMax, rules)
+            .with(craft_word::FoldFlag::SubCompare, rules)
+            .with(craft_word::FoldFlag::AddEq, rules)
+            .with(craft_word::FoldFlag::AddEqShared, switches.add_eq_shared)
+            .with(craft_word::FoldFlag::AddUlt, rules)
+            .with(
+                craft_word::FoldFlag::NoUndefArm,
+                !switches.canonicalize_undef,
+            ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
-    use sc_db::Db;
-    use sc_frontend::exchange::build::ExBuilder;
-    use sc_frontend::{FrontendKnobs, SlangKnobs};
-    use sc_kernel::{Ctx, Job};
-    use sc_word::{Role, WORD, WORD_GOLDEN, WordIr, WordKnobs};
+    use craft_db::Db;
+    use craft_frontend::exchange::build::ExBuilder;
+    use craft_frontend::{FrontendKnobs, SlangKnobs};
+    use craft_kernel::{Ctx, Job};
+    use craft_word::{Role, WORD, WORD_GOLDEN, WordIr, WordKnobs};
 
     use super::*;
 
@@ -720,7 +637,7 @@ mod tests {
             .chain(sc_synth::SynthKnobs::defs())
             .chain(sc_synth::RunSelfCheck::defs())
             .chain(sc_synth::WordPassKnobs::defs())
-            .chain(sc_sat::SatKnobs::defs())
+            .chain(craft_sat::SatKnobs::defs())
         {
             c.env.knobs.insert(d.name, d.default);
         }
@@ -781,7 +698,7 @@ mod tests {
         let mut c = ctx();
         finish(&mut c, exchange_of(&["a", "a"]), b"bundle", &[], &|| Ok(())).unwrap();
         let first = c.db.snapshot().design;
-        let rec = first.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        let rec = first.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
         assert_eq!(rec.parameter_sets(), [("a_1", "a")]);
         assert_eq!(rec.definition("a_1"), "a");
         finish(&mut c, exchange_of(&["a", "a_1"]), b"bundle", &[], &|| {
@@ -789,7 +706,7 @@ mod tests {
         })
         .unwrap();
         let second = c.db.snapshot().design;
-        let rec = second.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+        let rec = second.ext::<craft_db::HierRecord>(&craft_db::HIER).unwrap();
         assert!(
             rec.parameter_sets().is_empty(),
             "{:?}",
@@ -930,14 +847,14 @@ mod tests {
 
     #[test]
     fn elaborate_refuses_an_op_that_a_later_pass_makes() {
-        use sc_word::{Ext, MaccTerm, OpSpec};
+        use craft_word::{Ext, MaccTerm, OpSpec};
         let mut ir = WordIr::new();
         let m = ir.add_module("top").unwrap();
         let mut input = |name| {
             let op = ir
                 .add_op(m, OpSpec::Input { name, width: 4 }, None, None)
                 .unwrap();
-            sc_word::ValueId::new(ir.op_results(op).start)
+            craft_word::ValueId::new(ir.op_results(op).start)
         };
         let (a, b) = (input("a"), input("b"));
         assert!(check_elaborated(&ir).is_ok());
@@ -959,7 +876,7 @@ mod tests {
         )
         .unwrap();
         let d = check_elaborated(&ir).unwrap_err();
-        assert_eq!(*d.code(), sc_word::codes::WRD0140);
+        assert_eq!(*d.code(), craft_word::codes::WRD0140);
         assert!(d.message.contains("macc"), "{}", d.message);
     }
 
@@ -1009,13 +926,13 @@ mod tests {
         let mut c = ctx();
         // The records of an earlier run name ops of the old design.
         let mut t = c.db.begin();
-        t.set_extension(Arc::new(sc_word::UndefRecords::default()))
+        t.set_extension(Arc::new(craft_word::UndefRecords::default()))
             .unwrap();
         let _ = t.commit("old records");
         finish(&mut c, with_undefs(), b"bundle", &[], &|| Ok(())).unwrap();
         let d = c.db.snapshot().design;
         assert!(
-            d.ext::<sc_word::UndefRecords>(&sc_word::UNDEF_RECORDS)
+            d.ext::<craft_word::UndefRecords>(&craft_word::UNDEF_RECORDS)
                 .is_none()
         );
         let work = d.ext::<WordIr>(&WORD).unwrap();
@@ -1025,7 +942,7 @@ mod tests {
             let mut bases = Vec::new();
             for op in work.ops_of(m) {
                 let anchor = work.op_anchor(op);
-                if work.op_kind(op) == sc_word::OpKind::Undef {
+                if work.op_kind(op) == craft_word::OpKind::Undef {
                     undefs += 1;
                     bases.push(anchor.expect("a live undef has an anchor").base);
                 } else {
@@ -1177,7 +1094,7 @@ mod tests {
     /// The files under `crates/*/src` whose shipped code makes or names the frozen copy of the
     /// Word IR (`.golden()`, `Role::Golden` or `WORD_GOLDEN`), in sorted order. Such a use can
     /// be a write however it is split over lines or wrapped in a helper, so every use counts.
-    /// The checkpoint loader of `sc-word` is outside it, and so is the entry that lists the
+    /// The checkpoint loader of `craft-word` is outside it, and so is the entry that lists the
     /// definition in the section registry of `sc-app`.
     fn golden_users(root: &std::path::Path, tokens: &[&str]) -> Vec<String> {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1208,11 +1125,11 @@ mod tests {
         let mut hits = Vec::new();
         for f in files {
             let rel = f.strip_prefix(root).unwrap().display().to_string();
-            if rel.starts_with("crates/sc-word/src/") {
+            if rel.starts_with("crates/craft-word/src/") {
                 continue;
             }
             let text = std::fs::read_to_string(&f).unwrap();
-            let code = without_test_items(&code_of(&text)).replace("&sc_word::WORD_GOLDEN,", "");
+            let code = without_test_items(&code_of(&text)).replace("&craft_word::WORD_GOLDEN,", "");
             if tokens.iter().any(|t| code.contains(t)) {
                 hits.push(rel);
             }
@@ -1279,7 +1196,7 @@ mod tests {
         let snap = c.db.snapshot();
         let rec = snap
             .design
-            .ext::<ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+            .ext::<ElabBundle>(&craft_frontend::elab_bundle::ELAB_BUNDLE)
             .unwrap();
         assert_eq!(rec.bytes(), bundle);
     }

@@ -46,7 +46,7 @@ fn build(
     lib: &str,
     tech: &str,
     cell: &str,
-) -> Result<sc_libbuild::Built, Vec<sc_api::diag::Diagnostic>> {
+) -> Result<sc_libbuild::Built, Vec<craft_api::diag::Diagnostic>> {
     build_files(
         &d.join(lib),
         &d.join(tech),

@@ -1,5 +1,5 @@
 // Procedures next to the Word IR that the lowering makes of them. The source and the ops are
-// copied from the recorded fixtures `crates/sc-frontend/tests/rtl/comb_if_case.sv` with
+// copied from the recorded fixtures `crates/craft-frontend/tests/rtl/comb_if_case.sv` with
 // `tests/word/comb_if_case.word`, and `ff_async_reset.sv` with `ff_async_reset.word`. Left out: the `loc` suffixes, the `output`
 // ops, and the other procedures of each fixture (so value numbers have gaps; the second register
 // of `ff_async_reset` is one of them). The server renders the first example with all ops, so the figure

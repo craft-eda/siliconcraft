@@ -1,12 +1,12 @@
 //! Concrete input name-map layouts, with cold `RandomState` outside the test harness.
-use sc_core::id::LibCellId;
-use sc_db::library::PinDirection;
+use craft_core::id::LibCellId;
+use craft_db::library::PinDirection;
 use std::alloc::Layout;
 use std::collections::HashMap;
 use std::mem::{align_of, size_of};
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
 type PinMap<'a> = HashMap<&'a str, (u16, PinDirection)>;
 type MasterMap<'a> = HashMap<LibCellId, PinMap<'a>>;
@@ -31,7 +31,7 @@ fn predicted<K, V>(entries: usize, group: usize) -> usize {
         .size()
 }
 fn evidence<K: Eq + std::hash::Hash, V>(n: usize, entry: impl Fn(usize) -> (K, V)) -> usize {
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let mut map = HashMap::new();
         map.try_reserve(n)
             .unwrap_or_else(|e| panic!("fixture construction: {e:?}"));
@@ -51,14 +51,14 @@ fn evidence<K: Eq + std::hash::Hash, V>(n: usize, entry: impl Fn(usize) -> (K, V
     );
     assert!(
         seen.peak_bytes
-            <= sc_db::accounting::fresh_hash_map_layout::<K, V>(n)
+            <= craft_db::accounting::fresh_hash_map_layout::<K, V>(n)
                 .unwrap_or_else(|e| panic!("fixture construction: {e:?}"))
                 .size()
     );
     seen.peak_bytes
 }
 fn vector<T>(n: usize) {
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let mut v = Vec::<T>::new();
         v.try_reserve_exact(n)
             .unwrap_or_else(|e| panic!("fixture construction: {e:?}"));
@@ -70,7 +70,7 @@ fn vector<T>(n: usize) {
     assert_eq!(seen.live_bytes, 0);
     assert_eq!(
         seen.peak_bytes,
-        sc_db::accounting::fresh_vec_layout::<T>(n)
+        craft_db::accounting::fresh_vec_layout::<T>(n)
             .unwrap_or_else(|e| panic!("fixture construction: {e:?}"))
             .size()
     );
@@ -80,7 +80,7 @@ fn main() {
         println!("input_layout_evidence: test");
         return;
     }
-    let ((), cold) = sc_alloc_probe::measure_peak(|| drop(MasterMap::new()));
+    let ((), cold) = craft_alloc_probe::measure_peak(|| drop(MasterMap::new()));
     assert!(cold.valid);
     assert_eq!(cold.peak_bytes, 0);
     assert_eq!(cold.live_bytes, 0);

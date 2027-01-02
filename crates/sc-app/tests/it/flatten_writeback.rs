@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_cmd_base::BuildId;
+use craft_core::id::{InstId, NetId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
+use craft_kernel::Ctx;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_core::id::{InstId, NetId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
-use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ fn file(path: &Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -55,12 +55,15 @@ fn registry() -> Arc<Registry> {
 
 fn ctx(reg: &Registry) -> Ctx {
     let mut c = Ctx::new(Db::new());
-    let mut knobs = sc_api::knob::KnobValues::new();
+    let mut knobs = craft_api::knob::KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     t.set_libs(sky130().clone()).unwrap();
@@ -114,9 +117,9 @@ fn read_flat(reg: &Registry, file: &Path) -> Ctx {
 /// Every module of the design as text lines: cells with their masters and connected pins,
 /// nets with bit and constant, ports and buses, kept modules included.
 fn view(d: &Design) -> BTreeMap<String, Vec<String>> {
-    sc_db::view::view(
+    craft_db::view::view(
         d,
-        sc_db::view::ViewOpts {
+        craft_db::view::ViewOpts {
             sorted: true,
             // The reader adds every pin of a cell; a cell added by hand has the pins it was
             // given. An unconnected pin is not written.
@@ -174,7 +177,7 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
     let buf2 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_2").unwrap());
     let top = flat.top.unwrap();
     let mut t = c.db.begin();
-    let s1 = sc_db::TopScopes::of(&flat).by_path()["p0/s1"];
+    let s1 = craft_db::TopScopes::of(&flat).by_path()["p0/s1"];
     let w = t.add_net(s1, "w", top).unwrap();
     let buf = t.add_inst(s1, "buf", top, buf1).unwrap();
     let pin = t.add_pin(buf, "A").unwrap();
@@ -190,7 +193,7 @@ fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
         .unwrap();
     t.connect(d_pin, Some(w)).unwrap();
     t.set_master(find_cell("p1/s0/b0"), buf2).unwrap();
-    let spare = t.add_net(sc_db::ROOT_SCOPE, "spare", top).unwrap();
+    let spare = t.add_net(craft_db::ROOT_SCOPE, "spare", top).unwrap();
     let port = t.add_port(top, "spare", None, PortDir::Input).unwrap();
     t.connect_port(port, Some(spare)).unwrap();
     let _ = t.commit("edit");
@@ -337,7 +340,7 @@ fn the_bytes_of_the_recorded_hierarchy_after_a_buffer_in_a_block_are_pinned() {
         .map(NetId::new)
         .unwrap();
     let mut t = c.db.begin();
-    let at = sc_db::TopScopes::of(&flat).by_path()["p0/s1"];
+    let at = craft_db::TopScopes::of(&flat).by_path()["p0/s1"];
     let w = t.add_net(at, "w", top).unwrap();
     let buf = t.add_inst(at, "buf", top, buf1).unwrap();
     let pin = t.add_pin(buf, "A").unwrap();

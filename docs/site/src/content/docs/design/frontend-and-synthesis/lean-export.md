@@ -3,7 +3,7 @@ title: Lean export
 description: The shallow embedding of the Word IR in Lean 4, its trusted parts, what it refuses and how the semantics is held equal to the reference evaluator.
 ---
 
-The Lean export turns the frozen Word IR into a Lean 4 file, so that a proof about an RTL design can start from the same circuit that synthesis starts from. `io.write_word` writes the frozen Word IR as `.sw` text, and `io.write_lean` writes the Lean file. The exporter is the crate [sc-word-lean](/crates/sc-word-lean/). The format of the input is on [Word IR text](/formats/word-text/) and its meaning on [Word IR](/design/frontend-and-synthesis/word-ir/).
+The Lean export turns the frozen Word IR into a Lean 4 file, so that a proof about an RTL design can start from the same circuit that synthesis starts from. `io.write_word` writes the frozen Word IR as `.sw` text, and `io.write_lean` writes the Lean file. The exporter is the crate [craft-lean](/crates/craft-lean/). The format of the input is on [Word IR text](/formats/word-text/) and its meaning on [Word IR](/design/frontend-and-synthesis/word-ir/).
 
 ```mermaid
 flowchart TD
@@ -61,7 +61,7 @@ A proof over the export rests on:
 4. **The Lean kernel**, which checks every proof term.
 5. **For a proof that uses `bv_decide`, the axioms that tactic adds.** It trusts the code generator and adds axioms that assert the result [@lean4-tactics]. Such a proof is weaker than one by `simp`, `omega` or `decide` alone, and a user who needs the weaker base can avoid the tactic.
 
-The non-test code of the exporter does not use the evaluators of `sc-word`. It reads the format page independently, so an error in the evaluator and an error in the exporter are not the same error.
+The non-test code of the exporter does not use the evaluators of `craft-word`. It reads the format page independently, so an error in the evaluator and an error in the exporter are not the same error.
 
 ## Evidence
 

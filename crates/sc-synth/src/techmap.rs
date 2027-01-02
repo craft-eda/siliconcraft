@@ -1,7 +1,7 @@
 //! `techmap`: the Bit IR mapped to library cells and written as the netlist, as a pass that
 //! changes the IR.
 //!
-//! [`Techmap`] is a [`sc_pass::Transition`] from a [`BitSubject`] to a [`NetlistSubject`]. The
+//! [`Techmap`] is a [`craft_pass::Transition`] from a [`BitSubject`] to a [`NetlistSubject`]. The
 //! pass borrows the database of the command for the run and never takes it: it maps
 //! ([`map_design_live`]) and writes the netlist and the literal table of the cover into one
 //! transaction that it holds open. The result handed to the runner is a frozen view of the
@@ -26,15 +26,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_bit::BitIr;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_bit::BitIr;
+use craft_db::{Db, LibSet, Snapshot, Txn};
+use craft_kernel::{Env, fail_in, split_failure};
+use craft_pass::{
+    Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition,
+};
+use craft_sat::SatKnobs;
 use sc_check::CheckKnobs;
-use sc_db::{Db, LibSet, Snapshot, Txn};
-use sc_kernel::{Env, fail_in, split_failure};
-use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, PassMeta, SubjectCodes, Transition};
-use sc_sat::SatKnobs;
 
 use crate::check::check_opts;
 use crate::codes::{SYN0001, SYN0002, SYN0005, SYN0006, SYN0546, SYN1602};

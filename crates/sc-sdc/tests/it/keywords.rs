@@ -2,7 +2,7 @@
 //! the same context, and every row has an inventory entry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_format::coverage::{EXTRA, parse_inventory, report};
+use craft_format::coverage::{EXTRA, parse_inventory, report};
 
 #[test]
 fn the_inventory_and_the_table_match() {

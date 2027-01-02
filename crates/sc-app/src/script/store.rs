@@ -1,9 +1,9 @@
 //! The step store of a script session: it keeps no checkpoint.
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::FactSet;
-use sc_db::Db;
-use sc_db::checkpoint::CheckpointHash;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::FactSet;
+use craft_db::Db;
+use craft_db::checkpoint::CheckpointHash;
 
 use crate::codes;
 use crate::flow::StepPath;

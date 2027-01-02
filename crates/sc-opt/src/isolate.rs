@@ -17,12 +17,12 @@
 //! what the caller does for it. Work: one order and cut of the non-critical sinks and one stage
 //! estimate per cluster, on one thread, in proportion to the leaves of the net.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use sc_buffer::choose::{Stage, by_area, largest, pick};
 use sc_buffer::cluster::{Cx, centroid};
 use sc_buffer::vg::{Node, Solution};
 use sc_buffer::{Src, StageSink, Term};
-use sc_core::geom::Point;
 use sc_steiner::Lut;
 
 use crate::rebuffer::Case;

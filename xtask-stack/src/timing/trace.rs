@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
-use sc_db::{Design, MasterRef};
+use craft_db::{Design, MasterRef};
 use serde::{Deserialize, Serialize};
 
 use super::design::Rng;
@@ -174,9 +174,10 @@ pub fn generate(d: &Design, seed: u64, steps: usize) -> Result<Trace> {
         bail!("the design has no combinational instance");
     }
     // The cells of each family, in library order.
-    let mut family: HashMap<sc_core::id::FamilyId, Vec<sc_core::id::LibCellId>> = HashMap::new();
+    let mut family: HashMap<craft_core::id::FamilyId, Vec<craft_core::id::LibCellId>> =
+        HashMap::new();
     for c in 0..libs.cell_count() {
-        let id = sc_core::id::LibCellId::new(c);
+        let id = craft_core::id::LibCellId::new(c);
         if let Some(f) = libs.master(id).family
             && !libs.master(id).dont_use
         {
@@ -201,10 +202,9 @@ pub fn generate(d: &Design, seed: u64, steps: usize) -> Result<Trace> {
             return false;
         };
         let port = d.names.get(d.pins.port.get(p).raw());
-        libs.master(c)
-            .pins
-            .iter()
-            .any(|m| m.name == **port && m.direction == sc_db::library::model::PinDirection::Output)
+        libs.master(c).pins.iter().any(|m| {
+            m.name == **port && m.direction == craft_db::library::model::PinDirection::Output
+        })
     };
     let mut rng = Rng(seed);
     // The pin the walk of a query ends at, from the first output pin of `inst`.

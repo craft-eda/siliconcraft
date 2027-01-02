@@ -1,6 +1,6 @@
 //! The cell definitions of Clause 7 (Task 6a).
 
-use sc_api::diag::Severity;
+use craft_api::diag::Severity;
 use sc_upf::CommandKind;
 use sc_upf::model::{
     CellDef, ClampType, IsolationLocation, Level, NoEnable, ShiftDirection, ShifterLocation,

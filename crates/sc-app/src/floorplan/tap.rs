@@ -1,15 +1,15 @@
 //! `floorplan.tapcells`: well tap cells and end caps along the rows.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::{MasterRef, PlaceStatus};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_floorplan::tap::{TapCover, TapParams, tapcells};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(TapCellsCmd));
 }
 
@@ -119,7 +119,12 @@ floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 
         let mut t = ctx.db.begin();
         let applied = (|| {
             for i in &plan.insts {
-                let id = t.add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(i.cell))?;
+                let id = t.add_inst(
+                    craft_db::ROOT_SCOPE,
+                    &i.name,
+                    top,
+                    MasterRef::LibCell(i.cell),
+                )?;
                 t.place(id, i.at, i.orient, PlaceStatus::Fixed)?;
             }
             if plan.taps > 0
@@ -127,7 +132,7 @@ floorplan.tapcells -tap_master sky130_fd_sc_hd__tapvpwrvgnd_1 -distance_um 14.0 
             {
                 t.set_extension(std::sync::Arc::new(rec))?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

@@ -38,7 +38,7 @@
     reason = "bins and coordinates of a raster have short names"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_tiles::{TileId, World};
 
 use super::index::Cell;
@@ -102,7 +102,7 @@ pub(crate) fn concat<T: Copy + Send + Sync>(parts: &[Vec<T>]) -> Vec<T> {
     for p in parts {
         bounds.push(bounds[bounds.len() - 1] + p.len());
     }
-    sc_kernel::map_range(bounds[bounds.len() - 1], |i| {
+    craft_kernel::map_range(bounds[bounds.len() - 1], |i| {
         let k = bounds.partition_point(|&b| b <= i) - 1;
         parts[k][i - bounds[k]]
     })
@@ -113,7 +113,7 @@ fn map_chunks<T: Sync, R: Copy + Send + Sync>(
     v: &[T],
     f: impl Fn(&[T]) -> Vec<R> + Sync,
 ) -> Vec<R> {
-    let parts = sc_kernel::map_range(v.len().div_ceil(MERGE_RANGE), |c| {
+    let parts = craft_kernel::map_range(v.len().div_ceil(MERGE_RANGE), |c| {
         f(&v[c * MERGE_RANGE..v.len().min((c + 1) * MERGE_RANGE)])
     });
     concat(&parts)
@@ -123,7 +123,7 @@ fn map_chunks<T: Sync, R: Copy + Send + Sync>(
 /// cut where the key changes, so the result is the same at any thread count.
 fn add_runs(sorted: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let bounds = cuts(sorted.len(), |i| sorted[i - 1].0 == sorted[i].0);
-    let parts = sc_kernel::map_range(bounds.len() - 1, |r| {
+    let parts = craft_kernel::map_range(bounds.len() - 1, |r| {
         let mut out: Vec<(u64, u64)> = Vec::new();
         for &(k, c) in &sorted[bounds[r]..bounds[r + 1]] {
             match out.last_mut() {
@@ -151,11 +151,11 @@ fn merge_sorted(raw: &[Raw]) -> Vec<Raw> {
 /// on ranges of the sorted entries that are cut where the key changes, so no key is in two ranges
 /// and the ranges join in order: the result is the same at any thread count.
 fn merge(mut raw: Vec<Raw>) -> Vec<Raw> {
-    sc_kernel::sort_by_key(&mut raw, |e| (e.0, e.1));
+    craft_kernel::sort_by_key(&mut raw, |e| (e.0, e.1));
     let bounds = cuts(raw.len(), |i| {
         raw[i - 1].0 == raw[i].0 && raw[i - 1].1 == raw[i].1
     });
-    let parts = sc_kernel::map_range(bounds.len() - 1, |i| {
+    let parts = craft_kernel::map_range(bounds.len() - 1, |i| {
         merge_sorted(&raw[bounds[i]..bounds[i + 1]])
     });
     concat(&parts)
@@ -164,7 +164,7 @@ fn merge(mut raw: Vec<Raw>) -> Vec<Raw> {
 /// A level laid out as arrays from its merged entries, in parallel chunks: the bins where the bin
 /// changes and their starts, and the entries.
 fn level_of(merged: &[Raw]) -> Level {
-    let parts = sc_kernel::map_range(merged.len().div_ceil(MERGE_RANGE), |c| {
+    let parts = craft_kernel::map_range(merged.len().div_ceil(MERGE_RANGE), |c| {
         let lo = c * MERGE_RANGE;
         (lo..merged.len().min(lo + MERGE_RANGE))
             .filter(|&i| i == 0 || merged[i - 1].0 != merged[i].0)
@@ -229,7 +229,7 @@ impl Cover {
         let bin = side / bins;
         let origin = [i64::from(world.origin[0]), i64::from(world.origin[1])];
         let starts: Vec<usize> = (0..cells.len()).step_by(CHUNK).collect();
-        let parts = sc_kernel::try_map(&starts, |_, &lo| {
+        let parts = craft_kernel::try_map(&starts, |_, &lo| {
             let mut raw: Vec<Raw> = Vec::new();
             if stop() {
                 return Ok(raw);
@@ -367,7 +367,7 @@ pub fn densest(cells: &[Cell], world: &World) -> Result<Vec<u64>, Diagnostic> {
     let ts = world.tile_side(zmax).max(1);
     let origin = [i64::from(world.origin[0]), i64::from(world.origin[1])];
     let starts: Vec<usize> = (0..cells.len()).step_by(CHUNK).collect();
-    let parts = sc_kernel::try_map(&starts, |_, &lo| {
+    let parts = craft_kernel::try_map(&starts, |_, &lo| {
         let mut keys: Vec<u64> = Vec::new();
         for c in &cells[lo..cells.len().min(lo + CHUNK)] {
             let r = c.rect.map(i64::from);
@@ -382,11 +382,11 @@ pub fn densest(cells: &[Cell], world: &World) -> Result<Vec<u64>, Diagnostic> {
     })?;
     let mut keys: Vec<u64> = concat(&parts);
     drop(parts);
-    sc_kernel::sort_by_key(&mut keys, |k| *k);
+    craft_kernel::sort_by_key(&mut keys, |k| *k);
     // The counts per tile of the finest level, then of each level above: a key of a parent is the
     // key of a child shifted right by two, so the list stays sorted and equal keys are neighbours.
     let bounds = cuts(keys.len(), |i| keys[i - 1] == keys[i]);
-    let runs = sc_kernel::map_range(bounds.len() - 1, |r| {
+    let runs = craft_kernel::map_range(bounds.len() - 1, |r| {
         let mut out: Vec<(u64, u64)> = Vec::new();
         for &k in &keys[bounds[r]..bounds[r + 1]] {
             match out.last_mut() {
@@ -401,7 +401,7 @@ pub fn densest(cells: &[Cell], world: &World) -> Result<Vec<u64>, Diagnostic> {
     drop(keys);
     let mut most = vec![0u64; usize::from(zmax) + 1];
     for z in (0..=zmax).rev() {
-        most[usize::from(z)] = sc_kernel::map_range(counts.len().div_ceil(MERGE_RANGE), |c| {
+        most[usize::from(z)] = craft_kernel::map_range(counts.len().div_ceil(MERGE_RANGE), |c| {
             counts[c * MERGE_RANGE..counts.len().min((c + 1) * MERGE_RANGE)]
                 .iter()
                 .map(|x| x.1)
@@ -578,7 +578,7 @@ mod tests {
         let want = merge_sorted(&sorted);
         assert!(want.len() <= 3000, "the fixture has many equal keys");
         for threads in [1, 2, 8] {
-            let got = sc_kernel::pool::run_at(threads, || merge(raw.clone())).unwrap();
+            let got = craft_kernel::pool::run_at(threads, || merge(raw.clone())).unwrap();
             assert_eq!(got, want, "{threads} threads");
         }
     }

@@ -1,12 +1,12 @@
 //! `db.stats`: the row counts of the design.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(StatsCmd));
 }
 

@@ -4,16 +4,16 @@
 //! global placement, the legalisation and the detailed placement leave every pad alone.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::geom::{Orient, Point};
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_core::geom::{Orient, Point};
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::timing_driven::{generated, new_ctx, run, standard};
 
 /// A library of sky130 hd and a signal pad `tpad` of 40 by 40 um with the pin `PAD`.
 fn sclib_with_pad(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -113,7 +113,7 @@ fn place(ctx: &mut Ctx, name: &str, at: (i32, i32), status: PlaceStatus) {
     let i = inst_index(ctx, name);
     let mut t = ctx.db.begin();
     t.place(
-        sc_core::id::InstId::new(i),
+        craft_core::id::InstId::new(i),
         Point { x: at.0, y: at.1 },
         Orient::N,
         status,

@@ -7,10 +7,10 @@
     reason = "test code"
 )]
 
-use sc_core::geom::Point;
-use sc_core::id::{ModuleId, NetId, PinId};
-use sc_core::names::NameLookup;
-use sc_db::{Db, LibSet, PortDir, Txn};
+use craft_core::geom::Point;
+use craft_core::id::{ModuleId, NetId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::{Db, LibSet, PortDir, Txn};
 use sc_opt::engine::buftree::{BufferOut, Item};
 use sc_opt::engine::cross::{Across, Faults, Left};
 use sc_opt::engine::rebuf::plan;
@@ -39,11 +39,11 @@ fn world() -> Hier2 {
     let m1 = t.add_module("m1");
     t.set_top(Some(top)).unwrap();
     let (a, net_w, net_o) = (
-        t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "w", top).unwrap(),
-        t.add_net(sc_db::ROOT_SCOPE, "o", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "w", top).unwrap(),
+        t.add_net(craft_db::ROOT_SCOPE, "o", top).unwrap(),
     );
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", m1).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", m1).unwrap();
     port(&mut t, m1, "p", PortDir::Input, n);
     inst(&w.libs, &mut t, top, "d", "INV1", &[("A", a), ("Y", net_w)]);
     inst(&w.libs, &mut t, top, "e", "INV1", &[("A", a), ("Y", net_o)]);
@@ -56,7 +56,7 @@ fn world() -> Hier2 {
     let d = w.db.snapshot().design;
     let by_name = |n: &str| {
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == n)
             .unwrap()
     };
@@ -112,7 +112,7 @@ fn applied<'a>(
     libs: &LibSet,
     modules: &[ModuleId],
     p: BufferPlan,
-) -> (Txn<'a>, sc_db::Design) {
+) -> (Txn<'a>, craft_db::Design) {
     let before = db.snapshot().design;
     let mut names = Names::scan(&before, modules);
     let mut t = db.begin();
@@ -122,8 +122,8 @@ fn applied<'a>(
         &mut names,
         &[p],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     (t, before)
@@ -163,7 +163,7 @@ fn a_port_with_other_loads_behind_it_gets_a_new_input_port() {
     assert_eq!((v.buffers, v.moved), (1, 3));
     let d = t.design();
     let fresh: Vec<_> = (0..d.ports.len())
-        .map(sc_core::id::PortId::new)
+        .map(craft_core::id::PortId::new)
         .filter(|&q| {
             d.ports.is_alive(q) && d.name(*d.ports.name.get(q.raw())).starts_with("sc_hfn")
         })
@@ -197,7 +197,7 @@ fn no_port_is_punched_into_a_block() {
     let mut u = world();
     assert!(one_buffer(&u, &[0, 1, 2], Faults::default()).is_some());
     let mut t = u.w.db.begin();
-    sc_db::set_block(&mut t, "m1").unwrap();
+    craft_db::set_block(&mut t, "m1").unwrap();
     let _ = t.commit("block");
     assert_eq!(
         buffer_with(&u, &[0, 1, 2], Faults::default(), true),
@@ -243,7 +243,7 @@ fn a_new_input_port_fed_by_another_driver_is_refused() {
     // A buffer of the edit reads `o` (driven by `e`) and drives a new net, which the new pin
     // now reads.
     let (top, libs) = (u.top, u.w.libs.clone());
-    let other = t.add_net(sc_db::ROOT_SCOPE, "zz", top).unwrap();
+    let other = t.add_net(craft_db::ROOT_SCOPE, "zz", top).unwrap();
     inst(
         &libs,
         &mut t,

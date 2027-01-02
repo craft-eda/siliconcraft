@@ -16,9 +16,9 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl, synthetic};
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
+use craft_kernel::determinism_check;
 use sc_grid::TileGrid;
-use sc_kernel::determinism_check;
 use sc_place::rudy::{DEMAND_FRAC_BITS, NetBox, demand_stats, rudy, rudy_boxes};
 
 fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {

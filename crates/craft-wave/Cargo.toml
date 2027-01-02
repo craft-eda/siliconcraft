@@ -1,0 +1,17 @@
+[package]
+name = "craft-wave"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+# FST reader (BSD-3-Clause): a pinned copy with a read path that never panics and never
+# allocates by a number of the file, see third-party/fst-reader/UPSTREAM.md.
+fst-reader = { path = "../../third-party/fst-reader" }
+rayon = "1.12.0"

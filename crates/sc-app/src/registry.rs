@@ -2,25 +2,25 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{
+use craft_api::command::{
     CommandKind, CommandMeta, CrateEntry, ErasedCommand, ExampleKind, valid_command_id, valid_id,
 };
-use sc_api::diag::{CodeInfo, Diagnostic};
-use sc_api::fact::FactSet;
-use sc_api::knob::{KnobDef, Knobs};
-use sc_kernel::Ctx;
+use craft_api::diag::{CodeInfo, Diagnostic};
+use craft_api::fact::FactSet;
+use craft_api::knob::{KnobDef, Knobs};
+use craft_kernel::Ctx;
 
 use crate::codes::{self, registered};
 use crate::equiv::knobs::all_defs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
+use craft_cmd_base::BuildId;
+use craft_sat::SatKnobs;
+use craft_worker::WorkerKnobs;
 use sc_check::CheckKnobs;
-use sc_cmd_base::BuildId;
 use sc_place::knobs::DpKnobs;
-use sc_sat::SatKnobs;
 use sc_synth::{MapKnobs, RunSelfCheck, SynthKnobs};
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
-use sc_worker::WorkerKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
 const RESERVED: [&str; 4] = ["flow", "explain", "help", "run"];
@@ -64,7 +64,7 @@ fn check_param_name(id: &str, name: &str) -> Option<Diagnostic> {
 pub fn harness_host() -> sc_cmd_timing::Host<'static> {
     sc_cmd_timing::Host {
         load: &load_checkpoint,
-        parse_set: &sc_cmd_base::parse_set,
+        parse_set: &craft_cmd_base::parse_set,
     }
 }
 
@@ -80,14 +80,14 @@ pub fn load_checkpoint(
     scratch: &std::path::Path,
     sets: &[String],
 ) -> Result<Ctx, Diagnostic> {
-    let (db, _) = sc_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
+    let (db, _) = craft_db::checkpoint::read(path, scratch, &crate::sections::section_registry())?;
     let mut ctx = Ctx::new(db);
     let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false))?;
     for k in reg.knobs() {
         ctx.env.knobs.insert(k.name.clone(), k.default.clone());
     }
     for s in sets {
-        let (k, v) = sc_cmd_base::parse_set(s)?;
+        let (k, v) = craft_cmd_base::parse_set(s)?;
         ctx.env.knobs.insert(k, v);
     }
     Ok(ctx)
@@ -116,12 +116,12 @@ pub(crate) const OWNER_APP: &str = "sc-app";
 pub(crate) const OWNER_PENDING: &str = "sc-app (pending)";
 
 /// The commands `sc-app` registers under its own stamp.
-fn infrastructure(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
+fn infrastructure(reg: &mut dyn craft_api::command::Registry<Ctx>, _build: &BuildId) {
     crate::builtin::add_infrastructure(reg);
 }
 
 /// The commands of the modules that have not moved yet.
-fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
+fn pending(reg: &mut dyn craft_api::command::Registry<Ctx>, _build: &BuildId) {
     crate::floorplan::add(reg);
     crate::cts::add_all(reg);
     crate::place::add_all(reg);
@@ -134,24 +134,24 @@ fn pending(reg: &mut dyn sc_api::command::Registry<Ctx>, _build: &BuildId) {
 
 /// The knobs of the application and of the domain crates.
 fn add_standard_knobs(reg: &mut Registry) {
-    sc_api::command::Registry::add_knobs(reg, RunKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, MapKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, SatKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, WireKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_power::PowerKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, DpKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, RunSelfCheck::defs());
-    sc_api::command::Registry::add_knobs(reg, all_defs());
-    sc_api::command::Registry::add_knobs(reg, vec![sc_kernel::backend_knob("sta")]);
+    craft_api::command::Registry::add_knobs(reg, RunKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, SynthKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, MapKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, CheckKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, SatKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, DiagKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, WorkerKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, TimingKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, WireKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, HfnKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_power::PowerKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_cts::CtsKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_cts::CtsClusterKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, sc_cts::CtsRefineKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, DpKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, RunSelfCheck::defs());
+    craft_api::command::Registry::add_knobs(reg, all_defs());
+    craft_api::command::Registry::add_knobs(reg, vec![craft_kernel::backend_knob("sta")]);
 }
 
 /// The one list of the crates that register commands, in registration order.
@@ -355,18 +355,18 @@ impl Registry {
         let mut reg = Registry::new();
         for krate in registered() {
             for table in krate.codes {
-                sc_api::command::Registry::add_codes(&mut reg, table);
+                craft_api::command::Registry::add_codes(&mut reg, table);
             }
         }
         add_standard_knobs(&mut reg);
         for entry in entries() {
-            sc_api::command::Registry::enter(&mut reg, entry.krate);
+            craft_api::command::Registry::enter(&mut reg, entry.krate);
             for table in entry.codes {
-                sc_api::command::Registry::add_codes(&mut reg, table);
+                craft_api::command::Registry::add_codes(&mut reg, table);
             }
             (entry.register)(&mut reg, build);
         }
-        sc_api::command::Registry::enter(&mut reg, "test");
+        craft_api::command::Registry::enter(&mut reg, "test");
         extra(&mut reg);
         reg.finish()
     }
@@ -516,7 +516,7 @@ impl Registry {
     /// default options.
     fn check_hosted<'a>(
         &self,
-        mut list: impl Iterator<Item = &'a sc_pass::HostedPipeline>,
+        mut list: impl Iterator<Item = &'a craft_pass::HostedPipeline>,
     ) -> Option<Diagnostic> {
         list.find_map(|p| {
             // A registry built by a test may lack a command; the standard registry has every
@@ -669,7 +669,7 @@ impl Registry {
         let defs: Vec<&KnobDef> = self.knobs.values().collect();
         // A KnobDef always serialises; the fallback only keeps this function total.
         let value = serde_json::to_value(defs).unwrap_or(serde_json::Value::Null);
-        let bytes = sc_api::json::canonical_bytes(&value);
+        let bytes = craft_api::json::canonical_bytes(&value);
         format!("blake3:{}", blake3::hash(&bytes).to_hex())
     }
 
@@ -685,7 +685,7 @@ impl Registry {
     }
 }
 
-impl sc_api::command::Registry<Ctx> for Registry {
+impl craft_api::command::Registry<Ctx> for Registry {
     fn add(&mut self, cmd: Box<dyn ErasedCommand<Ctx>>) {
         let id = cmd.meta().id;
         if !valid_command_id(id) {
@@ -751,7 +751,7 @@ impl sc_api::command::Registry<Ctx> for Registry {
     }
 }
 
-fn err(code: sc_api::diag::Code, message: String) -> Diagnostic {
+fn err(code: craft_api::diag::Code, message: String) -> Diagnostic {
     Diagnostic::new(code, message)
 }
 
@@ -765,7 +765,9 @@ fn check_serving(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
     }
     // A command served on a job refuses its file parameters when it is served
     // (`Command::served_job`), so it may name outputs for a session.
-    if meta.servable() && meta.serving != sc_api::command::Serving::Job && !meta.outputs.is_empty()
+    if meta.servable()
+        && meta.serving != craft_api::command::Serving::Job
+        && !meta.outputs.is_empty()
     {
         return Some(err(
             codes::SERVABLE_WRITES,
@@ -870,8 +872,8 @@ fn check_classified(id: &str, cmd: &dyn ErasedCommand<Ctx>) -> Option<Diagnostic
 
 #[cfg(test)]
 mod tests {
-    use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-    use sc_api::knob::{KnobClass, KnobType, KnobValue, Provenance};
+    use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+    use craft_api::knob::{KnobClass, KnobType, KnobValue, Provenance};
     use schemars::JsonSchema;
     use serde::Deserialize;
 
@@ -879,9 +881,9 @@ mod tests {
 
     #[test]
     fn the_default_options_of_a_pipeline_are_checked_when_the_registry_is_finished() {
-        use sc_pass::{DefaultValue, PassDefault};
+        use craft_pass::{DefaultValue, PassDefault};
         let reg =
-            Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap();
+            Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap();
         let real = sc_cmd_synth::PIPELINES
             .iter()
             .find(|p| p.stage == "clock_gating")
@@ -891,7 +893,7 @@ mod tests {
             at: 0,
             options: &[("nope", DefaultValue::Int(1))],
         }];
-        let broken = sc_pass::HostedPipeline {
+        let broken = craft_pass::HostedPipeline {
             defaults: bad,
             ..*real
         };
@@ -1022,7 +1024,7 @@ mod tests {
 
     #[test]
     fn a_command_stamped_sc_app_must_be_infrastructure() {
-        use sc_api::command::Registry as _;
+        use craft_api::command::Registry as _;
         let build = BuildId::from_parts("0.0.0", None, false);
         let err = Registry::standard_with_extra(&build, |reg| {
             reg.enter("sc-app");
@@ -1118,7 +1120,7 @@ mod tests {
     fn schema_hash_golden() {
         let reg = demo_registry(false);
         let defs: Vec<&KnobDef> = reg.knobs().collect();
-        let bytes = sc_api::json::canonical_bytes(&serde_json::to_value(defs).unwrap());
+        let bytes = craft_api::json::canonical_bytes(&serde_json::to_value(defs).unwrap());
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
             r#"[{"class":"semantic","default":5,"doc":"Demo.","name":"demo.k","provenance":"proposed","stability":"stable","ty":{"int":{"max":10,"min":0}}}]"#
@@ -1176,7 +1178,7 @@ mod tests {
     /// A registry with the API codes, so a command can list `API0001`.
     fn with_codes(cmds: Vec<CommandMeta>) -> Result<Registry, Diagnostic> {
         let mut reg = Registry::new();
-        reg.add_codes(sc_api::diag::CODES);
+        reg.add_codes(craft_api::diag::CODES);
         for m in cmds {
             reg.add(Box::new(Cmd(m)));
         }
@@ -1207,10 +1209,10 @@ mod tests {
         assert_eq!(e.code().as_str(), "APP0021");
         assert!(e.message.contains("`a.b`"), "{}", e.message);
         let mut empty = meta("a.b");
-        empty.examples = const { &[sc_api::command::Example::command("", "x")] };
+        empty.examples = const { &[craft_api::command::Example::command("", "x")] };
         assert_eq!(code_of(with(vec![empty])), "APP0027");
         let mut empty_body = meta("a.b");
-        empty_body.examples = const { &[sc_api::command::Example::script("Title", " ")] };
+        empty_body.examples = const { &[craft_api::command::Example::script("Title", " ")] };
         assert_eq!(code_of(with(vec![empty_body])), "APP0027");
     }
 
@@ -1342,9 +1344,9 @@ mod tests {
 
     #[test]
     fn a_servable_command_must_be_a_query_app0034() {
-        let ok = meta("a.b").with_serving(sc_api::command::Serving::WithTimer);
+        let ok = meta("a.b").with_serving(craft_api::command::Serving::WithTimer);
         assert!(with(vec![ok]).is_ok());
-        let mut bad = meta("a.b").with_serving(sc_api::command::Serving::Yes);
+        let mut bad = meta("a.b").with_serving(craft_api::command::Serving::Yes);
         bad.kind = CommandKind::Mutation;
         let e = with(vec![bad]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0034");
@@ -1353,7 +1355,7 @@ mod tests {
 
     #[test]
     fn a_servable_command_must_write_no_file_app0035() {
-        let mut bad = meta("a.b").with_serving(sc_api::command::Serving::Yes);
+        let mut bad = meta("a.b").with_serving(craft_api::command::Serving::Yes);
         bad.outputs = &["file"];
         let e = with(vec![bad]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0035");
@@ -1450,15 +1452,15 @@ mod tests {
     #[test]
     fn duplicate_code_rejected() {
         let mut reg = Registry::new();
-        reg.add_codes(sc_api::diag::CODES);
-        reg.add_codes(sc_api::diag::CODES);
+        reg.add_codes(craft_api::diag::CODES);
+        reg.add_codes(craft_api::diag::CODES);
         assert_eq!(code_of(reg.finish()), "APP0011");
     }
 
     #[test]
     fn invalid_code_rejected() {
         let bad = [CodeInfo {
-            code: sc_api::diag::Code::error("x1"),
+            code: craft_api::diag::Code::error("x1"),
             summary: "s",
             explanation: "e",
         }];
@@ -2160,7 +2162,7 @@ mod tests {
         assert_eq!(code(|m| m.with_outputs(&["inner.mode"])), "APP0012");
     }
 
-    use sc_api::fact::Fact;
+    use craft_api::fact::Fact;
 
     fn mutation(f: impl FnOnce(&mut CommandMeta)) -> String {
         let mut m = meta("a.b");

@@ -25,9 +25,9 @@ pub(super) mod state;
 #[cfg(test)]
 mod tests;
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Lit};
 
 use self::cuts::Cuts;
 use super::cost::{CostModel, MinArea};
@@ -43,7 +43,7 @@ impl CoverInput<'_> {
     pub(in crate::map) fn external_reads(&self) -> Vec<Lit> {
         let mut v = self.demands.to_vec();
         for &n in self.role_nodes {
-            let node = sc_bit::NodeId::new(n);
+            let node = craft_bit::NodeId::new(n);
             v.push(Lit::new(node, false));
             v.push(Lit::new(node, true));
         }
@@ -88,7 +88,7 @@ pub struct CoverInput<'a> {
     /// same time, because phases open and close on the thread of the step.
     pub live: Option<&'a Live>,
     /// The cost of a chunk of the parallel work of the cover (the candidates), as
-    /// `by_share` of the mapping sets it for the module: `sc_kernel::TASK_COST` for a module that runs
+    /// `by_share` of the mapping sets it for the module: `craft_kernel::TASK_COST` for a module that runs
     /// alone, `u64::MAX` for one that runs as one task among others, so that its candidates
     /// run on its thread and no pool nests inside the pool of modules. The exact passes follow
     /// it: they run in rounds (`rounds.rs`) only with a chunk cost below `u64::MAX` and a pool of

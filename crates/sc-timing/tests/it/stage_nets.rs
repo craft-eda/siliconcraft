@@ -1,5 +1,5 @@
 //! The stage model against the timer on generated stage nets (needs `SC_SKY130_HD`): the nets of
-//! `sc_testdata::stage_nets`, placed, in the timer of the corpus flow (`correlate`, the Steiner
+//! `craft_testdata::stage_nets`, placed, in the timer of the corpus flow (`correlate`, the Steiner
 //! wire, the effective capacitance, the wire RC of the sky130 platform). The stage of each net
 //! through `StageCalc` is compared with what the timer has per edge, term by term. The model is
 //! not the timer's everywhere yet, so the test asserts the gap of each term: `EXPECTED` is the gap,
@@ -16,11 +16,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{NetId, PortId};
-use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
-use sc_kernel::Job;
-use sc_testdata::stage_nets::{DriverKind, StageNet, design, sdc};
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{NetId, PortId};
+use craft_db::{Db, MasterRef, PlaceStatus, PortDir};
+use craft_kernel::Job;
+use craft_testdata::stage_nets::{DriverKind, StageNet, design, sdc};
 use sc_timing::stage::{StageDetail, StageWire};
 use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 
@@ -68,10 +68,10 @@ pub(crate) fn build_with(nets: &[StageNet], split: bool) -> (Db, BTreeMap<String
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
     let mut net_ids: BTreeMap<String, NetId> = BTreeMap::new();
-    let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
+    let mut net = |t: &mut craft_db::Txn<'_>, n: &str| {
         *net_ids
             .entry(n.to_owned())
-            .or_insert_with(|| t.add_net(sc_db::ROOT_SCOPE, n, top).unwrap())
+            .or_insert_with(|| t.add_net(craft_db::ROOT_SCOPE, n, top).unwrap())
     };
     for p in &d.ports {
         let id = net(&mut t, &p.net);
@@ -99,7 +99,7 @@ pub(crate) fn build_with(nets: &[StageNet], split: bool) -> (Db, BTreeMap<String
     for i in &d.insts {
         let cell = libs.cell(i.cell).unwrap();
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(cell))
+            .add_inst(craft_db::ROOT_SCOPE, &i.name, top, MasterRef::LibCell(cell))
             .unwrap();
         t.place(
             inst,
@@ -149,7 +149,7 @@ pub(crate) fn timer_bounded(db: &Db, bound: Option<u32>) -> Timer {
         ..WireKnobs::default()
     };
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let mut para = bound.map_or_else(sc_timing::Estimator::new, sc_timing::Estimator::bounded);
     let (mut t, _) = Timer::from_db(db, &at, &mut para, &k, &w, &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
@@ -247,7 +247,7 @@ pub(crate) fn caller_terms_in(
 ) -> Terms {
     let sc = Scenario(0);
     let snap = db.snapshot();
-    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let placement = craft_db::DesignPlacement::of(db.id(), &snap);
     let design_net = ids[&n.out_net()];
     let flat = t.flat_net(design_net).unwrap();
     let guard = t.drc_ready(sc).unwrap();
@@ -321,7 +321,7 @@ pub(crate) fn gaps_on(
     out
 }
 
-/// The gap of each term and kind of driver on [`sc_testdata::stage_nets::subset`] on the code
+/// The gap of each term and kind of driver on [`craft_testdata::stage_nets::subset`] on the code
 /// that gives it, in ps: the divergences that remain of the plan (`plan-net-delay-model`); 0 is equality with the
 /// timer. A step that closes a divergence changes its rows to 0; one that moves a row by more
 /// than its tolerance fails here until the row is updated.
@@ -363,7 +363,7 @@ fn agrees(got: f64, want: f64) -> bool {
 
 #[test]
 fn the_stage_model_has_the_gaps_to_the_timer_that_the_plan_lists() {
-    let got = gaps(&sc_testdata::stage_nets::subset());
+    let got = gaps(&craft_testdata::stage_nets::subset());
     let mut bad = Vec::new();
     for (term, kind, want) in EXPECTED {
         let g = got.get(&(*term, *kind)).copied().unwrap_or(f64::NAN);
@@ -383,7 +383,7 @@ fn the_stage_model_has_the_gaps_to_the_timer_that_the_plan_lists() {
 #[test]
 #[ignore = "prints the table of EXPECTED"]
 fn print_the_gaps() {
-    for ((term, kind), g) in gaps(&sc_testdata::stage_nets::subset()) {
+    for ((term, kind), g) in gaps(&craft_testdata::stage_nets::subset()) {
         println!("    (\"{term}\", DriverKind::{kind:?}, {g:.4}),");
     }
 }
@@ -393,7 +393,7 @@ fn print_the_gaps() {
 /// takes no tree).
 #[test]
 fn a_stage_on_its_tree_equals_the_stage_that_builds_its_own() {
-    let nets = sc_testdata::stage_nets::subset();
+    let nets = craft_testdata::stage_nets::subset();
     let (db, ids) = build(&nets);
     let mut t = timer(&db);
     let bits = |x: &Terms| -> Vec<u64> {
@@ -417,7 +417,7 @@ fn a_stage_on_its_tree_equals_the_stage_that_builds_its_own() {
 /// ones below it.
 #[test]
 fn a_stage_at_the_strip_bound_equals_the_timer() {
-    let nets = sc_testdata::stage_nets::subset();
+    let nets = craft_testdata::stage_nets::subset();
     assert!(
         nets.iter().any(|n| n.sinks.len() >= 8),
         "no net at the bound"
@@ -440,7 +440,7 @@ fn a_stage_at_the_strip_bound_equals_the_timer() {
 /// slews at half the late ones (`early_slews`), so the sides differ.
 #[test]
 fn the_early_stage_equals_the_timer() {
-    let got = gaps_on(&sc_testdata::stage_nets::subset(), None, El::Early);
+    let got = gaps_on(&craft_testdata::stage_nets::subset(), None, El::Early);
     assert!(!got.is_empty());
     let bad: Vec<String> = got
         .iter()
@@ -479,7 +479,7 @@ fn per_edge_terms(
         t.slew(v, sc).unwrap()[El::Late.idx()]
     };
     let snap = db.snapshot();
-    let placement = sc_db::DesignPlacement::of(db.id(), &snap);
+    let placement = craft_db::DesignPlacement::of(db.id(), &snap);
     let flat = t.flat_net(ids[&n.out_net()]).unwrap();
     let guard = t.drc_ready(sc).unwrap();
     let st = guard.ready().net_stage(flat, &placement).unwrap();
@@ -503,7 +503,7 @@ fn per_edge_terms(
 /// arcs of a cell from one input pin, and an ideal driver for a port without a driving cell.
 #[test]
 fn a_stage_from_the_slew_of_each_edge_equals_the_timer() {
-    let nets = sc_testdata::stage_nets::subset();
+    let nets = craft_testdata::stage_nets::subset();
     let (db, ids) = build(&nets);
     let mut t = timer(&db);
     let mut worst = 0.0_f64;

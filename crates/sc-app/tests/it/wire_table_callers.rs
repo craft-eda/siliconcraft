@@ -9,9 +9,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_kernel::{Ctx, Job};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_kernel::{Ctx, Job};
 use serde_json::json;
 
 use super::opt_repair_timing::start;
@@ -24,7 +24,7 @@ struct Refuse(AtomicUsize);
 impl sc_timing::TableSource for Refuse {
     fn table(
         &self,
-        _: &sc_db::Snapshot,
+        _: &craft_db::Snapshot,
         _: &sc_timing::TimingKnobs,
         _: &Job,
     ) -> Result<Arc<sc_timing::para::TableWire>, Diagnostic> {
@@ -116,7 +116,7 @@ fn every_command_of_the_wire_knobs_reads_the_reserve_of_the_pattern_routes() {
     let (reg, _) = start(dir.path(), 4, 1.0, "");
     let timers: Vec<_> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
+        .map(craft_api::command::ErasedCommand::meta)
         .filter(|m| m.knobs.contains(&"timing") && m.knobs.contains(&"wire"))
         .collect();
     for id in ["cts.annotate", "optimize", "power.report", "timing.report"] {

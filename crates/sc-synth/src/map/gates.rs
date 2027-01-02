@@ -14,8 +14,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId, SetReset};
 
 use crate::codes::{SYN0419, SYN0420, SYN0421, SYN0422, SYN0544, SYN0545};
 use crate::map::seq::gate_shape;
@@ -25,7 +25,7 @@ use crate::matchlib::MatchLib;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakenGate {
     /// The module.
-    pub m: sc_bit::BModuleId,
+    pub m: craft_bit::BModuleId,
     /// The latch that was replaced.
     pub latch: NodeId,
     /// The AND that gated the clock, replaced by the gate output.
@@ -65,7 +65,7 @@ pub fn take_clock_gates_with(
     lib: &MatchLib,
 ) -> Result<(Vec<Diagnostic>, Vec<TakenGate>), Diagnostic> {
     let has_cell = lib.clock_gates().iter().any(|c| gate_shape(c).is_some());
-    let mut latches: Vec<(sc_bit::BModuleId, NodeId)> = Vec::new();
+    let mut latches: Vec<(craft_bit::BModuleId, NodeId)> = Vec::new();
     for m in ir.modules() {
         for n in ir.nodes_of(m) {
             if ir.node_kind(n) == NodeKind::Latch {
@@ -530,7 +530,7 @@ fn fold_sync(
     ir: &mut BitIr,
     m: BModuleId,
     n: NodeId,
-    info: &sc_bit::SeqInfo,
+    info: &craft_bit::SeqInfo,
 ) -> Result<Lit, Diagnostic> {
     let region = ir.node_dp_region(n);
     let q = Lit::new(n, false);

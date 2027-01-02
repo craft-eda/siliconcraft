@@ -2,7 +2,7 @@
 //! scales them. Names are unescaped. The model uses format-local types only,
 //! apart from the masks.
 
-use sc_core::mask::{Mask, ViaMask};
+use craft_core::mask::{Mask, ViaMask};
 
 use crate::Version;
 pub use crate::components::{Component, Components};

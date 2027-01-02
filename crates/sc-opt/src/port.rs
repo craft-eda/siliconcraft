@@ -8,8 +8,8 @@
 //! only, and what lies inside the child modules goes with their pins. The cell and the place
 //! are the caller's (`sc-app` sizes it with the timer).
 
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
 use crate::segment::{Entry, Segments};
@@ -52,7 +52,7 @@ pub fn port_buffer(segs: &Segments, cell: LibCellId, at: Point) -> Option<Buffer
 
 #[cfg(test)]
 mod tests {
-    use sc_core::id::{ModuleId, NetId, PinId, PortId};
+    use craft_core::id::{ModuleId, NetId, PinId, PortId};
 
     use super::*;
     use crate::segment::{Link, PinEdge, PortEdge, Segment};

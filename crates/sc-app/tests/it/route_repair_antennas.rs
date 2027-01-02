@@ -7,15 +7,15 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::knob::Knobs as _;
-use sc_db::RouteKind;
+use craft_api::knob::Knobs as _;
+use craft_db::RouteKind;
 use serde_json::{Value, json};
 
 use super::route_diodes::{Kit, ROUTED, loaded, long};
 use crate::timing_driven::{run, standard};
 
 /// The design of a test with the global route that `route.eco` needs and the knobs of the router.
-fn ready(text: &str, dir: &std::path::Path, kit: Kit) -> sc_kernel::Ctx {
+fn ready(text: &str, dir: &std::path::Path, kit: Kit) -> craft_kernel::Ctx {
     let mut ctx = loaded(text, dir, kit);
     for d in sc_route::RouteEstimateKnobs::defs()
         .into_iter()
@@ -28,7 +28,7 @@ fn ready(text: &str, dir: &std::path::Path, kit: Kit) -> sc_kernel::Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
     run(
         &standard(),
@@ -52,7 +52,10 @@ fn top() -> String {
     t
 }
 
-fn repair(ctx: &mut sc_kernel::Ctx, require: &str) -> Result<Value, sc_api::diag::Diagnostic> {
+fn repair(
+    ctx: &mut craft_kernel::Ctx,
+    require: &str,
+) -> Result<Value, craft_api::diag::Diagnostic> {
     run(
         &standard(),
         "route.repair_antennas",
@@ -61,7 +64,7 @@ fn repair(ctx: &mut sc_kernel::Ctx, require: &str) -> Result<Value, sc_api::diag
     )
 }
 
-fn antenna_violations(ctx: &mut sc_kernel::Ctx) -> u64 {
+fn antenna_violations(ctx: &mut craft_kernel::Ctx) -> u64 {
     let out = run(
         &standard(),
         "route.antenna_check",
@@ -74,7 +77,7 @@ fn antenna_violations(ctx: &mut sc_kernel::Ctx) -> u64 {
 
 /// The via records of a net that another record of the same net repeats exactly (the same via
 /// at the same point): the reference flow counts them as shorts of the cut.
-fn equal_via_records(ctx: &sc_kernel::Ctx) -> usize {
+fn equal_via_records(ctx: &craft_kernel::Ctx) -> usize {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
     let mut seen = std::collections::BTreeSet::new();
@@ -198,7 +201,7 @@ fn the_result_is_the_same_at_one_and_eight_threads() {
     let at = |threads: usize| {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ready(&long(), dir.path(), Kit::Area);
-        sc_kernel::run_at(threads, || repair(&mut ctx, "report").unwrap()).unwrap()
+        craft_kernel::run_at(threads, || repair(&mut ctx, "report").unwrap()).unwrap()
     };
     assert_eq!(at(1), at(8));
 }
@@ -206,7 +209,7 @@ fn the_result_is_the_same_at_one_and_eight_threads() {
 // The rounds with hops against other wiring, with a scripted ECO: the antenna step and the diodes
 // run on the design, and the ECO of each round is a closure that gives the figures a test needs.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_app::{EcoFigures, RepairAntennasOut, RepairAntennasParams, repair_antennas_with};
 
 /// The wire of net `a` made 300 microns long on `met3`, and a wire of net `b` on `met4` over its
@@ -227,7 +230,7 @@ fn params(max_rounds: u32) -> RepairAntennasParams {
     .unwrap()
 }
 
-fn codes(ctx: &mut sc_kernel::Ctx) -> Vec<String> {
+fn codes(ctx: &mut craft_kernel::Ctx) -> Vec<String> {
     let (events, _) = ctx.env.events.take_sorted();
     events
         .into_iter()
@@ -236,7 +239,7 @@ fn codes(ctx: &mut sc_kernel::Ctx) -> Vec<String> {
 }
 
 fn run_scripted(
-    ctx: &mut sc_kernel::Ctx,
+    ctx: &mut craft_kernel::Ctx,
     rounds: u32,
     eco: &mut sc_app::EcoStep<'_>,
 ) -> Result<RepairAntennasOut, Diagnostic> {
@@ -285,7 +288,7 @@ fn a_hop_against_other_wiring_is_held_by_the_eco_and_kept_when_the_eco_is_fine()
 
 /// A scripted ECO that fails in `how` when it holds a hop and is fine otherwise: the round with
 /// the hop against other wiring cannot stay, and the same round runs again with legal hops.
-fn fallback_after(how: impl Fn(&mut sc_kernel::Ctx, u64) -> Result<EcoFigures, Diagnostic>) {
+fn fallback_after(how: impl Fn(&mut craft_kernel::Ctx, u64) -> Result<EcoFigures, Diagnostic>) {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
     let mut calls: Vec<usize> = Vec::new();
@@ -366,10 +369,10 @@ fn an_error_that_is_no_refusal_of_the_wiring_ends_the_step() {
     let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
     let cells = ctx.db.snapshot().design.insts.len();
     let err = run_scripted(&mut ctx, 3, &mut |_, _, _| {
-        Err(Diagnostic::new(sc_kernel::codes::CANCELLED, "stopped"))
+        Err(Diagnostic::new(craft_kernel::codes::CANCELLED, "stopped"))
     })
     .unwrap_err();
-    assert_eq!(err.code().as_str(), sc_kernel::codes::CANCELLED.as_str());
+    assert_eq!(err.code().as_str(), craft_kernel::codes::CANCELLED.as_str());
     assert_eq!(ctx.db.snapshot().design.insts.len(), cells);
     assert_eq!(antenna_violations(&mut ctx), 1);
 }
@@ -436,7 +439,7 @@ fn the_rounds_with_hops_against_other_wiring_are_the_same_at_one_two_and_eight_t
     let at = |threads: usize| {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let out = run_scripted(&mut ctx, 3, &mut |_, allowed, _| fine(allowed)).unwrap();
             format!("{out:?}")
         })

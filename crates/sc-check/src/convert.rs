@@ -4,9 +4,9 @@
 //! topological order. A paired input is one leaf that both sides read, numbered by its place in
 //! the list of pairs. The copy is one pass over the nodes, linear in the cones.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, NodeId};
-use sc_prove::{Cone, ConeError, Lit};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, NodeId};
+use craft_prove::{Cone, ConeError, Lit};
 
 use crate::codes::CHK0103;
 use crate::cut::{Pair, Pairs};
@@ -21,7 +21,7 @@ pub(crate) struct Copied {
     pub(crate) outputs: Vec<(Lit, Lit)>,
     /// The hints whose first literal is a node of the first cone and whose second is a gate of
     /// the second.
-    pub(crate) hints: Vec<sc_prove::Hint>,
+    pub(crate) hints: Vec<craft_prove::Hint>,
 }
 
 fn refused(e: ConeError) -> Diagnostic {
@@ -43,7 +43,7 @@ impl Side<'_> {
         self.lits.get(self.ix.get(n)?).copied().flatten()
     }
 
-    fn lit(&self, l: sc_bit::Lit) -> Option<Lit> {
+    fn lit(&self, l: craft_bit::Lit) -> Option<Lit> {
         Some(self.node(l.node())?.flip(l.is_compl()))
     }
 }
@@ -146,7 +146,7 @@ impl Copied {
             .filter_map(|h| {
                 let a = a.lit(h.a)?;
                 let b = b.lit(h.b)?;
-                is_gate(irb, h.b.node()).then_some(sc_prove::Hint { a, b })
+                is_gate(irb, h.b.node()).then_some(craft_prove::Hint { a, b })
             })
             .collect();
         Ok(Copied {

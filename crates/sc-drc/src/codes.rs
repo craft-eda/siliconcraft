@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Ranges: `DRC00xx` one code per rule kind (a violation
 //! found), `DRC01xx` the rules and shapes the checker reads, `DRC0090` the report note.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// Metal of two owners overlaps or abuts on a routing layer.
 pub const SHORT: Code = Code::error("DRC0001");
@@ -55,6 +55,10 @@ pub const ADJACENT_CUT_SPACING: Code = Code::error("DRC0024");
 pub const NO_MASK: Code = Code::error("DRC0025");
 /// A wire of another mask than its track on a layer with `CHECKMASK`.
 pub const TRACK_MASK: Code = Code::error("DRC0026");
+/// A port of a pin that must be joined with no connection to the rest of its net.
+pub const OPEN_PORT: Code = Code::error("DRC0112");
+/// A pin that is reached by a via inside it only, with a planar connection or a via outside.
+pub const VIA_IN_PIN: Code = Code::error("DRC0113");
 /// The counts of a check that reports instead of failing.
 pub const REPORT: Code = Code::note("DRC0090");
 /// A stored rule that the checker does not check.
@@ -243,6 +247,16 @@ pub const CODES: &[CodeInfo] = &[
         code: TRACK_MASK,
         summary: "wire of another mask than its track",
         explanation: "A regular wire of the default width, in the preferred direction of a layer with `LEF58_RIGHTWAYONGRIDONLY CHECKMASK`, lies on a track with another mask than its own. A wire without a mask is `DRC0025`, a wire off the tracks `DRC0020`. The rectangle is the wire. Severity: error.",
+    },
+    CodeInfo {
+        code: OPEN_PORT,
+        summary: "port of a must-join pin with no connection",
+        explanation: "A pin has the LEF property `LEF58_MUSTJOINALLPORTS` and several ports, and it has a net, but no routed metal (regular or special wires and vias) joins this port to the other ports and pins of the net. The shapes of two ports are no connection. The port is open when no routed metal joins it to the piece of the net that holds the most ports and pins, or when that piece holds the port alone. The rectangle is the bounding box of the shapes of the port on its first layer, and the net is named. A pin without a net is not reported. Severity: error.",
+    },
+    CodeInfo {
+        code: VIA_IN_PIN,
+        summary: "planar connection to a via-in-pin-only pin",
+        explanation: "A pin has the LEF property `LEF58_VIAINPINONLY` and routed metal (regular or special wires and vias) on a layer of the pin touches it and connects it otherwise than by a via with a cut inside its shapes: the metal on that layer leads to a via whose cuts are all outside the pin, or to another pin of the net. The pad of a via with a cut inside the pin and a wire patch from such a pad are no connection. A cut is inside when the shapes of the pin cover it; a square cut wider than the minimum width of the layer is inside when they cover the cut size along one axis and the minimum width along the other, about its centre. Each port of a pin with `LEF58_MUSTJOINALLPORTS` is a pin here. The rectangle is the bounding box of the shapes of the pin on the layer, and the net is named. Severity: error.",
     },
     CodeInfo {
         code: REPORT,

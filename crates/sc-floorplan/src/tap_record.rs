@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Dbu;
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_core::geom::Dbu;
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 
 /// The extension definition of [`TapRecord`].
 pub static TAP: ExtensionDef = ExtensionDef {

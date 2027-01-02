@@ -1,6 +1,6 @@
 //! Canonicalization and constant folding of the Word IR: a Word IR pass.
 //!
-//! The rules and the graph that applies them are in [`sc_word::fold`] (the module page lists
+//! The rules and the graph that applies them are in [`craft_word::fold`] (the module page lists
 //! them). This pass reads each module into a graph, folds it and applies the plan.
 //!
 //! - Marks. Rules never see through an op with a datapath region tag or through the read of an
@@ -10,7 +10,7 @@
 //!   visible.
 //! - Arrays. An `array_get` at a constant index below the number of elements of an
 //!   `array_create`, or of an `array_inject` chain with constant indices over one, is the element
-//!   ([`sc_word::array_get_folds`]); a variable index, an index past the last element and every
+//!   ([`craft_word::array_get_folds`]); a variable index, an index past the last element and every
 //!   other array op stay. The arrays that no one reads any more are removed. The other rules see
 //!   the array ops as opaque values, as they see the ports of a memory.
 //! - Free values. Every rule is an equality on the Word semantics except `undef_arm`, which
@@ -27,10 +27,10 @@
 //!   (threads times the largest module) plus the plans. The output is the same at any thread
 //!   count: the visit order, the table and the plans follow op order.
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{Env, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{
+use craft_api::diag::Diagnostic;
+use craft_kernel::{Env, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{
     FoldGraph, FoldOpts, FoldPlan, FoldStats, OpKind, Pred, WModuleId, WordIr, array_get_folds,
 };
 
@@ -253,11 +253,16 @@ impl Canonicalize {
         "Fold constants and put the ops of each Word IR module in canonical form",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["gvn"])
     .with_gate("synth.word.canonicalize")
+    .with_options(&[("undef", "synth.word.canonicalize_undef")])
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",

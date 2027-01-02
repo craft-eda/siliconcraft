@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::id::PortId;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::id::PortId;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_pins::PinBoundary;
 use sc_pins::io::GUIDES;
 use sc_pins::slots::{along, edge_of};
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pins::{boundary_of, context, top_ports};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WritePinRulesCmd));
 }
 
@@ -157,7 +157,7 @@ floorplan.write_pin_rules -out out/help/ihp_pads_now.toml -label write
                     boundary.lo.y
                 };
                 let layer = t
-                    .layer_of(sc_core::id::IoPinId::new(i))
+                    .layer_of(craft_core::id::IoPinId::new(i))
                     .map(|l| libs.layers()[l.index()].name.clone());
                 let listed = layer
                     .as_ref()
@@ -174,7 +174,7 @@ floorplan.write_pin_rules -out out/help/ihp_pads_now.toml -label write
         let text = write(&record, units, &pads, &supplies, &pins);
         drop(snap);
         std::fs::write(&p.out, text).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.out))
+            Diagnostic::new(craft_format::IO0002, format!("cannot write {}: {e}", p.out))
         })?;
         Ok(WritePinRulesOut {
             out: p.out,

@@ -18,8 +18,8 @@
 //! Serial: the work is the pins of the nets of the macros, a few times over, which is small
 //! next to the annealing.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
 
 use super::anneal::{Model, Run};
 use super::cluster::Clusters;

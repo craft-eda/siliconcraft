@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_kernel::Ctx;
 use sc_timing::{ClockSinkKey, El, Entry, LATENCY_ANNOTATIONS, LatencyAnnotations, Rf, Writer};
 use serde_json::{Value, json};
 
@@ -298,7 +298,7 @@ fn the_table_is_the_same_at_1_and_4_threads() {
     let result = |n: usize| {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = placed(&reg, dir.path(), &netlist(true, true), &sdc("", true));
-        let out = sc_kernel::pool::run_at(n, || annotate(&reg, &mut ctx)).unwrap();
+        let out = craft_kernel::pool::run_at(n, || annotate(&reg, &mut ctx)).unwrap();
         (out, table(&ctx))
     };
     let one = result(1);
@@ -537,7 +537,7 @@ fn the_trial_is_built_on_a_legalised_copy_and_the_design_stays() {
     // At 4 threads.
     let dir3 = tempfile::tempdir().unwrap();
     let mut four = placed_as(&reg, dir3.path(), &v, &c, false);
-    let out4 = sc_kernel::pool::run_at(4, || annotate(&reg, &mut four)).unwrap();
+    let out4 = craft_kernel::pool::run_at(4, || annotate(&reg, &mut four)).unwrap();
     assert_eq!(out4, out);
     assert_eq!(table(&four), got);
     // A legal placement gives what it gave before the copy: the same as legalising again.
@@ -562,7 +562,7 @@ fn a_placement_that_cannot_be_legalised_is_cts0037() {
     let n = ctx.db.snapshot().design.rows.len();
     let mut t = ctx.db.begin();
     for r in 0..n {
-        t.delete_row(sc_core::id::RowId::new(r)).unwrap();
+        t.delete_row(craft_core::id::RowId::new(r)).unwrap();
     }
     let _ = t.commit("no rows");
     let before = ctx.db.snapshot();

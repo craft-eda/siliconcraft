@@ -45,11 +45,11 @@ mod signed;
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
-use sc_kernel::{Env, Job, try_map_costed};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
-use sc_word::{OpId, OpSpec, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::{Env, Job, try_map_costed};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_word::{OpId, OpSpec, ValueId, WModuleId, WordIr};
 
 use crate::word::WordSubject;
 use cond::{Cond, CondId};
@@ -163,13 +163,13 @@ impl ShareFault {
     }
 
     /// The kind of observation point that the fault makes blind, if it is one of those.
-    pub(super) fn blind_kind(self) -> Option<sc_word::OpKind> {
+    pub(super) fn blind_kind(self) -> Option<craft_word::OpKind> {
         match self {
-            ShareFault::OutputNotObserved => Some(sc_word::OpKind::Output),
-            ShareFault::WritePortNotObserved => Some(sc_word::OpKind::WritePort),
-            ShareFault::LatchNotObserved => Some(sc_word::OpKind::Latch),
-            ShareFault::ClockGateNotObserved => Some(sc_word::OpKind::ClockGate),
-            ShareFault::TristateNotObserved => Some(sc_word::OpKind::Tristate),
+            ShareFault::OutputNotObserved => Some(craft_word::OpKind::Output),
+            ShareFault::WritePortNotObserved => Some(craft_word::OpKind::WritePort),
+            ShareFault::LatchNotObserved => Some(craft_word::OpKind::Latch),
+            ShareFault::ClockGateNotObserved => Some(craft_word::OpKind::ClockGate),
+            ShareFault::TristateNotObserved => Some(craft_word::OpKind::Tristate),
             _ => None,
         }
     }
@@ -369,7 +369,7 @@ fn value_of(
     let v = match b.arena[c.0 as usize] {
         Cond::True | Cond::False => {
             let one = matches!(b.arena[c.0 as usize], Cond::True);
-            let bits = sc_word::Bits::from_u64(1, u64::from(one))?;
+            let bits = craft_word::Bits::from_u64(1, u64::from(one))?;
             let op = ir.add_op(m, OpSpec::Const(&bits), None, None)?;
             value_of_op(ir, op)
         }
@@ -395,7 +395,7 @@ fn value_of(
             let op = ir.add_op(
                 m,
                 OpSpec::Nary {
-                    kind: sc_word::OpKind::Not,
+                    kind: craft_word::OpKind::Not,
                     args: &[a],
                 },
                 None,
@@ -407,9 +407,9 @@ fn value_of(
             let a = value_of(ir, m, b, x)?;
             let d = value_of(ir, m, b, y)?;
             let kind = if matches!(b.arena[c.0 as usize], Cond::And(..)) {
-                sc_word::OpKind::And
+                craft_word::OpKind::And
             } else {
-                sc_word::OpKind::Or
+                craft_word::OpKind::Or
             };
             let op = ir.add_op(
                 m,
@@ -515,11 +515,16 @@ impl ResourceShare {
         "Share the operators of a Word IR module that are never observed together",
         IrKind::Word,
     )
-    .with_parts(&[sc_api::fact::Fact::Word], &[sc_api::fact::Fact::Word])
+    .with_parts(
+        &[craft_api::fact::Fact::Word],
+        &[craft_api::fact::Fact::Word],
+    )
     .with_knobs(&["synth", "run.self_check", "sat"])
-    .with_facts(&[sc_api::fact::Fact::Word], &[], &[])
+    .with_facts(&[craft_api::fact::Fact::Word], &[], &[])
     .with_after(&["canonicalize"])
     .with_gate("synth.word.resource_share")
+    .with_gate_off_by_default()
+    .with_repeatable()
     .with_check(CheckKind::Output {
         by: OutputBy::Simulate {
             patterns: "synth.self_check_patterns",
@@ -535,7 +540,7 @@ impl Pass<WordSubject> for ResourceShare {
     }
 
     fn run(&mut self, subject: &mut WordSubject, env: &mut Env) -> Result<(), Diagnostic> {
-        let sat = sc_sat::SatKnobs::from_values(&env.knobs)?;
+        let sat = craft_sat::SatKnobs::from_values(&env.knobs)?;
         let conflicts = self
             .conflicts
             .unwrap_or_else(|| u64::try_from(sat.inproc_conflicts).unwrap_or(1));

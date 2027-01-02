@@ -28,7 +28,7 @@
 //!    variables and has served `hold_flops` bits (`Recycled`, `nVarsMin` and `nFlopsMin` of
 //!    `cgt`), so its size and the cost of a query do not grow with the task. A refuted query
 //!    gives a counterexample, which joins the stored patterns in lazy words of 64.
-//! 3. A module with proved conditions is simulated once on `sc-sim` (the whole module as a
+//! 3. A module with proved conditions is simulated once on `craft-sim` (the whole module as a
 //!    `Seq` through `seq_model`, 32 cycles of 32 patterns from the reset state, random inputs):
 //!    the ones of each proved condition are counted.
 //! 4. The choice, for each register: the condition proved for most of its bits, then the most
@@ -48,11 +48,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId};
+use craft_kernel::{Job, try_map, try_map_costed};
+use craft_sim::{Init, Values, keyed_word};
 use sc_check::{CheckOpts, ConeSim, LocalIndex, Patterns, Values as ConeValues, keyed};
-use sc_kernel::{Job, try_map, try_map_costed};
-use sc_sim::{Init, Values, keyed_word};
 
 use super::prove::{Recycle, Recycled, Verdict, prove};
 use super::record::{RelKind, Relation};
@@ -186,7 +186,7 @@ pub(super) fn register_of(ir: &BitIr, seq: SeqId) -> &str {
 
 /// The cost of a bit: the nodes of the cone of its data, at most `COST_WALK`, plus one.
 fn bit_cost(ir: &BitIr, d: Lit) -> u64 {
-    let mut seen: sc_core::sorted::SortedSet<NodeId> = sc_core::sorted::SortedSet::new();
+    let mut seen: craft_core::sorted::SortedSet<NodeId> = craft_core::sorted::SortedSet::new();
     let mut stack = vec![d.node()];
     while let Some(n) = stack.pop() {
         if seen.len() >= COST_WALK || !seen.insert(n) {
@@ -742,7 +742,7 @@ fn hold_relation(b: &BitCtx, g: Lit) -> Relation {
 /// Serial parts: the dense model of the module (`Model::new`) and the kernel graph of the
 /// `Seq` (`Seq::levelled` through `seq_model`, as `scorr` builds its own) are one pass over the
 /// nodes of the module, a few operations per node, once per module that asks; the fill of the
-/// graph and every step are parallel in `sc-sim`. The 32 steps are one sequence. Memory: the
+/// graph and every step are parallel in `craft-sim`. The 32 steps are one sequence. Memory: the
 /// model of one module, the kernel graph (24 bytes per node, and 52 more while it is built: the
 /// specs and the levels), one word per row of values (8 bytes per node) and one word per
 /// literal; the values of the steps are not kept, `each` decides what to keep.

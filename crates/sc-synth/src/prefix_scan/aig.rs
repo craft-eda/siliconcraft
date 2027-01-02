@@ -1,12 +1,12 @@
 //! The bit view of one module: the bit-level circuit that the Word IR ops compute, built on the
 //! one logic network of the workspace, the stored Bit IR (a scratch module opened as a
-//! [`sc_logic::BitNet`]) and read through the network traits, for the scan analysis.
+//! [`craft_logic::BitNet`]) and read through the network traits, for the scan analysis.
 //!
 //! The ops that move or combine bits (`const`, `and`, `or`, `xor`, `not`, `extract`, `concat`,
 //! `replicate`, `zext`, `sext`, `mux`) are expanded bit by bit; every other result (ports, state,
 //! instance outputs, arithmetic, compares, shifts, `onehot_mux`) is one input of the network per
-//! bit. The builder hashes its gates and folds constants (`sc_logic::fold_and`,
-//! `sc_logic::fold_xor`), so a duplicate in the Word IR is one gate here. The view is read-only: nothing in the Word IR changes.
+//! bit. The builder hashes its gates and folds constants (`craft_logic::fold_and`,
+//! `craft_logic::fold_xor`), so a duplicate in the Word IR is one gate here. The view is read-only: nothing in the Word IR changes.
 //!
 //! The view adds to the network what the analysis needs and the network does not keep:
 //!
@@ -20,14 +20,14 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::flat::Serial;
-use sc_bit::hash::HashTable;
-use sc_bit::{BModuleId, BitIr, Lit};
-pub use sc_logic::LocalLit as Sig;
-use sc_logic::{BitNet, Fold, Gate, Kind, Network, fold_and, fold_xor};
+use craft_api::diag::Diagnostic;
+use craft_bit::flat::Serial;
+use craft_bit::hash::HashTable;
+use craft_bit::{BModuleId, BitIr, Lit};
+pub use craft_logic::LocalLit as Sig;
+use craft_logic::{BitNet, Fold, Gate, Kind, Network, fold_and, fold_xor};
 
-use sc_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
+use craft_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
 
 /// The network under construction: a scratch module of a Bit IR with its inputs first, so a node
 /// number is the node of the module (node 0 the constant, `1..=n` the inputs, the gates in

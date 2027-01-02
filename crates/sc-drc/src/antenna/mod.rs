@@ -24,11 +24,11 @@
     reason = "indices of one net fit 32 bits; areas of a layout are far below 2^52 DBU squared"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Rect, place_rect};
-use sc_db::library::PinDirection;
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
-use sc_kernel::{Csr, Job, csr_from_pairs, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Rect, place_rect};
+use craft_db::library::PinDirection;
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus};
+use craft_kernel::{Csr, Job, csr_from_pairs, try_map};
 
 use crate::codes::{
     ANTENNA_NO_RULES, ANTENNA_TOO_MANY_SHAPES, INPUT_WITHOUT_GATE_AREA, IO_PIN_NOT_A_GATE,
@@ -74,7 +74,7 @@ impl Kind {
 
     /// The diagnostic code of the kind.
     #[must_use]
-    pub fn code(self) -> sc_api::diag::Code {
+    pub fn code(self) -> craft_api::diag::Code {
         use crate::codes as c;
         match self {
             Kind::PartialArea => c::ANTENNA_PARTIAL_AREA,
@@ -323,9 +323,9 @@ pub fn check_nets<N: Nets>(
         ));
         return Ok(out);
     }
-    let cost = sc_kernel::rows::row_offsets(nets.count(), |n| nets.cost(n))
+    let cost = craft_kernel::rows::row_offsets(nets.count(), |n| nets.cost(n))
         .ok_or_else(|| Diagnostic::new(ANTENNA_TOO_MANY_SHAPES, "too many shapes to count"))?;
-    let ranges = sc_kernel::rows::cost_ranges(&cost);
+    let ranges = craft_kernel::rows::cost_ranges(&cost);
     let parts = try_map(&ranges, |_, r| {
         job.check()?;
         let mut part = Part {
@@ -459,7 +459,7 @@ pub fn check_nets<N: Nets>(
 /// The master pin of a pin row: its index, antenna data and direction, and its placed shapes.
 struct PinData<'a> {
     index: u16,
-    antenna: &'a sc_db::library::PinAntenna,
+    antenna: &'a craft_db::library::PinAntenna,
     direction: PinDirection,
     shapes: Vec<(u16, Rect)>,
     out_of_range: u32,
@@ -486,7 +486,7 @@ fn pin_shapes<'a>(g: &'a Gathered, inst: u32, row: u32) -> Result<PinData<'a>, L
         .map_err(|_| Left::NotInMaster)?;
     let index = u16::try_from(ix).map_err(|_| Left::NotInMaster)?;
     let mp = &m.pins[ix];
-    let at = sc_core::geom::Point {
+    let at = craft_core::geom::Point {
         x: *t.x.get(inst),
         y: *t.y.get(inst),
     };
@@ -579,7 +579,7 @@ impl Nets for Gathered<'_> {
                 inst,
                 u16::try_from(key).unwrap_or(u16::MAX),
             ),
-            Left::Unplaced | Left::NotInMaster => sc_core::hier_name::object_parts(
+            Left::Unplaced | Left::NotInMaster => craft_core::hier_name::object_parts(
                 &self.d.inst_name(inst),
                 self.d.names.get(self.d.pins.port.get(key).raw()),
             )
@@ -600,5 +600,5 @@ pub fn gate_name(d: &Design, libs: &LibSet, inst: u32, pin: u16) -> String {
             .map_or_else(|| format!("pin#{pin}"), |p| p.name.clone()),
         _ => format!("pin#{pin}"),
     };
-    sc_core::hier_name::object_parts(&name, &pin_name).concat()
+    craft_core::hier_name::object_parts(&name, &pin_name).concat()
 }

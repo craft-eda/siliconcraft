@@ -75,7 +75,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_db::library::{FnVar, Function, Master, MasterClass, PinDirection, PinUse};
+use craft_db::library::{FnVar, Function, Master, MasterClass, PinDirection, PinUse};
 
 use crate::prob::{MAX_VARS, Table};
 
@@ -671,7 +671,7 @@ pub struct CellParts {
     pub pulse: Option<u16>,
 }
 
-fn supply(p: &sc_db::library::MasterPin) -> bool {
+fn supply(p: &craft_db::library::MasterPin) -> bool {
     matches!(p.use_, PinUse::Power | PinUse::Ground)
 }
 
@@ -715,7 +715,7 @@ pub fn plain_rising_clock(m: &Master) -> bool {
         return false;
     };
     if let Some(g) = &s.clock_gate {
-        return g.edge == sc_db::library::GateEdge::Rising && gate_enable(m).is_some();
+        return g.edge == craft_db::library::GateEdge::Rising && gate_enable(m).is_some();
     }
     if s.clocked_on_also.is_some() {
         return false;
@@ -734,7 +734,7 @@ pub fn plain_rising_clock(m: &Master) -> bool {
 #[must_use]
 pub fn gate_enable(m: &Master) -> Option<Function> {
     let g = m.seq.as_ref()?.clock_gate.as_ref()?;
-    if !g.latch_based || g.edge != sc_db::library::GateEdge::Rising {
+    if !g.latch_based || g.edge != craft_db::library::GateEdge::Rising {
         return None;
     }
     Some(match g.test_pin {
@@ -789,7 +789,7 @@ pub fn pulse_input(m: &Master) -> Option<u16> {
 /// none). A group with a condition has no peers. The one rule of the default group, for the
 /// counts and for the power model.
 #[must_use]
-pub fn default_peers(arcs: &[sc_db::library::InternalPowerArc]) -> Vec<Vec<usize>> {
+pub fn default_peers(arcs: &[craft_db::library::InternalPowerArc]) -> Vec<Vec<usize>> {
     arcs.iter()
         .enumerate()
         .map(|(g, a)| {
@@ -1040,7 +1040,7 @@ fn pin_part(m: &Master, p: usize, cx: &Cell, pulse: bool) -> Option<Result<Part,
 )]
 fn output_part(
     m: &Master,
-    pin: &sc_db::library::MasterPin,
+    pin: &craft_db::library::MasterPin,
     idx: u16,
     (cx, pulse): (&Cell, bool),
     b: &mut Builder,

@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::library::ArcInterner;
-use sc_db::library::format::{self, Meta};
-use sc_db::library::model::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::library::ArcInterner;
+use craft_db::library::format::{self, Meta};
+use craft_db::library::model::{
     DelayKind, DesignRules, InputDigest, InputRole, Library, Master, SourceUnits, Thresholds,
     WireLoads,
 };
-use sc_format::IO0002;
+use craft_format::IO0002;
 
 use crate::codes::{LB0165, LB0173};
 use crate::ctx::Ctx;
@@ -93,7 +93,7 @@ fn cell_lefs_by_digest<'a>(inputs: &Files<'a>) -> Vec<(&'a SourceFile, [u8; 32])
 /// fit knob bytes and the tool build id. This is the build cache key.
 fn hash(
     inputs: &Files<'_>,
-    included: &[sc_liberty::OpenedFile],
+    included: &[craft_liberty::OpenedFile],
     knobs: &FitKnobs,
     rc: &TechRc,
     tool_version: &str,
@@ -122,7 +122,7 @@ fn hash(
 
 /// Collects the diagnostics of a read into `all` and returns the value when the read
 /// succeeded.
-fn take<T>(r: sc_format::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
+fn take<T>(r: craft_format::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> {
     let (v, diags) = match r {
         Ok((v, diags)) => (Some(v), diags),
         Err(diags) => (None, diags),
@@ -132,7 +132,7 @@ fn take<T>(r: sc_format::ReadResult<T>, all: &mut Vec<Diagnostic>) -> Option<T> 
 }
 
 /// The identity and count of a reader warning or note, from its payload. Every one has
-/// them (`sc_format::coverage::Tally` writes them).
+/// them (`craft_format::coverage::Tally` writes them).
 fn identity(d: &Diagnostic) -> Option<(String, String, String, u64)> {
     let text = |k: &str| d.payload.get(k)?.as_str().map(str::to_owned);
     Some((
@@ -188,7 +188,7 @@ fn fold_reader(diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
     // without a `note` field, such as `LEF0011`, has its own text).
     for f in folded.into_iter().filter(|f| f.count != f.own) {
         out[f.at].message =
-            sc_format::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
+            craft_format::coverage::ignored_message(&f.construct, &f.context, f.count, &f.note);
         out[f.at].payload = serde_json::json!({
             "count": f.count,
             "context": f.context,
@@ -310,7 +310,7 @@ fn build_core(
     rc: &TechRc,
     vt: &[String],
     tool_version: &str,
-    mut includes: Option<&mut sc_liberty::FolderIncludes>,
+    mut includes: Option<&mut craft_liberty::FolderIncludes>,
 ) -> Result<Built, Vec<Diagnostic>> {
     let mut ctx = Ctx::new();
     let knobs_ok = knobs.check(&mut ctx);
@@ -325,17 +325,17 @@ fn build_core(
     let libertys: Vec<_> = lib_files
         .iter()
         .map(|f| match includes.as_deref_mut() {
-            Some(inc) => sc_liberty::read_with(&f.bytes, &f.path, inc),
-            None => sc_liberty::read(&f.bytes, &f.path),
+            Some(inc) => craft_liberty::read_with(&f.bytes, &f.path, inc),
+            None => craft_liberty::read(&f.bytes, &f.path),
         })
         .collect();
-    let opened: &[sc_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
+    let opened: &[craft_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
     let input_hash = with_vt(hash(inputs, opened, knobs, rc, tool_version), vt);
-    let tech = sc_lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
+    let tech = craft_lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
         .iter()
-        .map(|f| sc_lef::read(&f.bytes, &f.path))
+        .map(|f| craft_lef::read(&f.bytes, &f.path))
         .collect();
 
     // Reader diagnostics, in input-file order. Any reader error ends the build here.
@@ -383,12 +383,12 @@ fn build_core(
     // A cell whose Liberty and LEF pin names differ is left out of both views before any step
     // reads them (`LB0174`), in place: no model is copied.
     let left_out = {
-        let libs: Vec<(&str, &sc_liberty::Library)> = lib_files
+        let libs: Vec<(&str, &craft_liberty::Library)> = lib_files
             .iter()
             .map(|f| f.path.as_str())
             .zip(&libertys)
             .collect();
-        let lefs: Vec<(&str, &sc_lef::Lef)> = order
+        let lefs: Vec<(&str, &craft_lef::Lef)> = order
             .iter()
             .map(|&i| (inputs.cell_lefs[i].path.as_str(), &cells[i]))
             .collect();
@@ -397,12 +397,12 @@ fn build_core(
     if !left_out.is_empty() {
         merge::remove_cells(&mut libertys, &mut cells, &left_out);
     }
-    let libs: Vec<(&str, &sc_liberty::Library)> = lib_files
+    let libs: Vec<(&str, &craft_liberty::Library)> = lib_files
         .iter()
         .map(|f| f.path.as_str())
         .zip(&libertys)
         .collect();
-    let lefs: Vec<(&str, &sc_lef::Lef)> = order
+    let lefs: Vec<(&str, &craft_lef::Lef)> = order
         .iter()
         .map(|&i| (inputs.cell_lefs[i].path.as_str(), &cells[i]))
         .collect();
@@ -485,7 +485,7 @@ fn with_vt(base: [u8; 32], vt: &[String]) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-fn digests(inputs: &Files<'_>, included: &[sc_liberty::OpenedFile]) -> Vec<InputDigest> {
+fn digests(inputs: &Files<'_>, included: &[craft_liberty::OpenedFile]) -> Vec<InputDigest> {
     let one = |role, bytes: &[u8]| InputDigest {
         role,
         blake3: *blake3::hash(bytes).as_bytes(),
@@ -509,7 +509,7 @@ fn digests(inputs: &Files<'_>, included: &[sc_liberty::OpenedFile]) -> Vec<Input
 }
 
 /// A VIA or VIARULE of a cell LEF is not stored: the library takes its vias from the technology LEF.
-fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
+fn note_cell_lef_vias(lefs: &[(&str, &craft_lef::Lef)], ctx: &mut Ctx) {
     for (path, lef) in lefs {
         for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
             for _ in 0..n {
@@ -517,7 +517,7 @@ fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
                     crate::codes::LB0069,
                     kind,
                     &format!("a {kind} of a cell LEF is not stored; the library takes its vias from the technology LEF"),
-                    Some(sc_format::Span { start: 0, end: 0 }.loc(path)),
+                    Some(craft_format::Span { start: 0, end: 0 }.loc(path)),
                 );
             }
         }
@@ -528,7 +528,7 @@ fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
 const LEF_ONLY_NAME: &str = "lef_only";
 
 /// The `library` names of the files joined by `+`, or [`LEF_ONLY_NAME`] without a file.
-fn joined_name(libs: &[(&str, &sc_liberty::Library)]) -> String {
+fn joined_name(libs: &[(&str, &craft_liberty::Library)]) -> String {
     if libs.is_empty() {
         return LEF_ONLY_NAME.to_owned();
     }
@@ -537,7 +537,7 @@ fn joined_name(libs: &[(&str, &sc_liberty::Library)]) -> String {
 }
 
 /// Notes (`LB0079`) that the default limits of a further file differ from those of the first.
-fn note_file_defaults(lib: &sc_liberty::Library, path: &str, lib_path: &str, ctx: &mut Ctx) {
+fn note_file_defaults(lib: &craft_liberty::Library, path: &str, lib_path: &str, ctx: &mut Ctx) {
     ctx.emit(
         crate::codes::LB0079,
         format!(
@@ -575,8 +575,8 @@ impl LibertyData {
 /// Applies the cells of the Liberty files `libs` to the masters, each file with its own units
 /// and thresholds, and returns the data of the library. `first` is the first of them.
 fn liberty_data(
-    first: (&str, &sc_liberty::Library),
-    libs: &[(&str, &sc_liberty::Library)],
+    first: (&str, &craft_liberty::Library),
+    libs: &[(&str, &craft_liberty::Library)],
     vt: &[String],
     masters: &mut [Master],
     ctx: &mut Ctx,
@@ -630,28 +630,43 @@ fn liberty_data(
 /// Runs the import steps on read files. `None` when a step cannot continue. The Liberty files
 /// are expanded (`bus::expand_in_place`) and `orders` are their bus orders.
 fn import(
-    libs: &[(&str, &sc_liberty::Library)],
-    tech_lef: &sc_lef::Lef,
+    libs: &[(&str, &craft_liberty::Library)],
+    tech_lef: &craft_lef::Lef,
     tech_path: &str,
-    lefs: &[(&str, &sc_lef::Lef)],
+    lefs: &[(&str, &craft_lef::Lef)],
     knobs: &FitKnobs,
     (rc, vt, orders): (&TechRc, &[String], &[Vec<crate::bus::BusOrder>]),
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
     let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
     rc.apply(&mut layers, ctx);
+    if rc.model.is_some() {
+        crate::rc_model::clear(&mut layers, ctx);
+    }
     let rcx_rules = rc.rcx_tables(&layers, ctx);
     if rc.rcx.is_some() && rcx_rules.is_none() {
         return None;
     }
     physical::cell_sites(lefs, dbu, &mut sites, ctx);
-    let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    let mut route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    let rc_model = match &rc.model {
+        Some(m) => {
+            m.temperatures(libs, ctx);
+            Some(m.apply(&mut layers, &mut route, f64::from(dbu.get()), ctx)?)
+        }
+        None => None,
+    };
     note_cell_lef_vias(lefs, ctx);
-    let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
+    let (mut masters, router_only) = physical::masters_of(lefs, dbu, &layers, &sites, ctx);
     let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
     let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
     crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
     merge::check(libs, lefs, ctx);
+    let extra = craft_db::library::LibraryExtra {
+        wrong_way_widths: physical::wrong_way_widths(tech_lef, tech_path, dbu, &layers, ctx),
+        // The cells are in the order of their names from here on.
+        router_only: router_only_of(&masters, router_only),
+    };
     let from_liberty = if let Some(&first) = libs.first() {
         liberty_data(first, libs, vt, &mut masters, ctx)?
     } else {
@@ -691,6 +706,8 @@ fn import(
         fixed_mask,
         mask_shift,
         rcx_rules,
+        rc_model,
+        extra,
     };
     crate::masks::rules(&library, tech_lef, tech_path, ctx);
     let fit_summary = fit::apply(&mut library, knobs, ctx);
@@ -701,6 +718,23 @@ fn import(
     library.families = families;
     library.footprints = footprints;
     Some((library, fit_summary))
+}
+
+/// The obstructions for the router only, by the place of their cell in `masters`.
+fn router_only_of(
+    masters: &[Master],
+    by_name: Vec<(String, Vec<u32>)>,
+) -> Vec<(craft_core::id::LibCellId, Vec<u32>)> {
+    let place = |name: &String| masters.binary_search_by(|m| m.name.cmp(name)).ok();
+    let mut out: Vec<_> = by_name
+        .into_iter()
+        .filter_map(|(name, list)| {
+            let i = u32::try_from(place(&name)?).ok()?;
+            Some((craft_core::id::LibCellId::new(i), list))
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
@@ -794,7 +828,7 @@ pub fn build_files_multi(
     };
     let mut folders: Vec<&Path> = liberty_paths.iter().map(PathBuf::as_path).collect();
     folders.dedup();
-    let mut includes = sc_liberty::FolderIncludes::new(&folders);
+    let mut includes = craft_liberty::FolderIncludes::new(&folders);
     let built = build_core(
         &inputs,
         knobs,
@@ -809,7 +843,7 @@ pub fn build_files_multi(
 
 #[cfg(test)]
 mod tests {
-    use sc_api::diag::Code;
+    use craft_api::diag::Code;
 
     use super::*;
 
@@ -1037,12 +1071,12 @@ mod tests {
             .find(|d| d.code().as_str() == "LB0003")
             .unwrap_or_else(|| panic!("{diags:?}"));
         assert_eq!(d.message, "Liberty cell `noarea` has no LEF macro");
-        let [sc_api::diag::Location::Span { file, start, end }] = &d.locations[..] else {
+        let [craft_api::diag::Location::Span { file, start, end }] = &d.locations[..] else {
             panic!("{:?}", d.locations)
         };
         assert!(file.ends_with("cells.lib"), "{file}");
         assert_eq!(
-            cells[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            cells[craft_api::diag::text_index(*start)..craft_api::diag::text_index(*end)]
                 .split('{')
                 .next()
                 .unwrap(),

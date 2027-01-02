@@ -14,7 +14,7 @@
 //!
 //! Sums go through `tree_reduce` with `GRAIN`, so the bits do not depend on the thread count.
 
-use sc_kernel::{GRAIN, tree_reduce};
+use craft_kernel::{GRAIN, tree_reduce};
 
 use crate::knobs::GlobalKnobs;
 

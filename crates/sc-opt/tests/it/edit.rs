@@ -7,15 +7,15 @@
     reason = "test code"
 )]
 
-use sc_core::id::InstId;
-use sc_db::Op;
+use craft_core::id::InstId;
+use craft_db::Op;
 use sc_opt::{
     BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, ResizePlan, Verified, apply, verify,
 };
 
 use crate::common::{cell, flat, origin, pin_of, up};
 
-fn plain(f: &crate::common::Flat, moved: &[usize]) -> (BufferPlan, sc_db::Snapshot) {
+fn plain(f: &crate::common::Flat, moved: &[usize]) -> (BufferPlan, craft_db::Snapshot) {
     let snap = f.w.db.snapshot();
     let buf = NewBuffer {
         module: f.top,
@@ -58,8 +58,8 @@ fn a_buffer_takes_two_of_three_sinks() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert_eq!(
@@ -102,10 +102,10 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
     let mut t = f.w.db.begin();
     // `a[3]` is a bus bit; a net `g9` and an instance `sc_hfn4` share the namespace.
     let bus = t
-        .add_net_bit(sc_db::ROOT_SCOPE, "a", Some(3), f.top)
+        .add_net_bit(craft_db::ROOT_SCOPE, "a", Some(3), f.top)
         .unwrap();
-    t.add_net(sc_db::ROOT_SCOPE, "g9", f.top).unwrap();
-    t.add_net(sc_db::ROOT_SCOPE, "sc_hfn1", f.top).unwrap();
+    t.add_net(craft_db::ROOT_SCOPE, "g9", f.top).unwrap();
+    t.add_net(craft_db::ROOT_SCOPE, "sc_hfn1", f.top).unwrap();
     let _ = crate::common::inst(&f.w.libs, &mut t, f.top, "sc_hfn4", "INV1", &[("A", bus)]);
     let _ = t.commit("names");
     let (plan, snap) = plain(&f, &[0]);
@@ -117,8 +117,8 @@ fn names_skip_what_the_module_has_and_nets_are_scalar() {
         &mut names,
         &[plan.clone(), plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     );
     let done = done.unwrap();
     let _ = t.commit("buffer");
@@ -179,8 +179,8 @@ fn the_upward_insert_keeps_the_port_net() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert!(
@@ -230,8 +230,8 @@ fn a_resize_to_the_same_function_passes() {
         &mut names,
         &[],
         &[r],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert_eq!(done.resized, 1);
@@ -248,7 +248,7 @@ fn a_resize_to_the_same_function_passes() {
     let d = f.w.db.snapshot().design;
     assert_eq!(
         *d.insts.master.get(f.drv.raw()),
-        sc_db::MasterRef::LibCell(cell(&f.w.libs, "INV2"))
+        craft_db::MasterRef::LibCell(cell(&f.w.libs, "INV2"))
     );
 }
 
@@ -267,8 +267,8 @@ fn a_failed_apply_leaves_the_epoch() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -297,8 +297,8 @@ fn a_resize_from_the_wrong_cell_is_refused() {
         &mut names,
         &[],
         &[r],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -319,8 +319,8 @@ fn an_inverter_in_a_plan_is_opt0027() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0027");
@@ -333,8 +333,8 @@ fn plans_out_of_net_order_are_opt0025() {
     let mut f = flat();
     let (mut plan, snap) = plain(&f, &[0]);
     let mut second = plan.clone();
-    plan.net = Some(sc_core::id::NetId::new(5));
-    second.net = Some(sc_core::id::NetId::new(3));
+    plan.net = Some(craft_core::id::NetId::new(5));
+    second.net = Some(craft_core::id::NetId::new(3));
     let mut names = Names::scan(&snap.design, &[f.top]);
     let mut t = f.w.db.begin();
     let e = apply(
@@ -343,8 +343,8 @@ fn plans_out_of_net_order_are_opt0025() {
         &mut names,
         &[plan, second],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0025");
@@ -364,8 +364,8 @@ fn an_unscanned_module_is_opt0026() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "OPT0026");
@@ -375,7 +375,7 @@ fn an_unscanned_module_is_opt0026() {
 /// the transaction is left for the caller to drop.
 #[test]
 fn apply_refuses_a_marked_instance_and_a_marked_net() {
-    use sc_db::dont_touch::DontTouch;
+    use craft_db::dont_touch::DontTouch;
     let mut f = flat();
     let snap = f.w.db.snapshot();
     let r = ResizePlan {
@@ -393,7 +393,7 @@ fn apply_refuses_a_marked_instance_and_a_marked_net() {
         &mut names,
         &[],
         &[r],
-        sc_db::InstOrigin::Repair,
+        craft_db::InstOrigin::Repair,
         &dt,
     )
     .unwrap_err();
@@ -418,7 +418,7 @@ fn apply_refuses_a_marked_instance_and_a_marked_net() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
+        craft_db::InstOrigin::Repair,
         &dt,
     )
     .unwrap_err();
@@ -435,7 +435,7 @@ fn apply_refuses_a_marked_instance_and_a_marked_net() {
 /// object once, instances before nets; a pin of a marked instance may move.
 #[test]
 fn the_guard_filters_plans_and_notes_each_object_once() {
-    use sc_db::dont_touch::DontTouch;
+    use craft_db::dont_touch::DontTouch;
     use sc_opt::{Fix, Guard};
     let f = flat();
     let (plan, snap) = plain(&f, &[0, 1]);
@@ -512,9 +512,9 @@ fn the_guard_filters_plans_and_notes_each_object_once() {
 /// A flat design with the record of one scope `u_core`, whose cells are named by their path.
 fn scoped() -> (
     crate::common::World,
-    sc_core::id::ModuleId,
-    sc_core::id::NetId,
-    [sc_core::id::InstId; 3],
+    craft_core::id::ModuleId,
+    craft_core::id::NetId,
+    [craft_core::id::InstId; 3],
 ) {
     use crate::common::{World, inst};
     let mut w = World::new();
@@ -523,13 +523,13 @@ fn scoped() -> (
     t.set_top(Some(top)).unwrap();
     let core = t
         .add_scope(
-            sc_core::id::ScopeId::ROOT,
+            craft_core::id::ScopeId::ROOT,
             top,
             "u_core",
-            &sc_db::ScopeInfo::default(),
+            &craft_db::ScopeInfo::default(),
         )
         .unwrap();
-    let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
+    let input = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
     let a = t.add_net(core, "a", top).unwrap();
     inst(
         &w.libs,
@@ -550,7 +550,7 @@ fn scoped() -> (
         )
     });
     t.set_extension(std::sync::Arc::new(
-        sc_db::HierRecord::default().with_rooted(true),
+        craft_db::HierRecord::default().with_rooted(true),
     ))
     .unwrap();
     let _ = t.commit("design");
@@ -586,7 +586,7 @@ fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
         }],
         moves,
     };
-    let run = |db: &mut sc_db::Db, plan: BufferPlan| {
+    let run = |db: &mut craft_db::Db, plan: BufferPlan| {
         let mut names = Names::scan(&db.snapshot().design, &[top]);
         let mut t = db.begin();
         let done = apply(
@@ -595,8 +595,8 @@ fn a_buffer_for_sinks_under_a_scope_is_named_in_that_scope() {
             &mut names,
             &[plan],
             &[],
-            sc_db::InstOrigin::Repair,
-            &sc_db::dont_touch::DontTouch::none(),
+            craft_db::InstOrigin::Repair,
+            &craft_db::dont_touch::DontTouch::none(),
         )
         .unwrap();
         let _ = t.commit("buffer");
@@ -616,18 +616,21 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
     let mut t = w.db.begin();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
-    let mut made: std::collections::HashMap<&str, sc_core::id::ScopeId> =
+    let mut made: std::collections::HashMap<&str, craft_core::id::ScopeId> =
         std::collections::HashMap::new();
     for path in scopes {
         let (up, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let parent = made.get(up).copied().unwrap_or(sc_core::id::ScopeId::ROOT);
+        let parent = made
+            .get(up)
+            .copied()
+            .unwrap_or(craft_core::id::ScopeId::ROOT);
         let id = t
-            .add_scope(parent, top, name, &sc_db::ScopeInfo::default())
+            .add_scope(parent, top, name, &craft_db::ScopeInfo::default())
             .unwrap();
         made.insert(path, id);
     }
-    let input = t.add_net(sc_db::ROOT_SCOPE, "in", top).unwrap();
-    let a = t.add_net(sc_db::ROOT_SCOPE, "a", top).unwrap();
+    let input = t.add_net(craft_db::ROOT_SCOPE, "in", top).unwrap();
+    let a = t.add_net(craft_db::ROOT_SCOPE, "a", top).unwrap();
     inst(
         &w.libs,
         &mut t,
@@ -641,7 +644,7 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
         .map(|s| inst(&w.libs, &mut t, top, s, "INV1", &[("A", a)]))
         .collect();
     t.set_extension(std::sync::Arc::new(
-        sc_db::HierRecord::default().with_rooted(true),
+        craft_db::HierRecord::default().with_rooted(true),
     ))
     .unwrap();
     let _ = t.commit("design");
@@ -675,8 +678,8 @@ fn buffer_name_for(scopes: &[&str], sinks: &[&str], order: &[usize]) -> String {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     let _ = t.commit("buffer");
@@ -728,21 +731,21 @@ fn block_instance_world(
     block: bool,
 ) -> (
     crate::common::World,
-    sc_core::id::ModuleId,
+    craft_core::id::ModuleId,
     InstId,
-    sc_core::id::NetId,
+    craft_core::id::NetId,
 ) {
     let mut w = crate::common::World::new();
     let mut t = w.db.begin();
     let top = t.add_module("top");
     let blk = t.add_module("blk");
     t.set_top(Some(top)).unwrap();
-    let n = t.add_net(sc_db::ROOT_SCOPE, "n", top).unwrap();
+    let n = t.add_net(craft_db::ROOT_SCOPE, "n", top).unwrap();
     let u = crate::common::sub(&mut t, top, "u0", blk, &[]);
     let _ = t.commit("design");
     if block {
         let mut t = w.db.begin();
-        sc_db::set_block(&mut t, "blk").unwrap();
+        craft_db::set_block(&mut t, "blk").unwrap();
         let _ = t.commit("block");
     }
     (w, top, u, n)
@@ -768,8 +771,8 @@ fn a_resize_of_a_block_instance_is_refused_by_its_own_code() {
             &mut names,
             &[],
             std::slice::from_ref(plan),
-            sc_db::InstOrigin::Repair,
-            &sc_db::dont_touch::DontTouch::none(),
+            craft_db::InstOrigin::Repair,
+            &craft_db::dont_touch::DontTouch::none(),
         )
         .unwrap_err()
     };
@@ -804,7 +807,7 @@ fn a_clone_of_a_block_instance_is_refused_by_its_own_code() {
     let (mut w, top, u, net) = block_instance_world(true);
     let run = |w: &mut crate::common::World| {
         let snap = w.db.snapshot();
-        let marks = sc_db::dont_touch::DontTouch::none();
+        let marks = craft_db::dont_touch::DontTouch::none();
         let hier = Hier::new(&snap.design, &w.libs).unwrap();
         let remove_guard = sc_opt::remove::Guard::default();
         let mut cx = ApplyCx {
@@ -813,7 +816,7 @@ fn a_clone_of_a_block_instance_is_refused_by_its_own_code() {
             guard: sc_opt::Guard::new(&snap.design, &marks),
             marks: &marks,
             hier: &hier,
-            origin: sc_db::InstOrigin::Repair,
+            origin: craft_db::InstOrigin::Repair,
             place: false,
             check: false,
             remove_guard: &remove_guard,
@@ -852,7 +855,7 @@ fn a_clone_of_a_block_instance_is_refused_by_its_own_code() {
 /// edit of a design with extracted parasitics holds those drops and passes its check.
 #[test]
 fn a_buffer_on_a_net_with_stored_parasitics_passes_the_check() {
-    use sc_db::parasitics::{RcNet, RcNode};
+    use craft_db::parasitics::{RcNet, RcNode};
     let mut f = flat();
     let snap = f.w.db.snapshot();
     let corner = snap.design.corners[0].rc.clone();
@@ -862,7 +865,7 @@ fn a_buffer_on_a_net_with_stored_parasitics_passes_the_check() {
     ];
     let node = |p, x| RcNode {
         pin: Some(p),
-        at: sc_core::geom::Point { x, y: 0 },
+        at: craft_core::geom::Point { x, y: 0 },
         layer: None,
     };
     let rc = RcNet {
@@ -884,8 +887,8 @@ fn a_buffer_on_a_net_with_stored_parasitics_passes_the_check() {
         &mut names,
         &[plan],
         &[],
-        sc_db::InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        craft_db::InstOrigin::Repair,
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .unwrap();
     assert!(

@@ -1,10 +1,10 @@
 //! The check of two circuits that are paired at their cut points: the Bit IR side of the proof
-//! engine `sc-prove`.
+//! engine `craft-prove`.
 //!
 //! A check restricts the two modules to the cones of the outputs it is asked about, copies them
-//! into one [`sc_prove::Cone`] (`crate::convert`), and asks the engine whether each output pair
+//! into one [`craft_prove::Cone`] (`crate::convert`), and asks the engine whether each output pair
 //! is equal. The engine sweeps the cone (simulation classes, structural hashing, matching by
-//! truth tables, SAT); its module `sc_prove::sweep` describes the method. The answer is
+//! truth tables, SAT); its module `craft_prove::sweep` describes the method. The answer is
 //! translated back to the points of the cut, and every difference is simulated on the two
 //! circuits before it is reported, so a wrong copy or a wrong engine cannot report one.
 //!
@@ -12,12 +12,12 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
-use sc_kernel::Job;
-use sc_prove::{Goal, Outcome, ProveError, Task, Verdict};
-pub use sc_prove::{HintCounts, MEMBER_TRIES, ProveOpts as CheckOpts, SharedOpts};
-use sc_sat::SatSolver;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use craft_kernel::Job;
+use craft_prove::{Goal, Outcome, ProveError, Task, Verdict};
+pub use craft_prove::{HintCounts, MEMBER_TRIES, ProveOpts as CheckOpts, SharedOpts};
+use craft_sat::SatSolver;
 
 use crate::codes::{CHK0001, CHK0002, CHK0003, CHK0103};
 use crate::convert::Copied;
@@ -157,7 +157,7 @@ fn is_control(p: &CutPoint) -> bool {
 }
 
 /// Whether the control of a flop point sets or resets it. `None` for any other point.
-fn control_kind(ir: &BitIr, p: &CutPoint) -> Option<sc_bit::SetReset> {
+fn control_kind(ir: &BitIr, p: &CutPoint) -> Option<craft_bit::SetReset> {
     let CutPoint::Seq { seq, pin } = *p else {
         return None;
     };
@@ -310,7 +310,7 @@ pub fn check_simulated(
 ) -> Result<CheckReport, Diagnostic> {
     let question = Question::new(a, b, (pairs, None), &[])?;
     let task = question.task(opts, Stop::NEVER);
-    let mut report = question.report(sc_prove::simulate(&task).map_err(refused)?)?;
+    let mut report = question.report(craft_prove::simulate(&task).map_err(refused)?)?;
     report.asked = u32::try_from(report.outputs.len()).unwrap_or(u32::MAX);
     Ok(report)
 }
@@ -330,7 +330,7 @@ pub struct Hint {
 /// sweep, each gate of the second circuit with hints is asked against its hinted literals, in
 /// topological order and in the order of the list: a hint that simulation refutes is passed;
 /// one whose truth table over the merged points of its cone equals the table of the gate
-/// (in `sc-prove`) is merged without SAT; otherwise the solver is asked
+/// (in `craft-prove`) is merged without SAT; otherwise the solver is asked
 /// within the budget of a call, and a proved pair is merged. A hint that is not proved
 /// leaves the gate to the class search. Then only the gates on a path to an output that
 /// avoids every merged gate are swept: the gates inside a proved cell are not asked, and the
@@ -380,7 +380,7 @@ pub fn check_comb_outputs(
     )
 }
 
-/// [`check_comb_hinted`] in parallel ([`sc_prove::prove_shared`]): the two modules are covered
+/// [`check_comb_hinted`] in parallel ([`craft_prove::prove_shared`]): the two modules are covered
 /// once by many small tasks, each with a solver of its own, which share the pairs they prove. It
 /// is for a pair of modules too large for one solver, in place of units with overlapping cones
 /// ([`check_comb_outputs`]). The allowance `opts.escalation` is one for the whole check. The
@@ -398,7 +398,7 @@ pub fn check_comb_shared(
 ) -> Result<CheckReport, Diagnostic> {
     let question = Question::new(a, b, (pairs, None), hints)?;
     let task = question.task(opts, Stop::NEVER);
-    question.report(sc_prove::prove_shared(&task, shared, job).map_err(refused)?)
+    question.report(craft_prove::prove_shared(&task, shared, job).map_err(refused)?)
 }
 
 /// [`check_comb_stop`] with hints ([`check_comb_hinted`]).
@@ -412,7 +412,7 @@ fn run(
 ) -> Result<CheckReport, Diagnostic> {
     let question = Question::new(a, b, pairs, hints)?;
     let task = question.task(opts, stop);
-    question.report(sc_prove::prove(&task, solver, job).map_err(refused)?)
+    question.report(craft_prove::prove(&task, solver, job).map_err(refused)?)
 }
 
 /// The diagnostic of a task without an outcome.

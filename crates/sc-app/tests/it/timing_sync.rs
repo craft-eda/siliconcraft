@@ -5,10 +5,10 @@
     reason = "test code; short names"
 )]
 
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_core::id::{InstId, NetId};
-use sc_kernel::Analyses;
-use sc_kernel::{Ctx, run_at};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_core::id::{InstId, NetId};
+use craft_kernel::Analyses;
+use craft_kernel::{Ctx, run_at};
 use sc_synth::net_region::{NetView, design_gates, import_region};
 use sc_synth::{CellLine, MatchDelay, MatchLib};
 use sc_timing::TimingKnobs;
@@ -188,7 +188,7 @@ fn the_m1_region_model_reads_the_gain_target_and_the_fanout_term() {
 
 /// The notes of a step that casts the region cover and times in the gain regime: the two
 /// knobs of the cover, then the knobs of the regime.
-fn model_notes(k: &KnobValues, tk: &TimingKnobs) -> Vec<sc_api::diag::Diagnostic> {
+fn model_notes(k: &KnobValues, tk: &TimingKnobs) -> Vec<craft_api::diag::Diagnostic> {
     let mut n = sc_timing::regime::fixed_notes(
         sc_timing::regime::GAIN_MODEL,
         k,
@@ -292,7 +292,7 @@ fn the_times_of_a_region_after_a_splice_equal_a_fresh_timer() {
             // The times are those of `Timing::boundary` at the leaf and output nets of the
             // region, with its own gates as the inside.
             let ids: Vec<InstId> = r.region.gates.iter().map(|x| x.1).collect();
-            let some = |v: &[sc_core::id::NetId]| v.iter().map(|&n| Some(n)).collect::<Vec<_>>();
+            let some = |v: &[craft_core::id::NetId]| v.iter().map(|&n| Some(n)).collect::<Vec<_>>();
             let b = p
                 .boundary(
                     r.nets.module,

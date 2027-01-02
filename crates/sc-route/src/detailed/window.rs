@@ -28,8 +28,8 @@
     reason = "the notation of the graph: layers, lines, coordinates, states; indexes below 2^31 inside one window; costs below 2^63"
 )]
 
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
 use sc_drc::{Class, Engine, Owner};
 
 use super::counters::Counters;
@@ -37,7 +37,8 @@ use super::graph::{
     EMPTY, FIXED, HELD, Kit, LayerUse, NONE, OBSTRUCT, WindowGraph, crossing, is_block, is_fixed,
     is_own, pin_mark, supply_mark,
 };
-use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
+use super::via_only::{near, patch_ok, via_ok, wire_ok};
+use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal, ViaOnlyPin};
 use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
 
 /// The tree nodes that start a search are those whose heuristic is within this many track
@@ -257,6 +258,14 @@ fn combine_aims(mut all: Vec<(u64, Aim)>) -> (Aim, Vec<Aim>) {
 /// The search of one piece over the shared graph.
 struct NetView<'a> {
     kit: &'a Kit<'a>,
+    /// For the geometry of the vias when `only` holds a pin.
+    input: &'a DetailedInput,
+    /// The pins of the net near the box of the search that are reached by a via inside them
+    /// only.
+    only: &'a [ViaOnlyPin],
+    /// The terminal nodes of kept metal that touch one of them (a patch past a clip edge): a
+    /// step or a via at such a node is taken, so the search can leave that metal.
+    kept: &'a [u32],
     g: &'a WindowGraph,
     me: u32,
     prices: Prices,
@@ -368,7 +377,8 @@ impl NetView<'_> {
         self.layer_h_at(a, l as i64)
     }
 
-    /// [`Self::layer_h`] for the layer `l`, which is -1 for a pin node (below the first layer).
+    /// [`Self::layer_h`] for the layer `l`, which is one below its layer for a pin node
+    /// ([`Self::pin_level`]): -1 below the first layer of the range.
     #[inline]
     fn layer_h_at(&self, a: &Aim, l: i64) -> u64 {
         let (lo, hi) = a.layers;
@@ -390,12 +400,20 @@ impl NetView<'_> {
         (v >= self.g.n_nodes).then(|| (v - self.g.n_nodes) as usize)
     }
 
-    /// The heuristic of the pin node `k`: the bound of each aim from the layer below the first.
+    /// The layer the access via of pin node `k` leaves: one below the layer it lands on. It is a
+    /// layer of the range for a pin there that only a via may reach.
+    #[inline]
+    fn pin_level(&self, k: usize) -> i64 {
+        i64::from(self.g.pins.nodes[k].layer) - 1
+    }
+
+    /// The heuristic of the pin node `k`: the bound of each aim from the layer below it.
     #[inline]
     fn pin_h(&self, k: usize) -> u64 {
         let at = self.g.pins.nodes[k].at;
         let (x, y) = (self.kit.pos(at.x), self.kit.pos(at.y));
-        let one = |a: &Aim| a.dx(x) + a.dy(y) + self.layer_h_at(a, -1) + a.min_price;
+        let l = self.pin_level(k);
+        let one = |a: &Aim| a.dx(x) + a.dy(y) + self.layer_h_at(a, l) + a.min_price;
         self.more.iter().fold(one(&self.aim), |m, a| m.min(one(a)))
     }
 
@@ -405,7 +423,7 @@ impl NetView<'_> {
     fn pin_plain(&self, k: usize) -> u64 {
         let at = self.g.pins.nodes[k].at;
         let a = &self.aim;
-        a.dx(self.kit.pos(at.x)) + a.dy(self.kit.pos(at.y)) + self.layer_h_at(a, -1)
+        a.dx(self.kit.pos(at.x)) + a.dy(self.kit.pos(at.y)) + self.layer_h_at(a, self.pin_level(k))
     }
 
     /// The price of the access via of pin node `k`, up or down: its length times one grid
@@ -631,6 +649,45 @@ impl NetView<'_> {
     }
 }
 
+impl NetView<'_> {
+    /// True when a step of layer `l` between two (line, coordinate) pairs stays off the pins of
+    /// `only`.
+    #[inline]
+    fn step_ok(&self, l: usize, a: (u32, u32), b: (u32, u32)) -> bool {
+        if self.only.is_empty() {
+            return true;
+        }
+        let node = |(i, c): (u32, u32)| self.g.grids[l].node(i, c);
+        let at = |p: (u32, u32)| self.g.point_of(self.kit, node(p)).1;
+        wire_ok(self.kit, self.only, l, at(a), at(b))
+            || self.kept.contains(&node(a))
+            || self.kept.contains(&node(b))
+    }
+
+    /// True when the via of the pair `pair` may be at the point of (line, coordinate) of layer
+    /// `l`.
+    #[inline]
+    fn pair_ok(&self, pair: usize, l: usize, i: u32, c: u32) -> bool {
+        if self.only.is_empty() {
+            return true;
+        }
+        let node = self.g.grids[l].node(i, c);
+        let at = self.g.point_of(self.kit, node).1;
+        let via = self.kit.pairs[pair].via;
+        via_ok(self.kit, self.input, self.only, via, at) || self.kept.contains(&node)
+    }
+
+    /// True when the access via of pin node `p` may be used.
+    #[inline]
+    fn access_ok(&self, p: usize) -> bool {
+        if self.only.is_empty() {
+            return true;
+        }
+        let n = &self.g.pins.nodes[p];
+        via_ok(self.kit, self.input, self.only, n.via, n.at)
+    }
+}
+
 impl SearchGraph for NetView<'_> {
     fn nodes(&self) -> usize {
         self.nodes
@@ -680,6 +737,9 @@ impl SearchGraph for NetView<'_> {
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         // A pin node has one edge: the access via up to the grid node above it.
         if let Some(p) = self.pin_of(v) {
+            if !self.access_ok(p) {
+                return;
+            }
             let pin = &self.g.pins.nodes[p];
             let l = usize::from(pin.layer);
             let (i, c) = self.g.split(l, pin.node);
@@ -759,7 +819,7 @@ impl SearchGraph for NetView<'_> {
         macro_rules! step {
             ($to_c:expr, $mark:expr) => {{
                 let (to_c, mark) = ($to_c, $mark);
-                if from != Some((l, i, to_c)) {
+                if from != Some((l, i, to_c)) && self.step_ok(l, (i, c), (i, to_c)) {
                     let pc = g.pos_coord[to_c as usize];
                     let mut cost = (pc - p).unsigned_abs();
                     let base = cost;
@@ -796,7 +856,13 @@ impl SearchGraph for NetView<'_> {
             let (j, d) = (g.up_line[c as usize], g.up_coord[i as usize]);
             if j != NONE && d != NONE && from != Some((l + 1, j, d)) {
                 let r = self.region[l + 1];
-                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
+                if j >= r.0
+                    && j < r.1
+                    && d >= r.2
+                    && d < r.3
+                    && usable(&self.g.grids[l + 1], j)
+                    && self.pair_ok(l, l, i, c)
+                {
                     let up = &self.g.grids[l + 1];
                     let via = self.kit.via_scale(self.prices.via, l + 1);
                     let mut cost = via;
@@ -828,7 +894,13 @@ impl SearchGraph for NetView<'_> {
             let (j, d) = (g.dn_line[c as usize], g.dn_coord[i as usize]);
             if j != NONE && d != NONE && from != Some((l - 1, j, d)) {
                 let r = self.region[l - 1];
-                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l - 1], j) {
+                if j >= r.0
+                    && j < r.1
+                    && d >= r.2
+                    && d < r.3
+                    && usable(&self.g.grids[l - 1], j)
+                    && self.pair_ok(l - 1, l, i, c)
+                {
                     let below = &self.g.grids[l - 1];
                     let site = below.node(j, d) as usize;
                     let via = self.kit.via_scale(self.prices.via, l);
@@ -862,7 +934,7 @@ impl SearchGraph for NetView<'_> {
         if self.g.has_pin(node as u32) {
             for p in self.g.pins.at_node(node as u32) {
                 let target = self.g.n_nodes as usize + p as usize;
-                if self.target[target] != self.epoch {
+                if self.target[target] != self.epoch || !self.access_ok(p as usize) {
                     continue;
                 }
                 f(
@@ -879,7 +951,12 @@ impl SearchGraph for NetView<'_> {
             // A step at the coordinate of a terminal is for the nets that have one there.
             let taken = g.ww_priv[k0 as usize] && g.ww_own.binary_search(&(k0, self.me)).is_err();
             let mut across = |j: u32, site: usize| {
-                if taken || !g.ww_has(site) || !usable(g, j) || from == Some((l, j, c)) {
+                if taken
+                    || !g.ww_has(site)
+                    || !usable(g, j)
+                    || from == Some((l, j, c))
+                    || !self.step_ok(l, (i, c), (j, c))
+                {
                     return;
                 }
                 let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
@@ -1338,7 +1415,7 @@ pub(super) struct Search {
 impl Search {
     /// Ends the searches of this window soon after `job` is cancelled (see
     /// [`SearchWork::watch`]).
-    pub(super) fn watch(&mut self, job: &sc_kernel::Job) {
+    pub(super) fn watch(&mut self, job: &craft_kernel::Job) {
         self.work.watch(Some(job.clone()));
     }
 
@@ -1386,9 +1463,15 @@ pub(super) fn mark_route(router: &mut Router<'_>, r: &PieceRoute, me: u32) {
     for x in &r.wires {
         router.mark_wire(usize::from(x.layer), x.a, x.b, me);
     }
+    // An access via of a pin on a layer of the range has its own pads, not those of the pair.
+    let own_pads = router
+        .input
+        .net_index(me)
+        .is_some_and(|k| !router.input.nets[k].via_only.is_empty());
     for x in &r.vias {
         let lib = router.input.vias[x.via as usize].bottom;
-        if let Some(l) = router.kit.layers.iter().position(|i| i.lib == lib) {
+        let pair = router.kit.layers.iter().position(|i| i.lib == lib);
+        if let Some(l) = pair.filter(|&l| !own_pads || x.via == router.kit.pairs[l].via) {
             router.mark_pair_via(l, x.at, me);
         } else {
             // An access via from below the range: its pads mark the pin nodes and the grid.
@@ -1535,6 +1618,26 @@ pub(super) fn grow_tree(
                 }
             }
         }
+        // The pins the search can come to: those near its box, whatever the fanout of the net.
+        let all = &router.input.nets[net as usize].via_only;
+        let only = if all.is_empty() {
+            Vec::new()
+        } else {
+            let pitch = i32::try_from(kit.pitch).unwrap_or(0);
+            near(all, grown(bx, kit.extent.max(pitch).saturating_mul(4)))
+        };
+        let mut kept: Vec<u32> = Vec::new();
+        if !only.is_empty() {
+            let grid = router.graph.n_nodes;
+            let nodes = t.iter().flat_map(|x| &x.nodes).copied();
+            kept.extend(nodes.filter(|&n| {
+                if n >= grid {
+                    return false;
+                }
+                let (l, at) = router.graph.point_of(kit, n);
+                !wire_ok(kit, &only, usize::from(l), at, at)
+            }));
+        }
         let mut done = vec![false; t.len()];
         // The root: a terminal with one point if the piece has one. A terminal with several
         // nodes is a set of points joined already: all of them are the tree. A pin with several
@@ -1607,14 +1710,14 @@ pub(super) fn grow_tree(
                     b.y = (b.y.0.min(ay), b.y.1.max(ay));
                     b.layers = (b.layers.0.min(al), b.layers.1.max(al));
                     // The track change is the bound of a grid node; a pin node is below the grid.
-                    if al >= 0 {
+                    if n < n_grid {
                         let horizontal = kit.layers[al as usize].horizontal;
                         cands.push((if horizontal { ay } else { ax }, u64::from(c)));
                     }
                     nodes.push(n);
                 }
                 // The track change of a terminal bounds the stops at it only.
-                if b.layers.0 == b.layers.1 && b.layers.0 >= 0 && !cands.is_empty() {
+                if b.layers.0 == b.layers.1 && b.layers.0 >= 0 && cands.len() == nodes.len() {
                     let l = b.layers.0 as usize;
                     b.line_layer = Some(l);
                     b.lines = cands.iter().map(|x| x.0).collect();
@@ -1641,6 +1744,9 @@ pub(super) fn grow_tree(
             let (aim_box, more_aims) = combine_aims(aims);
             let view = NetView {
                 kit,
+                input: router.input,
+                only: &only,
+                kept: &kept,
                 g: &router.graph,
                 me,
                 prices: router.prices,
@@ -1912,8 +2018,12 @@ fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedV
 /// The cost positions of a node: x, y, layer.
 fn point_pos(r: &Router<'_>, n: u32) -> (i64, i64, i64) {
     if n >= r.graph.n_nodes {
-        let at = r.graph.pins.nodes[(n - r.graph.n_nodes) as usize].at;
-        return (r.kit.pos(at.x), r.kit.pos(at.y), -1);
+        let pin = &r.graph.pins.nodes[(n - r.graph.n_nodes) as usize];
+        return (
+            r.kit.pos(pin.at.x),
+            r.kit.pos(pin.at.y),
+            i64::from(pin.layer) - 1,
+        );
     }
     let (l, at) = r.graph.point_of(r.kit, n);
     (r.kit.pos(at.x), r.kit.pos(at.y), i64::from(l))
@@ -2033,7 +2143,7 @@ pub(super) fn fix_line_ends(
             let Some(wire) = wire_past(kit, l, v.at, a, n, turn(router.rect).0) else {
                 continue;
             };
-            if wires.contains(&wire) {
+            if wires.contains(&wire) || !patch_ok(kit, input, &net.via_only, &wire, &vias) {
                 continue;
             }
             wires.push(wire);
@@ -2319,6 +2429,16 @@ pub(super) fn fix_min_area(
                     Point { x: across, y: v }
                 }
             };
+            // A patch that would newly touch a pin reached by a via inside it only is left out.
+            let patch = RoutedWire {
+                layer: l as u8,
+                a: pt(new_lo),
+                b: pt(new_hi),
+            };
+            let had = wire.is_some_and(|k| !wire_ok(kit, &net.via_only, l, wires[k].a, wires[k].b));
+            if !had && !patch_ok(kit, router.input, &net.via_only, &patch, vias) {
+                continue;
+            }
             if let Some(k) = wire {
                 wires[k].a = pt(new_lo);
                 wires[k].b = pt(new_hi);
@@ -2515,8 +2635,8 @@ mod tests {
         }
     }
 
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
 
     use super::super::graph::{EMPTY, LayerInfo, LayerUse, PairVia, WindowGraph};
@@ -2653,22 +2773,22 @@ mod tests {
             l(
                 "m1",
                 LayerKind::Routing,
-                Some(sc_db::library::Direction::Horizontal),
+                Some(craft_db::library::Direction::Horizontal),
             ),
             l("v1", LayerKind::Cut, None),
             l(
                 "m2",
                 LayerKind::Routing,
-                Some(sc_db::library::Direction::Vertical),
+                Some(craft_db::library::Direction::Vertical),
             ),
         ];
         let mut rules = vec![LayerRules::default(); 3];
         for k in [0, 2] {
             let r = &mut rules[k];
             if spacing {
-                r.spacing.push(sc_db::library::Spacing {
+                r.spacing.push(craft_db::library::Spacing {
                     min: 100,
-                    rule: sc_db::library::SpacingRule::Plain,
+                    rule: craft_db::library::SpacingRule::Plain,
                 });
             }
             r.eol_spacing.push(EolSpacing {
@@ -2693,11 +2813,11 @@ mod tests {
             });
         }
         if let Some(default) = cut {
-            let c = sc_db::library::CutClassRef {
+            let c = craft_db::library::CutClassRef {
                 class: 0,
                 edge: None,
             };
-            rules[1].cut_classes = vec![sc_db::library::CutClass {
+            rules[1].cut_classes = vec![craft_db::library::CutClass {
                 name: "c".to_owned(),
                 width: 60,
                 length: None,
@@ -2705,7 +2825,7 @@ mod tests {
             }];
             rules[1]
                 .cut_spacing_tables
-                .push(sc_db::library::CutSpacingTable {
+                .push(craft_db::library::CutSpacingTable {
                     same_mask: false,
                     default: Some(default),
                     same: None,
@@ -2715,7 +2835,7 @@ mod tests {
                     prl: None,
                     cols: vec![c],
                     rows: vec![c],
-                    entries: vec![sc_db::library::CutTableEntry {
+                    entries: vec![craft_db::library::CutTableEntry {
                         spacing1: None,
                         spacing2: None,
                     }],
@@ -2802,6 +2922,197 @@ mod tests {
         static OFF_GUIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     }
 
+    /// A pin node under the second layer leaves the first one: no via lies between it and a
+    /// node of the first layer, and one lies under a pin node that lands on the first.
+    #[test]
+    fn the_bound_of_a_pin_node_counts_the_vias_from_the_layer_it_leaves() {
+        let fix = Fix::new();
+        let kit = fix.kit();
+        let mut g = graph(&kit);
+        let at = Point { x: 900, y: 500 };
+        let high = g.push_test_pin(&kit, ME, 1, at);
+        let low = g.push_test_pin(&kit, ME, 0, at);
+        let target = node(&g, &kit, 0, at.x, at.y);
+        let (a, b) = (g.n_nodes + high, g.n_nodes + low);
+        with_view(&kit, &g, target, |view| {
+            assert_eq!(view.heuristic(a), 0);
+            assert!(view.heuristic(b) > 0);
+        });
+    }
+
+    /// The access via of a pin on a layer of the range has pads of its own: its route marks
+    /// those, not the pads of the via the search draws between the two layers.
+    #[test]
+    fn a_route_marks_the_pads_of_an_access_via_of_a_pin_on_a_layer_of_the_range() {
+        use super::super::{DetailedInput, DetailedNet, ViaOnlyPin};
+        use super::{PieceRoute, RoutedVia, Router, mark_route};
+        use crate::access::{AccessVia, Piece};
+
+        let fix = Fix::new();
+        let kit = fix.kit();
+        let via = |half: i32| AccessVia {
+            name: format!("v{half}"),
+            default: false,
+            generated: false,
+            bottom: 0,
+            cut: 1,
+            top: 2,
+            pieces: [(0, half), (1, 30), (2, 50)]
+                .map(|(layer, h)| Piece {
+                    layer,
+                    rect: rect(-h, -50, h, 50),
+                })
+                .to_vec(),
+        };
+        let input = DetailedInput {
+            vias: vec![via(50), via(450)],
+            nets: vec![DetailedNet {
+                id: ME,
+                via_only: vec![ViaOnlyPin {
+                    layer: 0,
+                    shapes: vec![(0, rect(800, 450, 1000, 550))],
+                    pads: Vec::new(),
+                }],
+                ..DetailedNet::default()
+            }],
+            ..DetailedInput::default()
+        };
+        let graph = graph(&kit);
+        let far = node(&graph, &kit, 0, 1300, 500) as usize;
+        let mut router = Router {
+            kit: &kit,
+            input: &input,
+            graph,
+            prices: Prices {
+                via: 4,
+                short: 64,
+                fixed: super::FIXED_ONE,
+                space: 16,
+                outside: 1,
+                across: 3,
+                off_track: 4,
+                off_guide_via: 4,
+                access: 0,
+                per_length: false,
+                drc: 0,
+                marker: 0,
+                fixed_mult: 0,
+            },
+            rect: rect(0, 0, 2000, 2000),
+        };
+        assert_eq!(router.graph.marks.wire_short[far], super::EMPTY);
+        let route = PieceRoute {
+            vias: vec![RoutedVia {
+                via: 1,
+                at: Point { x: 900, y: 500 },
+            }],
+            ..PieceRoute::default()
+        };
+        mark_route(&mut router, &route, ME);
+        assert_eq!(router.graph.marks.wire_short[far], ME);
+    }
+
+    /// Kept metal (a patch past a clip edge) ends on the east end of a pin that only a via may
+    /// reach. The search takes the step or the via at that node, and keeps every other wire off
+    /// the pin: the straight wire from the west would run through it.
+    #[test]
+    fn kept_metal_on_a_via_only_pin_opens_that_node_and_not_the_rest_of_the_pin() {
+        use super::super::{DetailedInput, DetailedNet, ViaOnlyPin};
+        use super::{Router, Search, Term, grow_tree, touches};
+        use crate::access::{AccessVia, Piece};
+
+        let fix = Fix::new();
+        let kit = fix.kit();
+        let pin = rect(700, 450, 1300, 550);
+        let piece = |layer, h: i32| Piece {
+            layer,
+            rect: rect(-h, -h, h, h),
+        };
+        let input = DetailedInput {
+            vias: vec![AccessVia {
+                name: "v1".to_owned(),
+                default: true,
+                generated: false,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![piece(0, 50), piece(1, 30), piece(2, 50)],
+            }],
+            nets: vec![DetailedNet {
+                id: ME,
+                via_only: vec![ViaOnlyPin {
+                    layer: 0,
+                    shapes: vec![(0, pin)],
+                    pads: Vec::new(),
+                }],
+                ..DetailedNet::default()
+            }],
+            ..DetailedInput::default()
+        };
+        let mut g = graph(&kit);
+        let kept = Point { x: 1300, y: 500 };
+        let nodes = [Point { x: 100, y: 500 }, kept].map(|p| g.terminal(&kit, 0, p, ME).unwrap());
+        g.finish(&kit);
+        let (total, all) = (g.total_nodes(), rect(0, 0, 2000, 2000));
+        let mut router = Router {
+            kit: &kit,
+            input: &input,
+            graph: g,
+            prices: Prices {
+                via: 4,
+                short: 64,
+                fixed: super::FIXED_ONE,
+                space: 16,
+                outside: 1,
+                across: 3,
+                off_track: 4,
+                off_guide_via: 4,
+                access: 0,
+                per_length: false,
+                drc: 0,
+                marker: 0,
+                fixed_mult: 0,
+            },
+            rect: all,
+        };
+        let terms = nodes.map(|n| Term {
+            nodes: vec![n],
+            price: vec![0],
+            ..Term::default()
+        });
+        let mut search = Search::new(total, kit.layers.len(), (1, 1));
+        let route = grow_tree(
+            &mut router,
+            (0, 0),
+            0,
+            &[(0, 0, 0), (1, 0, 0)],
+            all,
+            &terms,
+            &Extra::default(),
+            &[],
+            &mut search,
+        );
+        assert!(
+            !route.failed,
+            "no step and no via was taken at the kept node"
+        );
+        for w in route.wires.iter().filter(|w| w.layer == 0) {
+            let metal = rect(
+                w.a.x.min(w.b.x) - 50,
+                w.a.y.min(w.b.y) - 50,
+                w.a.x.max(w.b.x) + 50,
+                w.a.y.max(w.b.y) + 50,
+            );
+            let one_step_at_kept = (w.a == kept || w.b == kept)
+                && (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs() <= 200;
+            assert!(
+                !touches(metal, pin) || one_step_at_kept,
+                "{w:?} in {:?}",
+                route.wires
+            );
+        }
+    }
+
     /// Runs `f` on a view over the graph, targeting `target` (a node).
     fn with_view<T>(
         kit: &Kit<'_>,
@@ -2867,8 +3178,12 @@ mod tests {
             .enumerate()
             .map(|(k, &(n, stop))| {
                 if n >= g.n_nodes {
-                    let at = g.pins.nodes[(n - g.n_nodes) as usize].at;
-                    let mut a = super::Aim::point(kit.pos(at.x), kit.pos(at.y), -1);
+                    let pin = &g.pins.nodes[(n - g.n_nodes) as usize];
+                    let mut a = super::Aim::point(
+                        kit.pos(pin.at.x),
+                        kit.pos(pin.at.y),
+                        i64::from(pin.layer) - 1,
+                    );
                     a.min_price = if tracks.is_some() { u64::from(stop) } else { 0 };
                     return (k as u64, a);
                 }
@@ -2886,8 +3201,12 @@ mod tests {
             })
             .collect();
         let (aim, more) = super::combine_aims(aims);
+        let input = super::DetailedInput::default();
         let view = NetView {
             kit,
+            input: &input,
+            only: &[],
+            kept: &[],
             g,
             me: ME,
             prices: Prices {
@@ -2925,7 +3244,7 @@ mod tests {
 
     /// `m1`, `v1`, `m2`, `v2`, `m3`, with a `SAMENET` table of 200 between `v2` and `v1`.
     fn tech_cut_layers() -> Tech {
-        use sc_db::library::{
+        use craft_db::library::{
             CutClassRef, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, Direction,
         };
         let l = |name: &str, kind, direction| Layer {
@@ -2957,7 +3276,7 @@ mod tests {
             same: Some(CutSameKind::Net),
             same_mask: false,
             layer: Some(CutTableLayer {
-                layer: sc_core::id::LayerId::new(1),
+                layer: craft_core::id::LayerId::new(1),
                 no_stack: false,
                 non_zero_enclosure: false,
                 except_enclosure: None,
@@ -3375,7 +3694,7 @@ mod tests {
         let probe = |on_grid: bool| {
             let mut fix = Fix::new();
             fix.tech.layers[0].right_way_on_grid =
-                on_grid.then_some(sc_db::library::RightWayOnGridOnly { check_mask: false });
+                on_grid.then_some(craft_db::library::RightWayOnGridOnly { check_mask: false });
             let kit = fix.kit();
             let mut uses: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
             super::force_point(&kit, &mut uses, 0, at);
@@ -4089,7 +4408,7 @@ mod tests {
         access: Option<u32>,
         prep: impl FnOnce(&Kit<'_>, &mut WindowGraph),
     ) -> (u64, Vec<RoutedWire>) {
-        use sc_db::library::Direction;
+        use craft_db::library::Direction;
 
         use super::super::{DetailedInput, DetailedLayer, DetailedNet, Terminal};
         use super::{RoutedVia, Router, fix_min_area};
@@ -4180,6 +4499,7 @@ mod tests {
             alts: Vec::new(),
             pin_metal,
             class: crate::detailed::NetClass::default(),
+            via_only: Vec::new(),
         };
         let mut router = Router {
             kit: &kit,
@@ -4391,7 +4711,9 @@ mod tests {
 
     /// The polygons of rectangles by the plain method: a flood fill over every pair, the groups
     /// in the order of their least member.
-    fn polygons_by_flood_fill(rects: &[(sc_core::geom::Rect, Option<usize>)]) -> Vec<Vec<usize>> {
+    fn polygons_by_flood_fill(
+        rects: &[(craft_core::geom::Rect, Option<usize>)],
+    ) -> Vec<Vec<usize>> {
         let mut seen = vec![false; rects.len()];
         let mut out = Vec::new();
         for first in 0..rects.len() {
@@ -4435,7 +4757,7 @@ mod tests {
 
     #[test]
     fn many_polygons_group_as_a_flood_fill_over_every_pair_does() {
-        use sc_core::geom::{Point, Rect};
+        use craft_core::geom::{Point, Rect};
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = |m: u64| {
             seed ^= seed << 13;

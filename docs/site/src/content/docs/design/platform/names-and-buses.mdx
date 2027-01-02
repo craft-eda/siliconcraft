@@ -10,7 +10,7 @@ All readers and writers store names the same way.
 
 - A name is stored as its plain text, without escape characters. Verilog `\a+b ` is stored `a+b`. DEF `a\/b` is stored `a/b`. A writer escapes a name when its format needs it.
 - A bus bit is a name plus `bit: Some(i)`. This holds for nets, ports and pins. A scalar whose text contains brackets, such as Verilog `\a[0] ` or DEF `a\[0\]`, is a name with `bit: None`. So the bit `a[0]` and the scalar `a[0]` never collide.
-- A bus bit name is built by `sc_core::names::bus_bit_name` and read by `sc_core::names::split_bus_bit`: the text ends in `[n]` with `n` in its one written form (an optional `-`, no leading zero, no `-0`) and a base that is not empty, so `a[3]` is bit 3 of `a` and `a[03]`, `a[+3]`, `a[-0]`, `a[ 3]` and `[3]` are scalar names. The SAIF and waveform readers accept an index padded with zeros (`x[01]` is bit 1 of `x`) because tools write it; they read it with `split_padded_bus_bit` after removing the escapes of their format, and `[3]` and an index above `i32::MAX` stay scalar names there too. The equivalence checker reads pin names with its own rule (it shares no name rule with the code it checks).
+- A bus bit name is built by `craft_core::names::bus_bit_name` and read by `craft_core::names::split_bus_bit`: the text ends in `[n]` with `n` in its one written form (an optional `-`, no leading zero, no `-0`) and a base that is not empty, so `a[3]` is bit 3 of `a` and `a[03]`, `a[+3]`, `a[-0]`, `a[ 3]` and `[3]` are scalar names. The SAIF and waveform readers accept an index padded with zeros (`x[01]` is bit 1 of `x`) because tools write it; they read it with `split_padded_bus_bit` after removing the escapes of their format, and `[3]` and an index above `i32::MAX` stay scalar names there too. The equivalence checker reads pin names with its own rule (it shares no name rule with the code it checks).
 - The declared range of a vector is a `BusTable` row. A writer that finds bits with no bus row declares one range over the bits present: the first bit in net ID order is the msb side, and the range ends at the farthest bit in the direction of the second bit. So bits 3 and 1 give `[3:1]` and bits 1 and 3 give `[1:3]`. Writing and loading again is a fixed point after one round: the load makes the missing bits and a bus row, and the next write and load change nothing. A design with such a net is therefore equal to its reload only after that one round.
 - An instance name never has a bit. A flattened hierarchical instance name such as `u1/u2/x` is plain text with the divider in it.
 - A constant net is named `<const0>` or `<const1>`. A writer never prints that name as an identifier.
@@ -34,7 +34,7 @@ flowchart TD
 
 ## Hierarchical names
 
-Instance paths are built, split and parsed only through `sc_core::hier_name` and the `HierPath` type. A path is a sequence of non-empty segments without `/` (`Seg`).
+Instance paths are built, split and parsed only through `craft_core::hier_name` and the `HierPath` type. A path is a sequence of non-empty segments without `/` (`Seg`).
 
 CI enforces the rule: `cargo xtask ci` fails on a literal `/` that joins or splits a path in library code outside `hier_name`, unless the file is listed with a reason and an exact count (file paths, URLs, step names and the syntax of another format).
 

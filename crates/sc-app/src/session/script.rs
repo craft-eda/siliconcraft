@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::{Diagnostic, Location, Severity};
-use sc_api::event::{EventBody, StepStatus};
-use sc_db::checkpoint::CheckpointHash;
+use craft_api::diag::{Diagnostic, Location, Severity};
+use craft_api::event::{EventBody, StepStatus};
+use craft_db::checkpoint::CheckpointHash;
 
 use super::interactive::AcceptedSeed;
 use super::{
@@ -58,7 +58,7 @@ impl Session {
     /// # Errors
     /// `KRN0005` for a bad `run.threads`.
     pub(crate) fn script_cx(
-        global: &sc_api::knob::KnobValues,
+        global: &craft_api::knob::KnobValues,
         hermetic: bool,
     ) -> Result<ScriptCx, Diagnostic> {
         Ok(ScriptCx {
@@ -144,7 +144,7 @@ impl Session {
         flow: &Flow,
         p: &crate::prepare::Prepared,
         before: AcceptedSeed,
-        live: &sc_api::live::Live,
+        live: &craft_api::live::Live,
     ) -> StepOut {
         let step = &flow.steps[0];
         let path = step.path.as_str();

@@ -19,9 +19,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Severity;
-use sc_core::id::LibCellId;
-use sc_db::{LibSet, LoadedLib, MasterRef};
+use craft_api::diag::Severity;
+use craft_core::id::LibCellId;
+use craft_db::{LibSet, LoadedLib, MasterRef};
 use sc_synth::host::{IrText, WordText, run_techmap, run_text};
 use sc_synth::matchlib::delay::AND_OR_22;
 use sc_synth::{DontUse, MatchLib};

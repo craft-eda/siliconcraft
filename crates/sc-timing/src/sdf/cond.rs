@@ -3,7 +3,7 @@
 //! The input is a Liberty Boolean expression (Reference Manual R-2020.09, p. 320 and the
 //! function syntax): names, `0` and `1`, `!` before and `'` after an operand, `^`, `&` or `*` or
 //! a space for AND, `|` or `+` for OR, with the precedence, high to low, `'` and `!`, `^`, AND,
-//! OR (the order `sc-liberty` reads). The output is a `conditional_port_expr` of IEEE Std
+//! OR (the order `craft-liberty` reads). The output is a `conditional_port_expr` of IEEE Std
 //! 1497-2001 A.1.5 (p. 73): `!` for a negation, `&&` and `||` and `^` between operands, every
 //! operand that is itself a binary expression in parentheses, the constants `1'b1` and `1'b0`.
 //! A simulator matches the text to the condition of a specify path of its cell model (IEEE Std

@@ -89,8 +89,8 @@
         "loadavg_end": 136.25
       },
       {
-        "point": "domain:sc-db",
-        "krate": "sc-db",
+        "point": "domain:craft-db",
+        "krate": "craft-db",
         "build_s": 37.184047141,
         "test_build_s": 20.633287772,
         "loadavg_start": 50.56,

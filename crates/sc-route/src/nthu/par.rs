@@ -1,6 +1,6 @@
 //! The parallel building blocks of the plane: the parts of an iteration that depend on no commit
 //! order (the cost and the history of every edge, the list of the segments, the segments of a
-//! region, the sorts, the rebuild of the two-pin sets) run on the blocks of `sc-kernel`; the
+//! region, the sorts, the rebuild of the two-pin sets) run on the blocks of `craft-kernel`; the
 //! reroute of the segments does not (each reads the demand the earlier ones left).
 //!
 //! Every block gives the result of the plain loop it replaces, at any thread count: an element
@@ -14,7 +14,7 @@
 
 use std::ops::Range;
 
-use sc_kernel::{GRAIN, for_chunks_mut, map_range, sort_by};
+use craft_kernel::{GRAIN, for_chunks_mut, map_range, sort_by};
 
 /// The nets of one task of [`gather`]: many tasks, so work stealing evens out nets of any size.
 const NET_CHUNK: usize = 256;
@@ -55,7 +55,7 @@ pub(super) static TAKEN: [std::sync::atomic::AtomicU64; 9] =
 /// either way. A test build counts the parallel runs of each path.
 #[inline]
 pub(super) fn big(n: usize, path: Path) -> bool {
-    let big = n >= min_items(path) && sc_kernel::threads() > 1;
+    let big = n >= min_items(path) && craft_kernel::threads() > 1;
     #[cfg(test)]
     if big {
         TAKEN[path as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -105,7 +105,7 @@ pub(super) fn gather<T: Send>(
 }
 
 /// The indices below `n` that `keep` accepts, ascending. The test is called once for each index
-/// (`compact` of `sc-kernel` calls it twice, once to count and once to fill, which doubles the
+/// (`compact` of `craft-kernel` calls it twice, once to count and once to fill, which doubles the
 /// cache misses of a test that walks the nets).
 pub(super) fn keep(n: usize, path: Path, keep: impl Fn(usize) -> bool + Sync) -> Vec<u32> {
     if big(n, path) {
@@ -157,11 +157,11 @@ mod tests {
         reason = "test indices far below 2^31"
     )]
     use super::*;
-    use sc_kernel::run_at;
+    use craft_kernel::run_at;
     use std::cmp::Reverse;
 
     fn rng(s: &mut u64) -> u64 {
-        sc_core::rng::step(s)
+        craft_core::rng::step(s)
     }
 
     /// Above every threshold.

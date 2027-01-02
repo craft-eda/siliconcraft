@@ -25,10 +25,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::DpRegionId;
-use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
-use sc_db::{Column, ExtReader, Extension, ExtensionDef};
+use craft_api::diag::Diagnostic;
+use craft_core::id::DpRegionId;
+use craft_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
+use craft_db::{Column, ExtReader, Extension, ExtensionDef};
 
 use crate::cons::{AnnotRow, Resolved};
 use crate::graph::Graph;

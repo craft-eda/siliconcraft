@@ -202,7 +202,7 @@ pub struct SearchWork {
     /// Nodes put in the queue since the work was made.
     pub pushes: u64,
     /// The job whose cancel ends a search ([`SearchWork::watch`]).
-    cancel: Option<sc_kernel::Job>,
+    cancel: Option<craft_kernel::Job>,
     /// Set when a cancel ended the last search; cleared by [`SearchWork::watch`].
     aborted: bool,
 }
@@ -225,7 +225,7 @@ impl SearchWork {
     /// Makes the searches that follow end at once, with no answer, after `job` is cancelled (at
     /// most [`CANCEL_POPS`] nodes later); `None` stops watching. The cancel never reaches a
     /// result: the caller checks the job after the work and drops it.
-    pub fn watch(&mut self, job: Option<sc_kernel::Job>) {
+    pub fn watch(&mut self, job: Option<craft_kernel::Job>) {
         self.cancel = job;
         self.aborted = false;
     }
@@ -305,7 +305,7 @@ impl SearchWork {
                 && self
                     .cancel
                     .as_ref()
-                    .is_some_and(sc_kernel::Job::is_cancelled)
+                    .is_some_and(craft_kernel::Job::is_cancelled)
             {
                 self.aborted = true;
                 self.pops += pops;
@@ -508,7 +508,7 @@ mod tests {
         n: u32,
         seen: std::cell::Cell<u64>,
         at: u64,
-        job: &'a sc_kernel::Job,
+        job: &'a craft_kernel::Job,
     }
 
     impl SearchGraph for Line<'_> {
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_cancel_in_the_middle_of_a_search_ends_it_at_the_next_look_of_the_interval() {
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         let g = Line {
             n: 100_000,
             seen: std::cell::Cell::new(0),
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn a_search_that_is_not_cancelled_takes_every_node_and_is_not_aborted() {
-        let job = sc_kernel::Job::new(None);
+        let job = craft_kernel::Job::new(None);
         let g = Line {
             n: 5000,
             seen: std::cell::Cell::new(0),
@@ -600,7 +600,7 @@ mod tests {
     /// A fixed stream (splitmix64), so the test is the same on every run.
     fn stream(seed: u64) -> impl FnMut(u64) -> u64 {
         let mut s = seed;
-        move |m| sc_core::rng::step(&mut s) % m
+        move |m| craft_core::rng::step(&mut s) % m
     }
 
     fn random_adj(r: &mut impl FnMut(u64) -> u64, n: usize, big: u64) -> Vec<Vec<(u32, u64)>> {

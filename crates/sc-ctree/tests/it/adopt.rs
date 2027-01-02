@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::Point;
+use craft_core::geom::Point;
 use sc_ctree::{ClockSource, Obj, Role, UserData};
 
 use crate::common::{World, cell, pin_of};
@@ -110,7 +110,7 @@ fn adopt_is_the_same_at_any_thread_count() {
     let s = build();
     let d = s.db.snapshot().design;
     let src = sources(&s);
-    sc_kernel::determinism_check(|| {
+    craft_kernel::determinism_check(|| {
         sc_ctree::adopt(&d, &src, Arc::new(UserData::default()))
             .unwrap()
             .record
@@ -201,8 +201,13 @@ fn a_design_with_a_module_instance_is_not_flat() {
     let mut t = s.db.begin();
     let sub = t.add_module("sub");
     let top = t.design().top.unwrap();
-    t.add_inst(sc_db::ROOT_SCOPE, "u", top, sc_db::MasterRef::Module(sub))
-        .unwrap();
+    t.add_inst(
+        craft_db::ROOT_SCOPE,
+        "u",
+        top,
+        craft_db::MasterRef::Module(sub),
+    )
+    .unwrap();
     let _ = t.commit("sub");
     let d = s.db.snapshot().design;
     let err = sc_ctree::adopt(&d, &sources(&s), Arc::new(UserData::default())).unwrap_err();
@@ -212,7 +217,7 @@ fn a_design_with_a_module_instance_is_not_flat() {
 
 #[test]
 fn repeaters_are_told_by_function_pins_and_arc() {
-    use sc_db::library::Repeater;
+    use craft_db::library::Repeater;
     let lib = crate::common::libset();
     let rep = |n: &str| lib.master(lib.cell(n).unwrap()).repeater().map(|r| r.kind);
     assert_eq!(rep("BUF"), Some(Repeater::Buffer));
@@ -222,7 +227,7 @@ fn repeaters_are_told_by_function_pins_and_arc() {
     }
     // No arc of the matching sense, or a three-state output: not a repeater.
     let mut m = lib.master(lib.cell("BUF").unwrap()).clone();
-    m.arcs[0].sense = sc_db::library::Sense::Negative;
+    m.arcs[0].sense = craft_db::library::Sense::Negative;
     assert_eq!(m.repeater(), None);
     let mut m = lib.master(lib.cell("BUF").unwrap()).clone();
     m.pins[1].three_state = m.pins[1].function.clone();
@@ -237,7 +242,7 @@ fn two_clock_ports_on_one_net_meet() {
     let mut t = s.db.begin();
     let top = t.design().top.unwrap();
     let p2 = t
-        .add_port(top, "clk2", None, sc_db::PortDir::Input)
+        .add_port(top, "clk2", None, craft_db::PortDir::Input)
         .unwrap();
     t.connect_port(p2, Some(s.clk)).unwrap();
     let _ = t.commit("clk2");
@@ -257,14 +262,17 @@ fn two_clock_ports_on_one_net_meet() {
 fn chains(
     invs: &[(&str, usize, usize)],
     regs: &[(&str, usize)],
-) -> (World, Vec<sc_core::id::InstId>) {
+) -> (World, Vec<craft_core::id::InstId>) {
     let mut w = World::new();
     let top = w.top;
     let n = invs.iter().map(|i| i.2).max().unwrap_or(0);
     let mut t = w.db.begin();
     let mut nets = vec![w.clk];
     for k in 1..=n {
-        nets.push(t.add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), top).unwrap());
+        nets.push(
+            t.add_net(craft_db::ROOT_SCOPE, &format!("n{k}"), top)
+                .unwrap(),
+        );
     }
     let mut out = Vec::new();
     for (name, a, x) in invs {
@@ -372,8 +380,8 @@ fn the_record_for_a_rebuild_has_the_kept_inverter_as_a_gate() {
     t.place(
         s.r[0],
         Point { x: 400, y: 20 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = t.commit("move");

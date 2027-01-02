@@ -19,7 +19,7 @@
 //! `div` (divide and remainder) hold the rules by op family.
 //!
 //! Every register control stays on its flop except one: a synchronous reset to a value that is
-//! not a constant. The Bit IR flop (`sc_bit::DffSpec`, `SeqInfo`) holds a synchronous control
+//! not a constant. The Bit IR flop (`craft_bit::DffSpec`, `SeqInfo`) holds a synchronous control
 //! only as `(literal, SetReset)`, a set or a reset, so no field carries a reset value. The
 //! lowering folds that reset into the data (`state.rs`: `rst ? value : d`); it is the one
 //! mechanical form of that construct, not a choice. The choice of the other controls belongs
@@ -54,11 +54,11 @@ pub(crate) mod wires;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_bit::{BModuleId, BitIr, Lit};
-use sc_db::LibSet;
-use sc_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_bit::{BModuleId, BitIr, Lit};
+use craft_db::LibSet;
+use craft_word::{OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0101, SYN0107, SYN0138};
 use crate::matchlib::MatchLib;
@@ -89,7 +89,7 @@ pub struct LowerOpts {
     pub tree_proof: Option<prove::TreeProof>,
     /// The work counters of the Bit IR the lowering builds; off by default. A test turns them on
     /// to read the rows the passes of the wires visited.
-    pub probes: sc_bit::Probes,
+    pub probes: craft_bit::Probes,
     /// A fault in the cast lowering, for the tests that must fail (`CastFault::None` in every
     /// flow).
     #[doc(hidden)]
@@ -119,7 +119,7 @@ impl Default for LowerOpts {
             region_offset: 0,
             arrays: false,
             tree_proof: None,
-            probes: sc_bit::Probes::default(),
+            probes: craft_bit::Probes::default(),
             cast_fault: casts::CastFault::None,
             csa_trees: true,
             csa_exact: true,
@@ -141,7 +141,7 @@ impl LowerOpts {
             region_offset: 0,
             arrays: false,
             tree_proof: None,
-            probes: sc_bit::Probes::default(),
+            probes: craft_bit::Probes::default(),
             cast_fault: casts::CastFault::None,
             csa_trees: true,
             csa_exact: true,
@@ -216,10 +216,10 @@ pub struct Lowered {
     pub map: ValueMap,
     /// The arithmetic regions the lowering opened, as name and record; the region `k` has ID
     /// `LowerOpts::arith_regions + k`. The boundary literals are in the Bit IR.
-    pub regions: Vec<(String, sc_db::ArithRecord)>,
+    pub regions: Vec<(String, craft_db::ArithRecord)>,
     /// The addends of the counter tree that each of those regions closes, in the same order;
     /// empty for a region of no tree. Their boundary literals are roles in the Bit IR.
-    pub region_addends: Vec<Vec<sc_db::Addend>>,
+    pub region_addends: Vec<Vec<craft_db::Addend>>,
     /// The log of every counter tree, in lowering order; empty unless
     /// `LowerOpts::tree_proof` is set.
     pub tree_log: Vec<prove::TreeLog>,
@@ -242,7 +242,7 @@ pub(crate) struct ModState {
     holders: BTreeMap<ValueId, Vec<Lit>>,
     /// The placeholders whose value exists, with the literal that replaces each. They are
     /// resolved in one pass at the end of the module.
-    pending: Vec<(sc_bit::NodeId, Lit)>,
+    pending: Vec<(craft_bit::NodeId, Lit)>,
     /// The data inputs that are set at the end.
     pub(crate) late: Vec<state::Late>,
     /// The tri-state bits of the values that have some.
@@ -272,7 +272,7 @@ pub(crate) struct Lowerer<'a> {
     /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
     /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
     /// output. It is empty between modules and while placeholders are resolved.
-    pub(crate) strash: sc_bit::hash::HashTable,
+    pub(crate) strash: craft_bit::hash::HashTable,
     /// The AIG level of each gate the helpers made in the module being lowered, by node
     /// number (an AND is one level, an XOR two); a node that is not here (an input, a register
     /// output, a placeholder) is at level 0. Looked up only, and emptied with `strash`.
@@ -296,11 +296,11 @@ pub(crate) struct Lowerer<'a> {
     /// Whether a marked array read opens a region.
     pub(crate) arrays: bool,
     /// The arithmetic regions opened so far.
-    pub(crate) arith_new: Vec<(String, sc_db::ArithRecord)>,
+    pub(crate) arith_new: Vec<(String, craft_db::ArithRecord)>,
     /// The addends of each of them, in the same order (empty for an adder of no tree).
-    pub(crate) arith_addends: Vec<Vec<sc_db::Addend>>,
+    pub(crate) arith_addends: Vec<Vec<craft_db::Addend>>,
     /// The regions opened so far in each module, by kind: the number in the next name.
-    pub(crate) arith_count: BTreeMap<(u32, sc_db::ArithKind), u32>,
+    pub(crate) arith_count: BTreeMap<(u32, craft_db::ArithKind), u32>,
     /// Whether the counter trees are logged (`LowerOpts::tree_proof`).
     pub(crate) log_trees: bool,
     pub(crate) cast_fault: casts::CastFault,
@@ -369,7 +369,7 @@ pub fn lower_live(
     progress: &dyn Fn(u64, u64),
     live: &Live,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    let illegal = sc_word::check_stage(word, sc_word::Stage::RefineUndef);
+    let illegal = craft_word::check_stage(word, craft_word::Stage::RefineUndef);
     if !illegal.is_empty() {
         return Err(illegal);
     }
@@ -427,7 +427,7 @@ pub fn lower_live(
         return Err(l.diags);
     }
     // The plans no sum took, in region order.
-    let mut unmatched: Vec<(sc_core::id::DpRegionId, String)> = std::mem::take(&mut l.plans)
+    let mut unmatched: Vec<(craft_core::id::DpRegionId, String)> = std::mem::take(&mut l.plans)
         .into_values()
         .flatten()
         .filter(|(_, used)| !used)
@@ -467,7 +467,7 @@ impl<'a> Lowerer<'a> {
             libs,
             lib,
             bit: BitIr::new(),
-            strash: sc_bit::hash::HashTable::new(),
+            strash: craft_bit::hash::HashTable::new(),
             levels: HashMap::new(),
             ops_by_module,
             vals: vec![None; word.value_count() as usize],
@@ -504,7 +504,7 @@ impl<'a> Lowerer<'a> {
     /// The modules to lower, each after the modules it instantiates; otherwise in ID order.
     fn module_order(&self) -> Vec<WModuleId> {
         let roots = self.word.modules().into_iter();
-        sc_db::occurrence::callee_first(
+        craft_db::occurrence::callee_first(
             roots.filter(|&m| !self.word.is_library(m)).collect(),
             |m| {
                 self.ops_by_module[m.index()]
@@ -605,7 +605,7 @@ impl<'a> Lowerer<'a> {
         {
             let pending = std::mem::take(&mut md.pending);
             // Resolving rewrites fanins, so the keys would be stale.
-            self.strash = sc_bit::hash::HashTable::new();
+            self.strash = craft_bit::hash::HashTable::new();
             let _s =
                 tracing::info_span!("resolve_placeholders", placeholders = pending.len()).entered();
             if let Err(e) = self.bit.resolve_placeholders_since(mark, &pending) {

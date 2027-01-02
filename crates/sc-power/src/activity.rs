@@ -68,8 +68,8 @@
 //!
 //! Parallelism: the arcs, the levels, the components (trim and forward-backward steps, then a
 //! serial search on what is left), the numbering of the members, the counts and the notes are
-//! parallel (`sc_kernel::levels`, `cyclic_components`, `scatter`, `tree_reduce` in a fixed
-//! tree); the evaluation is `sc_kernel::run_waves` over the condensation and, inside a
+//! parallel (`craft_kernel::levels`, `cyclic_components`, `scatter`, `tree_reduce` in a fixed
+//! tree); the evaluation is `craft_kernel::run_waves` over the condensation and, inside a
 //! component, waves of chunks that write their slots in place (see `solve.rs`). Serial parts
 //! (each stated where it is): the Tarjan search on at most the core bound after the steps, the
 //! copy of a finished component into the design, the cut of a wave of few nets, and the user
@@ -85,11 +85,11 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::library::FnVar;
-use sc_db::{LibSet, Snapshot};
-use sc_kernel::{Job, Waves, cyclic_components, levels};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::library::FnVar;
+use craft_db::{LibSet, Snapshot};
+use craft_kernel::{Job, Waves, cyclic_components, levels};
 use sc_timing::Timer;
 use sc_timing::source::PinKind;
 use sc_timing::types::VertexId;
@@ -275,9 +275,9 @@ impl Activities {
     /// annotated, simulated.
     #[must_use]
     pub fn count(&self) -> [u64; SOURCES] {
-        sc_kernel::tree_reduce(
+        craft_kernel::tree_reduce(
             &self.flat,
-            sc_kernel::GRAIN,
+            craft_kernel::GRAIN,
             |chunk| {
                 let mut n = [0_u64; SOURCES];
                 for a in chunk {
@@ -308,7 +308,7 @@ pub fn propagate(
     user: &BTreeMap<NetId, Activity>,
     job: &Job,
 ) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
-    propagate_with(timer, snap, knobs, user, job, sc_kernel::TASK_COST)
+    propagate_with(timer, snap, knobs, user, job, craft_kernel::TASK_COST)
 }
 
 /// [`propagate`] with the cost of a chunk of work given: a test hook that makes the waves of a
@@ -346,7 +346,15 @@ pub fn propagate_uniform(
     uniform: Option<(f64, f64)>,
     job: &Job,
 ) -> Result<(Activities, Vec<Diagnostic>), Diagnostic> {
-    propagate_inner(timer, snap, knobs, user, uniform, job, sc_kernel::TASK_COST)
+    propagate_inner(
+        timer,
+        snap,
+        knobs,
+        user,
+        uniform,
+        job,
+        craft_kernel::TASK_COST,
+    )
 }
 
 #[allow(
@@ -416,7 +424,7 @@ fn propagate_inner(
     };
 
     // The library: the function of every pin and the sequential record of every cell.
-    let masters: Vec<MasterRec> = sc_kernel::map_range(libs.cell_count() as usize, |i| {
+    let masters: Vec<MasterRec> = craft_kernel::map_range(libs.cell_count() as usize, |i| {
         MasterRec::of(libs.master(LibCellId::new(id(i))))
     });
 
@@ -430,19 +438,19 @@ fn propagate_inner(
             .and_then(|n| timer.graph_net(n))
             .unwrap_or(NONE)
     };
-    let cell_vertices = sc_kernel::compact(nv, |v| {
+    let cell_vertices = craft_kernel::compact(nv, |v| {
         graph.is_live(id(v))
             && graph.vertex_src[v].0 < n_pins
             && timer.vertex_info(VertexId(id(v))).cell.is_some()
     });
-    let pairs: Vec<(u32, (u16, u32))> = sc_kernel::map_range(cell_vertices.len(), |i| {
+    let pairs: Vec<(u32, (u16, u32))> = craft_kernel::map_range(cell_vertices.len(), |i| {
         let v = cell_vertices[i] as usize;
         let src = graph.vertex_src[v].0;
         let pin = timer.vertex_info(VertexId(id(v))).pin;
         (design.pins.inst.get(src).raw(), (pin, net_of_pin(src)))
     });
     // The library cell of each instance with pins.
-    let lc_pairs: Vec<(u32, u32)> = sc_kernel::map_range(cell_vertices.len(), |i| {
+    let lc_pairs: Vec<(u32, u32)> = craft_kernel::map_range(cell_vertices.len(), |i| {
         let v = cell_vertices[i] as usize;
         let src = graph.vertex_src[v].0;
         let lc = timer
@@ -453,9 +461,9 @@ fn propagate_inner(
     });
     drop(cell_vertices);
     let n_inst = design.insts.len() as usize;
-    let pins = sc_kernel::csr_from_pairs(n_inst, &pairs)?;
+    let pins = craft_kernel::csr_from_pairs(n_inst, &pairs)?;
     drop(pairs);
-    let lcs = sc_kernel::csr_from_pairs(n_inst, &lc_pairs)?;
+    let lcs = craft_kernel::csr_from_pairs(n_inst, &lc_pairs)?;
     drop(lc_pairs);
     job.check()?;
 
@@ -576,7 +584,7 @@ fn propagate_inner(
         } else {
             design
                 .ports
-                .net_of(sc_core::id::PortId::new(src - n_pins))
+                .net_of(craft_core::id::PortId::new(src - n_pins))
                 .and_then(|n| timer.graph_net(n))
                 .unwrap_or(NONE)
         };
@@ -718,7 +726,7 @@ fn propagate_inner(
             .filter(|&p| m.is_output(p) && model.net_of(id(i), pin_id(p)) == NONE)
             .count())
     })?;
-    let slots: Vec<(u32, u16)> = sc_kernel::fill_rows(&slot_start, (0, 0), |i, row| {
+    let slots: Vec<(u32, u16)> = craft_kernel::fill_rows(&slot_start, (0, 0), |i, row| {
         // An instance of a module has no cell: no slots.
         let Some(&lc) = lcs.row(i).first() else {
             return;
@@ -864,12 +872,12 @@ fn propagate_inner(
         c.pin = info.pin;
         rule(c)
     };
-    model.class = sc_kernel::map_range(n_all, classify);
+    model.class = craft_kernel::map_range(n_all, classify);
     if let Some(u) = uniform {
         // The output pins no net carries take the uniform activity too, or the activity of the
         // clock when a buffer, an inverter or a clock gate on the clock network drives them (the
         // timer cuts a gate with several inputs that leads to no clock pin, so it is data).
-        let on_clock: Vec<Option<Activity>> = sc_kernel::map_range(slots.len(), |k| {
+        let on_clock: Vec<Option<Activity>> = craft_kernel::map_range(slots.len(), |k| {
             let n = id(n_nets + k);
             let c = &model.class[n as usize];
             let single = match c.kind {
@@ -900,9 +908,9 @@ fn propagate_inner(
 
     // The next-state function of every register output, with one level of its own loop
     // composed in. A register whose function does not fit the tables is a net of the default.
-    let seq_nets = sc_kernel::compact(n_all, |n| model.class[n].kind == Kind::Seq);
+    let seq_nets = craft_kernel::compact(n_all, |n| model.class[n].kind == Kind::Seq);
     let built: Vec<Option<RegFn>> =
-        sc_kernel::map_range(seq_nets.len(), |i| model.build_reg(seq_nets[i]));
+        craft_kernel::map_range(seq_nets.len(), |i| model.build_reg(seq_nets[i]));
     for (&n, r) in seq_nets.iter().zip(built) {
         if let Some(r) = r {
             model.class[n as usize].reg = id(model.regs.len());
@@ -923,49 +931,50 @@ fn propagate_inner(
     let forward = arcs(&model, n_all, |s, d, back| {
         (!back && !steady(s)).then_some((s, d))
     })?;
-    let succ = sc_kernel::csr_from_pairs(n_all, &forward)?;
+    let succ = craft_kernel::csr_from_pairs(n_all, &forward)?;
     drop(forward);
     job.check()?;
     let fwd = levels(n_all, &succ, || job.check())?;
     drop(succ);
     // The nets on or behind a loop, which the levels do not reach.
-    let loops: Vec<u32> = sc_kernel::compact(n_all, |n| fwd.level[n] == u32::MAX);
+    let loops: Vec<u32> = craft_kernel::compact(n_all, |n| fwd.level[n] == u32::MAX);
     let all = arcs(&model, n_all, |s, d, _| {
         (!steady(s) && fwd.level[s as usize] != u32::MAX && fwd.level[d as usize] != u32::MAX)
             .then_some((s, d))
     })?;
-    let succ = sc_kernel::csr_from_pairs(n_all, &all)?;
+    let succ = craft_kernel::csr_from_pairs(n_all, &all)?;
     job.check()?;
     let mut cyc = cyclic_components(n_all, &succ, || job.check())?;
     drop(succ);
     // Members in the order of their forward levels, where each sweep evaluates them. Each
     // component sorts in place, a big one in parallel.
-    sc_kernel::for_chunks_mut(&mut cyc.comps, 64, |_, chunk| {
+    craft_kernel::for_chunks_mut(&mut cyc.comps, 64, |_, chunk| {
         for v in chunk {
-            if v.len() > sc_kernel::GRAIN {
-                sc_kernel::sort_by_key(v, |&n| (fwd.level[n as usize], n));
+            if v.len() > craft_kernel::GRAIN {
+                craft_kernel::sort_by_key(v, |&n| (fwd.level[n as usize], n));
             } else {
                 v.sort_unstable_by_key(|&n| (fwd.level[n as usize], n));
             }
         }
     });
-    let start =
-        sc_kernel::row_offsets(cyc.comps.len(), |c| id(cyc.comps[c].len())).ok_or_else(|| {
+    let start = craft_kernel::row_offsets(cyc.comps.len(), |c| id(cyc.comps[c].len())).ok_or_else(
+        || {
             Diagnostic::new(
                 TOO_MANY_INPUTS,
                 "the nets of the components do not fit the 32-bit offsets",
             )
-        })?;
-    let flat = sc_kernel::fill_rows(&start, 0_u32, |c, row| row.copy_from_slice(&cyc.comps[c]));
+        },
+    )?;
+    let flat = craft_kernel::fill_rows(&start, 0_u32, |c, row| row.copy_from_slice(&cyc.comps[c]));
     let comp = cyc.comp;
     drop(cyc.comps);
     // The position of each net in its component.
-    let pos = sc_kernel::scatter(n_all, 0, flat.len(), |k| {
+    let pos = craft_kernel::scatter(n_all, 0, flat.len(), |k| {
         let c = start.partition_point(|&s| s as usize <= k) - 1;
         Some((flat[k], id(k - start[c] as usize)))
     });
     let members = |c: usize| &flat[start[c] as usize..start[c + 1] as usize];
-    let cost: Vec<u32> = sc_kernel::map_range(start.len() - 1, |c| {
+    let cost: Vec<u32> = craft_kernel::map_range(start.len() - 1, |c| {
         members(c)
             .iter()
             .fold(0_u32, |s, &n| s.saturating_add(model.cost(n)))
@@ -977,14 +986,14 @@ fn propagate_inner(
     };
     // The condensation: an arc of the graph between two items, a net on no cycle or a component
     // represented by its first member.
-    let between = sc_kernel::compact(all.len(), |i| rep(all[i].0) != rep(all[i].1));
-    let quotient: Vec<(u32, u32)> = sc_kernel::map_range(between.len(), |i| {
+    let between = craft_kernel::compact(all.len(), |i| rep(all[i].0) != rep(all[i].1));
+    let quotient: Vec<(u32, u32)> = craft_kernel::map_range(between.len(), |i| {
         let (s, d) = all[between[i] as usize];
         (rep(s), rep(d))
     });
     drop(between);
     drop(all);
-    let qsucc = sc_kernel::csr_from_pairs(n_all, &quotient)?;
+    let qsucc = craft_kernel::csr_from_pairs(n_all, &quotient)?;
     drop(quotient);
     let mut lv = levels(n_all, &qsucc, || job.check())?;
     drop(qsucc);
@@ -993,8 +1002,8 @@ fn propagate_inner(
     let item = |n: usize| {
         !steady(id(n)) && fwd.level[n] != u32::MAX && (comp[n] == NONE || rep(id(n)) == id(n))
     };
-    let n_other = n_all - sc_kernel::compact(n_all, item).len();
-    lv.level = sc_kernel::map_range(n_all, |n| if item(n) { lv.level[n] } else { u32::MAX });
+    let n_other = n_all - craft_kernel::compact(n_all, item).len();
+    lv.level = craft_kernel::map_range(n_all, |n| if item(n) { lv.level[n] } else { u32::MAX });
     if let Some(w0) = lv.waves.first_mut() {
         *w0 -= u32::try_from(n_other).unwrap_or(u32::MAX);
     }
@@ -1045,9 +1054,9 @@ fn propagate_inner(
     }
     drop(loops);
     if let Some(u) = uniform {
-        let n = sc_kernel::tree_reduce(
+        let n = craft_kernel::tree_reduce(
             &acts[..n_nets],
-            sc_kernel::GRAIN,
+            craft_kernel::GRAIN,
             |chunk| {
                 chunk
                     .iter()
@@ -1071,7 +1080,7 @@ fn propagate_inner(
     diags.extend(notes.diagnostics());
     // The slots leave the table of the nets: they have no net, only the pin of their cell.
     let slot_acts = acts.split_off(n_nets);
-    let net_flat = sc_kernel::map_range(design.nets.len() as usize, |i| {
+    let net_flat = craft_kernel::map_range(design.nets.len() as usize, |i| {
         timer.graph_net(NetId::new(id(i))).unwrap_or(NONE)
     });
     let out = Activities {
@@ -1159,7 +1168,7 @@ fn min_period<'a>(
 /// The offsets of a table with `n` rows of `count(row)` items; `PWR0012` when the items do not
 /// fit `u32`.
 fn arc_offsets(n: usize, count: impl Fn(usize) -> u32 + Sync) -> Result<Vec<u32>, Diagnostic> {
-    sc_kernel::row_offsets(n, count).ok_or_else(|| {
+    craft_kernel::row_offsets(n, count).ok_or_else(|| {
         Diagnostic::new(
             TOO_MANY_INPUTS,
             "the design has more cell inputs than the 32-bit offsets of the arc tables hold \
@@ -1184,7 +1193,7 @@ fn arcs(
         });
         k
     })?;
-    Ok(sc_kernel::fill_rows(&offsets, (0, 0), |n, row| {
+    Ok(craft_kernel::fill_rows(&offsets, (0, 0), |n, row| {
         let mut k = 0;
         model.reads(id(n), |m, back| {
             if let Some(p) = map(m, id(n), back) {
@@ -1320,7 +1329,7 @@ impl Notes {
 /// The notes of the design: a parallel reduction over the nets in a fixed tree, so the counts and
 /// the first cell of each note do not depend on the thread count.
 fn tally(model: &Model, acts: &[Activity]) -> Notes {
-    let ids: Vec<u32> = sc_kernel::map_range(model.class.len(), id);
+    let ids: Vec<u32> = craft_kernel::map_range(model.class.len(), id);
     let leaf = |chunk: &[u32]| -> Notes {
         let mut t = Notes::default();
         for &n in chunk {
@@ -1374,15 +1383,15 @@ fn tally(model: &Model, acts: &[Activity]) -> Notes {
         }
         t
     };
-    sc_kernel::tree_reduce(&ids, sc_kernel::GRAIN, leaf, Notes::merge).unwrap_or_default()
+    craft_kernel::tree_reduce(&ids, craft_kernel::GRAIN, leaf, Notes::merge).unwrap_or_default()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
-    use sc_db::Csr;
-    use sc_db::library::{Aig, Function, SeqKind, Sequential};
+    use craft_db::Csr;
+    use craft_db::library::{Aig, Function, SeqKind, Sequential};
 
     use crate::rules::Class;
 

@@ -37,6 +37,8 @@ pub enum Target {
     Tiles,
     /// The SPEF reader and writer.
     Spef,
+    /// The reader and the writer of interconnect model files.
+    Rcmodel,
     /// The `OpenRCX` rules reader.
     RcxRules,
     /// The VCD reader (one read against reads cut into byte ranges).
@@ -51,7 +53,7 @@ pub enum Target {
 impl Target {
     /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
-    const ALL: [Target; 18] = [
+    const ALL: [Target; 19] = [
         Target::Liberty,
         Target::BusExpansion,
         Target::Lef,
@@ -67,6 +69,7 @@ impl Target {
         Target::Checkpoint,
         Target::Tiles,
         Target::Spef,
+        Target::Rcmodel,
         Target::RcxRules,
         Target::Vcd,
         Target::Fst,
@@ -89,6 +92,7 @@ impl Target {
             Target::Checkpoint => "checkpoint",
             Target::Tiles => "tiles",
             Target::Spef => "spef",
+            Target::Rcmodel => "rcmodel",
             Target::RcxRules => "rcx_rules",
             Target::Vcd => "vcd",
             Target::Fst => "fst",
@@ -158,7 +162,7 @@ fn seed_corpus(target: Target) -> Result<()> {
         } else {
             "fst"
         };
-        let data = workspace_root().join("crates/sc-wave/tests/data");
+        let data = workspace_root().join("crates/craft-wave/tests/data");
         for entry in std::fs::read_dir(data)? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == ext)
@@ -173,7 +177,7 @@ fn seed_corpus(target: Target) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&dir)?;
-    for (i, seed) in sc_word::fuzz::seeds().iter().enumerate() {
+    for (i, seed) in craft_word::fuzz::seeds().iter().enumerate() {
         std::fs::write(dir.join(format!("page_{i:03}")), seed)?;
     }
     Ok(())

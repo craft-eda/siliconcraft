@@ -6,15 +6,15 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::mem::size_of;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::id::{InstId, ModuleId, NetId, PortId};
-use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
-use sc_db::hier::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::id::{InstId, ModuleId, NetId, PortId};
+use craft_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
+use craft_db::hier::{
     HierarchyStorage, Levels, NetClasses, PrefixError, join_nets_with_storage,
     module_levels_with_storage,
 };
-use sc_db::{Design, MasterRef, Snapshot};
-use sc_kernel::Job;
+use craft_db::{Design, MasterRef, Snapshot};
+use craft_kernel::Job;
 
 use crate::codes::{NO_LIBRARY, NO_TOP};
 
@@ -121,8 +121,8 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::source::build::SourceBuildPlan;
-/// let job = sc_kernel::Job::default();
-/// let mut snap = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let mut snap = craft_db::Db::new().snapshot();
 /// let plan = SourceBuildPlan::inspect(&snap, &job).unwrap();
 /// snap.design.top = None;
 /// let _ = plan.materialize(&job, |_| Ok::<_, ()>(()));
@@ -130,9 +130,9 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::source::build::SourceBuildPlan;
-/// let job = sc_kernel::Job::default();
-/// let snap = sc_db::Db::new().snapshot();
-/// let other = sc_db::Db::new().snapshot();
+/// let job = craft_kernel::Job::default();
+/// let snap = craft_db::Db::new().snapshot();
+/// let other = craft_db::Db::new().snapshot();
 /// let plan = SourceBuildPlan::inspect(&snap, &job).unwrap();
 /// let _ = plan.materialize(&other, &job, |_| Ok::<_, ()>(()));
 /// ```
@@ -331,9 +331,9 @@ impl<'a> SourceBuildPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::source::build::SourceBuildPlan;
-/// let job = sc_kernel::Job::default();
+/// let job = craft_kernel::Job::default();
 /// let prepared;
-/// { let snap = sc_db::Db::new().snapshot();
+/// { let snap = craft_db::Db::new().snapshot();
 ///   prepared = SourceBuildPlan::inspect(&snap,&job).unwrap().materialize(&job, |_|Ok::<_,()>(())).unwrap(); }
 /// let _ = prepared.outcome();
 /// ```
@@ -373,7 +373,7 @@ impl<'a> SourceBuildPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::source::build::PreparedNetlist;
-/// fn escape(prepared: &mut PreparedNetlist<'_, ()>, snap: &sc_db::Snapshot) { prepared.refresh(snap); }
+/// fn escape(prepared: &mut PreparedNetlist<'_, ()>, snap: &craft_db::Snapshot) { prepared.refresh(snap); }
 /// ```
 ///
 /// ```compile_fail
@@ -443,9 +443,9 @@ pub(super) struct FlatNetlist {
     pub inst_cell: Vec<u32>,
     pub net_root: Vec<u32>,
     /// For each flat net, the design net whose name it takes: the net of the shallowest
-    /// module of its class, then the lowest (`sc_db::hier::NetClasses::name_net`).
+    /// module of its class, then the lowest (`craft_db::hier::NetClasses::name_net`).
     pub net_name: Vec<u32>,
-    /// The level of each module (`sc_db::hier::Levels::depth`).
+    /// The level of each module (`craft_db::hier::Levels::depth`).
     pub depth: Vec<u32>,
     pub flat_net: Vec<u32>,
     pub ports: Vec<u32>,
@@ -570,7 +570,7 @@ impl FlatNetlist {
         job: Option<&Job>,
         cut: Option<&[bool]>,
     ) -> Result<Self, BuildFailure> {
-        use sc_kernel::{compact, map_range, min_into, scatter};
+        use craft_kernel::{compact, map_range, min_into, scatter};
         let allocation = &Allocation { bounds: None };
         let top = d
             .top
@@ -653,7 +653,7 @@ impl FlatNetlist {
     }
 
     /// The levels of the modules and the nets joined across their borders: the one walk and the
-    /// one join of `sc_db::hier` for both constructors (parallel when the allocation is not
+    /// one join of `craft_db::hier` for both constructors (parallel when the allocation is not
     /// admitted exactly).
     fn hierarchy(
         d: &Design,
@@ -670,7 +670,7 @@ impl FlatNetlist {
         .map_err(|e| match e {
             PrefixError::Check(e) => e,
             PrefixError::Shared(s) => {
-                allocation.failure(sc_db::error::DB0225, format_args!("{}", s.text()))
+                allocation.failure(craft_db::error::DB0225, format_args!("{}", s.text()))
             }
         })?;
         let classes = join_nets_with_storage(
@@ -755,7 +755,7 @@ impl Allocation {
         if !crate::build::cancelled_at(job, stage) {
             return Ok(());
         }
-        let code = sc_kernel::CODES
+        let code = craft_kernel::CODES
             .iter()
             .find(|c| c.code.as_str() == "KRN0003")
             .ok_or(SourceStorageError::Capacity("cancelled_code"))?;
@@ -934,7 +934,7 @@ pub(crate) fn formatted_len(args: fmt::Arguments<'_>) -> Result<usize, SourcePla
 fn shared_message_len(inst: &str, module: &str, count: u32) -> Result<usize, SourcePlanError> {
     formatted_len(format_args!(
         "{}",
-        sc_db::hier::SharedText {
+        craft_db::hier::SharedText {
             inst,
             module,
             count

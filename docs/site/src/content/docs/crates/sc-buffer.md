@@ -13,6 +13,6 @@ Layer 2. It may use any crate of a lower layer, and `sc-steiner` as a same-layer
 - the van Ginneken dynamic program over the Steiner tree of a set of terminals (`vg`),
 - the sizes of a cell: the strictly larger cells that can stand for it (`Sizes`).
 
-It reads plain data and `StageModel` only: no timer, no design and no transaction. It has no codes; an error is the diagnostic of the stage model, passed on. It depends on `sc-api`, `sc-core`, `sc-db` and `sc-steiner`. `sc-opt` builds the trees of the stage `buffer` with it, `sc-cts` the net model of `cts.refine`, and `sc-timing` implements `StageModel` with the timer (`StageCalc`).
+It reads plain data and `StageModel` only: no timer, no design and no transaction. It has no codes; an error is the diagnostic of the stage model, passed on. It depends on `craft-api`, `craft-core`, `craft-db` and `sc-steiner`. `sc-opt` builds the trees of the stage `buffer` with it, `sc-cts` the net model of `cts.refine`, and `sc-timing` implements `StageModel` with the timer (`StageCalc`).
 
 Design page: [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/).

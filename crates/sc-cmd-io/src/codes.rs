@@ -1,6 +1,6 @@
 //! The diagnostic codes of the commands of this crate (prefix `APP`, shared with `sc-app`).
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A net of a SPEF file is not in the design.
 pub const SPEF_NET_UNKNOWN: Code = Code::warning("APP1429");
@@ -16,6 +16,8 @@ pub const SPEF_NET_REFUSED: Code = Code::warning("APP1435");
 pub const SPEF_KEPT: Code = Code::note("APP1436");
 /// `io.write_spef` writes the estimate for a net whose stored network the timer cannot use.
 pub const SPEF_WRITE_UNUSABLE: Code = Code::note("APP1437");
+/// `io.write_spef` writes stored networks, whose coupling is a part of the capacitance to ground.
+pub const SPEF_WRITE_NO_COUPLING: Code = Code::note("APP1495");
 /// A second net of a SPEF file reaches a net of the design that an earlier net of the file has.
 pub const SPEF_NET_TWICE: Code = Code::warning("APP1438");
 /// A net of a SPEF file is a net of the design in the other reading of its name: a bus bit of
@@ -72,6 +74,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SPEF_WRITE_UNUSABLE,
         summary: "SPEF written from a stored network that the timer does not use",
         explanation: "`io.write_spef` writes every stored network as it is stored. The timer ignores a stored network that it cannot use (`TIM0423`: a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file and the timer differ for that net. The message gives the number of such nets. Severity: note.",
+    },
+    CodeInfo {
+        code: SPEF_WRITE_NO_COUPLING,
+        summary: "SPEF without the coupling of stored networks",
+        explanation: "The database keeps the coupling of a net to others as a part of the capacitance to ground at each node, so the file that `io.write_spef` writes from stored networks has the whole capacitance and no coupling capacitor. Run `route.extract` with a model file and the parameter `spef` for a file with coupling capacitors. The message gives the number of stored networks in the file. Severity: note.",
     },
     CodeInfo {
         code: SPEF_NET_TWICE,

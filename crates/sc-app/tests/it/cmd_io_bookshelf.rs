@@ -4,22 +4,22 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::{Fact, FactSet};
-use sc_api::knob::{KnobValue, Knobs};
-use sc_core::geom::{Orient, Point};
-use sc_db::checkpoint::CheckpointHash;
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::{Fact, FactSet};
+use craft_api::knob::{KnobValue, Knobs};
+use craft_core::geom::{Orient, Point};
+use craft_db::checkpoint::CheckpointHash;
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use serde_json::{Value, json};
 
+use craft_cmd_base::BuildId;
+use craft_cmd_base::parse_set;
 use sc_app::Registry;
 use sc_app::config::step_hashes;
 use sc_app::flow::Flow;
 use sc_app::resolve::resolve;
-use sc_cmd_base::BuildId;
-use sc_cmd_base::parse_set;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -42,7 +42,7 @@ fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagn
 
 /// The files of the tiny design, copied into `dir`.
 fn copy_tiny(dir: &Path) {
-    for e in std::fs::read_dir(sc_testdata::bookshelf_tiny()).unwrap() {
+    for e in std::fs::read_dir(craft_testdata::bookshelf_tiny()).unwrap() {
         let p = e.unwrap().path();
         std::fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
     }
@@ -72,7 +72,7 @@ fn codes(d: &[Diagnostic]) -> Vec<&str> {
 
 fn body_digest(path: &Path) -> String {
     let mut f = std::fs::File::open(path).unwrap();
-    let d = sc_db::library::format::body_digest(&mut f)
+    let d = craft_db::library::format::body_digest(&mut f)
         .unwrap()
         .unwrap();
     format!("blake3:{}", blake3::Hash::from_bytes(d).to_hex())
@@ -82,9 +82,9 @@ fn body_digest(path: &Path) -> String {
 fn bookshelf_contracts() {
     let reg = standard();
     let m = reg.command("io.read_bookshelf").unwrap().meta();
-    assert_eq!(m.kind, sc_api::command::CommandKind::Mutation);
+    assert_eq!(m.kind, craft_api::command::CommandKind::Mutation);
     assert!(m.undoable);
-    assert_eq!(m.stability, sc_api::command::Stability::Experimental);
+    assert_eq!(m.stability, craft_api::command::Stability::Experimental);
     assert_eq!(m.knobs, ["lib.synthetic"]);
     assert_eq!(m.inputs, ["nodes", "nets", "pl", "scl", "wts"]);
     assert_eq!(m.outputs, ["sclib"]);
@@ -94,9 +94,9 @@ fn bookshelf_contracts() {
         [Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed]
     );
     let m = reg.command("io.write_bookshelf").unwrap().meta();
-    assert_eq!(m.kind, sc_api::command::CommandKind::Query);
+    assert_eq!(m.kind, craft_api::command::CommandKind::Query);
     assert!(!m.undoable);
-    assert_eq!(m.stability, sc_api::command::Stability::Experimental);
+    assert_eq!(m.stability, craft_api::command::Stability::Experimental);
     assert!(m.knobs.is_empty() && m.inputs.is_empty());
     assert_eq!(m.outputs, ["aux", "nodes", "nets", "pl", "scl"]);
     assert_eq!(m.requires, [Fact::Netlist, Fact::Floorplan]);
@@ -496,7 +496,7 @@ fn write_bookshelf_notes_reach_the_step() {
     .unwrap();
     let mut t = ctx.db.begin();
     t.place(
-        sc_core::id::InstId::new(0),
+        craft_core::id::InstId::new(0),
         Point { x: 1, y: 2 },
         Orient::N,
         PlaceStatus::Unplaced,
@@ -545,7 +545,7 @@ fn checkpoint_of_a_read_resumes_and_detects_a_changed_library() {
         read_params(dir.path(), "b.sclib"),
     )
     .unwrap();
-    let cp = sc_db::checkpoint::write(
+    let cp = craft_db::checkpoint::write(
         &ctx.db,
         CheckpointHash::root(b"t"),
         "t",
@@ -554,7 +554,7 @@ fn checkpoint_of_a_read_resumes_and_detects_a_changed_library() {
     )
     .unwrap();
     let (db, _) =
-        sc_db::checkpoint::read_owned(&cp.file, &sc_app::sections::section_registry()).unwrap();
+        craft_db::checkpoint::read_owned(&cp.file, &sc_app::sections::section_registry()).unwrap();
     assert!(db.snapshot().design.content_eq(&ctx.db.snapshot().design));
     // The file under the recorded path changed: a named error, never a stale library.
     let mut other = self::ctx();
@@ -570,7 +570,7 @@ fn checkpoint_of_a_read_resumes_and_detects_a_changed_library() {
     )
     .unwrap();
     std::fs::copy(dir.path().join("c.sclib"), dir.path().join("b.sclib")).unwrap();
-    let e = sc_db::checkpoint::read_owned(&cp.file, &sc_app::sections::section_registry())
+    let e = craft_db::checkpoint::read_owned(&cp.file, &sc_app::sections::section_registry())
         .err()
         .unwrap();
     assert_eq!(Diagnostic::from(e).code().as_str(), "DB0107");

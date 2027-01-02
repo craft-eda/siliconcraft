@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
-use sc_liberty::COMB_INPUTS;
+use craft_liberty::COMB_INPUTS;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

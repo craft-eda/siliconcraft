@@ -8,10 +8,10 @@
     reason = "t is a timer, f a fresh one, o an overlay, p an estimator"
 )]
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{InstId, PortId};
-use sc_db::{Db, OverlayPin, PlacementOverlay, PlacementView};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{InstId, PortId};
+use craft_db::{Db, OverlayPin, PlacementOverlay, PlacementView};
+use craft_kernel::Job;
 
 use crate::drc::DrcNets;
 use crate::incr::edit::tests::{insert_buffer, inst};
@@ -370,10 +370,10 @@ fn the_stores_are_identical_at_any_thread_count() {
         out.push(readout(&mut t));
         (out, p.stats())
     };
-    let one = sc_kernel::run_at(1, run).unwrap();
+    let one = craft_kernel::run_at(1, run).unwrap();
     for threads in [8, 16] {
         assert_eq!(
-            sc_kernel::run_at(threads, run).unwrap(),
+            craft_kernel::run_at(threads, run).unwrap(),
             one,
             "{threads} threads"
         );
@@ -517,10 +517,10 @@ fn a_move_that_marks_no_net_keeps_the_timer_at_the_placement() {
         let top = x.design().top.unwrap();
         let i = x
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "lone",
                 top,
-                sc_db::MasterRef::LibCell(inv),
+                craft_db::MasterRef::LibCell(inv),
             )
             .unwrap();
         let _ = x.commit("an instance with no pin");
@@ -562,6 +562,7 @@ fn estimator_entries_are_compared_by_bits() {
     let ctx = WireCtx {
         unit: u,
         clock_unit: Ok(u),
+        clock_note: None,
         dbu_per_um: 1000.0,
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
         c_table: None,
@@ -588,7 +589,7 @@ fn estimator_entries_are_compared_by_bits() {
         stored: None,
     };
     let lut = sc_steiner::Lut::load().unwrap();
-    let key = sc_core::id::NetId::new(3);
+    let key = craft_core::id::NetId::new(3);
     let made = || {
         let mut e = Estimator::new();
         e.request(&ctx, lut, &[0], |_| Some((key, spec.clone())))
@@ -626,7 +627,7 @@ fn a_constant_net_has_no_wire_model() {
     let d = &snap.design;
     let by_name = |name: &str| {
         (0..d.nets.len())
-            .map(sc_core::id::NetId::new)
+            .map(craft_core::id::NetId::new)
             .find(|&n| d.net_name(n) == name)
             .unwrap()
     };
@@ -664,13 +665,13 @@ fn a_constant_net_has_no_wire_model() {
 /// The net `n2` of the chain (`g2/X` drives `f1/D`) with a stored network of three nodes in a
 /// line: the pins at the ends and 1 fF to ground in the middle, 5 + 5 kOhm. Returns the net,
 /// its network and the RC corner to set it in.
-fn n2_network(db: &Db) -> (sc_core::id::NetId, sc_db::RcNet, String) {
-    use sc_core::id::PinId;
-    use sc_db::{RcNet, RcNode};
+fn n2_network(db: &Db) -> (craft_core::id::NetId, craft_db::RcNet, String) {
+    use craft_core::id::PinId;
+    use craft_db::{RcNet, RcNode};
     let snap = db.snapshot();
     let d = &snap.design;
     let net = (0..d.nets.len())
-        .map(sc_core::id::NetId::new)
+        .map(craft_core::id::NetId::new)
         .find(|&n| &*d.net_name(n) == "n2")
         .unwrap();
     let pins: Vec<PinId> = d.net_pins().row(net.index()).to_vec();
@@ -722,7 +723,7 @@ fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
         g2,
         Point { x: 0, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = tx.commit("move");
@@ -773,7 +774,7 @@ fn a_stored_network_with_a_loop_is_timed_with_its_loop() {
         g2,
         Point { x: 0, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = tx.commit("move");
@@ -845,7 +846,7 @@ fn a_stored_network_is_timed_with_wire_none() {
         g2,
         Point { x: 0, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = tx.commit("move");

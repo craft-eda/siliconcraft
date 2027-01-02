@@ -10,13 +10,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-format = { path = "../sc-format" }
+craft-api = { path = "../craft-api" }
+craft-format = { path = "../craft-format" }
 roxmltree = { version = "0.20.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-sc-format = { path = "../sc-format", features = ["testing"] }
-sc-testdata = { path = "../sc-testdata" }
+craft-format = { path = "../craft-format", features = ["testing"] }
+craft-testdata = { path = "../craft-testdata" }
 
 [[test]]
 name = "it"

@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A pin rule was not given and takes the published default.
 pub const DEFAULT: Code = Code::note("PIN0001");

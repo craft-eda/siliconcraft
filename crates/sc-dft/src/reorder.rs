@@ -65,16 +65,16 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::manhattan2;
+use craft_core::id::{InstId, NetId, PinId, PortId};
+use craft_db::library::{FnVar, Function, Master, PinDirection, PinUse};
+use craft_db::pin_point::NoPoint;
+use craft_db::{Design, LibSet, Txn};
 use pathfinding::kuhn_munkres::kuhn_munkres_min;
 use pathfinding::matrix::Matrix;
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
-use sc_api::diag::Diagnostic;
-use sc_core::geom::manhattan2;
-use sc_core::id::{InstId, NetId, PinId, PortId};
-use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
-use sc_db::pin_point::NoPoint;
-use sc_db::{Design, LibSet, Txn};
 
 use crate::codes::{
     BUFFERS_REMOVED, CELL_TWICE, CELL_UNPLACED, CHAIN_CELL_GONE, CHAIN_KEPT, CHAIN_PIN_GONE,
@@ -482,8 +482,8 @@ fn order_chain(members: &[u32], cells: &[Cell], inf: &Info, k: usize) -> Vec<u32
 
 /// Cuts `items` into clusters of the given `sizes`, in size order, by recursive bisection along
 /// the longer side of the box. The recursion runs level by level: every block of a level is cut
-/// in one parallel task (`sc_kernel::map_range`, results in block order) and the sort of a block
-/// is the parallel stable sort of `sc_kernel`, so the top levels, which have few blocks, are
+/// in one parallel task (`craft_kernel::map_range`, results in block order) and the sort of a block
+/// is the parallel stable sort of `craft_kernel`, so the top levels, which have few blocks, are
 /// parallel in their sort, and the lower levels in their blocks. The result does not depend on
 /// the thread count: the sort keys are unique (the cell id is the last key) and blocks stay in
 /// order. Memory: the items of the group are copied once per level in flight (two copies, 24
@@ -501,7 +501,7 @@ fn bisect(items: Vec<(u32, P)>, sizes: &[usize]) -> Vec<Vec<(u32, P)>> {
         hi: sizes.len(),
     }];
     while blocks.iter().any(|b| b.hi - b.lo > 1) {
-        let halves: Vec<Vec<Block>> = sc_kernel::map_range(blocks.len(), |i| {
+        let halves: Vec<Vec<Block>> = craft_kernel::map_range(blocks.len(), |i| {
             let b = &blocks[i];
             if b.hi - b.lo == 1 {
                 return vec![Block {
@@ -521,7 +521,7 @@ fn bisect(items: Vec<(u32, P)>, sizes: &[usize]) -> Vec<Vec<(u32, P)>> {
             }
             let ax = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
             let mut v = b.items.clone();
-            sc_kernel::sort_by_key(&mut v, |(id, p)| (p[ax], p[1 - ax], *id));
+            craft_kernel::sort_by_key(&mut v, |(id, p)| (p[ax], p[1 - ax], *id));
             let right = v.split_off(left);
             vec![
                 Block {
@@ -578,7 +578,7 @@ fn rebalance(
             items.push((id, cells[id as usize].mid));
         }
     }
-    sc_kernel::sort_by_key(&mut items, |(id, _)| *id);
+    craft_kernel::sort_by_key(&mut items, |(id, _)| *id);
     let clusters = bisect(items, &sizes);
     let centre = |cl: &[(u32, P)]| -> P {
         let n = cl.len() as i128;
@@ -689,7 +689,7 @@ fn run<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> Result<R, Diagn
     if threads == 0 {
         Ok(f())
     } else {
-        sc_kernel::run_at(threads, f)
+        craft_kernel::run_at(threads, f)
     }
 }
 
@@ -790,7 +790,7 @@ fn gather(d: &Design, m: &Model<'_>, rec: &ScanRecord) -> Result<Flat, Diagnosti
         flat_cells.extend_from_slice(&c.cells);
     }
     // The pin points, in parallel.
-    let pts: Vec<PinPts> = sc_kernel::map_range(flat_cells.len(), |i| {
+    let pts: Vec<PinPts> = craft_kernel::map_range(flat_cells.len(), |i| {
         let x = &flat_cells[i];
         (pin_pt(d, x.si), pin_pt(d, x.so))
     });
@@ -911,7 +911,7 @@ pub fn plan(
 fn plan_in(
     design: &Design,
     libs: &LibSet,
-    top: sc_core::id::ModuleId,
+    top: craft_core::id::ModuleId,
     rec: &ScanRecord,
     opts: &ReorderOpts,
 ) -> Result<ReorderPlan, Diagnostic> {
@@ -925,7 +925,7 @@ fn plan_in(
         .iter()
         .map(|i| (i.off..i.off + i.len).map(|x| x as u32).collect())
         .collect();
-    let old_wl: Vec<u64> = sc_kernel::map_range(nch, |c| {
+    let old_wl: Vec<u64> = craft_kernel::map_range(nch, |c| {
         wirelength(&old[c], cells, infos[c].in_pt, infos[c].out_pt)
     });
     // The groups: the chains that share a partition and an edge, in record order.
@@ -945,7 +945,7 @@ fn plan_in(
     let cost_of = |n: usize| (n as u64 + 1) * (k as u64 + 8);
     // Phase A: the rebalance candidate of each group.
     let cand: Vec<Option<Vec<Vec<u32>>>> = if opts.rebalance {
-        sc_kernel::try_map_costed(
+        craft_kernel::try_map_costed(
             &groups,
             |g| cost_of(g.iter().map(|&c| infos[c].len).sum()),
             |_, g| Ok(rebalance(g, &old, cells, infos)),
@@ -955,7 +955,7 @@ fn plan_in(
     };
     // Phase B: the order of every chain, with the rebalanced members where a group has them.
     let order_units = |units: &[Unit]| -> Result<Vec<(Vec<u32>, u64)>, Diagnostic> {
-        sc_kernel::try_map_costed(
+        craft_kernel::try_map_costed(
             units,
             |u| cost_of(u.members.len()),
             |_, u| {
@@ -1230,7 +1230,7 @@ fn dead_buffers(
     // the link nets (binary search); no instance of the module is visited, and the serial work
     // is the walk above, in proportion to the chain links.
     let chunks = (d.pins.len() as usize).div_ceil(CHUNK);
-    let parts: Vec<Vec<NetId>> = sc_kernel::map_range(chunks, |c| {
+    let parts: Vec<Vec<NetId>> = craft_kernel::map_range(chunks, |c| {
         let mut hits = Vec::new();
         let end = ((c + 1) * CHUNK).min(d.pins.len() as usize);
         for i in c * CHUNK..end {

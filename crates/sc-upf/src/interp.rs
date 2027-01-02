@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_core::hier_name::HierPath;
-use sc_format::{ReadResult, Span};
-use sc_tclcore::{
+use craft_api::diag::{Code, Diagnostic};
+use craft_core::hier_name::HierPath;
+use craft_format::{ReadResult, Span};
+use craft_tclcore::{
     Core, Exception, HostCommand, Interp, Limits, MoltResult, ResultCode, Sandbox, TclError,
     TclLimitError, Value, run_on_stack,
 };
@@ -254,7 +254,7 @@ impl Host {
     /// fails the read.
     pub fn report_at(&mut self, at: Where, code: Code, message: &str) {
         let diag = self.diag_at(at, code, message);
-        let error = diag.severity() == sc_api::diag::Severity::Error;
+        let error = diag.severity() == craft_api::diag::Severity::Error;
         let kept = self.keep(Entry {
             diag,
             caught: None,
@@ -500,7 +500,7 @@ pub(crate) fn open(
     let opened = h.fs.open(from.as_deref(), name);
     match opened {
         Ok((path, text)) => {
-            if sc_format::check_len(text.as_bytes(), name).is_err() {
+            if craft_format::check_len(text.as_bytes(), name).is_err() {
                 let msg = format!("`{}` is longer than 4 GiB", path.display());
                 return Err(h.raise(UPF0015, &msg));
             }

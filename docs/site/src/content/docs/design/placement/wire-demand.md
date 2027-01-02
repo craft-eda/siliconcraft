@@ -22,7 +22,7 @@ So the demand of all tiles is the half-perimeter wirelength, and `total_um` of t
 
 Memory: the boxes (32 bytes per net), the per-net lengths (8 bytes per net) and two arrays of 8 bytes per tile at a time (the difference array of `(nx + 1)(ny + 1)` entries and one of the prefix passes), on top of the placement model. None of it depends on the thread count.
 
-**Where it lives.** In `sc-place` (`rudy.rs`) on the grid of `sc-grid`, next to the placement model that gives the pin positions with orientations, and the exact wirelength it shares its conventions with. There is no routing crate yet, and `sc-steiner` has no database or pin model. The command is in `sc-app` (`place/rudy.rs`). No crate was taken: RUDY is a sum over boxes and needs nothing beyond the parallel building blocks of `sc-kernel`.
+**Where it lives.** In `sc-place` (`rudy.rs`) on the grid of `sc-grid`, next to the placement model that gives the pin positions with orientations, and the exact wirelength it shares its conventions with. There is no routing crate yet, and `sc-steiner` has no database or pin model. The command is in `sc-app` (`place/rudy.rs`). No crate was taken: RUDY is a sum over boxes and needs nothing beyond the parallel building blocks of `craft-kernel`.
 
 ## Evidence
 

@@ -413,7 +413,7 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
             } else {
                 skip(
                     "guide examples",
-                    "no change in the guide pages or the sc-cli closure",
+                    "no change in the guide pages or the craft-cli closure",
                 );
                 Ok(())
             }
@@ -422,7 +422,7 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
             if sel.help {
                 help_examples()
             } else {
-                skip("help examples", "the sc-cli closure is not affected");
+                skip("help examples", "the craft-cli closure is not affected");
                 Ok(())
             }
         }
@@ -458,7 +458,7 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
             if sel.docs {
                 stack::run("docs", &["build"])
             } else {
-                skip("docs build", "no change in docs/ or the sc-cli closure");
+                skip("docs build", "no change in docs/ or the craft-cli closure");
                 Ok(())
             }
         }
@@ -551,22 +551,23 @@ fn test_profile(sel: &Selection) -> &'static str {
 /// crate itself changed. One table serves both, so they cannot drift.
 ///
 /// `sc-app`: without default features, and the profiling feature `tracy` (builds the Tracy C++
-/// client). `sc-cli`: without the default terminal UI (`siliconcraft run FLOW` then prints plain lines),
-/// `tracy`, and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
-/// scoped run, so every feature is tested in both states. The scoped clippy run lints their code
+/// client). `craft-cli`: without the default terminal UI (`siliconcraft run FLOW` then prints plain lines)
+/// and `highlight` (syntax colours of RTL snippets, a C grammar), which is off in the
+/// scoped run. `siliconcraft` (the program): without the terminal UI and with `tracy`. Every
+/// feature is tested in both states. The scoped clippy run lints their code
 /// with `--all-features`.
-const VARIANTS: [(&str, &[&[&str]]); 2] = [
+const VARIANTS: [(&str, &[&[&str]]); 3] = [
     (
         "sc-app",
         &[&["--no-default-features"], &["--features", "tracy"]],
     ),
     (
-        "sc-cli",
-        &[
-            &["--no-default-features"],
-            &["--features", "tracy"],
-            &["--features", "highlight"],
-        ],
+        "craft-cli",
+        &[&["--no-default-features"], &["--features", "highlight"]],
+    ),
+    (
+        "siliconcraft",
+        &[&["--no-default-features"], &["--features", "tracy"]],
     ),
 ];
 
@@ -643,7 +644,7 @@ fn isolated_tests(root: &std::path::Path) -> Result<()> {
             "nextest",
             "run",
             "-p",
-            "sc-api",
+            "craft-api",
             "--no-default-features",
             "--locked",
         ];
@@ -698,20 +699,20 @@ fn dependency_policy() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
+    /// The mutation controls of `craft-model` run in the nextest step: the crate names
     /// itself as a dev-dependency with the feature, so its test builds have it on, and
     /// `tests/it/mutations.rs` does not compile without it. The full run covers the whole
     /// workspace, an affected run every selected crate.
     #[test]
     fn ci_runs_mutation_controls() {
         assert_eq!(Scope::Workspace.args(), ["--workspace"]);
-        let manifest = include_str!("../../crates/sc-equiv-model/Cargo.toml");
+        let manifest = include_str!("../../crates/craft-model/Cargo.toml");
         let dev = manifest
             .split("[dev-dependencies]")
             .nth(1)
             .unwrap_or_default();
         assert!(
-            dev.lines().any(|l| l.starts_with("sc-equiv-model")
+            dev.lines().any(|l| l.starts_with("craft-model")
                 && l.contains("features = [")
                 && l.contains("\"mutation-controls\"")),
             "the self dev-dependency that turns on mutation-controls is missing"
@@ -767,26 +768,35 @@ mod tests {
     #[test]
     fn tooling_scope_passes_headless_packages_not_workspace() {
         let ws = affected::Workspace {
-            packages: ["sc-core", "sc-ui", "sc-render", "sc-craft-adapter", "xtask"]
-                .into_iter()
-                .map(|name| affected::Package {
-                    name: name.into(),
-                    dir: format!("crates/{name}"),
-                    deps: vec![],
-                    dev_deps: vec![],
-                })
-                .collect(),
+            packages: [
+                "craft-core",
+                "sc-ui",
+                "sc-render",
+                "craft-ui-adapter",
+                "xtask",
+            ]
+            .into_iter()
+            .map(|name| affected::Package {
+                name: name.into(),
+                dir: format!("crates/{name}"),
+                deps: vec![],
+                dev_deps: vec![],
+            })
+            .collect(),
             external_inputs: vec![],
         };
         let tooling = affected::select(&ws, &["xtask/src/ci.rs".into()]);
-        assert_eq!(Scope::of(&tooling).args(), ["-p", "sc-core", "-p", "xtask"]);
+        assert_eq!(
+            Scope::of(&tooling).args(),
+            ["-p", "craft-core", "-p", "xtask"]
+        );
         let combined = affected::select(
             &ws,
             &["xtask/src/ci.rs".into(), "crates/sc-ui/src/lib.rs".into()],
         );
         assert_eq!(
             Scope::of(&combined).args(),
-            ["-p", "sc-core", "-p", "sc-ui", "-p", "xtask"]
+            ["-p", "craft-core", "-p", "sc-ui", "-p", "xtask"]
         );
         assert_eq!(
             Scope::of(&affected::full_selection(&ws, vec!["--full".into()])).args(),
@@ -827,9 +837,12 @@ mod tests {
     }
 
     #[test]
-    fn the_variant_table_names_the_feature_sets_of_both_crates() {
+    fn the_variant_table_names_the_feature_sets_of_the_crates() {
         let table: Vec<(&str, usize)> = VARIANTS.iter().map(|(c, v)| (*c, v.len())).collect();
-        assert_eq!(table, [("sc-app", 2), ("sc-cli", 3)]);
+        assert_eq!(
+            table,
+            [("sc-app", 2), ("craft-cli", 2), ("siliconcraft", 2)]
+        );
         assert!(VARIANTS[1].1.contains(&&["--features", "highlight"][..]));
     }
 
@@ -849,7 +862,7 @@ mod tests {
         viewer.changed.insert("sc-server".into());
         assert!(view_bench_runs(&affected, &viewer));
         let mut upstream = affected::Selection::default();
-        upstream.changed.insert("sc-db".into());
+        upstream.changed.insert("craft-db".into());
         upstream.crates.insert("sc-server".into());
         assert!(!view_bench_runs(&affected, &upstream));
     }

@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// A tree of stages is malformed, or the stage model gave a result that does not fit it.
 pub const BAD_STAGE_TREE: Code = Code::error("BUF0001");

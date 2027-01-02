@@ -1,11 +1,11 @@
 use std::cell::Cell;
 
-use sc_db::LibSet;
-use sc_kernel::Job;
+use craft_db::LibSet;
+use craft_kernel::Job;
 use sc_timing::delay::{PackedAdmissionError, PackedBuildPlan, PackedPlanError};
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
 fn empty() -> LibSet {
     LibSet {
@@ -34,7 +34,7 @@ fn cancelled_inspection_is_allocation_free_and_never_admits() {
     let libs = empty();
     let job = Job::default();
     job.cancel();
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         assert!(matches!(
             PackedBuildPlan::inspect(&libs, &job),
             Err(PackedPlanError::Cancelled)
@@ -53,7 +53,7 @@ fn one_byte_below_peak_refuses_before_first_packed_allocation() {
     let required = plan.bounds().peak;
     let available = required - 1;
     let calls = Cell::new(0);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let result = plan.materialize(&job, |requested| {
             calls.set(calls.get() + 1);
             assert_eq!(requested, required);
@@ -79,7 +79,7 @@ fn result_retains_full_peak_credit_while_outcome_is_borrowed() {
     let plan = PackedBuildPlan::inspect(&libs, &job).unwrap();
     let bounds = plan.bounds();
     let used = Cell::new(0);
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let admitted = plan
             .materialize(&job, |requested| {
                 used.set(requested);
@@ -105,7 +105,7 @@ fn cancellation_after_inspection_skips_admission_and_allocations() {
     let job = Job::default();
     let plan = PackedBuildPlan::inspect(&libs, &job).unwrap();
     job.cancel();
-    let ((), seen) = sc_alloc_probe::measure_peak(|| {
+    let ((), seen) = craft_alloc_probe::measure_peak(|| {
         let result = plan.materialize(&job, |_| -> Result<(), ()> {
             panic!("cancelled plan admitted");
         });

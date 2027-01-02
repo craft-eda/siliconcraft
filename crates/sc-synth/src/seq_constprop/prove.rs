@@ -12,7 +12,7 @@
 //! that is no top and no keep boundary.
 //!
 //! Obligations, each one `check_comb` of a small circuit against a constant, one module task
-//! each (`sc_kernel::try_map`):
+//! each (`craft_kernel::try_map`):
 //!
 //! - claim `r`: the exact next-state function of `r` (data, enable, synchronous and
 //!   asynchronous control as one multiplexer tree) is its reset value, with every claimed
@@ -59,11 +59,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, SetReset};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BInstId, BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, SetReset};
+use craft_kernel::{Job, try_map};
+use craft_sat::BatSolver;
 use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, id_key, pair};
-use sc_kernel::{Job, try_map};
-use sc_sat::BatSolver;
 
 use super::cone::{ModIndex, is_listed};
 use super::facts::{Facts, HoldInputs};
@@ -294,7 +294,7 @@ impl<'a> Prover<'a> {
         // the instance port bits is acyclic and the joint substitution of the hypotheses is
         // sound by depth. Callers run the filter for `BIT0103` and `BIT0111` first.
         debug_assert!(
-            sc_bit::verify(ir, &sc_db::DpRegionTable::default())
+            craft_bit::verify(ir, &craft_db::DpRegionTable::default())
                 .diags
                 .iter()
                 .all(|d| !matches!(d.code().as_str(), "BIT0103" | "BIT0111")),

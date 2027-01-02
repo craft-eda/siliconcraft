@@ -1,8 +1,8 @@
 //! Ops that move bits: constants, extracts, `concat`, `replicate` and extensions.
 //! They make no node.
 
-use sc_bit::Lit;
-use sc_word::{OpId, OpKind, ValueId};
+use craft_bit::Lit;
+use craft_word::{OpId, OpKind, ValueId};
 
 use super::{Lowerer, ModState, R};
 

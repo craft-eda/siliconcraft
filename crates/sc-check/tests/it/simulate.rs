@@ -10,7 +10,7 @@
     reason = "tests: a failed unwrap is a failed test, and a seeded generator with small numbers"
 )]
 
-use sc_bit::{BModuleId, BitIr, Lit};
+use craft_bit::{BModuleId, BitIr, Lit};
 use sc_check::{comb_cut, patterns, simulate};
 
 /// `n` inputs, then `gates` gates over the last 8 nodes (deep), as `(is xor, fanin, fanin)`
@@ -83,5 +83,5 @@ fn zero_words_give_rows_of_no_words() {
     assert_eq!(cut.inputs.len(), 0);
     let v = simulate(&ir, m, &cut, &patterns(1, 0, 0)).unwrap();
     assert_eq!(v.words(), 0);
-    assert_eq!(v.node(sc_bit::NodeId::new(0)), Some(&[][..]));
+    assert_eq!(v.node(craft_bit::NodeId::new(0)), Some(&[][..]));
 }

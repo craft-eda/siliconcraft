@@ -119,11 +119,11 @@ fn own_arrival(sizes: &[u32], wire_ff: f64, load_ff: f64) -> [f64; 2] {
             .arcs
             .iter()
             .find(|a| {
-                a.kind == sc_db::library::ArcKind::Combinational && a.tables.cell_rise.is_some()
+                a.kind == craft_db::library::ArcKind::Combinational && a.tables.cell_rise.is_some()
             })
             .unwrap();
         let t = &arc.tables;
-        let at = |tab: &Option<sc_db::library::Table>, s: f64| {
+        let at = |tab: &Option<craft_db::library::Table>, s: f64| {
             Grid::of(tab.as_ref().unwrap()).unwrap().at(s, load)
         };
         // An inverter: output rise from input fall and the reverse.

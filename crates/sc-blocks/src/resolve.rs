@@ -9,7 +9,7 @@
 //!   a base orientation of the mirror set) moves with it: from the base box and orientation to
 //!   the new ones. The innermost such block, the node's own or an ancestor, carries it; other
 //!   nodes keep their positions. A fixed node also takes the mirror in its orientation
-//!   (`sc_core::geom::compose`, all eight orientations); a movable node keeps its orientation,
+//!   (`craft_core::geom::compose`, all eight orientations); a movable node keeps its orientation,
 //!   which the rows decide.
 //! - A macro whose first matching rule anchors it to the die keeps its position and orientation
 //!   and is marked in `node_anchor`, in a block or not; a macro array gives its macros their
@@ -20,7 +20,7 @@
 //! - The blockages are one per rectangle of each block with a density cap, then the file's.
 //!
 //! The node pass and the pin pass are parallel over fixed chunks with
-//! `sc_kernel::try_map_costed`. Each chunk returns its columns, its faults in node order and its
+//! `craft_kernel::try_map_costed`. Each chunk returns its columns, its faults in node order and its
 //! integer sums, and the chunks are joined in order, so the result is the same at any thread
 //! count. Every chunk result lives until the join: the output columns, the faults, and per
 //! chunk 40 bytes of sums per block and 16 per macro rule, so the sums of the blocks take
@@ -33,11 +33,11 @@
     reason = "the columns of a node: width, height, position, orientation, block"
 )]
 
+use craft_core::geom::{Orient, Rect, compose, sideways};
 use sc_bundle::{
     Block, BlockKind, Floorplan, FloorplanHeader, FloorplanWriter, Hash, Netlist, kind,
     orient_code, orient_of_code,
 };
-use sc_core::geom::{Orient, Rect, compose, sideways};
 
 use crate::arrays::{CHUNK, Placed, lay_out};
 use crate::check::{Model, norm};
@@ -163,7 +163,7 @@ impl Refused {
     fn of(mut d: Vec<Diag>) -> Refused {
         let at = d
             .iter()
-            .position(|d| d.severity() == sc_api::diag::Severity::Error)
+            .position(|d| d.severity() == craft_api::diag::Severity::Error)
             .unwrap_or(0);
         let error = d.remove(at);
         Refused { error, others: d }
@@ -353,7 +353,7 @@ fn frontiers(model: &Model) -> Vec<Vec<(i64, i64)>> {
 #[must_use]
 pub fn has_errors(d: &[Diag]) -> bool {
     d.iter()
-        .any(|d| d.severity() == sc_api::diag::Severity::Error)
+        .any(|d| d.severity() == craft_api::diag::Severity::Error)
 }
 
 /// The footprint of a `w` by `h` node at `(x, y)` in orientation `o`: width and height swap in
@@ -450,7 +450,7 @@ impl Pass<'_> {
             .step_by(CHUNK)
             .map(|lo| (lo, (lo + CHUNK).min(n)))
             .collect();
-        sc_kernel::try_map_costed(
+        craft_kernel::try_map_costed(
             &ranges,
             |&(lo, hi)| (hi - lo) as u64,
             |_, &(lo, hi)| Ok(self.chunk(lo, hi)),
@@ -610,7 +610,12 @@ fn at_node<T: Copy>(nodes: &[NodeChunk], i: u32, col: impl Fn(&NodeChunk) -> &[T
     col(&nodes[i / CHUNK])[i % CHUNK]
 }
 
-fn named(d: &mut Vec<Diag>, code: &sc_api::diag::Code, items: &[u32], msg: impl Fn(u32) -> String) {
+fn named(
+    d: &mut Vec<Diag>,
+    code: &craft_api::diag::Code,
+    items: &[u32],
+    msg: impl Fn(u32) -> String,
+) {
     for &i in items.iter().take(NAMED) {
         d.push(Diag::new(code.clone(), msg(i)));
     }
@@ -675,7 +680,7 @@ fn report_nodes(d: &mut Vec<Diag>, f: &Faults, model: &Model, net: &Netlist, nod
 /// One diagnostic per block of the nodes `list`, with the count and the first node.
 fn per_block(
     d: &mut Vec<Diag>,
-    code: &sc_api::diag::Code,
+    code: &craft_api::diag::Code,
     list: &[u32],
     nodes: &[NodeChunk],
     model: &Model,
@@ -720,7 +725,7 @@ fn utilisation(c: &Constraints, model: &Model, f: &Faults, d: &mut Vec<Diag>) ->
     // Per block, in parallel: the pieces of fixed footprints (weight 1) and of the blockages of
     // the file (weight one minus the cap) inside its shape, each point counted once with its
     // strongest claim. The work of a block is its pieces times their logarithm.
-    let out: Vec<BlockUtil> = sc_kernel::try_map_costed(
+    let out: Vec<BlockUtil> = craft_kernel::try_map_costed(
         &order,
         |&i| f.fixed[i].len() as u64,
         |_, &i| {
@@ -890,7 +895,7 @@ fn pin_pass(net: &Netlist, nodes: &[NodeChunk]) -> (PinFix, Vec<u32>) {
         .step_by(PIN_CHUNK)
         .map(|lo| (lo, (lo + PIN_CHUNK).min(pins)))
         .collect();
-    let parts = sc_kernel::try_map_costed(
+    let parts = craft_kernel::try_map_costed(
         &ranges,
         |&(lo, hi)| (hi - lo) as u64,
         |_, &(lo, hi)| Ok(pin_chunk(net, nodes, lo, hi)),
@@ -927,7 +932,7 @@ fn pin_chunk(net: &Netlist, nodes: &[NodeChunk], lo: usize, hi: usize) -> PinChu
         let off = ndx[p]
             .checked_mul(2)
             .zip(ndy[p].checked_mul(2))
-            .map(|(x2, y2)| sc_core::geom::oriented2([x2, y2], size, o))
+            .map(|(x2, y2)| craft_core::geom::oriented2([x2, y2], size, o))
             .and_then(|q| Some((i32::try_from(q[0] / 2).ok()?, i32::try_from(q[1] / 2).ok()?)));
         match off {
             Some((ox, oy)) => {

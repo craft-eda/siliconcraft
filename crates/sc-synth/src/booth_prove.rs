@@ -15,7 +15,7 @@
 //! the comparison of the netlist with this side decides.
 //!
 //! The proof of one product `(+/-) (X * Y) << shift` modulo `2^w` (`w` at most 256, the width of
-//! a coefficient of `sc_prove::linear`), with the multiplicand `x` of `n` bits and the
+//! a coefficient of `craft_prove::linear`), with the multiplicand `x` of `n` bits and the
 //! multiplier `y` of `k` bits. No step builds a circuit or calls a solver; each is linear in the
 //! bits of the rows.
 //!
@@ -48,7 +48,7 @@
 //! modulo `2^w` as functions of the bits of `x` and `y` (each digit as an identity over its
 //! window and `x`, then (c)), which is the product the term stood for.
 //!
-//! Cost and parallelism: the products are proved in parallel (`sc_kernel::map_range`, in product
+//! Cost and parallelism: the products are proved in parallel (`craft_kernel::map_range`, in product
 //! order, so the verdicts and the notes are the same at any thread count); one product costs at
 //! most 8 evaluations of the cones of each digit, each cone visited once per evaluation and
 //! bounded by [`MAX_STEPS`] ops. Memory: per thread, the memo of one evaluation (a vector of
@@ -61,9 +61,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_prove::linear::{Coef, Form};
-use sc_word::{Ext, MaccTerm, OpId, OpKind, ValueId, WordIr};
+use craft_api::diag::Diagnostic;
+use craft_prove::linear::{Coef, Form};
+use craft_word::{Ext, MaccTerm, OpId, OpKind, ValueId, WordIr};
 
 use crate::codes::SYN1734;
 use crate::legalize_booth::{
@@ -126,7 +126,7 @@ pub fn prove_booth(before: &WordIr, after: &WordIr, ev: &BoothEvidence) -> Vec<R
         .map(|(op, ps)| (*op, layout(before, after, ev, *op, ps)))
         .collect();
     let changed = changed_outside(before, after, ev);
-    sc_kernel::map_range(ev.products.len(), |i| {
+    craft_kernel::map_range(ev.products.len(), |i| {
         let p = &ev.products[i];
         if let Some(why) = changed.get(&p.module.raw()) {
             return Err((Step::Placement, why.clone()));
@@ -144,7 +144,7 @@ pub fn prove_booth(before: &WordIr, after: &WordIr, ev: &BoothEvidence) -> Vec<R
 /// kind, attributes, width and operands, or it is a `sext` or `zext` that nothing reads any more
 /// and is gone. The ops the pass added are read only by the rewritten ops, whose terms the
 /// layout and the proof of each product check. The modules where this does not hold, with the
-/// reason; one task for each module (`sc_kernel::map_range`, in module order).
+/// reason; one task for each module (`craft_kernel::map_range`, in module order).
 #[must_use]
 pub fn changed_outside(
     before: &WordIr,
@@ -152,7 +152,7 @@ pub fn changed_outside(
     ev: &BoothEvidence,
 ) -> BTreeMap<u32, String> {
     let modules = before.modules();
-    let verdicts = sc_kernel::map_range(modules.len(), |k| {
+    let verdicts = craft_kernel::map_range(modules.len(), |k| {
         let m = modules[k];
         let rm = ev.remaps.get(&m.raw());
         let rewritten: BTreeSet<OpId> = ev
@@ -228,7 +228,10 @@ fn terms_of(ir: &WordIr, op: OpId) -> Option<Vec<MaccTerm>> {
 }
 
 /// The renumbering of the module of `p` (none when the module did not change).
-fn remap_of<'a>(ev: &'a BoothEvidence, p: &BoothProduct) -> Option<&'a sc_word::order::ReorderMap> {
+fn remap_of<'a>(
+    ev: &'a BoothEvidence,
+    p: &BoothProduct,
+) -> Option<&'a craft_word::order::ReorderMap> {
     ev.remaps.get(&p.module.raw())
 }
 

@@ -87,8 +87,8 @@ version = "0.4"
 [dev-dependencies.scoped-tls]
 version = "1.0"
 
-[dev-dependencies.sc-alloc-probe]
-path = "../../crates/sc-alloc-probe"
+[dev-dependencies.craft-alloc-probe]
+path = "../../crates/craft-alloc-probe"
 
 [target."cfg(unix)".dev-dependencies.libc]
 version = "0.2"

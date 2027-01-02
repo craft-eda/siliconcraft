@@ -3,23 +3,25 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId, ModuleId, NetId};
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId, ModuleId, NetId};
+use craft_db::library::{
     DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterFrame,
     MasterPin, PinAntenna, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry,
     ViaDef,
 };
-use sc_db::{Db, LibSet, LoadedLib, Seg};
+use craft_db::{Db, LibSet, LoadedLib, Seg};
+use craft_kernel::Job;
 use sc_extract::extract;
-use sc_kernel::Job;
 use sc_rcx_rules::Rules;
 
 pub const M1: LayerId = LayerId::new(0);
 pub const V1: LayerId = LayerId::new(1);
 pub const M2: LayerId = LayerId::new(2);
 pub const M3: LayerId = LayerId::new(4);
+/// Only in a world of [`World::with_m4`].
+pub const M4: LayerId = LayerId::new(6);
 
 /// The fringe and coupling of the table `Metal 1 OVER 0` of the sky130hd file, in fF/um:
 /// the row at the spacing 0.34 um and the last row, which stands for no neighbour.
@@ -38,6 +40,11 @@ pub fn pt(x: i32, y: i32) -> Point {
 pub fn rules() -> Rules {
     let data = include_bytes!("../../../sc-rcx-rules/data/sky130hd-rcx_patterns.rules");
     sc_rcx_rules::read(data, "sky130hd").unwrap().0
+}
+
+/// [`metal_of`] with the fourth metal.
+pub fn metal_of_4(l: LayerId) -> Option<u8> {
+    if l == M4 { Some(4) } else { metal_of(l) }
 }
 
 pub fn metal_of(l: LayerId) -> Option<u8> {
@@ -66,8 +73,10 @@ pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>
 }
 
 /// A cell of 10 x 10 units with one pin `a` (or the given name) with one shape.
-fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
+pub fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) -> Master {
     let pin = MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: pin_name.into(),
         direction: PinDirection::Input,
         use_,
@@ -90,10 +99,10 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         antenna: PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     };
     Master {
         fixed_mask: false,
@@ -121,7 +130,7 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         frame: MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -131,7 +140,7 @@ pub const LONG: LibCellId = LibCellId::new(1);
 pub const TIE: LibCellId = LibCellId::new(2);
 
 #[allow(clippy::too_many_lines, reason = "one fixture library")]
-fn library(m1_pitch: Point) -> LibSet {
+fn library(m1_pitch: Point, dbu: u32) -> LibSet {
     let square = Rect {
         lo: pt(-100, -100),
         hi: pt(100, 100),
@@ -192,15 +201,17 @@ fn library(m1_pitch: Point) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
         route,
         name: "ext".into(),
-        dbu_per_micron: 1000,
+        dbu_per_micron: dbu,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -264,23 +275,53 @@ impl World {
 
     /// A world whose layer m1 has the given pitch (0 for none).
     pub fn with_m1_pitch(pitch: Point) -> Self {
+        Self::with(pitch, 1000)
+    }
+
+    /// A world with a pitch of m1 and a number of database units per micron.
+    pub fn with(pitch: Point, dbu: u32) -> Self {
         let mut db = Db::new();
         let mut t = db.begin();
-        t.set_libs(library(pitch)).unwrap();
+        t.set_libs(library(pitch, dbu)).unwrap();
         let top = t.add_module("top");
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("start");
         World { db, top }
     }
 
+    /// A world whose library `edit` has changed.
+    pub fn with_library(edit: impl FnOnce(&mut Library)) -> Self {
+        let mut set = library(pt(340, 340), 1000);
+        let mut lib = (*set.libs[0].library).clone();
+        edit(&mut lib);
+        set.libs[0].library = Arc::new(lib);
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(set).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("start");
+        World { db, top }
+    }
+
+    /// A world with a fourth metal, along y.
+    pub fn with_m4() -> Self {
+        Self::with_library(|lib| {
+            let up = Some(Direction::Vertical);
+            lib.layers.push(layer("via3", LayerKind::Cut, None, None));
+            lib.layers
+                .push(layer("m4", LayerKind::Routing, up, Some(0.03)));
+        })
+    }
+
     /// Adds nets with the given names and the routing `f` makes for them in one commit.
     pub fn route<const N: usize>(
         &mut self,
         names: [&str; N],
-        f: impl FnOnce(&mut sc_db::Txn<'_>, [NetId; N]),
+        f: impl FnOnce(&mut craft_db::Txn<'_>, [NetId; N]),
     ) -> [NetId; N] {
         let mut t = self.db.begin();
-        let nets = names.map(|n| t.add_net(sc_db::ROOT_SCOPE, n, self.top).unwrap());
+        let nets = names.map(|n| t.add_net(craft_db::ROOT_SCOPE, n, self.top).unwrap());
         f(&mut t, nets);
         let _ = t.commit("route");
         nets
@@ -291,21 +332,21 @@ pub fn wire(net: NetId, layer: LayerId, a: Point, b: Point, width: i32) -> Seg {
     Seg::wire(net, layer, a, b, width)
 }
 
-pub type Out = (Vec<(NetId, sc_db::RcNet)>, Vec<Diagnostic>);
+pub type Out = (Vec<(NetId, craft_db::RcNet)>, Vec<Diagnostic>);
 
 pub fn run(w: &World, rules: &Rules, metal: &dyn Fn(LayerId) -> Option<u8>) -> Out {
     extract(&w.db.snapshot(), rules, metal, &Job::new(None)).unwrap()
 }
 
-pub fn rc_of(out: &Out, net: NetId) -> &sc_db::RcNet {
+pub fn rc_of(out: &Out, net: NetId) -> &craft_db::RcNet {
     &out.0.iter().find(|(n, _)| *n == net).unwrap().1
 }
 
-pub fn total(rc: &sc_db::RcNet) -> f64 {
+pub fn total(rc: &craft_db::RcNet) -> f64 {
     rc.gnd.iter().sum()
 }
 
-pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
+pub fn node_at(rc: &craft_db::RcNet, layer: LayerId, p: Point) -> usize {
     rc.nodes
         .iter()
         .position(|n| n.layer == Some(layer) && n.at == p)
@@ -313,16 +354,16 @@ pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
 }
 
 /// A regular via of the library via (m1 to m2) at `at`.
-pub fn via_at(net: NetId, at: Point) -> sc_db::Via {
-    sc_db::Via {
-        mask: sc_core::mask::ViaMask::NONE,
+pub fn via_at(net: NetId, at: Point) -> craft_db::Via {
+    craft_db::Via {
+        mask: craft_core::mask::ViaMask::NONE,
         net,
-        via: sc_db::ViaRef::Lib(0),
+        via: craft_db::ViaRef::Lib(0),
         at,
-        orient: sc_core::geom::Orient::N,
-        kind: sc_db::RouteKind::Regular,
-        status: sc_db::RouteStatus::Routed,
-        shape: sc_db::RouteShape::None,
+        orient: craft_core::geom::Orient::N,
+        kind: craft_db::RouteKind::Regular,
+        status: craft_db::RouteStatus::Routed,
+        shape: craft_db::RouteShape::None,
     }
 }
 
@@ -335,7 +376,7 @@ fn find(p: &mut [usize], mut i: usize) -> usize {
 }
 
 /// The number of connected pieces of the nodes of a network, by its resistors.
-pub fn pieces(rc: &sc_db::RcNet) -> usize {
+pub fn pieces(rc: &craft_db::RcNet) -> usize {
     let mut parent: Vec<usize> = (0..rc.nodes.len()).collect();
     for r in &rc.res {
         let (a, b) = (

@@ -10,19 +10,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::{Code, CodeInfo, Diagnostic};
+use craft_api::event::{EventBuf, TaskKey};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_cmd_base::BuildId;
+use craft_db::tables::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use rayon::prelude::*;
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::{Code, CodeInfo, Diagnostic};
-use sc_api::event::{EventBuf, TaskKey};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
 use sc_app::Registry;
 use sc_app::codes::registered;
 use sc_app::knobs::{DiagKnobs, RunKnobs};
 use sc_app::prepare::RunOptions;
-use sc_cmd_base::BuildId;
-use sc_db::tables::{MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ const CODES: &[CodeInfo] = &[
     },
 ];
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// A semantic knob that only `t.level` declares.
     pub struct TstKnobs in "tst" {
         /// A level.
@@ -56,7 +56,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// A semantic knob that `t.grow` declares, so it is on the chain of the main flow.
     pub struct ChnKnobs in "chn" {
         /// A depth.
@@ -107,7 +107,7 @@ impl Command<Ctx> for Grow {
         let top = t.add_module(&format!("top_{step}"));
         for k in 0..p.n {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("{step}_{k}"),
                 top,
                 MasterRef::Module(top),
@@ -206,7 +206,10 @@ impl Command<Ctx> for Read {
 
     fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<u64, Diagnostic> {
         let bytes = std::fs::read(&p.path).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot read `{}`: {e}", p.path))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot read `{}`: {e}", p.path),
+            )
         })?;
         Ok(u64::try_from(bytes.len()).unwrap())
     }
@@ -249,13 +252,13 @@ impl Command<Ctx> for Level {
 }
 
 /// The Word IR and the Bit IR that `t.ir` sets, with one op, node and tag each.
-pub fn sample_irs() -> (sc_word::WordIr, sc_bit::BitIr) {
-    let region = Some(sc_core::id::DpRegionId::new(0));
-    let mut word = sc_word::WordIr::new();
+pub fn sample_irs() -> (craft_word::WordIr, craft_bit::BitIr) {
+    let region = Some(craft_core::id::DpRegionId::new(0));
+    let mut word = craft_word::WordIr::new();
     let wm = word.add_module("top").unwrap();
-    word.add_op(wm, sc_word::OpSpec::Undef { width: 3 }, region, None)
+    word.add_op(wm, craft_word::OpSpec::Undef { width: 3 }, region, None)
         .unwrap();
-    let mut bit = sc_bit::BitIr::new();
+    let mut bit = craft_bit::BitIr::new();
     let bm = bit.add_module("top");
     let a = bit.add_input(bm, "a", 0).unwrap();
     let b = bit.add_input(bm, "b", 0).unwrap();
@@ -300,7 +303,7 @@ impl Command<Ctx> for Panic {
     fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
         let mut t = ctx.db.begin();
         let m = t.add_module("panic_top");
-        t.add_inst(sc_db::ROOT_SCOPE, "panic_inst", m, MasterRef::Module(m))?;
+        t.add_inst(craft_db::ROOT_SCOPE, "panic_inst", m, MasterRef::Module(m))?;
         let _ = t.commit("panic");
         panic!("boom");
     }
@@ -335,7 +338,7 @@ impl Command<Ctx> for SeeEnv {
         let workers = ctx
             .env
             .provided
-            .get_ref::<sc_worker::Workers>()
+            .get_ref::<craft_worker::Workers>()
             .expect("the step has the workers");
         let stale = scratch.join("marker").exists();
         std::fs::write(scratch.join("marker"), b"x").expect("the scratch folder exists");
@@ -409,7 +412,7 @@ pub fn opts() -> RunOptions {
         hermetic: false,
         python: false,
         build: build(),
-        workers: sc_worker::Workers::default(),
+        workers: craft_worker::Workers::default(),
     }
 }
 
@@ -469,7 +472,7 @@ pub type LoopValues = Vec<(u32, Vec<f64>)>;
 pub struct StreamLog {
     events: std::sync::Mutex<Vec<sc_app::stream::StreamEvent>>,
     /// The job to cancel when the first row of a loop arrives.
-    cancel_on_row: std::sync::Mutex<Option<sc_kernel::Job>>,
+    cancel_on_row: std::sync::Mutex<Option<craft_kernel::Job>>,
 }
 
 impl sc_app::stream::StreamListener for StreamLog {
@@ -486,7 +489,7 @@ impl sc_app::stream::StreamListener for StreamLog {
 impl StreamLog {
     /// Cancels `job` when the first row of a loop arrives: the run stops at its next check, in the
     /// loop, after the round of that row.
-    pub fn cancel_on_first_row(&self, job: sc_kernel::Job) {
+    pub fn cancel_on_first_row(&self, job: craft_kernel::Job) {
         *self.cancel_on_row.lock().unwrap() = Some(job);
     }
 
@@ -626,14 +629,14 @@ pub fn live_to(
     step: &str,
     command: &str,
     log: &Arc<StreamLog>,
-) -> sc_api::live::Live {
+) -> craft_api::live::Live {
     sc_app::trace::ensure_subscriber();
     let run = sc_app::stream::RunLayer::register(
         sc_app::stream::next_run_id(),
         vec![Arc::clone(log) as Arc<dyn sc_app::stream::StreamListener>],
     );
     let m = reg.command(command).unwrap().meta();
-    sc_api::live::Live::for_step(
+    craft_api::live::Live::for_step(
         run.id(),
         step.to_owned(),
         command,

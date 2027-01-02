@@ -13,7 +13,7 @@
 //! the module's task drops them after counting. Finding the groups costs the square of the nodes over one leaf set, per leaf set.
 //!
 //! Parallel: the records are made per chunk of nodes (cut by the number of cuts) and sorted by
-//! `sc_kernel::sort_by_key` into one vector, so a pair may join nodes of different chunks and
+//! `craft_kernel::sort_by_key` into one vector, so a pair may join nodes of different chunks and
 //! the leaf sets are global; the groups are made per run of one leaf set, in chunks cut by the
 //! square of the run, and sorted by their key; the filter of inner pairs and the count of
 //! negated sources run per chunk of groups. The result is the one of a serial walk at any chunk
@@ -24,9 +24,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use sc_bit::{BitIr, NodeId, NodeKind};
-use sc_core::id::LibCellId;
-use sc_kernel::{
+use craft_bit::{BitIr, NodeId, NodeKind};
+use craft_core::id::LibCellId;
+use craft_kernel::{
     TASK_COST, compact, cost_ranges_by, for_ranges_mut, map_range, row_offsets, sort_by_key,
 };
 

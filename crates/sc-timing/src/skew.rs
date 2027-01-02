@@ -41,12 +41,12 @@
     reason = "v a vertex, e an endpoint, g the graph, as in the graph code"
 )]
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::SetupHold;
-use sc_db::library::ArcKind as LibArcKind;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::SetupHold;
+use craft_db::library::ArcKind as LibArcKind;
 use std::collections::BTreeMap;
 
-use sc_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce, try_map};
+use craft_kernel::{GRAIN, Job, for_chunks_mut, tree_reduce, try_map};
 
 use crate::checks::uncertainty;
 use crate::delay::ArcModel;
@@ -87,7 +87,7 @@ impl ClockNetworkTimer {
     /// # Errors
     /// As [`Timer::new`].
     pub fn new(
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
         knobs: &crate::knobs::TimingKnobs,
         wire: &crate::knobs::WireKnobs,
         job: &Job,
@@ -101,7 +101,7 @@ impl ClockNetworkTimer {
     /// # Errors
     /// As [`Timer::new`].
     pub fn new_in_mode(
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
         mode: &str,
         knobs: &crate::knobs::TimingKnobs,
         wire: &crate::knobs::WireKnobs,
@@ -111,7 +111,7 @@ impl ClockNetworkTimer {
     }
 
     fn build(
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
         knobs: &crate::knobs::TimingKnobs,
         wire: &crate::knobs::WireKnobs,
         mode: Option<&str>,
@@ -119,7 +119,7 @@ impl ClockNetworkTimer {
     ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
         let (t, notes) = Timer::new_scoped(
             snap,
-            &sc_db::DesignPlacement::new(snap),
+            &craft_db::DesignPlacement::new(snap),
             &mut crate::para::Estimator::new(),
             (knobs, wire, None),
             (
@@ -216,13 +216,13 @@ impl ClockNetworkTimer {
 
     /// The vertex of a pin, as [`Timer::pin_vertex`].
     #[must_use]
-    pub fn pin_vertex(&self, pin: sc_core::id::PinId) -> Option<VertexId> {
+    pub fn pin_vertex(&self, pin: craft_core::id::PinId) -> Option<VertexId> {
         self.t.pin_vertex(pin)
     }
 
     /// The vertex of a port of the top module, as [`Timer::port_vertex`].
     #[must_use]
-    pub fn port_vertex(&self, port: sc_core::id::PortId) -> Option<VertexId> {
+    pub fn port_vertex(&self, port: craft_core::id::PortId) -> Option<VertexId> {
         self.t.port_vertex(port).map(VertexId)
     }
 
@@ -245,7 +245,7 @@ impl ClockNetworkTimer {
     /// As [`Timer::named_objects`].
     pub fn named_objects(
         &self,
-        snap: &sc_db::Snapshot,
+        snap: &craft_db::Snapshot,
     ) -> Result<Vec<crate::cons::named::NamedBy>, crate::cons::named::Unresolved> {
         self.t.named_objects(snap)
     }

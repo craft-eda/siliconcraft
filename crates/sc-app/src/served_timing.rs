@@ -17,10 +17,10 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValues, Knobs};
-use sc_db::Snapshot;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobValues, Knobs};
+use craft_db::Snapshot;
+use craft_kernel::Job;
 use sc_timing::codes::NO_LIBRARY;
 use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
@@ -28,7 +28,7 @@ use crate::codes::SERVED_TIMING_NO_CLOCK;
 use crate::registry::Registry;
 use crate::timing::SummaryOut;
 
-use sc_cmd_base::served::BuildError;
+use craft_cmd_base::served::BuildError;
 
 /// Another request holds the timer; ask again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,17 +116,19 @@ pub fn knobs_for(set: &KnobValues) -> KnobValues {
 pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let metas: Vec<_> = reg
         .commands()
-        .map(sc_api::command::ErasedCommand::meta)
-        .filter(sc_api::command::CommandMeta::servable)
+        .map(craft_api::command::ErasedCommand::meta)
+        .filter(craft_api::command::CommandMeta::servable)
         .collect();
     let timer = default_knobs();
     names
         .into_iter()
         .filter(|n| {
             timer.get(n).is_none()
-                && !metas
-                    .iter()
-                    .any(|m| m.knobs.iter().any(|ns| sc_api::knob::in_namespace(n, ns)))
+                && !metas.iter().any(|m| {
+                    m.knobs
+                        .iter()
+                        .any(|ns| craft_api::knob::in_namespace(n, ns))
+                })
         })
         .map(str::to_owned)
         .collect()
@@ -173,7 +175,7 @@ pub fn build(
             "the checkpoint has no library set, so the timer has no timing data",
         )));
     }
-    if sc_db::scenarios::timed_constraints(&snap.design)
+    if craft_db::scenarios::timed_constraints(&snap.design)
         .cmds
         .is_empty()
     {
@@ -219,7 +221,7 @@ pub fn build(
     })
 }
 
-impl sc_cmd_base::served::ServedModel for TimerModel {
+impl craft_cmd_base::served::ServedModel for TimerModel {
     fn ready_fields(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut m = serde_json::Map::new();
         m.insert("wire_model".to_owned(), self.wire_model.clone().into());
@@ -230,8 +232,8 @@ impl sc_cmd_base::served::ServedModel for TimerModel {
         m
     }
 
-    fn lost(&self) -> Option<sc_cmd_base::served::Lost> {
-        self.poisoned().then_some(sc_cmd_base::served::Lost {
+    fn lost(&self) -> Option<craft_cmd_base::served::Lost> {
+        self.poisoned().then_some(craft_cmd_base::served::Lost {
             code: crate::codes::SERVED_TIMER_LOST,
             line: "a request panicked while it used the timer, so the timer was dropped; run it again",
         })
@@ -241,7 +243,11 @@ impl sc_cmd_base::served::ServedModel for TimerModel {
         self
     }
 
-    fn provide(self: std::sync::Arc<Self>, _key: &str, into: &mut sc_kernel::provided::Provided) {
+    fn provide(
+        self: std::sync::Arc<Self>,
+        _key: &str,
+        into: &mut craft_kernel::provided::Provided,
+    ) {
         into.put(self);
     }
 }

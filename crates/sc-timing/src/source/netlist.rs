@@ -4,7 +4,7 @@
 //! cell, anywhere below the top. A module must have one instance (the `uniquify` stage of `synthesize` makes it so;
 //! owner ruling of 2026-10-27), so the flat name of an object is the path of instance names
 //! joined with `/`, then the object name (see `names-and-buses`). The nets on the two sides of a
-//! module boundary are joined by [`sc_db::hier`], the same walk placement uses; the joined net
+//! module boundary are joined by [`craft_db::hier`], the same walk placement uses; the joined net
 //! has the ID and so the name of its lowest-numbered member, which makes the choice independent
 //! of the order the instances are read in.
 //!
@@ -23,16 +23,16 @@ use std::sync::{Arc, OnceLock};
 
 use super::name_index::NameIndex;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Point, centre2, oriented2};
-use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
-use sc_db::hier::{HierarchyStorage, UnboundedStorage};
-use sc_db::hier_walk::{Edge, Graph, Leaf, Sink};
-use sc_db::library::{Master, SeqKind};
-use sc_db::pin_role::PinRole;
-use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
-use sc_kernel::Job;
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Point, centre2, oriented2};
+use craft_core::id::{InstId, LibCellId, NetId, PinId, PortId};
+use craft_db::hier::{HierarchyStorage, UnboundedStorage};
+use craft_db::hier_walk::{Edge, Graph, Leaf, Sink};
+use craft_db::library::{Master, SeqKind};
+use craft_db::pin_role::PinRole;
+use craft_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
+use craft_kernel::Job;
+use craft_text::glob::Pattern;
 
 use super::build::{BuildFailure, FlatNetlist};
 use super::rejoin::{self, Boundary, NetEdit};
@@ -74,7 +74,7 @@ pub(crate) struct BlockPinRef {
 pub struct NetlistSource {
     d: Design,
     /// The mode whose constraints are resolved against the source. `None` for the mode of the
-    /// first scenario (`sc_db::scenarios::timed_mode`).
+    /// first scenario (`craft_db::scenarios::timed_mode`).
     mode: Option<String>,
     /// Hierarchy and numbering built by the common borrowed materializer.
     pub(super) flat: FlatNetlist,
@@ -124,7 +124,7 @@ struct HierRow {
 /// The adjacency of the hierarchy: the pins on each net, the ports on each net and the ports by
 /// module, name and bit. One pass over the pins and the ports.
 struct HierAdj {
-    pins: sc_db::Csr,
+    pins: craft_db::Csr,
     ports_of_net: std::collections::HashMap<u32, Vec<u32>>,
     port_by: std::collections::HashMap<(u32, u32, i32), u32>,
     /// What each pin of a module instance leads to across its border ([`Graph::behind`]).
@@ -221,7 +221,7 @@ impl NetlistSource {
         let d = snap.design.clone();
         checkpoint(job, "source.clone.after")?;
         let flags = if cut {
-            sc_db::hier::block_flags(&d)
+            craft_db::hier::block_flags(&d)
         } else {
             None
         };
@@ -376,7 +376,7 @@ impl NetlistSource {
 
     /// Whether the source reaches module `m` from the top: its cells and nets are in the flat
     /// netlist, on the one instance path of `m`.
-    pub(crate) fn reaches(&self, m: sc_core::id::ModuleId) -> bool {
+    pub(crate) fn reaches(&self, m: craft_core::id::ModuleId) -> bool {
         self.flat.prefix.get(m.index()).is_some_and(Option::is_some)
     }
 
@@ -387,7 +387,7 @@ impl NetlistSource {
         master: &Master,
         pin: usize,
         at: Point,
-        orient: sc_core::geom::Orient,
+        orient: craft_core::geom::Orient,
     ) -> Option<Point> {
         master.pin_point(pin, at, orient)
     }
@@ -407,7 +407,7 @@ impl NetlistSource {
         let own = *d.insts.master.get(inst);
         if matches!(own, MasterRef::Module(_)) {
             // A cut block has no place of its own: its pins are where the view puts them.
-            return at.view.block_pin(sc_core::id::PinId::new(pin.0));
+            return at.view.block_pin(craft_core::id::PinId::new(pin.0));
         }
         let place = at.view.inst_place(InstId::new(inst))?;
         let master = match at.master(InstId::new(inst), own) {
@@ -708,13 +708,13 @@ impl NetlistSource {
             }
         }
         // The names of the flat nets follow their roots: a class takes the net of its shallowest
-        // module, then its lowest net, as `sc_db::hier::NetClasses::name_net` does.
+        // module, then its lowest net, as `craft_db::hier::NetClasses::name_net` does.
         let named = classes.iter().map(|class| {
             class
                 .iter()
                 .copied()
                 .min_by_key(|&m| {
-                    sc_db::join::name_key(self.flat.depth[self.d.nets.parent.get(m).index()], m)
+                    craft_db::join::name_key(self.flat.depth[self.d.nets.parent.get(m).index()], m)
                 })
                 .unwrap_or(class[0])
         });
@@ -868,7 +868,7 @@ impl NetlistSource {
             }
             let mut name = self.pin_name(SrcPin(row));
             if let Some(b) = self.d.pins.bit_of(p) {
-                name = sc_core::names::bus_bit_name(&name, b);
+                name = craft_core::names::bus_bit_name(&name, b);
             }
             out.push(crate::cons::log::EditObject {
                 kind: QueryKind::Pin,
@@ -956,16 +956,16 @@ impl NetlistSource {
     fn aliases(&self) -> &std::collections::HashMap<String, String> {
         self.aliases.get_or_init(|| {
             let mut m = std::collections::HashMap::new();
-            if let Some(rec) = sc_db::hierarchy::scoped(&self.d) {
+            if let Some(rec) = craft_db::hierarchy::scoped(&self.d) {
                 for b in rec.buffers() {
-                    let Some(path) = sc_db::hierarchy::scope_path(&self.d, b.inst) else {
+                    let Some(path) = craft_db::hierarchy::scope_path(&self.d, b.inst) else {
                         continue;
                     };
-                    let owner = self.d.scopes.owner_of(sc_core::id::ScopeId::new(b.inst));
+                    let owner = self.d.scopes.owner_of(craft_core::id::ScopeId::new(b.inst));
                     if owner.is_none_or(|o| Some(o) == self.d.top) {
                         m.insert(
                             rec.str(b.cell).to_owned(),
-                            sc_core::hier_name::port_pin(path, rec.str(b.name), b.bit),
+                            craft_core::hier_name::port_pin(path, rec.str(b.name), b.bit),
                         );
                         continue;
                     }
@@ -980,7 +980,7 @@ impl NetlistSource {
                     };
                     m.insert(
                         format!("{prefix}{}", rec.str(b.cell)),
-                        sc_core::hier_name::port_pin(
+                        craft_core::hier_name::port_pin(
                             &format!("{prefix}{path}"),
                             rec.str(b.name),
                             b.bit,
@@ -997,20 +997,20 @@ impl NetlistSource {
     /// the flatten as before it, and a name a design net has already is not listed again.
     fn net_aliases(&self) -> &[(u32, String)] {
         self.net_aliases.get_or_init(|| {
-            let Some(rec) = sc_db::hierarchy::scoped(&self.d) else {
+            let Some(rec) = craft_db::hierarchy::scoped(&self.d) else {
                 return Vec::new();
             };
             let text = |name: String, bit: Option<i32>| match bit {
-                Some(b) => sc_core::names::bus_bit_name(&name, b),
+                Some(b) => craft_core::names::bus_bit_name(&name, b),
                 None => name,
             };
             let rows = rec.nets();
             let mut pending: Vec<(String, String)> = Vec::new();
             for (i, h) in rows.iter().enumerate() {
-                let Some(path) = sc_db::hierarchy::scope_path(&self.d, h.inst) else {
+                let Some(path) = craft_db::hierarchy::scope_path(&self.d, h.inst) else {
                     continue;
                 };
-                let own = text(sc_core::hier_name::object(path, rec.str(h.name)), h.bit);
+                let own = text(craft_core::hier_name::object(path, rec.str(h.name)), h.bit);
                 let (flat, bit) = rec.flat_key(&self.d, i);
                 let flat = text(flat, bit);
                 if own != flat {
@@ -1052,7 +1052,7 @@ impl NetlistSource {
             return None;
         }
         let name = self.pin_name(pin);
-        let (cell, _) = sc_core::hier_name::split_pin(&name)?;
+        let (cell, _) = craft_core::hier_name::split_pin(&name)?;
         let alias = self.aliases().get(cell)?;
         matches!(self.pin_rec(pin.0), Ok(Some(r)) if r.kind.role() == PinRole::Driver)
             .then(|| alias.clone())
@@ -1156,7 +1156,7 @@ impl NetlistSource {
         f: impl Fn(usize) -> Option<(String, ObjRef)> + Sync,
     ) -> Vec<(String, ObjRef)> {
         let chunk = chunk.max(1);
-        let parts = sc_kernel::map_range(rows.div_ceil(chunk), |t| {
+        let parts = craft_kernel::map_range(rows.div_ceil(chunk), |t| {
             (t * chunk..rows.min((t + 1) * chunk))
                 .filter_map(&f)
                 .collect::<Vec<_>>()
@@ -1244,11 +1244,12 @@ impl NetlistSource {
     /// netlist in instance order, whatever the order a topology edit gave the flat cells. In
     /// parallel.
     pub(crate) fn leaf_instances(&self) -> Vec<u32> {
-        let live = sc_kernel::compact(self.flat.cell_inst.len(), |c| {
+        let live = craft_kernel::compact(self.flat.cell_inst.len(), |c| {
             u32::try_from(c).is_ok_and(|c| self.cell_alive(c))
         });
-        let mut insts = sc_kernel::map_range(live.len(), |i| self.flat.cell_inst[live[i] as usize]);
-        sc_kernel::sort_by_key(&mut insts, |&i| i);
+        let mut insts =
+            craft_kernel::map_range(live.len(), |i| self.flat.cell_inst[live[i] as usize]);
+        craft_kernel::sort_by_key(&mut insts, |&i| i);
         insts
     }
 
@@ -1280,7 +1281,7 @@ impl NetlistSource {
                 PIN_NOT_IN_CELL,
                 format!(
                     "pin `{}` {why} of cell `{}`",
-                    sc_core::hier_name::object(&self.inst_name(inst), port),
+                    craft_core::hier_name::object(&self.inst_name(inst), port),
                     master.name
                 ),
             )
@@ -1301,7 +1302,7 @@ impl NetlistSource {
         }))
     }
 
-    fn libs(&self) -> Option<&Arc<sc_db::LibSet>> {
+    fn libs(&self) -> Option<&Arc<craft_db::LibSet>> {
         self.d.libs.as_ref()
     }
 
@@ -1418,7 +1419,7 @@ impl NetlistSource {
         let bit = self
             .d
             .pins
-            .bit_of(sc_core::id::PinId::new(p))
+            .bit_of(craft_core::id::PinId::new(p))
             .unwrap_or(i32::MIN);
         adj.port_by
             .get(&(m.raw(), self.d.pins.port.get(p).raw(), bit))
@@ -1438,7 +1439,7 @@ impl NetlistSource {
     /// the instance and the port, on the flat net that the net of the pin in the parent
     /// is part of. A row has no pin of the design (`pin` is `NONE`): its far side is read from
     /// the path ([`NetlistSource::recorded_far`]).
-    fn recorded_pins(&self, rec: &sc_db::HierRecord, m: &mut BTreeMap<String, Vec<HierRow>>) {
+    fn recorded_pins(&self, rec: &craft_db::HierRecord, m: &mut BTreeMap<String, Vec<HierRow>>) {
         let mut by_name: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         for n in 0..self.d.nets.len() {
             let f = self.flat.flat_net[n as usize];
@@ -1460,7 +1461,7 @@ impl NetlistSource {
         // One row for each pin of an instance below the top, as the hierarchical design had: a
         // port that the parent leaves unconnected has none.
         for (row, p) in (0_u32..).zip(rec.pins()) {
-            let at = sc_core::id::ScopeId::new(p.inst);
+            let at = craft_core::id::ScopeId::new(p.inst);
             if !self.d.scopes.contains(at) {
                 continue;
             }
@@ -1470,13 +1471,13 @@ impl NetlistSource {
             // The nets of the record are those of the kept scopes and the top: the net of the
             // pin is named in the nearest kept scope above (a dissolved scope has no rows).
             while !parent.is_root()
-                && self.d.scopes.state_of(parent) != sc_db::hierarchy::ScopeState::Kept
+                && self.d.scopes.state_of(parent) != craft_db::hierarchy::ScopeState::Kept
             {
                 parent = self
                     .d
                     .scopes
                     .parent_of(parent)
-                    .unwrap_or(sc_core::id::ScopeId::ROOT);
+                    .unwrap_or(craft_core::id::ScopeId::ROOT);
             }
             if p.inst == 0 {
                 continue;
@@ -1486,14 +1487,17 @@ impl NetlistSource {
                 continue;
             };
             let (name, bit) = rec.flat_key(&self.d, net_row);
-            let key = bit.map_or_else(|| name.clone(), |b| sc_core::names::bus_bit_name(&name, b));
+            let key = bit.map_or_else(
+                || name.clone(),
+                |b| craft_core::names::bus_bit_name(&name, b),
+            );
             let Some(&flat) = by_name.get(&key) else {
                 continue;
             };
-            let path = sc_db::hierarchy::scope_path(&self.d, p.inst).unwrap_or_default();
+            let path = craft_db::hierarchy::scope_path(&self.d, p.inst).unwrap_or_default();
             let mut pin = super::join_pin(path, rec.str(p.name));
             if let Some(b) = p.bit {
-                pin = sc_core::names::bus_bit_name(&pin, b);
+                pin = craft_core::names::bus_bit_name(&pin, b);
             }
             let dir = match dirs.get(&(p.inst, p.name, p.bit)) {
                 Some(0) | None => HierDir::Input,
@@ -1510,7 +1514,7 @@ impl NetlistSource {
     }
 
     /// The boundary pins of the record by name, built on the first use.
-    fn recorded_rows(&self, rec: &sc_db::HierRecord) -> &BTreeMap<String, Vec<HierRow>> {
+    fn recorded_rows(&self, rec: &craft_db::HierRecord) -> &BTreeMap<String, Vec<HierRow>> {
         self.hier_rec.get_or_init(|| {
             let mut m = BTreeMap::new();
             self.recorded_pins(rec, &mut m);
@@ -1534,8 +1538,8 @@ impl NetlistSource {
                 if flat != NONE {
                     // A bit of a vector port is named with its bit, as in the constraints.
                     let mut name = self.pin_name(SrcPin(p));
-                    if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
-                        name = sc_core::names::bus_bit_name(&name, b);
+                    if let Some(b) = self.d.pins.bit_of(craft_core::id::PinId::new(p)) {
+                        name = craft_core::names::bus_bit_name(&name, b);
                     }
                     let dir = self.pin_dir(adj, p);
                     m.entry(name).or_default().push(HierRow {
@@ -1560,7 +1564,7 @@ impl NetlistSource {
     /// The reason when a listed sink is no longer in the netlist, or is on a net that does not
     /// lead back to the net of the pin through repeaters that serve only listed sinks.
     fn recorded_far(&self, h: &HierPin) -> Result<Far, String> {
-        let Some(rec) = sc_db::hierarchy::scoped(&self.d) else {
+        let Some(rec) = craft_db::hierarchy::scoped(&self.d) else {
             return Err("the netlist has no record of the hierarchy".to_owned());
         };
         let mut found: Vec<SrcPin> = Vec::new();
@@ -1576,7 +1580,7 @@ impl NetlistSource {
                 // A port of the top module, named with its bit as a constraint writes it.
                 let text = s.bit.map_or_else(
                     || name.to_owned(),
-                    |b| sc_core::names::bus_bit_name(name, b),
+                    |b| craft_core::names::bus_bit_name(name, b),
                 );
                 names.push((QueryKind::Port, false, text.clone()));
                 let ports = self.literal_names(QueryKind::Port);
@@ -1597,7 +1601,7 @@ impl NetlistSource {
             // A pin of a block that stays a module: what is below it.
             let key = s
                 .bit
-                .map_or(text.clone(), |b| sc_core::names::bus_bit_name(&text, b));
+                .map_or(text.clone(), |b| craft_core::names::bus_bit_name(&text, b));
             names.push((QueryKind::Pin, true, key.clone()));
             let Some(row) = self.hier_rows().get(&key).and_then(|v| v.first()) else {
                 // No pin of the netlist: a pass may have removed the cell.
@@ -1666,7 +1670,7 @@ impl NetlistSource {
             .get(text)
             .into_iter()
             .filter_map(src_pin)
-            .find(|p| bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == bit)
+            .find(|p| bit.is_none() || self.d.pins.bit_of(craft_core::id::PinId::new(p.0)) == bit)
     }
 
     /// The net of a pin of a cell that a pass removed: the row of a removed cell keeps its pins
@@ -1683,7 +1687,7 @@ impl NetlistSource {
         let mut p = *self.d.insts.last_pin.get(inst);
         while p != u32::MAX {
             if &**self.d.names.get(self.d.pins.port.get(p).raw()) == pin
-                && self.d.pins.bit_of(sc_core::id::PinId::new(p)) == bit
+                && self.d.pins.bit_of(craft_core::id::PinId::new(p)) == bit
             {
                 return self.flat_net_of((*self.d.pins.net.get(p))?);
             }
@@ -1712,11 +1716,11 @@ impl NetlistSource {
         nets: &mut Vec<u32>,
     ) -> Result<Vec<SrcPin>, String> {
         let gone = || format!("the sink pin `{text}` is gone");
-        let (cell, pin) = sc_core::hier_name::split_pin(text).ok_or_else(gone)?;
+        let (cell, pin) = craft_core::hier_name::split_pin(text).ok_or_else(gone)?;
         let net = self.removed_pin_net(cell, pin, bit).ok_or_else(gone)?;
         // The net of the removed pin, and the pins on it, are read.
         nets.push(net);
-        let rec = sc_db::hierarchy::scoped(&self.d).ok_or_else(gone)?;
+        let rec = craft_db::hierarchy::scoped(&self.d).ok_or_else(gone)?;
         // What the other pins on this net list.
         let mut others: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for row in self.recorded_rows(rec).values().flatten() {
@@ -1763,7 +1767,7 @@ impl NetlistSource {
     }
 
     /// The pin to use for sink `sink` of a pin on flat net `net`: the sink if it is on the net,
-    /// else the input of the repeater (buffer or inverter, [`sc_db::library::Master::repeater`])
+    /// else the input of the repeater (buffer or inverter, [`craft_db::library::Master::repeater`])
     /// that drives its net, and so on until the net is reached. A repeater is taken only when
     /// every sink in its fanout is in `listed`; else the far side would hold sinks that were
     /// not behind the pin. `None` when a driver is not a repeater, the cone is not listed or the
@@ -2064,8 +2068,8 @@ impl ObjectIndex for NetlistSource {
         // The pins of a flatten that removed them, from the record of the hierarchy. They are
         // as many as the pins of all the instances, so a name without a `/` that starts with a
         // wildcard does not scan them: a pin of an instance has a path.
-        if let Some(rec) = sc_db::hierarchy::scoped(&self.d)
-            && sc_core::hier_name::has_sep(pattern.as_str())
+        if let Some(rec) = craft_db::hierarchy::scoped(&self.d)
+            && craft_core::hier_name::has_sep(pattern.as_str())
         {
             scan(self.recorded_rows(rec))?;
         }
@@ -2094,7 +2098,8 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn pins_chosen_before(&self, file: u32) -> bool {
-        let Some(seen) = sc_db::hierarchy::scoped(&self.d).and_then(sc_db::HierRecord::pin_files)
+        let Some(seen) =
+            craft_db::hierarchy::scoped(&self.d).and_then(craft_db::HierRecord::pin_files)
         else {
             return false;
         };
@@ -2105,29 +2110,29 @@ impl ObjectIndex for NetlistSource {
         } else {
             self.mode
                 .clone()
-                .or_else(|| sc_db::scenarios::timed_mode(&self.d))
+                .or_else(|| craft_db::scenarios::timed_mode(&self.d))
                 .and_then(|m| cons.stored_file(&m, file))
         };
         stored.is_some_and(|f| f >= seen)
     }
 
     fn dissolved_pin_scope(&self, pattern: &Pattern) -> Option<String> {
-        sc_db::hierarchy::scoped(&self.d)?;
+        craft_db::hierarchy::scoped(&self.d)?;
         // The scope of the pin is the part of the pattern before its last separator, and it
         // must be written out: `u1/clk_o` and `u1/clk_*` name the scope `u1`, while `u*/clk_o`
         // and `u1/g*/CK` (a wildcard in a cell name) name no scope.
-        let (scope, _) = sc_core::hier_name::split_leaf(pattern.as_str());
+        let (scope, _) = craft_core::hier_name::split_leaf(pattern.as_str());
         let scope = Pattern::parse(scope?).literal()?;
         let index = self.scope_index.get_or_init(|| {
-            sc_db::TopScopes::of(&self.d)
+            craft_db::TopScopes::of(&self.d)
                 .by_path()
                 .into_iter()
                 .map(|(path, id)| (path.to_owned(), id.raw()))
                 .collect()
         });
         let row = *index.get(scope.as_str())?;
-        (self.d.scopes.state_of(sc_core::id::ScopeId::new(row))
-            == sc_db::hierarchy::ScopeState::Dissolved)
+        (self.d.scopes.state_of(craft_core::id::ScopeId::new(row))
+            == craft_db::hierarchy::ScopeState::Dissolved)
             .then_some(scope)
     }
 

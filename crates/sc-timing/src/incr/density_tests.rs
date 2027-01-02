@@ -4,9 +4,9 @@
 //! changes, and the values are the same at any thread count.
 #![allow(clippy::float_cmp, clippy::unwrap_used, reason = "tests")]
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::Job;
 
 use super::cone_tests::placed_chain;
 use crate::incr::edit::tests::{inst, timer};
@@ -34,7 +34,7 @@ fn with_slope(v: f64) -> WireKnobs {
     }
 }
 
-fn build(db: &Db, wk: &WireKnobs) -> (Timer, Vec<sc_api::diag::Diagnostic>) {
+fn build(db: &Db, wk: &WireKnobs) -> (Timer, Vec<craft_api::diag::Diagnostic>) {
     let (mut t, notes) = Timer::from_db_committed(db, &steiner(), wk, &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     (t, notes)
@@ -68,7 +68,7 @@ fn move_to(db: &mut Db, name: &str, x: i32, y: i32) {
 /// box of its pins in DBU, with the sink count.
 fn nets_of(t: &Timer, db: &Db) -> Vec<(f64, Rect, usize, f64)> {
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let p = t.net_parasitics(&at).unwrap().unwrap();
     p.nets
         .iter()
@@ -193,7 +193,7 @@ fn a_patched_timer_equals_a_fresh_build_that_takes_its_map() {
     t.sync_db(&db, &Job::new(None)).unwrap();
     t.update(&Job::new(None)).unwrap();
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let p = t.take_para();
     let r = t.check_full(&snap, &at, &p, &Job::new(None));
     Timer::put_para(p);
@@ -208,7 +208,7 @@ fn a_patched_timer_equals_a_fresh_build_that_takes_its_map() {
 fn the_values_are_the_same_at_1_and_8_threads() {
     let db = placed_chain();
     let at = |n: usize| {
-        sc_kernel::run_at(n, || {
+        craft_kernel::run_at(n, || {
             let (mut t, _) = build(&db, &with_slope(SLOPE));
             let m = t.wire_ctx.as_ref().unwrap().density.clone().unwrap();
             (slacks(&mut t), m)
@@ -243,7 +243,7 @@ fn locations_changed_makes_the_map_of_the_new_places() {
     assert_eq!(state(&mut t, &db), new);
     // A build again of the timer, as `check_patched` makes it, takes the new map.
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let mut p = t.take_para();
     let again = t.fresh(&snap, &at, &mut p, &Job::new(None), true);
     Timer::put_para(p);
@@ -301,7 +301,7 @@ fn a_slope_above_zero_needs_its_tile() {
 fn a_clock_network_timer_gives_no_note_of_a_missing_slope() {
     let db = placed_chain();
     let k = steiner();
-    let note = |notes: &[sc_api::diag::Diagnostic]| {
+    let note = |notes: &[craft_api::diag::Diagnostic]| {
         notes
             .iter()
             .filter(|n| *n.code() == crate::codes::WIRE_NO_SLOPE)
@@ -352,7 +352,7 @@ fn a_bulk_placement_commit_makes_the_map_of_the_new_places() {
 fn place_each(db: &mut Db) {
     let d = db.snapshot().design.clone();
     let mut tx = db.begin();
-    for i in (0..d.insts.len()).map(sc_core::id::InstId::new) {
+    for i in (0..d.insts.len()).map(craft_core::id::InstId::new) {
         if !*d.insts.alive.get(i.raw()) {
             continue;
         }
@@ -459,7 +459,7 @@ fn a_sync_that_asks_for_every_net_makes_the_map_of_its_placement() {
     let before = map_of(&t);
     move_to(&mut db, "f1", 70_000, 90_000);
     let snap = db.snapshot();
-    let at = sc_db::DesignPlacement::of(db.id(), &snap);
+    let at = craft_db::DesignPlacement::of(db.id(), &snap);
     let mut other = crate::para::Estimator::new();
     t.sync(&db, &at, &mut other, &Job::new(None)).unwrap();
     assert_eq!(t.incr_stats().rebuilds, 0, "a local update");

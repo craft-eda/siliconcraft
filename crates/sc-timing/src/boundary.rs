@@ -82,9 +82,9 @@ mod cons;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_db::Snapshot;
-use sc_kernel::Job;
+use craft_api::diag::Diagnostic;
+use craft_db::Snapshot;
+use craft_kernel::Job;
 
 use crate::codes::{
     BOUNDARY_CLOCKS, BOUNDARY_EXC_TAGS, BOUNDARY_NO_CONTEXT, BOUNDARY_OPEN, BOUNDARY_PROPAGATED,
@@ -797,7 +797,7 @@ pub fn exchange_rounds(
                 snap,
                 knobs,
                 wire,
-                &sc_db::DesignPlacement::new(snap),
+                &craft_db::DesignPlacement::new(snap),
                 (false, Seeding::Ports(Arc::clone(&seeds))),
                 job,
             )?;
@@ -815,7 +815,7 @@ pub fn exchange_rounds(
             top,
             knobs,
             wire,
-            &sc_db::DesignPlacement::new(top),
+            &craft_db::DesignPlacement::new(top),
             (true, Seeding::Blocks(Arc::clone(&last_merged))),
             job,
         )?;
@@ -1200,7 +1200,7 @@ impl Timer {
                 t.forward_to(p.2)?;
             }
             let t: &Timer = t;
-            Ok(sc_kernel::map_range(ins.len(), |k| {
+            Ok(craft_kernel::map_range(ins.len(), |k| {
                 t.cone_delays(ins[k].2.0, &out_ix)
             }))
         })?;

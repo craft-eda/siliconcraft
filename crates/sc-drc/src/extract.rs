@@ -23,14 +23,14 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Point, Rect, place_rect, turn_rect};
-use sc_core::mask::{Mask, ViaMask};
-use sc_db::library::{Layer, LayerKind, PinUse, Shape as LibShape};
-use sc_db::{
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Point, Rect, place_rect, turn_rect};
+use craft_core::mask::{Mask, ViaMask};
+use craft_db::library::{Layer, LayerKind, PinUse, Shape as LibShape};
+use craft_db::{
     BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, SegForm, ViaRef, seg_rect,
 };
-use sc_kernel::try_map;
+use craft_kernel::try_map;
 
 use crate::codes::{SHAPE_OUT_OF_RANGE, VIA_WITHOUT_SHAPES};
 use crate::rules::Tech;
@@ -185,13 +185,13 @@ fn via_masks(
 
 /// The layer, rectangle and owner of I/O pin `r`, when it has a shape. `bad` is called when the
 /// shape leaves the coordinate range.
-fn io_pin_shape(d: &Design, r: u32, bad: impl FnOnce()) -> Option<(u16, Rect, Owner)> {
+pub(crate) fn io_pin_shape(d: &Design, r: u32, bad: impl FnOnce()) -> Option<(u16, Rect, Owner)> {
     let io = &d.io_pins;
     if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
         return None;
     }
     let shape = *io.shape.get(r);
-    let layer = io.layer_of(sc_core::id::IoPinId::new(r))?;
+    let layer = io.layer_of(craft_core::id::IoPinId::new(r))?;
     if shape.width() <= 0 || shape.height() <= 0 {
         return None;
     }
@@ -378,7 +378,7 @@ pub fn shapes_where(
                 .find(|&&p| &**d.names.get(d.pins.port.get(p.raw()).raw()) == mp.name.as_str());
             let net = pin.and_then(|&p| *d.pins.net.get(p.raw()));
             let owner = match (
-                net.map(sc_core::id::NetId::raw)
+                net.map(craft_core::id::NetId::raw)
                     .or_else(|| supply(r, &mp.name)),
                 mp.use_,
             ) {
@@ -439,7 +439,7 @@ pub fn shapes_where(
             return;
         }
         let Some(layer) = b
-            .layer_of(sc_core::id::BlockageId::new(r))
+            .layer_of(craft_core::id::BlockageId::new(r))
             .and_then(|l| layer16(l.index()))
         else {
             return;

@@ -10,15 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{API0003, Diagnostic, Severity};
-use sc_api::knob::{KnobValue, KnobValues};
-use sc_core::geom::Point;
-use sc_core::id::{FootprintId, LibCellId};
-use sc_db::library::{
+use craft_api::diag::{API0003, Diagnostic, Severity};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_core::geom::Point;
+use craft_core::id::{FootprintId, LibCellId};
+use craft_db::library::{
     DelayKind, FnVar, Footprint, Function, Library, Master, MasterClass, MasterPin, PinDirection,
     PinUse, SeqKind, Symmetry,
 };
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{SYN0301, SYN0302, SYN0303, SYN0304, SYN0305};
 use sc_synth::matchlib::npn::{self, Transform, apply, canonical, mask};
@@ -178,6 +178,8 @@ fn npn_canonical_separates_classes() {
 
 pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
         use_: PinUse::Signal,
@@ -190,16 +192,16 @@ pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> 
         fanout_load: None,
         function,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -227,10 +229,10 @@ pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     }
 }
 
@@ -303,15 +305,17 @@ fn libset(mut masters: Vec<Master>) -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -595,7 +599,7 @@ fn invalid_patterns_are_syn0303() {
 
 #[test]
 fn special_purpose_cells_are_not_usable() {
-    use sc_db::library::SpecialRole;
+    use craft_db::library::SpecialRole;
     let roles = [
         SpecialRole::Isolation,
         SpecialRole::ClockIsolation,
@@ -820,7 +824,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

@@ -56,11 +56,11 @@
 //! and the track of a wire is its lower edge on the pitch grid of the layer from the offset of
 //! the layer, not from the first track of the DEF.
 
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Dbu, Rect};
+use craft_db::Csr;
+use craft_kernel::{csr_from_pairs, sort_by_key, try_map, try_map_costed};
 use rstar::{AABB, RTree};
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Dbu, Rect};
-use sc_db::Csr;
-use sc_kernel::{csr_from_pairs, sort_by_key, try_map, try_map_costed};
 use sc_rcx_rules::{Context, Rules};
 
 use crate::cap::{Index, Shape, cover_runs};

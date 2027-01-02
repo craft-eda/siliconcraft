@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 
-use sc_db::Csr;
+use craft_db::Csr;
 
 use crate::delay::ArcModel;
 use crate::source::SrcPin;

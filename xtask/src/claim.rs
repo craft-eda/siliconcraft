@@ -227,7 +227,7 @@ mod tests {
     use super::*;
 
     fn members() -> Vec<String> {
-        ["xtask", "xtask-stack", "sc-core"]
+        ["xtask", "xtask-stack", "craft-core"]
             .map(String::from)
             .to_vec()
     }
@@ -255,7 +255,7 @@ mod tests {
             named.trim_end(),
             one.canonicalize().unwrap().display().to_string()
         );
-        record(&folder, "debug", "sc-core-0123456789abcdef");
+        record(&folder, "debug", "craft-core-0123456789abcdef");
         claim(&one, &folder, &members()).unwrap();
     }
 
@@ -279,7 +279,7 @@ mod tests {
         );
 
         let used = dir.path().join("used");
-        record(&used, "release", "sc-core-0123456789abcdef");
+        record(&used, "release", "craft-core-0123456789abcdef");
         let refused = claim(&one, &used, &members()).unwrap_err().to_string();
         assert!(refused.contains("names no source tree"), "{refused}");
         assert!(!used.join(TARGET_OWNER).exists());
@@ -306,7 +306,7 @@ mod tests {
         std::fs::create_dir_all(&checkout).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let folder = dir.path().join("ci-target");
-        record(&folder, "debug", "sc-core-0123456789abcdef");
+        record(&folder, "debug", "craft-core-0123456789abcdef");
         let refused = claim(&checkout, &folder, &members())
             .unwrap_err()
             .to_string();
@@ -335,7 +335,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &home).unwrap();
         let checkout = home.join("runner/_work/sc/sc");
         let folder = dir.path().join("ci-target");
-        record(&folder, "debug", "sc-core-0123456789abcdef");
+        record(&folder, "debug", "craft-core-0123456789abcdef");
         std::fs::write(folder.join(TARGET_OWNER), "\n").unwrap();
         assert_eq!(name_unclaimed(&folder, &checkout).unwrap(), None);
         let named = std::fs::read_to_string(folder.join(TARGET_OWNER)).unwrap();
@@ -354,7 +354,7 @@ mod tests {
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
         let inside = two.join("target");
-        record(&inside, "debug", "sc-core-0123456789abcdef");
+        record(&inside, "debug", "craft-core-0123456789abcdef");
         claim(&two, &inside, &members()).unwrap();
         let named = std::fs::read_to_string(inside.join(TARGET_OWNER)).unwrap();
         assert_eq!(

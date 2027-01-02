@@ -108,15 +108,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, LibCellId, NetId};
+use craft_db::library::PinDirection;
+use craft_db::{DesignPlacement, InstOrigin, LibSet, MasterRef, PlaceStatus, Snapshot};
+use craft_kernel::{Analyses, Cx, Env, fail_in, try_map};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, LibCellId, NetId};
-use sc_db::library::PinDirection;
-use sc_db::{DesignPlacement, InstOrigin, LibSet, MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{Analyses, Cx, Env, fail_in, try_map};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::{DontUse, NetlistSubject};
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcIndex, DrcReady, NetKind};
@@ -333,7 +333,7 @@ impl Pass<NetlistSubject> for RecoverArea {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = RecoverOut::default();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         // The commits of the kept passes, to take back when the pass fails.
         let start = an.mark(subject.db_mut(), &mut []);
         let mut cx = Cx {
@@ -353,7 +353,7 @@ impl Pass<NetlistSubject> for RecoverArea {
                 Err(e)
             }
         };
-        self.out = sc_kernel::put_back(cx.env, an, r)?;
+        self.out = craft_kernel::put_back(cx.env, an, r)?;
         Ok(())
     }
 }
@@ -651,7 +651,7 @@ pub(crate) struct RuleCx<'a> {
     pub(crate) calc: &'a StageCalc<'a>,
     pub(crate) snap: &'a Snapshot,
     pub(crate) libs: &'a LibSet,
-    pub(crate) at: &'a dyn sc_db::PlacementView,
+    pub(crate) at: &'a dyn craft_db::PlacementView,
     pub(crate) fallback: Option<f64>,
 }
 
@@ -746,7 +746,7 @@ pub(crate) fn nets_around(
     insts: &[InstId],
 ) -> Vec<NetId> {
     let design = &snap.design;
-    let is_output = |q: sc_core::id::PinId| -> bool {
+    let is_output = |q: craft_core::id::PinId| -> bool {
         let i = *design.pins.inst.get(q.raw());
         let MasterRef::LibCell(c) = *design.insts.master.get(i.raw()) else {
             return false;
@@ -1094,7 +1094,7 @@ fn candidates(
     let blocks = d.insts.len().div_ceil(BLOCK) as usize;
     let faults = run.faults;
     let scan = (&run.sizes, &run.vt, faults, run.footprint);
-    let parts = sc_kernel::map_range(blocks, |b| {
+    let parts = craft_kernel::map_range(blocks, |b| {
         scan_block(snap, libs, scan, u32::try_from(b).unwrap_or(u32::MAX))
     });
     let mut free: Vec<InstId> = Vec::new();
@@ -1115,7 +1115,7 @@ fn candidates(
     let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
     let timer: &sc_timing::Timer = view.timer();
     let marks = timer.dont_touch();
-    let clocked: Vec<bool> = sc_kernel::map_range(free.len(), |k| {
+    let clocked: Vec<bool> = craft_kernel::map_range(free.len(), |k| {
         d.pins_of(free[k]).iter().any(|&q| {
             timer
                 .pin_vertex(q)
@@ -1808,7 +1808,7 @@ pub(crate) fn near_cells(
     let mut rule_cells: BTreeSet<InstId> = BTreeSet::new();
     for k in now.rules.difference(&before.rules) {
         if k.0 < 0x8000_0000 {
-            let q = sc_core::id::PinId::new(k.0);
+            let q = craft_core::id::PinId::new(k.0);
             rule_cells.insert(*snap.design.pins.inst.get(q.raw()));
         }
     }
@@ -2094,7 +2094,7 @@ pub(crate) fn commit_edits(
     let mut names = if plans.is_empty() {
         Names::none()
     } else {
-        let modules: Vec<sc_core::id::ModuleId> =
+        let modules: Vec<craft_core::id::ModuleId> =
             plans.iter().flat_map(|p| p.nets.iter().copied()).collect();
         Names::scan(design, &modules)
     };
@@ -2106,11 +2106,11 @@ pub(crate) fn commit_edits(
         &plans,
         &resizes,
         InstOrigin::Repair,
-        &sc_db::dont_touch::DontTouch::none(),
+        &craft_db::dont_touch::DontTouch::none(),
     )
     .and_then(|made| {
         for &(inst, at) in &made.buffers {
-            txn.place(inst, at, sc_core::geom::Orient::N, PlaceStatus::Placed)?;
+            txn.place(inst, at, craft_core::geom::Orient::N, PlaceStatus::Placed)?;
         }
         Ok(())
     });

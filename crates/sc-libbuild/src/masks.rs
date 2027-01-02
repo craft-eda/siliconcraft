@@ -3,13 +3,13 @@
 //! LEF/DEF 5.8 of November 2024, Layer Mask Shift Rule). A shape without `MASK` stays without
 //! a mask: it is never taken as mask 1.
 
-use sc_api::diag::Location;
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_api::diag::Location;
+use craft_core::id::LayerId;
+use craft_db::library::{
     KeepOutMask, Layer, LayerMaskShift, Library, RoutingTableKind, ShiftClass, ViaDef,
 };
-use sc_format::Span;
-use sc_lef::{Lef, Macro};
+use craft_format::Span;
+use craft_lef::{Lef, Macro};
 
 use crate::codes::{LB0013, LB0170, LB0171, LB0172};
 use crate::ctx::Ctx;
@@ -175,8 +175,8 @@ pub(crate) fn unmasked(
                 let rects = p.shapes.iter().map(|s| (&s.layer, s.mask, s.span));
                 rects.chain(p.polygons.iter().map(|s| (&s.layer, s.mask, s.span)))
             });
-            let obs = m.obs.iter().filter(|s| !s.spacing_override);
-            let obs_polygons = m.obs_polygons.iter().filter(|s| !s.spacing_override);
+            let obs = m.obs.iter().filter(|s| s.spacing.is_none());
+            let obs_polygons = m.obs_polygons.iter().filter(|s| s.spacing.is_none());
             let shapes = pins
                 .chain(obs.map(|s| (&s.layer, s.mask, s.span)))
                 .chain(obs_polygons.map(|s| (&s.layer, s.mask, s.span)));

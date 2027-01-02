@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
-use sc_api::knob::KnobValue;
-use sc_bit::{BitIr, Lit};
-use sc_core::id::DpRegionId;
-use sc_db::Role;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_bit::{BitIr, Lit};
+use craft_core::id::DpRegionId;
+use craft_db::Role;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use super::synth_map::{ctx, emitted, knob, registry, ripple_design, sky130};
@@ -60,8 +60,8 @@ fn marked(sdc: &str, tag: bool) -> Ctx {
     if tag {
         t.add_dp_region_with(
             "top.add0",
-            sc_db::ArithRecord {
-                kind: sc_db::ArithKind::Add,
+            craft_db::ArithRecord {
+                kind: craft_db::ArithKind::Add,
                 width: 16,
                 parent: None,
                 // The ripple adder it is.
@@ -78,7 +78,7 @@ fn marked(sdc: &str, tag: bool) -> Ctx {
 
 fn datapath(c: &mut Ctx, threads: usize) -> Value {
     let reg = registry();
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         crate::synth_check::stage(&reg, c, "datapath", json!({}))
     })
     .unwrap()
@@ -87,7 +87,7 @@ fn datapath(c: &mut Ctx, threads: usize) -> Value {
 
 fn bit(c: &Ctx) -> Arc<BitIr> {
     let snap = c.db.snapshot();
-    Arc::new(snap.design.ext::<BitIr>(&sc_bit::BIT).unwrap().clone())
+    Arc::new(snap.design.ext::<BitIr>(&craft_bit::BIT).unwrap().clone())
 }
 
 fn same_function(a: &BitIr, b: &BitIr) -> bool {
@@ -99,24 +99,24 @@ fn same_function(a: &BitIr, b: &BitIr) -> bool {
             .unwrap()
     };
     let (ma, mb) = (top(a), top(b));
-    let (ka, kb) = (sc_bit::name_key(a, ma), sc_bit::name_key(b, mb));
+    let (ka, kb) = (craft_bit::name_key(a, ma), craft_bit::name_key(b, mb));
     let pairs = pair(&comb_cut(a, ma), &comb_cut(b, mb), &ka, &kb).unwrap();
     let opts = CheckOpts {
         sim_words: 4,
-        budget: sc_sat::Budget::conflicts(2_000_000),
+        budget: craft_sat::Budget::conflicts(2_000_000),
         escalation: 0,
         members: 1,
         local: false,
         seed: 5,
     };
-    let mut solver = sc_sat::BatSolver::new();
+    let mut solver = craft_sat::BatSolver::new();
     check_comb(
         (a, ma),
         (b, mb),
         &pairs,
         &opts,
         &mut solver,
-        &sc_kernel::Job::default(),
+        &craft_kernel::Job::default(),
     )
     .unwrap()
     .all_equal()
@@ -240,7 +240,7 @@ fn a_region_whose_inner_gate_is_read_by_a_port_is_left_and_noted() {
     // A port that reads a carry gate of the region breaks its boundary.
     {
         let snap = c.db.snapshot();
-        let mut ir = snap.design.ext::<BitIr>(&sc_bit::BIT).unwrap().clone();
+        let mut ir = snap.design.ext::<BitIr>(&craft_bit::BIT).unwrap().clone();
         let m = ir.modules()[0];
         let inner = ir
             .nodes_of(m)
@@ -292,7 +292,7 @@ fn datapath_error(c: &mut Ctx) -> (String, String) {
 /// A port reads a carry gate of the region: its boundary is no longer intact.
 fn leak(c: &mut Ctx) {
     let snap = c.db.snapshot();
-    let mut ir = snap.design.ext::<BitIr>(&sc_bit::BIT).unwrap().clone();
+    let mut ir = snap.design.ext::<BitIr>(&craft_bit::BIT).unwrap().clone();
     let m = ir.modules()[0];
     let inner = ir
         .nodes_of(m)
@@ -530,8 +530,8 @@ fn the_placed_readout_gives_a_region_its_cells_area_and_result_slack() {
     let (mut n, mut area) = (0u64, 0.0f64);
     for i in 0..d.insts.len() {
         if *d.insts.alive.get(i)
-            && d.insts.dp_region_of(sc_core::id::InstId::new(i)) == Some(DpRegionId::new(0))
-            && let sc_db::MasterRef::LibCell(m) = *d.insts.master.get(i)
+            && d.insts.dp_region_of(craft_core::id::InstId::new(i)) == Some(DpRegionId::new(0))
+            && let craft_db::MasterRef::LibCell(m) = *d.insts.master.get(i)
         {
             n += 1;
             area += libs.master(m).area_um2.unwrap();
@@ -566,7 +566,7 @@ fn with_the_serial_adder_off_no_candidate_of_the_ranking_is_the_ripple_adder() {
 }
 
 /// What the analysis manager did with `name`, zero for a type it never saw.
-fn stats(c: &Ctx, name: &str) -> sc_kernel::Stats {
+fn stats(c: &Ctx, name: &str) -> craft_kernel::Stats {
     c.env
         .analyses
         .stats()
@@ -619,7 +619,7 @@ fn a_failed_step_drops_the_timer_view_of_its_trial() {
     let mut budget = 2_000_u64;
     let reg = registry();
     loop {
-        c.env.job = sc_kernel::Job::new(Some(budget));
+        c.env.job = craft_kernel::Job::new(Some(budget));
         let r = crate::synth_check::stage(&reg, &mut c, "datapath", json!({}));
         match r {
             Ok(_) => break,

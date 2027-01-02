@@ -41,6 +41,7 @@ fn field() -> (TileGrid, RateField) {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.01,
             via_down_kohm: 0.02,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
         LayerRate {
             metal: 3,
@@ -48,6 +49,7 @@ fn field() -> (TileGrid, RateField) {
             r_kohm_per_um: 0.002,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
     ];
     let tiles = grid.len();
@@ -163,7 +165,7 @@ fn the_sum_over_pins_is_the_same_at_one_and_eight_threads() {
         out.push((25_000, 15_000 + i64::from(n % 5) * 100));
     };
     let run = |t: usize| {
-        sc_kernel::pool::run_at(t, || net_rcs_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
+        craft_kernel::pool::run_at(t, || net_rcs_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }
@@ -310,7 +312,7 @@ fn the_networks_are_the_same_at_one_and_eight_threads() {
         out.push((25_000, 15_000 + i64::from(n % 5) * 100));
     };
     let run = |t: usize| {
-        sc_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
+        craft_kernel::pool::run_at(t, || net_parasitics_pins(&g, &rg, &f, &pins).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }

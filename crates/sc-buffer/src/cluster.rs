@@ -35,8 +35,8 @@
 //! The arrays of one level are sized by its terminals: the order, one cluster list and one
 //! scratch vector of sinks.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
 use sc_steiner::{Lut, steiner};
 
 use crate::stage::{BufferCell, BuildKnobs, Src, StageModel, StageSink, Term};

@@ -11,13 +11,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, Rect, place_rect, sideways};
-use sc_core::id::InstId;
-use sc_core::units::DbuPerMicron;
-use sc_db::library::{MasterClass, PinUse};
-use sc_db::{MasterRef, PlaceStatus, Snapshot};
-use sc_kernel::{Env, Job};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, Rect, place_rect, sideways};
+use craft_core::id::InstId;
+use craft_core::units::DbuPerMicron;
+use craft_db::library::{MasterClass, PinUse};
+use craft_db::{MasterRef, PlaceStatus, Snapshot};
+use craft_kernel::{Env, Job};
 use sc_place::{ObjSrc, PlaceModel};
 
 use crate::codes;
@@ -178,7 +178,7 @@ pub struct Outcome {
 
 /// The pin side counts of master `m`: each signal or clock pin shape counts for the side it is
 /// nearest to.
-fn pin_sides(m: &sc_db::library::Master) -> Sides<u32> {
+fn pin_sides(m: &craft_db::library::Master) -> Sides<u32> {
     let mut n = [0_u32; 4];
     for p in &m.pins {
         if !matches!(p.use_, PinUse::Signal | PinUse::Clock | PinUse::Analog) {
@@ -272,7 +272,7 @@ impl Problem {
         let grid = libs.manufacturing_grid().max(1);
 
         // Scopes from the recorded hierarchy, or the top alone.
-        let tops = sc_db::hierarchy::scoped(d).map(|_| sc_db::TopScopes::of(d));
+        let tops = craft_db::hierarchy::scoped(d).map(|_| craft_db::TopScopes::of(d));
         let mut scopes: Vec<Scope> = match &tops {
             Some(t) => t
                 .iter()
@@ -296,7 +296,7 @@ impl Problem {
             }],
         };
         // The position of the scope an instance lies in, from the column of the instance.
-        let scope_of = |inst: sc_core::id::InstId| -> u32 {
+        let scope_of = |inst: craft_core::id::InstId| -> u32 {
             tops.as_ref().map_or(0, |t| {
                 t.position(*d.insts.scope.get(inst.raw()))
                     .map_or(0, |p| u32::try_from(p).unwrap_or(0))

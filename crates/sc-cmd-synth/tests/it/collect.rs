@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::command::{ErasedCommand, Registry};
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::command::{ErasedCommand, Registry};
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_kernel::Ctx;
 
 #[derive(Default)]
 pub(crate) struct Collect {
@@ -24,7 +24,7 @@ impl Registry<Ctx> for Collect {
         self.knobs.extend(defs);
     }
 
-    fn add_codes(&mut self, _: &[sc_api::diag::CodeInfo]) {}
+    fn add_codes(&mut self, _: &[craft_api::diag::CodeInfo]) {}
 }
 
 impl Collect {
@@ -41,7 +41,7 @@ impl Collect {
             sc_synth::EquivPortKnobs::defs(),
             sc_synth::RunSelfCheck::defs(),
             sc_check::CheckKnobs::defs(),
-            sc_sat::SatKnobs::defs(),
+            craft_sat::SatKnobs::defs(),
             sc_timing::TimingKnobs::defs(),
             sc_timing::WireKnobs::defs(),
             sc_timing::HfnKnobs::defs(),

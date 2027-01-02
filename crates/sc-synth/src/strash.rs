@@ -1,7 +1,7 @@
 //! BO1: structural hashing, folding and XOR recovery of the Bit IR as a pass, on the stored body.
 //!
-//! The pass opens a session on each module (`sc_bit::BitBody` in `Counts` mode, which keeps the
-//! number of references on each node and a table of the gates), runs [`sc_logic::strash`] on it
+//! The pass opens a session on each module (`craft_bit::BitBody` in `Counts` mode, which keeps the
+//! number of references on each node and a table of the gates), runs [`craft_logic::strash`] on it
 //! and writes the module back with one parallel commit:
 //!
 //! 1. Pass 1: equal gates merge into the first one in topological order (the minimum of wave and
@@ -24,11 +24,11 @@
 //!
 //! Off in the default pipeline: nothing runs it unless a command names it.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::BitBody;
-use sc_kernel::Env;
-use sc_logic::{KernelPar, StrashFaults, StrashOpts, strash_module_with};
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
+use craft_api::diag::Diagnostic;
+use craft_bit::BitBody;
+use craft_kernel::Env;
+use craft_logic::{KernelPar, StrashFaults, StrashOpts, strash_module_with};
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
 use crate::dce::BitSubject;
 
@@ -57,7 +57,7 @@ pub struct StrashReport {
     pub roles_dropped: u64,
 }
 
-/// The test-only faults of the pass, by rule: each turns one rule of `sc_logic::strash` off.
+/// The test-only faults of the pass, by rule: each turns one rule of `craft_logic::strash` off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrashFault {
     /// The highest gate of a key is the representative.
@@ -144,7 +144,7 @@ impl StrashFault {
         StrashFault::ALL.into_iter().find(|f| f.name() == name)
     }
 
-    /// The switches of `sc_logic` that the fault turns on.
+    /// The switches of `craft_logic` that the fault turns on.
     fn switches(self) -> StrashFaults {
         let mut f = StrashFaults::default();
         match self {

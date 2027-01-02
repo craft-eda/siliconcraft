@@ -28,7 +28,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use sc_db::{LibSet, LoadedLib};
+use craft_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_timing::Rf;
 use sc_timing::delay::{ArcRec, DelayMode, PackedLib, PinThr, calc, out_edges};

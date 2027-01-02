@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::{FilterExt as _, filter_fn};
@@ -429,7 +429,7 @@ pub mod tracy {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-    use sc_api::diag::Diagnostic;
+    use craft_api::diag::Diagnostic;
     use tracing::span::Attributes;
     use tracing_subscriber::Layer;
     use tracing_subscriber::fmt::MakeWriter;
@@ -445,7 +445,7 @@ pub mod tracy {
     use tracing_subscriber::registry::LookupSpan;
     use tracing_tracy::client::{Client, PlotConfiguration, PlotFormat, PlotName, Span};
 
-    /// The global allocator of the memory profile (`sc-cli` feature `tracy-alloc`): the system allocator with a Tracy memory
+    /// The global allocator of the memory profile (`siliconcraft` feature `tracy-alloc`): the system allocator with a Tracy memory
     /// profile and no call stack (a call stack on every allocation is costly).
     pub type ProfiledSystem = tracing_tracy::client::ProfiledAllocator<std::alloc::System>;
 

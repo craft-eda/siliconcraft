@@ -10,8 +10,8 @@
 
 use std::collections::HashMap;
 
-use sc_db::Design;
-use sc_db::library::{FnVar, Function, PinUse};
+use craft_db::Design;
+use craft_db::library::{FnVar, Function, PinUse};
 use sc_replay::Netlist;
 use sc_replay::netlist::NONE;
 use sc_stil::testing::parse;

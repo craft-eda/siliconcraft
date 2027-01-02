@@ -1,6 +1,6 @@
 //! The netlist passes of this crate that run on an IR text: [`run_netlist`] runs a pipeline of
 //! them (`netlist(repair_design)`) on a database that holds a netlist, through the runner of
-//! `sc-pass` on a [`sc_synth::NetlistSubject`], as `sc_synth::host::run_netlist` does for the
+//! `craft-pass` on a [`sc_synth::NetlistSubject`], as `sc_synth::host::run_netlist` does for the
 //! passes of `sc-synth`. `pass.run` calls it for a netlist text whose pipeline names one of them.
 //!
 //! The environment is the hosted one of `sc-synth` (`sc_synth::host::host_env`, self-checks on)
@@ -8,10 +8,10 @@
 //! `timing`, `wire`, `timing.hfn`, and for the trial placement `synth.wire`, `place.global` and
 //! `place.mlg`). The options of a pass are the knobs of its group.
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobDef, KnobValue, Knobs as _};
-use sc_db::Db;
-use sc_pass::{IrKind, Item, NoCheck, PassMeta, Pipeline, run_pass};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::{KnobDef, KnobValue, Knobs as _};
+use craft_db::Db;
+use craft_pass::{IrKind, Item, NoCheck, PassMeta, Pipeline, run_pass};
 use sc_synth::codes::{SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1507};
 use sc_synth::netlist::with_subject;
 
@@ -269,8 +269,8 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(sc_synth::WireTrialKnobs::defs());
     k.extend(sc_place::knobs::PlaceGlobalKnobs::defs());
     k.extend(sc_place::knobs::PlaceMlgKnobs::defs());
-    k.push(sc_kernel::backend_knob("sta"));
-    k.push(sc_kernel::backend_knob("place"));
+    k.push(craft_kernel::backend_knob("sta"));
+    k.push(craft_kernel::backend_knob("place"));
     k
 }
 
@@ -313,7 +313,7 @@ fn run_netlist_all(
     let parsed = parse_netlist_pipeline(pipeline)?;
     let defs = knob_defs();
     let mut env = sc_synth::host::host_env("pass.netlist");
-    let reset = |env: &mut sc_kernel::Env| {
+    let reset = |env: &mut craft_kernel::Env| {
         for d in &defs {
             env.knobs.insert(d.name.clone(), d.default.clone());
         }
@@ -385,7 +385,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
 fn run_call(
     call: &Call,
     subject: &mut sc_synth::NetlistSubject,
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     outs: &mut Vec<RestructureOut>,
 ) -> Result<(), Diagnostic> {
     match call {
@@ -401,7 +401,7 @@ fn run_call(
                 env.knobs.insert(k.clone(), v.clone());
             }
             let mut pass = {
-                let mut cx = sc_kernel::Cx {
+                let mut cx = craft_kernel::Cx {
                     db: subject.db_mut(),
                     env,
                 };
@@ -492,7 +492,7 @@ fn run_call(
 /// The pass `size_joint` with the knobs of its options; `legalize` says that the step places
 /// its cells, and the pass then does not run.
 fn joint_pass(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     subject: &mut sc_synth::NetlistSubject,
     legalize: bool,
     knobs: &[(String, KnobValue)],
@@ -506,7 +506,7 @@ fn joint_pass(
 
 /// The pass `size_setup`, or with `band` the pass `size_band`, with the knobs of its options.
 fn size_pass(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     subject: &mut sc_synth::NetlistSubject,
     (legalize, band): (bool, bool),
     knobs: &[(String, KnobValue)],
@@ -525,7 +525,7 @@ fn size_pass(
 /// One call of a pass of this crate.
 /// The pass `recover_buffers` with the knobs of its options set.
 fn recover_buffers_pass(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     subject: &mut sc_synth::NetlistSubject,
     knobs: &[(String, KnobValue)],
 ) -> Result<(), Diagnostic> {
@@ -573,7 +573,7 @@ enum Call {
 
 /// The call of `repair_hold`: its `max_rounds` and the `legalize` flag, and the knobs of its other
 /// options.
-fn repair_hold_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+fn repair_hold_call(p: &craft_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
     let mut max_rounds = None;
     let mut rest = p.clone();
     let mut bad: Option<Diagnostic> = None;
@@ -609,7 +609,7 @@ fn repair_hold_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Dia
 }
 
 /// The call of `buffer_trees`: its `select` and the knobs of its other options.
-fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+fn buffer_trees_call(p: &craft_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
     let (select, knobs) = select_call(p, "buffer_trees", BUFFER_TREES_OPTIONS, defs)?;
     Ok(Call::BufferTrees(
         select.unwrap_or(Select::Threshold),
@@ -618,7 +618,7 @@ fn buffer_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Di
 }
 
 /// The call of `logical_trees`: its `select` and the knobs of its other options.
-fn logical_trees_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+fn logical_trees_call(p: &craft_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
     let (select, knobs) = select_call(p, "logical_trees", LogicalTrees::META.options, defs)?;
     Ok(Call::LogicalTrees(select, knobs))
 }
@@ -629,7 +629,7 @@ type SelectCall = (Option<Select>, Vec<(String, KnobValue)>);
 /// The `select` of a call of the pass `pass` (`None` when not given) and the knobs of its other
 /// options, which are `table`.
 fn select_call(
-    p: &sc_pass::PassSpec,
+    p: &craft_pass::PassSpec,
     pass: &str,
     table: &[(&str, &str)],
     defs: &[KnobDef],
@@ -665,7 +665,7 @@ fn select_call(
 }
 
 /// The call of `remove_buffers`: its `scope`.
-fn remove_buffers_call(p: &sc_pass::PassSpec) -> Result<Call, Diagnostic> {
+fn remove_buffers_call(p: &craft_pass::PassSpec) -> Result<Call, Diagnostic> {
     let mut scope = ScopeParam::Marked;
     for (k, v) in &p.options {
         if k != "scope" {
@@ -696,13 +696,13 @@ fn remove_buffers_call(p: &sc_pass::PassSpec) -> Result<Call, Diagnostic> {
 
 /// The call of `size_setup` with its options read: `legalize` (the pass places the cells it
 /// resized after its passes) and the knobs of its other options.
-fn size_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+fn size_call(p: &craft_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
     let (legalize, knobs) = read_options(p, "size_setup", SIZE_OPTIONS, defs)?;
     Ok(Call::SizeSetup(legalize, knobs))
 }
 
 /// The call of `size_band`, with the options of `size_setup` (the two passes share them).
-fn band_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+fn band_call(p: &craft_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
     let (legalize, knobs) = read_options(p, "size_band", SIZE_OPTIONS, defs)?;
     Ok(Call::SizeBand(legalize, knobs))
 }
@@ -809,7 +809,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
 /// The `legalize` flag and the knobs set by the options of the call `p` of the pass `pass`, whose
 /// options are `table` (option, knob) besides `legalize`.
 fn read_options(
-    p: &sc_pass::PassSpec,
+    p: &craft_pass::PassSpec,
     pass: &str,
     table: &[(&str, &str)],
     defs: &[KnobDef],

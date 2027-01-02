@@ -12,11 +12,11 @@
 
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId, PinId};
-use sc_core::names::NameLookup;
-use sc_db::{Design, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_core::names::NameLookup;
+use craft_db::{Design, MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use super::cts_build::{CELLS, flow_util, run};
@@ -103,10 +103,12 @@ fn shared_tie(reg: &sc_app::Registry, c: &mut Ctx, flops: &[usize]) {
     let top = d.top.unwrap();
     let pins: Vec<PinId> = flops.iter().map(|&k| d_pin(d, k)).collect();
     let mut t = c.db.begin();
-    let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
+    let net: NetId = t
+        .add_net(craft_db::ROOT_SCOPE, "tie_shared_net", top)
+        .unwrap();
     let i = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "tie_shared",
             top,
             MasterRef::LibCell(cell),
@@ -244,7 +246,7 @@ fn the_split_is_the_same_at_one_and_eight_threads() {
         let (reg, mut c) = start();
         let flops = far_flops(&c.db.snapshot().design, 4);
         shared_tie(&reg, &mut c, &flops);
-        let out = sc_kernel::run_at(threads, || {
+        let out = craft_kernel::run_at(threads, || {
             call(&reg, &mut c, "place.split_ties", json!({}))
         })
         .unwrap()
@@ -274,9 +276,9 @@ fn a_port_with_a_pin_gets_a_tie_next_to_the_pin() {
         let d = &snap.design;
         (0..d.io_pins.len())
             .find(|&i| {
-                d.io_pins.is_alive(sc_core::id::IoPinId::new(i))
+                d.io_pins.is_alive(craft_core::id::IoPinId::new(i))
                     && *d.io_pins.status.get(i) != PlaceStatus::Unplaced
-                    && *d.ports.dir.get(d.io_pins.port.get(i).raw()) == sc_db::PortDir::Output
+                    && *d.ports.dir.get(d.io_pins.port.get(i).raw()) == craft_db::PortDir::Output
             })
             .map(|i| (*d.io_pins.port.get(i), *d.io_pins.at.get(i)))
             .unwrap()
@@ -317,8 +319,8 @@ fn an_unplaced_design_is_split_by_load_and_the_new_ties_stay_unplaced() {
         let top = d.top.unwrap();
         let pins: Vec<PinId> = [3, 5].iter().map(|&k| d_pin(d, k)).collect();
         let port = (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
-            .find(|&p| *d.ports.dir.get(p.raw()) == sc_db::PortDir::Output)
+            .map(craft_core::id::PortId::new)
+            .find(|&p| *d.ports.dir.get(p.raw()) == craft_db::PortDir::Output)
             .unwrap();
         let mut t = c.db.begin();
         for i in 0..d.insts.len() {
@@ -332,10 +334,12 @@ fn an_unplaced_design_is_split_by_load_and_the_new_ties_stay_unplaced() {
                 .unwrap();
             }
         }
-        let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
+        let net: NetId = t
+            .add_net(craft_db::ROOT_SCOPE, "tie_shared_net", top)
+            .unwrap();
         let i = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "tie_shared",
                 top,
                 MasterRef::LibCell(cell),
@@ -379,7 +383,7 @@ fn two_output_tie(reg: &sc_app::Registry, c: &mut Ctx, hi: &[usize], lo: &[usize
     let mut t = c.db.begin();
     let i = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "tie_shared",
             top,
             MasterRef::LibCell(cell),
@@ -387,7 +391,7 @@ fn two_output_tie(reg: &sc_app::Registry, c: &mut Ctx, hi: &[usize], lo: &[usize
         .unwrap();
     for (pin, name, loads) in [("HI", "tie_hi_net", hi_pins), ("LO", "tie_lo_net", lo_pins)] {
         let p = t.add_pin(i, pin).unwrap();
-        let net = t.add_net(sc_db::ROOT_SCOPE, name, top).unwrap();
+        let net = t.add_net(craft_db::ROOT_SCOPE, name, top).unwrap();
         t.connect(p, Some(net)).unwrap();
         for l in loads {
             t.connect(l, Some(net)).unwrap();
@@ -473,13 +477,13 @@ fn names_in_use_are_skipped() {
         let top = d.top.unwrap();
         let mut t = c.db.begin();
         t.add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "tie_split_0",
             top,
             MasterRef::LibCell(cell),
         )
         .unwrap();
-        t.add_net(sc_db::ROOT_SCOPE, "tie_split_1_net", top)
+        t.add_net(craft_db::ROOT_SCOPE, "tie_split_1_net", top)
             .unwrap();
         let _ = t.commit("clash");
     }
@@ -549,8 +553,8 @@ fn an_input_port_on_the_net_leaves_it_alone() {
         let d = &snap.design;
         let net = d.pins.net.get(d_pin(d, 3).raw()).unwrap();
         let port = (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
-            .find(|&p| *d.ports.dir.get(p.raw()) == sc_db::PortDir::Input)
+            .map(craft_core::id::PortId::new)
+            .find(|&p| *d.ports.dir.get(p.raw()) == craft_db::PortDir::Input)
             .unwrap();
         let mut t = c.db.begin();
         t.connect_port(port, Some(net)).unwrap();
@@ -597,10 +601,10 @@ fn the_contract_invalidates_the_placement_facts() {
     let reg = registry();
     let m = reg.command("place.split_ties").unwrap().meta();
     for f in [
-        sc_api::fact::Fact::Placed,
-        sc_api::fact::Fact::Legal,
-        sc_api::fact::Fact::Parasitics,
-        sc_api::fact::Fact::GlobalRouted,
+        craft_api::fact::Fact::Placed,
+        craft_api::fact::Fact::Legal,
+        craft_api::fact::Fact::Parasitics,
+        craft_api::fact::Fact::GlobalRouted,
     ] {
         assert!(m.invalidates.contains(&f), "{f:?}");
     }
@@ -618,7 +622,7 @@ fn a_failed_placement_takes_the_edit_back() {
     let mut budget = 1u64;
     let mut hit = false;
     loop {
-        c.env.job = sc_kernel::Job::new(Some(budget));
+        c.env.job = craft_kernel::Job::new(Some(budget));
         let epoch = c.db.snapshot().epoch;
         match call(&reg, &mut c, "place.split_ties", json!({})) {
             Ok(_) => break,
@@ -662,10 +666,12 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
                 .unwrap();
             }
         }
-        let net: NetId = t.add_net(sc_db::ROOT_SCOPE, "tie_shared_net", top).unwrap();
+        let net: NetId = t
+            .add_net(craft_db::ROOT_SCOPE, "tie_shared_net", top)
+            .unwrap();
         let tie = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 "tie_shared",
                 top,
                 MasterRef::LibCell(cell),
@@ -673,8 +679,8 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
             .unwrap();
         let hi = t.add_pin(tie, "HI").unwrap();
         t.connect(hi, Some(net)).unwrap();
-        let root = sc_core::id::ScopeId::ROOT;
-        let info = sc_db::ScopeInfo::default();
+        let root = craft_core::id::ScopeId::ROOT;
+        let info = craft_db::ScopeInfo::default();
         let u_a = t.add_scope(root, top, "u_a", &info).unwrap();
         let x = t.add_scope(u_a, top, "x", &info).unwrap();
         let gen_scope = t.add_scope(root, top, r"gen\[0\]", &info).unwrap();
@@ -683,7 +689,7 @@ fn a_split_tie_is_named_in_the_scope_of_its_load() {
             let p = t.add_pin(i, "D").unwrap();
             t.connect(p, Some(net)).unwrap();
         }
-        t.set_extension(Arc::new(sc_db::HierRecord::default().with_rooted(true)))
+        t.set_extension(Arc::new(craft_db::HierRecord::default().with_rooted(true)))
             .unwrap();
         let _ = t.commit("scoped shared tie");
     }

@@ -61,7 +61,7 @@ guide = "left"
 after = "vdd_l0"
 "#;
 
-fn netlist(reg: &sc_app::Registry, ctx: &mut sc_kernel::Ctx, dir: &std::path::Path) {
+fn netlist(reg: &sc_app::Registry, ctx: &mut craft_kernel::Ctx, dir: &std::path::Path) {
     let v = dir.join("top.v");
     std::fs::write(
         &v,
@@ -191,9 +191,9 @@ fn the_example_of_the_page_places_and_finishes_on_sky130_ef_io_and_checks_clean(
     std::fs::write(&f, v).unwrap();
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [f]})).unwrap();
     let mut t = ctx.db.begin();
-    t.set_die(Some(sc_core::geom::Rect {
-        lo: sc_core::geom::Point { x: 0, y: 0 },
-        hi: sc_core::geom::Point {
+    t.set_die(Some(craft_core::geom::Rect {
+        lo: craft_core::geom::Point { x: 0, y: 0 },
+        hi: craft_core::geom::Point {
             x: 4_000_000,
             y: 4_000_000,
         },
@@ -229,7 +229,7 @@ fn the_example_of_the_page_places_and_finishes_on_sky130_ef_io_and_checks_clean(
     let errors: Vec<String> = d
         .into_iter()
         .map(|(_, _, d)| d)
-        .filter(|d| d.severity() == sc_api::diag::Severity::Error)
+        .filter(|d| d.severity() == craft_api::diag::Severity::Error)
         .map(|d| format!("{}: {}", d.code().as_str(), d.message))
         .collect();
     assert_eq!(errors, Vec::<String>::new());

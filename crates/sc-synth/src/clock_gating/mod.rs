@@ -68,12 +68,12 @@ mod share;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_api::live::Live;
-use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
+use craft_api::diag::{Code, Diagnostic};
+use craft_api::live::Live;
+use craft_bit::{BModuleId, NodeId, NodeKind, SeqId};
+use craft_kernel::{Env, Job, TaskKey, sort_by, try_map};
+use craft_sat::{Budget, SatKnobs};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
-use sc_kernel::{Env, Job, TaskKey, sort_by, try_map};
-use sc_sat::{Budget, SatKnobs};
 
 use crate::knobs::ClockGateKnobs;
 
@@ -94,9 +94,9 @@ pub use key::Stop;
 use key::{Key, Outcome, Roots, Trace};
 
 mod roots;
+use craft_api::fact::Fact;
+use craft_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 pub use roots::{ConstraintRoots, RootsIn, constraint_roots, defines_clocks, roots_of_design};
-use sc_api::fact::Fact;
-use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use share::{Fate, ShareOpts, Shared};
 
 /// The registers of one chunk of the parallel look.
@@ -685,7 +685,7 @@ impl<'a> ClockGating<'a> {
 
     /// The cells of the root nodes that are fixed-cell outputs, for the fault
     /// `root_any_output_pin`; `None` without it.
-    fn root_cells(&self, ir: &sc_bit::BitIr) -> Option<Vec<u32>> {
+    fn root_cells(&self, ir: &craft_bit::BitIr) -> Option<Vec<u32>> {
         if self.fault != Some(ClockGateFault::RootAnyOutputPin) {
             return None;
         }
@@ -901,7 +901,12 @@ impl<'a> ClockGating<'a> {
         Some(Diagnostic::new(code, format!("module {module}: {text}")).with_payload(payload))
     }
 
-    fn finish_classes(&mut self, ir: &sc_bit::BitIr, counts: Counts, gates: &BTreeMap<u32, u32>) {
+    fn finish_classes(
+        &mut self,
+        ir: &craft_bit::BitIr,
+        counts: Counts,
+        gates: &BTreeMap<u32, u32>,
+    ) {
         let mut at: Option<u32> = None;
         for (m, st) in counts.1 {
             let name = ir.module_name(BModuleId::new(m)).to_owned();
@@ -979,7 +984,7 @@ impl ClockGating<'_> {
     /// Fills `report.rewrites` from the counts of the data rewrite.
     fn finish_rewrites(
         &mut self,
-        ir: &sc_bit::BitIr,
+        ir: &craft_bit::BitIr,
         modules: &BTreeMap<u32, rewrite::ModuleCount>,
     ) {
         for (&m, c) in modules {
@@ -1000,7 +1005,7 @@ impl ClockGating<'_> {
     }
 
     /// Fills `report.no_model` from the counts of the bits of modules with no model.
-    fn finish_no_model(&mut self, ir: &sc_bit::BitIr, counts: Counts) {
+    fn finish_no_model(&mut self, ir: &craft_bit::BitIr, counts: Counts) {
         for ((m, _), (bits, firsts)) in counts.0 {
             let first = firsts
                 .0
@@ -1015,7 +1020,7 @@ impl ClockGating<'_> {
     }
 
     /// Fills `report.equal_open` from the counts of the groups an open equality kept apart.
-    fn finish_open(&mut self, ir: &sc_bit::BitIr, open: Counts, gated: &BTreeMap<u32, u64>) {
+    fn finish_open(&mut self, ir: &craft_bit::BitIr, open: Counts, gated: &BTreeMap<u32, u64>) {
         for ((m, _), (bits, firsts)) in open.0 {
             let first = firsts
                 .0
@@ -1145,15 +1150,15 @@ const GATE_PREFIX: &str = "clock_gate_";
 
 /// Looks at the element rows `lo..hi`.
 fn look_chunk(
-    ir: &sc_bit::BitIr,
-    libs: Option<&sc_db::LibSet>,
+    ir: &craft_bit::BitIr,
+    libs: Option<&craft_db::LibSet>,
     has_cell: bool,
     (lo, hi): (u32, u32),
     (search, fault): (bool, Option<ClockGateFault>),
     roots: &Roots<'_>,
 ) -> Looked {
     let mut out = Looked::default();
-    let mut cache: BTreeMap<sc_bit::Lit, Trace> = BTreeMap::new();
+    let mut cache: BTreeMap<craft_bit::Lit, Trace> = BTreeMap::new();
     for i in lo..hi {
         let seq = SeqId::new(i);
         let Some((m, n)) = ir.seq_live(seq) else {
@@ -1292,7 +1297,7 @@ impl ClockGating<'_> {
     /// step for each searched bit (edit-sized).
     fn search_holds(
         &self,
-        ir: &sc_bit::BitIr,
+        ir: &craft_bit::BitIr,
         searched: &[hold::Searched],
         job: &Job,
         counts: &mut Counts,
@@ -1344,7 +1349,7 @@ impl ClockGating<'_> {
     /// A found enable becomes a keyed flop and its hold relation.
     fn push_found(
         &self,
-        ir: &sc_bit::BitIr,
+        ir: &craft_bit::BitIr,
         f: &hold::Found,
         keyed: &mut Vec<Keyed>,
         relations: &mut Vec<Relation>,
@@ -1411,8 +1416,8 @@ impl ClockGating<'_> {
             e.0 += c.bits.len();
         }
         let min = self.opts.min_width as usize;
-        let mut lit_of: BTreeMap<(u32, Vec<Vec<sc_bit::Lit>>), sc_bit::Lit> = BTreeMap::new();
-        let mut by_module: BTreeMap<u32, Vec<Vec<Vec<sc_bit::Lit>>>> = BTreeMap::new();
+        let mut lit_of: BTreeMap<(u32, Vec<Vec<craft_bit::Lit>>), craft_bit::Lit> = BTreeMap::new();
+        let mut by_module: BTreeMap<u32, Vec<Vec<Vec<craft_bit::Lit>>>> = BTreeMap::new();
         for ((m, cover), (n, first)) in &width {
             if *n < min {
                 continue;
@@ -1453,7 +1458,7 @@ impl ClockGating<'_> {
             let g = cond.not();
             for s in &c.bits {
                 let info = ir.seq_info(s.seq);
-                let r = info.sync_ctrl.map_or(sc_bit::Lit::FALSE, |(r, _)| r);
+                let r = info.sync_ctrl.map_or(craft_bit::Lit::FALSE, |(r, _)| r);
                 // A gate on the clock of the flop has this enable already.
                 if self.fault != Some(ClockGateFault::SkipGateGuard)
                     && hold::gate_present(ir, &hold::gate_enables(ir, info.clk), r, g)
@@ -1468,7 +1473,7 @@ impl ClockGating<'_> {
                     rel: Relation {
                         m: BModuleId::new(s.m),
                         kind: RelKind::Hold {
-                            q: sc_bit::Lit::new(s.node, false),
+                            q: craft_bit::Lit::new(s.node, false),
                             r,
                         },
                         a: g,
@@ -1488,7 +1493,7 @@ impl ClockGating<'_> {
     }
 
     /// Fills `report.cover_notes` from the events of the cover search.
-    fn finish_cover_notes(&mut self, ir: &sc_bit::BitIr, plan: &cover::Plan) {
+    fn finish_cover_notes(&mut self, ir: &craft_bit::BitIr, plan: &cover::Plan) {
         let mut by: BTreeMap<(u32, CoverNoteKind), (u64, Firsts)> = BTreeMap::new();
         for e in &plan.events {
             let c = by.entry((e.bit.m, e.kind)).or_default();
@@ -1816,33 +1821,33 @@ fn chunk_ranges(n: usize) -> Vec<(usize, usize)> {
 }
 
 /// The bits that took each cover of a module, with the first of them.
-type Widths<'a> = BTreeMap<(u32, &'a Vec<Vec<sc_bit::Lit>>), (usize, hold::Searched)>;
+type Widths<'a> = BTreeMap<(u32, &'a Vec<Vec<craft_bit::Lit>>), (usize, hold::Searched)>;
 
 /// The condition `c` of the cover `cover` when a gate on the clock of `bit` has the enable `!c`
 /// as a function of the nodes of the cover (the cone of the enable ends at them): its literal.
 /// At most 16 variables; a cone that reads another node is no match.
 fn existing_condition(
-    ir: &sc_bit::BitIr,
+    ir: &craft_bit::BitIr,
     bit: &hold::Searched,
-    cover: &[Vec<sc_bit::Lit>],
-) -> Option<sc_bit::Lit> {
+    cover: &[Vec<craft_bit::Lit>],
+) -> Option<craft_bit::Lit> {
     let mut leaves: Vec<u32> = cover.iter().flatten().map(|l| l.node().raw()).collect();
     leaves.sort_unstable();
     leaves.dedup();
     let n = u8::try_from(leaves.len())
         .ok()
-        .filter(|&n| n <= sc_logic::isop::MAX_VARS)?;
-    let mut want = sc_logic::Tt::zero(n);
+        .filter(|&n| n <= craft_logic::isop::MAX_VARS)?;
+    let mut want = craft_logic::Tt::zero(n);
     for cube in cover {
-        let mut t = sc_logic::Tt::one(n);
+        let mut t = craft_logic::Tt::one(n);
         for l in cube {
             let v = u8::try_from(leaves.binary_search(&l.node().raw()).ok()?).ok()?;
-            let x = sc_logic::Tt::var(n, v);
+            let x = craft_logic::Tt::var(n, v);
             t = &t & &if l.is_compl() { !x } else { x };
         }
         want = &want | &t;
     }
-    let view = sc_logic::BitView::new(ir, |_| 0).through_regions();
+    let view = craft_logic::BitView::new(ir, |_| 0).through_regions();
     for ge in hold::gate_enables(ir, ir.seq_info(bit.seq).clk) {
         let mut seen: BTreeSet<u32> = BTreeSet::new();
         let mut stack = vec![ge.node().raw()];
@@ -1855,7 +1860,7 @@ fn existing_condition(
                 closed = false;
                 break;
             }
-            let Some(f) = sc_logic::FaninView::view_fanins(&view, x) else {
+            let Some(f) = craft_logic::FaninView::view_fanins(&view, x) else {
                 closed = false;
                 break;
             };
@@ -1864,7 +1869,7 @@ fn existing_condition(
         if !closed {
             continue;
         }
-        let mut have = sc_logic::refactor::cone_truth(&view, ge.node().raw(), &leaves);
+        let mut have = craft_logic::refactor::cone_truth(&view, ge.node().raw(), &leaves);
         if ge.is_compl() {
             have = !have;
         }

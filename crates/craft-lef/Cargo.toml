@@ -1,0 +1,29 @@
+[package]
+autotests = false
+name = "craft-lef"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `fuzz`: the entry point and seeds for the `fuzz/` crate.
+testing = []
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+craft-format = { path = "../craft-format" }
+craft-text = { path = "../craft-text" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = "1.12.0"
+craft-format = { path = "../craft-format", features = ["testing"] }
+craft-testdata = { path = "../craft-testdata" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

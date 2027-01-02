@@ -1,6 +1,6 @@
 //! The knobs of the power analysis.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the power analysis.
     pub struct PowerKnobs in "power" {
         /// The activity of an input port that has no value of its own, in transitions per

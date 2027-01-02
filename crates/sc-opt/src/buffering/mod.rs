@@ -11,7 +11,7 @@
 //! buffering, `remove.rs` the removal of inserted buffer trees, `recover.rs` the recovery of
 //! `opt.repair_design`, `place_changed.rs` the placement of the changed cells and `trial_def.rs`
 //! writes the trial placement a run ends on as DEF (`def_out`). The body takes the database and
-//! the environment (`sc_kernel::Cx`), so a pass and a command both call it.
+//! the environment (`craft_kernel::Cx`), so a pass and a command both call it.
 
 #![allow(
     clippy::missing_errors_doc,
@@ -46,10 +46,10 @@ pub use remove::{RemovalOut, ScopeParam, run_removal};
 /// `OPT0004` for an edit the check refuses; `API0003` for a bad `run.self_check`.
 #[doc(hidden)]
 pub fn verify_edit(
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     hier: &crate::Hier<'_>,
-    txn: &sc_db::Txn<'_>,
-) -> Result<(), sc_api::diag::Diagnostic> {
+    txn: &craft_db::Txn<'_>,
+) -> Result<(), craft_api::diag::Diagnostic> {
     if !sc_synth::self_check_on(&env.knobs)? {
         return Ok(());
     }
@@ -63,11 +63,11 @@ pub fn verify_edit(
 /// `OPT0040` or `OPT0094` for a removal the check refuses; `API0003` for a bad `run.self_check`.
 #[doc(hidden)]
 pub fn verify_cells_edit(
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     hier: &crate::Hier<'_>,
-    txn: &sc_db::Txn<'_>,
+    txn: &craft_db::Txn<'_>,
     scope: crate::remove::Scope<'_>,
-) -> Result<(), sc_api::diag::Diagnostic> {
+) -> Result<(), craft_api::diag::Diagnostic> {
     if !sc_synth::self_check_on(&env.knobs)? {
         return Ok(());
     }
@@ -81,12 +81,12 @@ pub fn verify_cells_edit(
 /// `OPT0040` or `OPT0094` for a removal the check refuses; `API0003` for a bad `run.self_check`.
 #[doc(hidden)]
 pub fn verify_of_edit(
-    env: &sc_kernel::Env,
+    env: &craft_kernel::Env,
     hier: &crate::Hier<'_>,
-    txn: &sc_db::Txn<'_>,
+    txn: &craft_db::Txn<'_>,
     scope: crate::remove::Scope<'_>,
-    origin: sc_db::InstOrigin,
-) -> Result<(), sc_api::diag::Diagnostic> {
+    origin: craft_db::InstOrigin,
+) -> Result<(), craft_api::diag::Diagnostic> {
     if !sc_synth::self_check_on(&env.knobs)? {
         return Ok(());
     }

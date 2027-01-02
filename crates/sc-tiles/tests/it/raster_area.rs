@@ -1,7 +1,7 @@
 //! A raster sample is the fraction of its area that the features cover, times 255; a coarser level
 //! is the mean of the four samples below it; the archive stores 4-bit levels.
 
-use sc_core::geom::{Orient, Point};
+use craft_core::geom::{Orient, Point};
 use sc_tiles::{Archive, BuildOptions, Layer, RASTER, TileId, build};
 
 use crate::build::{Placed, design};

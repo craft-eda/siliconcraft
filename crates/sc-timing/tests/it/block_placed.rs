@@ -26,16 +26,16 @@ use std::sync::Arc;
 use crate::block_exchange::{SC, net, port, top_port};
 use crate::common;
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, ModuleId, NetId, PinId};
-use sc_core::names::NameLookup as _;
-use sc_db::block::BlockCopy;
-use sc_db::constraints::Cmd;
-use sc_db::{
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, ModuleId, NetId, PinId};
+use craft_core::names::NameLookup as _;
+use craft_db::block::BlockCopy;
+use craft_db::constraints::Cmd;
+use craft_db::{
     Db, Design, DesignPlacement, HierRecord, MasterRef, OverlayPin, OverlayPlace, PlaceStatus,
     PlacementView, PortDir, Snapshot, Txn,
 };
-use sc_kernel::Job;
+use craft_kernel::Job;
 use sc_timing::{
     Boundary, El, Estimator, MAX_ROUNDS, PortTimes, Seeding, Timer, TimingKnobs, WireKnobs,
     block_rule_constraints, block_slew_constraints, exchange_rounds,
@@ -74,7 +74,7 @@ fn cell(
     let libs = common::sky130();
     let id = libs.cell(&format!("sky130_fd_sc_hd__{kind}")).unwrap();
     let i = t
-        .add_inst(sc_db::ROOT_SCOPE, name, m, MasterRef::LibCell(id))
+        .add_inst(craft_db::ROOT_SCOPE, name, m, MasterRef::LibCell(id))
         .unwrap();
     for (p, n) in pins {
         let pin = t.add_pin(i, p).unwrap();
@@ -159,7 +159,7 @@ fn build(insts: &[(&str, bool)], sdc: &str) -> Fx {
             );
         }
         let u = t
-            .add_inst(sc_db::ROOT_SCOPE, n, top, MasterRef::Module(blk))
+            .add_inst(craft_db::ROOT_SCOPE, n, top, MasterRef::Module(blk))
             .unwrap();
         for (p, x) in [("i", qi), ("o", o)] {
             let pin = t.add_pin(u, p).unwrap();
@@ -276,7 +276,7 @@ impl PlacementView for Pins<'_> {
     fn inst_place(&self, i: InstId) -> Option<OverlayPlace> {
         self.base.inst_place(i)
     }
-    fn io_pin(&self, p: sc_core::id::PortId) -> Option<OverlayPin> {
+    fn io_pin(&self, p: craft_core::id::PortId) -> Option<OverlayPin> {
         self.base.io_pin(p)
     }
     fn generation(&self) -> u32 {
@@ -552,7 +552,7 @@ fn the_rules_of_the_top_go_to_the_block() {
     let mut seen = 0;
     for c in &cmds {
         if let Cmd::SetInputTransition { value, rf, .. } = c {
-            let k = usize::from(matches!(rf, sc_db::constraints::RiseFall::Fall));
+            let k = usize::from(matches!(rf, craft_db::constraints::RiseFall::Fall));
             assert_eq!(value.to_bits(), slew[El::Late.idx()][k].to_bits());
             seen += 1;
         }

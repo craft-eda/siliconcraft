@@ -18,9 +18,9 @@ use std::ops::Range;
 pub use crate::codes::{IGR0201, IGR0202, IGR0301, IGR0302, IGR0303, IGR0401, IGR0402};
 pub use constructs::CONSTRUCTS;
 
-use sc_api::diag::{Code, Diagnostic};
+use craft_api::diag::{Code, Diagnostic};
 
-use sc_format::{ReadResult, Span, check_len};
+use craft_format::{ReadResult, Span, check_len};
 
 /// The inventory of the format: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/ispd24-inventory.tsv");

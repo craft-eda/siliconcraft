@@ -1,0 +1,37 @@
+[package]
+autotests = false
+name = "craft-tcl"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+molt-forked = { workspace = true }
+craft-api = { path = "../craft-api" }
+sc-app = { path = "../sc-app" }
+craft-format = { path = "../craft-format" }
+craft-tclcore = { path = "../craft-tclcore" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The test commands of `sc-app` (`tests/it/common`), which the tests include by path.
+rayon = "1.12.0"
+craft-api = { path = "../craft-api", features = ["testing"] }
+craft-bit = { path = "../craft-bit" }
+craft-cmd-base = { path = "../craft-cmd-base" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
+craft-word = { path = "../craft-word" }
+craft-worker = { path = "../craft-worker" }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

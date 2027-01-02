@@ -19,15 +19,15 @@
 
 use std::collections::BTreeMap;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit};
-use sc_db::{Db, LibSet};
-use sc_kernel::try_map_costed;
+use craft_api::diag::Diagnostic;
+use craft_bit::{BitIr, Lit};
+use craft_db::{Db, LibSet};
+use craft_kernel::try_map_costed;
+use craft_word::{Bits, OpKind, OpSpec, WModuleId, WordIr};
 use sc_synth::prefix_scan::{
     Aig, ModuleScans, PatternKind, Scan, ScanCounts, ScanKind, Sig, SigExt, analyse,
 };
 use sc_synth::{LowerOpts, MapOpts, MatchLib, lower, map_design};
-use sc_word::{Bits, OpKind, OpSpec, WModuleId, WordIr};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -169,7 +169,7 @@ impl Cone {
     /// Copies the logic of the steps of `scan` into module `m`: the terms are inputs.
     fn add(
         &mut self,
-        m: sc_bit::BModuleId,
+        m: craft_bit::BModuleId,
         aig: &Aig,
         scan: &Scan,
         inputs: &mut BTreeMap<usize, Lit>,
@@ -200,7 +200,7 @@ impl Cone {
     )]
     fn lit(
         &mut self,
-        m: sc_bit::BModuleId,
+        m: craft_bit::BModuleId,
         aig: &Aig,
         s: Sig,
         stop: &[usize],
@@ -255,7 +255,7 @@ fn map_area(ir: &BitIr, lib: &MatchLib, libs: &LibSet) -> Result<f64, Diagnostic
     Ok(mapped.stats.area_um2)
 }
 
-fn nary(kind: OpKind, args: &[sc_word::ValueId]) -> OpSpec<'_> {
+fn nary(kind: OpKind, args: &[craft_word::ValueId]) -> OpSpec<'_> {
     OpSpec::Nary { kind, args }
 }
 
@@ -263,9 +263,9 @@ fn nary(kind: OpKind, args: &[sc_word::ValueId]) -> OpSpec<'_> {
 fn pattern_module(kind: PatternKind, width: u32) -> Result<WordIr, Diagnostic> {
     let mut ir = WordIr::new();
     let m = ir.add_module("p")?;
-    let mut mk = |spec: OpSpec<'_>| -> Result<sc_word::ValueId, Diagnostic> {
+    let mut mk = |spec: OpSpec<'_>| -> Result<craft_word::ValueId, Diagnostic> {
         let op = ir.add_op(m, spec, None, None)?;
-        Ok(sc_word::ValueId::new(ir.op_results(op).start))
+        Ok(craft_word::ValueId::new(ir.op_results(op).start))
     };
     let x = mk(OpSpec::Input { name: "x", width })?;
     let c = mk(OpSpec::Input {

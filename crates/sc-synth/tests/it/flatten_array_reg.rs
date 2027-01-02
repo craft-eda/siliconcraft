@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use sc_pass::run_pass;
+use craft_pass::run_pass;
+use craft_word::{Bits, Evaluator, OpKind, StrId, ValueId, reg_next};
 use sc_synth::host::{WordText, host_env, run_word};
 use sc_synth::{SplitHoldRuns, SplitRefinement, WordSubject};
-use sc_word::{Bits, Evaluator, OpKind, StrId, ValueId, reg_next};
 
 /// `logic [3:0] m [0:3][1:0]`, written as `m[wr][ws] <= d` under `we`, read by `(rr, rs)`.
 const SLOT: &str = r#"sc.word 1
@@ -78,7 +78,7 @@ fn written(t: &WordText, wr: u64, ws: u64) -> Vec<String> {
         let next = reg_next(ir, r, &vals).unwrap();
         let name = ir.str(StrId::new(ir.op_attr(r)[1]));
         let width = ir.value_width(ValueId::new(ir.op_results(r).start));
-        let bits = sc_word::bit_names(name, width).unwrap();
+        let bits = craft_word::bit_names(name, width).unwrap();
         for (i, b) in bits.iter().enumerate() {
             if next.bits.bit(u32::try_from(i).unwrap()) {
                 out.push(b.clone());
@@ -183,7 +183,7 @@ fn split(known: Option<BTreeSet<(String, String)>>) -> u32 {
     let t = WordText::read(RUNS, "runs").unwrap();
     let mut subject = WordSubject {
         ir: t.ir.clone(),
-        regions: sc_db::DpRegionTable::default(),
+        regions: craft_db::DpRegionTable::default(),
         onehot_conflicts: 1000,
     };
     let mut pass = SplitHoldRuns {

@@ -19,7 +19,7 @@
 //! Work and memory: `O(cells + rectangles)` with `cells = (distinct x - 1) * (distinct y - 1)`,
 //! at most [`MAX_CELLS`]; beyond that [`build`] refuses and the caller uses the rectangles.
 
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 /// The most grid cells of one polygon.
 pub const MAX_CELLS: u64 = 1 << 22;

@@ -106,10 +106,10 @@
 //! each element from its own inputs (`for_chunks_mut`), and every norm is a `tree_reduce` with
 //! `GRAIN`, so the whole run is bit-identical at any thread count.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::Rect;
-use sc_db::row_fit::RowFit;
-use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Rect;
+use craft_db::row_fit::RowFit;
+use craft_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
 use crate::codes::{
     BAD_WEIGHTS, INCREMENTAL_MACRO, INCREMENTAL_START, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM,

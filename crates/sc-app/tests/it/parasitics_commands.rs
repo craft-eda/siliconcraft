@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sc_api::knob::Knobs as _;
-use sc_kernel::Ctx;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -35,17 +35,22 @@ fn placed(dir: &Path) -> Ctx {
 /// The compiled library of the tests with the sky130 extraction tables stored in it.
 fn sclib_with_tables(dir: &Path) -> String {
     let (mut lib, input_hash, meta) =
-        sc_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
+        craft_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
     let bytes = std::fs::read(path(RULES)).unwrap();
     let (rules, _) = sc_rcx_rules::read(&bytes, "rules").unwrap();
     lib.rcx_rules = Some(std::sync::Arc::new(rules));
     let file = dir.join("with_tables.sclib");
-    let bytes = sc_db::library::encode(&lib, input_hash, &meta).unwrap();
+    let bytes = craft_db::library::encode(&lib, input_hash, &meta).unwrap();
     std::fs::write(&file, bytes).unwrap();
     file.display().to_string()
 }
 
 fn placed_with(dir: &Path, lib: &str) -> Ctx {
+    placed_on(dir, json!({"corner": "tt", "sclib": [lib]}))
+}
+
+/// The placed design on the libraries of the parameters `libs` of `lib.load`.
+fn placed_on(dir: &Path, libs: serde_json::Value) -> Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()
@@ -59,15 +64,9 @@ fn placed_with(dir: &Path, lib: &str) -> Ctx {
     }
     ctx.env.knobs.insert(
         "run.effort".to_owned(),
-        sc_api::knob::KnobValue::Str("normal".to_owned()),
+        craft_api::knob::KnobValue::Str("normal".to_owned()),
     );
-    run(
-        &reg,
-        "lib.load",
-        &mut ctx,
-        json!({"corner": "tt", "sclib": [lib]}),
-    )
-    .unwrap();
+    run(&reg, "lib.load", &mut ctx, libs).unwrap();
     run(
         &reg,
         "io.read_placed_def",
@@ -403,7 +402,7 @@ fn read_spef_leaves_out_what_does_not_fit_and_keeps_the_rest() {
     let mut ctx = routed(dir.path());
     extract(&mut ctx);
     let before = ctx.db.snapshot();
-    let name_of = |d: &sc_db::Design, n: sc_core::id::NetId| d.net_name(n).to_string();
+    let name_of = |d: &craft_db::Design, n: craft_core::id::NetId| d.net_name(n).to_string();
     let had: Vec<String> = before
         .design
         .parasitics
@@ -680,6 +679,13 @@ fn write_spef_writes_the_stored_network_of_a_loop_and_of_a_network_the_timer_can
             "1 nets have a stored network that the timer cannot use (TIM0423); the file has their stored network and the timer times them with the estimate"
         ],
         "{notes:?}"
+    );
+    // The stored networks have their coupling in the capacitance to ground, and the command says so.
+    let told = of(&notes, "APP1495");
+    assert_eq!(told.len(), 1, "{notes:?}");
+    assert!(
+        told[0].contains(&format!("the {} stored networks", out["stored"])),
+        "{told:?}"
     );
     // The net has one resistor, the stored network, not the Steiner tree of the plain file.
     let c = shape(&file);
@@ -1199,7 +1205,7 @@ fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
     let files: Vec<Vec<u8>> = [1, 4]
         .map(|n| {
             let f = dir.path().join(format!("t{n}.spef"));
-            sc_kernel::run_at(n, || write(&mut ctx, &f)).unwrap();
+            craft_kernel::run_at(n, || write(&mut ctx, &f)).unwrap();
             std::fs::read(&f).unwrap()
         })
         .into();
@@ -1209,7 +1215,7 @@ fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
         .map(|n| {
             let other = tempfile::tempdir().unwrap();
             let mut fresh = placed(other.path());
-            sc_kernel::run_at(n, || read_spef(&mut fresh, &first)).unwrap();
+            craft_kernel::run_at(n, || read_spef(&mut fresh, &first)).unwrap();
             let snap = fresh.db.snapshot();
             let p = snap
                 .design
@@ -1221,4 +1227,496 @@ fn the_spef_commands_give_the_same_result_at_one_and_four_threads() {
         })
         .into();
     assert_eq!(stored[0], stored[1]);
+}
+
+/// A wire model that answers the same everywhere but for the gaps.
+struct Flat;
+
+impl sc_extract::WireModel for Flat {
+    fn reach_um(&self, _: u8) -> f64 {
+        2.0
+    }
+    fn next_reach(&self, _: &sc_extract::Line, _: &mut sc_extract::Scratch) -> [[f64; 2]; 2] {
+        [[0.0; 2]; 2]
+    }
+    fn capacitance(
+        &self,
+        line: &sc_extract::Line,
+        _: &sc_extract::Around<'_>,
+        _: &mut sc_extract::Scratch,
+    ) -> Result<sc_extract::WireCap, sc_extract::NoAnswer> {
+        let side = |n: Option<sc_extract::Neighbour>| n.map_or(0.0, |n| 0.01 / n.gap_um);
+        Ok(sc_extract::WireCap {
+            nearest: [false; 2],
+            left: side(line.left),
+            right: side(line.right),
+            below: sc_extract::LayerCap {
+                ground: 0.05,
+                ..sc_extract::LayerCap::default()
+            },
+            above: sc_extract::LayerCap::default(),
+        })
+    }
+    fn tip(
+        &self,
+        _: &sc_extract::Line,
+        _: &sc_extract::Tip<'_>,
+        _: &mut sc_extract::Scratch,
+    ) -> Result<sc_extract::WireCap, sc_extract::NoAnswer> {
+        Ok(sc_extract::WireCap {
+            below: sc_extract::LayerCap {
+                ground: 0.004,
+                ..sc_extract::LayerCap::default()
+            },
+            ..sc_extract::WireCap::default()
+        })
+    }
+    fn wire_res(&self, _: &sc_extract::Line, _: f64) -> Result<f64, sc_extract::NoAnswer> {
+        Ok(0.001)
+    }
+    fn past(&self, _: u8) -> Result<sc_extract::Past, sc_extract::NoAnswer> {
+        Ok(sc_extract::Past {
+            reach_um: 0.05,
+            least_gap_um: 0.0,
+        })
+    }
+    fn via_res(&self, _: &sc_extract::ViaCut, _: f64) -> Result<f64, sc_extract::NoAnswer> {
+        Ok(0.01)
+    }
+}
+
+/// The networks of a wire model with their coupling capacitors go through the SPEF writer: the
+/// file has each capacitor in both nets, with the value and the node of the other net.
+#[test]
+fn coupled_networks_are_written_as_spef() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = routed(dir.path());
+    let snap = ctx.db.snapshot();
+    let layers = snap.design.libs.as_ref().unwrap().layers();
+    let metal_of = |l: craft_core::id::LayerId| {
+        let routing = |l: &craft_db::library::model::Layer| {
+            l.kind == craft_db::library::model::LayerKind::Routing
+        };
+        let below = layers[..l.index()].iter().filter(|l| routing(l)).count();
+        routing(&layers[l.index()]).then(|| u8::try_from(below + 1).unwrap())
+    };
+    let job = craft_kernel::Job::new(None);
+    let e = sc_extract::extract_model(
+        &snap,
+        &sc_extract::ModelOf::new(&Flat, 25.0),
+        &metal_of,
+        &|_| None,
+        sc_extract::Keep::Nodes,
+        &job,
+    )
+    .unwrap();
+    assert!(
+        e.coverage.iter().all(|c| c.no_cap_um == 0.0),
+        "{:?}",
+        e.coverage
+    );
+    let nets = e.coupled().unwrap();
+    let refs: Vec<_> = nets.iter().map(|(n, rc)| (*n, rc)).collect();
+    let written = sc_cmd_io::spef_nets(&snap.design, &refs).unwrap();
+    let ports = written.iter().flat_map(|w| w.ports.clone()).collect();
+    let written: Vec<sc_spef::SpefNet> = written.into_iter().map(|w| w.net).collect();
+    let header = sc_spef::SpefHeader {
+        design: "top".to_owned(),
+        name_map: false,
+        ports,
+    };
+    let text = sc_spef::write_spef_string(&header, &written).unwrap();
+    let (read, notes) = sc_spef::read(text.as_bytes(), "coupled").unwrap();
+    assert!(
+        notes
+            .iter()
+            .all(|n| n.severity() != craft_api::diag::Severity::Error),
+        "{notes:?}"
+    );
+    let coupled = |s: &[sc_spef::SpefNet]| -> Vec<u64> {
+        let mut v: Vec<u64> = s
+            .iter()
+            .flat_map(|n| &n.caps)
+            .filter(|c| c.b.is_some())
+            .map(|c| c.ff.to_bits())
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let caps = coupled(&read.nets);
+    assert!(caps.len() > 20, "{}", caps.len());
+    assert_eq!(caps, coupled(&written));
+    // Each value is there for both nets, and they add up to the pairs of signal nets.
+    assert!(caps.chunks(2).all(|c| c[0] == c[1]), "{caps:?}");
+    let sum: f64 = caps.iter().map(|&b| f64::from_bits(b)).sum();
+    let signal = |n| nets.binary_search_by_key(&n, |x| x.0).is_ok();
+    let want: f64 = e
+        .pairs()
+        .unwrap()
+        .iter()
+        .filter(|p| signal(p.a) && signal(p.b))
+        .map(|p| p.ff)
+        .sum();
+    assert!((sum - 2.0 * want).abs() < 1e-6, "{sum} {want}");
+
+    // A partner that is not among the networks to write is an error, not a lost capacitor.
+    let one = refs.iter().find(|(_, rc)| !rc.couple.is_empty()).unwrap();
+    let e = sc_cmd_io::spef_nets(&snap.design, &[*one]).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0001");
+    assert!(
+        e.message.contains("a node that is not in the networks"),
+        "{}",
+        e.message
+    );
+}
+
+/// What the file has no value for is counted, and a warning says it. The made-up file has cuts of other sizes than those of
+/// the vias here.
+fn lacks_are_counted(out: &serde_json::Value, told: &str) {
+    let lacks = |key: &str| out["model"][key].as_u64().unwrap();
+    for (key, code) in [
+        ("no_cap_ends", "EXT0124"),
+        ("no_past_ends", "EXT0138"),
+        ("no_ahead_ends", "EXT0133"),
+        ("no_cap_cuts", "EXT0131"),
+        ("too_small_nets", "EXT0137"),
+    ] {
+        assert_eq!(lacks(key) > 0, told.contains(code), "{key}: {out} {told}");
+    }
+    assert!(lacks("no_cap_cuts") > 0, "{out}");
+    assert!(lacks("too_small_nets") > 0, "{out}");
+}
+
+/// `route.extract` with a model file: the stored networks are the folded ones, and the files have
+/// the couplings that the database does not store.
+#[test]
+fn route_extract_takes_a_model_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = routed(dir.path());
+    let reg = standard();
+    let file = |n: &str| dir.path().join(n).display().to_string();
+    // The layers of the file have other names than those of the library.
+    let names: Vec<String> = {
+        let snap = ctx.db.snapshot();
+        let layers = snap.design.libs.as_ref().unwrap().layers();
+        layers
+            .iter()
+            .filter(|l| l.kind == craft_db::library::model::LayerKind::Routing)
+            .map(|l| l.name.clone())
+            .collect()
+    };
+    let other: Vec<String> = names.iter().map(|n| format!("{n}_x")).collect();
+    let refs: Vec<&str> = other.iter().map(String::as_str).collect();
+    let mut content = sc_rckit::testing::content(&refs, sc_rckit::testing::Second::Plates);
+    content.incomplete = Some("one layer has no ends".to_owned());
+    let bytes = sc_rckit::testing::bytes(content);
+    std::fs::write(file("m.json"), bytes).unwrap();
+    let map: Vec<String> = names.iter().map(|n| format!("{n}={n}_x")).collect();
+
+    let good =
+        json!({"model": file("m.json"), "model_corner": "test", "temp_c": 25.0, "layer_map": map});
+    let mut all = good.clone();
+    for (key, name) in [("nets", "n.tsv"), ("coupling", "c.tsv"), ("spef", "c.spef")] {
+        all[key] = json!(file(name));
+    }
+    let out = run(&reg, "route.extract", &mut ctx, all).unwrap();
+    let told = format!("{:?}", ctx.env.events.take_sorted());
+    // What the reader says about the file is told here too, not only when a library is built with it.
+    assert!(
+        told.contains("RCM0203") && told.contains("one layer has no ends"),
+        "{told}"
+    );
+    let number = |v: &serde_json::Value| v.as_f64().unwrap();
+    let (total, coupling) = (
+        number(&out["ground_ff"]),
+        number(&out["model"]["coupling_ff"]),
+    );
+    assert!(coupling > 0.0 && total > coupling, "{out}");
+    assert!(number(&out["model"]["length_um"]) > 100.0, "{out}");
+    lacks_are_counted(&out, &told);
+
+    // One line per net, whose sums are those of the output, and the stored network has the total.
+    let snap = ctx.db.snapshot();
+    let stored = snap
+        .design
+        .parasitics
+        .iter()
+        .find(|p| p.rc_corner == "tt")
+        .unwrap();
+    let text = std::fs::read_to_string(file("n.tsv")).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("net\tground_ff\tcoupling_ff\ttotal_ff\tres_kohm")
+    );
+    let rows: Vec<Vec<f64>> = lines
+        .map(|l| l.split('\t').skip(1).map(|v| v.parse().unwrap()).collect())
+        .collect();
+    assert_eq!(rows.len(), stored.len());
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6 * b.abs().max(1.0), "{a} {b}");
+    for (row, (_, rc)) in rows.iter().zip(stored.iter()) {
+        close(row[0] + row[1], row[2]);
+        close(rc.gnd.iter().sum(), row[2]);
+        close(rc.res.iter().map(|r| r.2).sum(), row[3]);
+    }
+    close(rows.iter().map(|r| r[1]).sum(), coupling);
+    close(rows.iter().map(|r| r[2]).sum(), total);
+
+    // The SPEF file has each capacitor of a pair in both nets. A net without a network, such as the
+    // supply that the pins of the cells are on, is ground there.
+    let extracted: std::collections::BTreeSet<&str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split('\t').next())
+        .collect();
+    let pairs = std::fs::read_to_string(file("c.tsv")).unwrap();
+    let want: f64 = pairs
+        .lines()
+        .skip(1)
+        .filter(|l| l.split('\t').take(2).all(|n| extracted.contains(n)))
+        .map(|l| l.rsplit('\t').next().unwrap().parse::<f64>().unwrap())
+        .sum();
+    let (spef, _) = sc_spef::read(&std::fs::read(file("c.spef")).unwrap(), "c").unwrap();
+    assert_eq!(spef.nets.len(), rows.len());
+    let caps = spef
+        .nets
+        .iter()
+        .flat_map(|n| &n.caps)
+        .filter(|c| c.b.is_some());
+    let sum: f64 = caps.map(|c| c.ff).sum();
+    assert!(sum > 0.0);
+    close(sum, 2.0 * want);
+
+    // Without the map no layer has its name, and a damaged file is refused.
+    let mut bad = good.clone();
+    bad.as_object_mut().unwrap().remove("layer_map");
+    let e = run(&reg, "route.extract", &mut ctx, bad).unwrap_err();
+    assert_eq!(e.code().as_str(), "EXT0004");
+    assert!(e.message.contains(&names[0]), "{}", e.message);
+    std::fs::write(file("m.json"), b"{").unwrap();
+    let e = run(&reg, "route.extract", &mut ctx, good).unwrap_err();
+    assert_eq!(e.code().as_str(), "RCM0101", "{e:?}");
+}
+
+/// The library of the tests built again with the made-up model as the source of its wire data.
+fn sclib_with_model(dir: &Path, temp_c: f64) -> String {
+    let (lib, _, _) =
+        craft_db::library::decode(&std::fs::read(sclib(&standard())).unwrap()).unwrap();
+    let names: Vec<&str> = lib
+        .layers
+        .iter()
+        .filter(|l| l.kind == craft_db::library::model::LayerKind::Routing)
+        .map(|l| l.name.as_str())
+        .collect();
+    let content = sc_rckit::testing::content(&names, sc_rckit::testing::Second::Plates);
+    let bytes = sc_rckit::testing::bytes(content);
+    std::fs::write(dir.join("kit.json"), bytes).unwrap();
+    let hd = craft_testdata::sky130_hd();
+    let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+        .map(|p| p.display().to_string())
+        .collect();
+    cells.sort();
+    let out = dir
+        .join(format!("with_model_{temp_c}.sclib"))
+        .display()
+        .to_string();
+    run(
+        &standard(),
+        "lib.build",
+        &mut new_ctx(),
+        json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "rc_model": {
+                "file": dir.join("kit.json"), "corner": "test", "temp_c": temp_c, "track_fill": 0.5
+            },
+            "out": out,
+        }),
+    )
+    .unwrap();
+    out
+}
+
+/// The rates of the global route are those of the model at the fill of each tile.
+fn rates_are_those_of_the_model(ctx: &Ctx) {
+    let snap = ctx.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    let rc = libs.rc_model().unwrap();
+    let g = snap
+        .design
+        .ext::<sc_route::groute::Groute>(&sc_route::groute::GROUTE)
+        .unwrap();
+    let data = sc_app::wire_table::WireData::Model(rc);
+    let inp = sc_app::wire_table::inputs(&snap, g, data, &ctx.env.job).unwrap();
+    let field = inp.field();
+    let dbu = f64::from(libs.dbu_per_micron());
+    let stack = rc.stack(libs.layers(), dbu).unwrap();
+    let design = stack.design(rc);
+    let mut seen = 0;
+    for (l, lr) in inp.layers.iter().enumerate() {
+        let (o, m) = (&inp.occ[l], lr.metal - 1);
+        assert!(
+            (lr.r_kohm_per_um - libs.layers()[inp.positions[l]].r_kohm_per_um.unwrap()).abs()
+                < 1e-15
+        );
+        for t in 0..o.tracks.len() {
+            let n = f64::from(o.tracks[t]);
+            if o.signal[t] == 0.0 || n <= 1.0 {
+                continue;
+            }
+            let cover = [m.checked_sub(1), Some(m + 1)].map(|k| {
+                let at = k.and_then(|k| inp.layers.iter().position(|x| x.metal == k + 1));
+                at.map_or(0.0, |j| {
+                    let o = &inp.occ[j];
+                    let n = f64::from(o.tracks[t]).max(1.0);
+                    let share = |x: f32| (f64::from(x) / n).clamp(0.0, 1.0);
+                    1.0 - (1.0 - share(o.signal[t])) * (1.0 - share(o.supply[t]))
+                })
+            });
+            let others = f64::from(o.supply[t]) + (f64::from(o.signal[t]) - 1.0).max(0.0);
+            let want = design.capacitance(m, others / (n - 1.0), cover).unwrap();
+            let got = field.c_per_um(l, u32::try_from(t).unwrap());
+            assert!((got / want - 1.0).abs() < 0.01, "{l} {t}: {got} {want}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// A library with a model is the one source: the extraction, the estimate from the global route and
+/// that from the Steiner trees take it, and another source is refused.
+///
+/// Breaks when a command reads another value, or the temperature or the layers of the build are lost
+/// on the way.
+#[test]
+fn every_reader_takes_the_model_of_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = sclib_with_model(dir.path(), 35.0);
+    let reg = standard();
+    let file = |n: &str| dir.path().join(n).display().to_string();
+    let mut ctx = placed_with(dir.path(), &lib);
+
+    // The estimate of a placed design has the values of two layers of the library, which are those
+    // of the model.
+    let out = write(&mut ctx, &dir.path().join("steiner.spef"));
+    let unit = |ctx: &Ctx, n: &str| {
+        let snap = ctx.db.snapshot();
+        let layers = snap.design.libs.as_ref().unwrap().layers();
+        let l = layers.iter().find(|l| l.name == n).unwrap();
+        (l.r_kohm_per_um.unwrap(), l.c_ff_per_um.unwrap())
+    };
+    // BULK over the width of met1 and the thickness, ten degrees above the nominal temperature.
+    let (r, c) = unit(&ctx, "met1");
+    assert!((r / (1.1 * 0.002 / (0.14 * 0.2)) - 1.0).abs() < 1e-9, "{r}");
+    assert!(c > 0.0, "{out}");
+    let (wk, tk) = (
+        sc_timing::WireKnobs::default(),
+        sc_timing::TimingKnobs::default(),
+    );
+    {
+        let snap = ctx.db.snapshot();
+        let libs = snap.design.libs.as_deref().unwrap();
+        let w = sc_timing::para::wire_ctx(libs, &tk, &wk).unwrap();
+        assert_eq!(w.unit.h, (r, c));
+    }
+
+    let mut ctx = routed_in(ctx);
+    rates_are_those_of_the_model(&ctx);
+
+    // The extraction is that of the file with the same choices.
+    let text = |p: &str| std::fs::read_to_string(p).unwrap();
+    let all = |tag: &str| json!({"nets": file(&format!("{tag}.tsv")), "spef": file(&format!("{tag}.spef"))});
+    let out = run(&reg, "route.extract", &mut ctx, all("lib")).unwrap();
+    assert!(out["ground_ff"].as_f64().unwrap() > 0.0, "{out}");
+    assert_eq!(out["model"]["no_cap_um"].as_f64(), Some(0.0), "{out}");
+    // The same library without its model, so that the route is the same.
+    let (mut stripped, hash, meta) =
+        craft_db::library::decode(&std::fs::read(&lib).unwrap()).unwrap();
+    stripped.rc_model = None;
+    let bytes = craft_db::library::encode(&stripped, hash, &meta).unwrap();
+    std::fs::write(file("stripped.sclib"), bytes).unwrap();
+    let mut plain = routed_in(placed_with(dir.path(), &file("stripped.sclib")));
+    let mut p = all("file");
+    for (k, v) in [
+        ("model", json!(file("kit.json"))),
+        ("model_corner", json!("test")),
+        ("temp_c", json!(35.0)),
+    ] {
+        p[k] = v;
+    }
+    run(&reg, "route.extract", &mut plain, p).unwrap();
+    assert_eq!(text(&file("lib.tsv")), text(&file("file.tsv")));
+    assert_eq!(text(&file("lib.spef")), text(&file("file.spef")));
+
+    // Another corner that reads the same parasitics, with a library that has no model.
+    let libs = json!({"corner": "tt", "sclib": [lib], "corners": [
+        {"name": "hot", "sclib": [file("stripped.sclib")], "rc": "tt"}
+    ]});
+    let mut two = placed_on(dir.path(), libs);
+    let e = run(&reg, "route.extract", &mut two, json!({})).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1494", "{}", e.message);
+    assert!(
+        e.message.contains("`tt` and `hot` read the parasitics"),
+        "{}",
+        e.message
+    );
+
+    // No second source.
+    for (id, p, named) in [
+        ("route.extract", json!({"rules": path(RULES)}), "rules"),
+        (
+            "route.extract",
+            json!({"model": file("kit.json"), "temp_c": 25.0}),
+            "model, temp_c",
+        ),
+        (
+            "route.repair_setup",
+            json!({"rules": path(RULES), "max_rounds": 1}),
+            "rules",
+        ),
+    ] {
+        let e = run(&reg, id, &mut ctx, p).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1493", "{id}: {}", e.message);
+        assert!(
+            e.message.ends_with(&format!("refused: {named}")),
+            "{}",
+            e.message
+        );
+    }
+}
+
+/// Libraries of one model at two temperatures are two corners of a design. Breaks when the second one is refused,
+/// or its networks have the resistance of the first.
+#[test]
+fn two_temperatures_of_a_model_are_two_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let [cold, hot] = [35.0, 85.0].map(|t| sclib_with_model(dir.path(), t));
+    let libs = json!({"corner": "cold", "sclib": [cold], "corners": [
+        {"name": "hot", "sclib": [hot], "rc": "hot"}
+    ]});
+    let mut ctx = routed_in(placed_on(dir.path(), libs));
+    let mut sums = |rc_corner: &str| {
+        let file = dir.path().join(format!("{rc_corner}.tsv"));
+        let p = json!({"rc_corner": rc_corner, "nets": file});
+        run(&standard(), "route.extract", &mut ctx, p).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let of = |column: usize| -> f64 {
+            let rows = text.lines().skip(1);
+            rows.map(|l| l.split('\t').nth(column).unwrap().parse::<f64>().unwrap())
+                .sum()
+        };
+        [of(3), of(4)]
+    };
+    let [cold, hot] = ["cold", "hot"].map(&mut sums);
+    assert!(cold[1] > 0.0);
+    assert!((hot[0] / cold[0] - 1.0).abs() < 1e-9, "{cold:?} {hot:?}");
+    // A hundredth more per degree from 25 degrees on.
+    assert!(
+        (hot[1] / cold[1] - 1.6 / 1.1).abs() < 1e-6,
+        "{cold:?} {hot:?}"
+    );
 }

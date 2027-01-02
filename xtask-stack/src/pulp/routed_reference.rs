@@ -56,7 +56,7 @@ pub(crate) fn bench_reference_ibex_routed() -> Result<tempfile::TempDir> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_db::Db;
+    use craft_db::Db;
     use sc_io::def::{self, LoadOptions};
 
     /// The instances of the netlist and the routed nets of the DEF, as the README gives them.
@@ -86,10 +86,10 @@ mod tests {
         let _ = t.commit("libs");
 
         let text = std::fs::read(dir.join("netlist.v")).unwrap();
-        let (netlist, nd) = sc_verilog::read(&text, "netlist.v").unwrap();
+        let (netlist, nd) = craft_verilog::read(&text, "netlist.v").unwrap();
         assert!(
             nd.iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{nd:#?}"
         );
         let mut t = db.begin();
@@ -97,7 +97,7 @@ mod tests {
             sc_io::verilog::load(&[netlist], Some("ibex_minimal_synth"), &mut t).unwrap();
         assert!(
             ld.iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{ld:#?}"
         );
         let _ = t.commit("read_verilog");
@@ -107,7 +107,7 @@ mod tests {
         let (mut parsed, rd) = sc_def::read(&text, "routed.def").unwrap();
         assert!(
             rd.iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{rd:#?}"
         );
         let routed = parsed
@@ -131,7 +131,7 @@ mod tests {
         .unwrap();
         assert!(
             dd.iter()
-                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+                .all(|d| d.severity() != craft_api::diag::Severity::Error),
             "{dd:#?}"
         );
         let _ = t.commit("read_def");

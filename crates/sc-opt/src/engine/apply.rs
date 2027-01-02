@@ -1,11 +1,11 @@
 //! The only writer of the engine: it turns edits into operations of one transaction, after the
 //! guard of the marked objects, and checks the result independently when asked.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::dont_touch::DontTouch;
-use sc_db::{InstOrigin, LibSet, MasterRef, PlaceStatus, Txn};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::dont_touch::DontTouch;
+use craft_db::{InstOrigin, LibSet, MasterRef, PlaceStatus, Txn};
 
 use super::family::{CloneEdit, Edit, Unbuffer};
 use crate::guard::{Fix, Guard};
@@ -37,7 +37,7 @@ pub struct ApplyCx<'a> {
 }
 
 /// No net of a pass has routing: the passes run on the placement.
-static ROUTED: std::sync::LazyLock<std::collections::BTreeSet<sc_core::id::NetId>> =
+static ROUTED: std::sync::LazyLock<std::collections::BTreeSet<craft_core::id::NetId>> =
     std::sync::LazyLock::new(std::collections::BTreeSet::new);
 
 /// What an application made.
@@ -85,7 +85,7 @@ pub fn free(guard: &mut Guard<'_>, e: &Edit) -> bool {
 
 /// The modules whose names the plans of `edits` use.
 #[must_use]
-pub fn modules_of(edits: &[Edit]) -> Vec<sc_core::id::ModuleId> {
+pub fn modules_of(edits: &[Edit]) -> Vec<craft_core::id::ModuleId> {
     edits
         .iter()
         .filter_map(|e| match e {
@@ -208,7 +208,7 @@ fn make_clone(
 ) -> Result<InstId, Diagnostic> {
     crate::guard::refuse_block_instance(txn.design(), c.inst, "clones")?;
     let master = cx.libs.master(c.cell);
-    let pins: Vec<(String, Option<sc_core::id::NetId>)> = txn
+    let pins: Vec<(String, Option<craft_core::id::NetId>)> = txn
         .design()
         .pins_of(c.inst)
         .into_iter()
@@ -229,9 +229,9 @@ fn make_clone(
     };
     let name = cx.names.inst(c.module)?;
     let net_name = cx.names.net(c.module)?;
-    let out_net = txn.add_net(sc_db::ROOT_SCOPE, &net_name, c.module)?;
+    let out_net = txn.add_net(craft_db::ROOT_SCOPE, &net_name, c.module)?;
     let inst = txn.add_inst(
-        sc_db::ROOT_SCOPE,
+        craft_db::ROOT_SCOPE,
         &name,
         c.module,
         MasterRef::LibCell(c.cell),
@@ -240,7 +240,7 @@ fn make_clone(
     for (pin_name, net) in &pins {
         let Some(d) = dir(pin_name) else { continue };
         let p = txn.add_pin(inst, pin_name)?;
-        if d == sc_db::library::PinDirection::Output {
+        if d == craft_db::library::PinDirection::Output {
             txn.connect(p, Some(out_net))?;
         } else {
             txn.connect(p, *net)?;
@@ -254,7 +254,7 @@ fn make_clone(
         // moved loads; every input of the copy reads the net of the same pin of the gate; and
         // every moved load is a pin of the module of the new net.
         let d = txn.design();
-        let on_net: Vec<sc_core::id::PinId> = d
+        let on_net: Vec<craft_core::id::PinId> = d
             .pins_of(inst)
             .into_iter()
             .filter(|&p| *d.pins.net.get(p.raw()) == Some(out_net))
@@ -282,7 +282,7 @@ fn make_clone(
             .hier
             .ports_of(c.net)
             .iter()
-            .any(|&q| *d.ports.dir.get(q.raw()) == sc_db::PortDir::Inout);
+            .any(|&q| *d.ports.dir.get(q.raw()) == craft_db::PortDir::Inout);
         if bad_pin.is_some() || bad_port {
             let what = bad_pin.map_or_else(
                 || "a bidirectional port".to_owned(),

@@ -14,10 +14,10 @@ use crate::codes::{
 };
 use crate::remove::{self, Keep, RemovePlan, Scope};
 use crate::{Hier, HierDelta};
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId};
-use sc_db::Snapshot;
-use sc_kernel::{Cx, try_map};
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId};
+use craft_db::Snapshot;
+use craft_kernel::{Cx, try_map};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +75,7 @@ pub fn plan_routed(
     scope: Scope<'_>,
     routed: &BTreeSet<NetId>,
 ) -> Result<RemovePlan, Diagnostic> {
-    let g = remove::group_with(hier, set, routed, scope, sc_db::InstOrigin::Repair);
+    let g = remove::group_with(hier, set, routed, scope, craft_db::InstOrigin::Repair);
     let ks: Vec<usize> = (0..g.trees()).collect();
     let r = try_map(&ks, |_, &k| Ok(g.tree(k)))?;
     debug_assert!(
@@ -123,7 +123,7 @@ pub fn remove_trees(
     set: &[InstId],
     only: Option<&BTreeSet<NetId>>,
     goes: &dyn Fn(&crate::remove::Tree) -> bool,
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
     blocked: &mut crate::Blocked,
 ) -> Result<(RemovalOut, Option<Commit>), Diagnostic> {
     remove_trees_in(
@@ -156,7 +156,7 @@ pub fn remove_trees_in(
     only: Option<&BTreeSet<NetId>>,
     goes: &dyn Fn(&crate::remove::Tree) -> bool,
     scope: Scope<'_>,
-    marks: &sc_db::dont_touch::DontTouch,
+    marks: &craft_db::dont_touch::DontTouch,
     blocked: &mut crate::Blocked,
 ) -> Result<(RemovalOut, Option<Commit>), Diagnostic> {
     let mut out = RemovalOut {
@@ -263,9 +263,9 @@ pub fn remove_trees_in(
         for t in &p.trees {
             for &i in &t.insts {
                 let o = match snap.design.insts.origin_of(i) {
-                    sc_db::InstOrigin::Netlist => "netlist",
-                    sc_db::InstOrigin::Repair => "repair",
-                    sc_db::InstOrigin::Hold => "hold",
+                    craft_db::InstOrigin::Netlist => "netlist",
+                    craft_db::InstOrigin::Repair => "repair",
+                    craft_db::InstOrigin::Hold => "hold",
                 };
                 *out.buffers_by_origin.entry(o.to_owned()).or_insert(0) += 1;
             }
@@ -340,7 +340,7 @@ fn run_all(
     ctx: &mut Cx<'_>,
     snap: &Snapshot,
     hier: &Hier<'_>,
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
 ) -> Result<RemovalOut, Diagnostic> {
     let set = remove::candidates_of(snap, Scope::All(&remove::Guard::default()))?;
     let guard = remove_guard::guard(ctx, snap, libs, &set)?;

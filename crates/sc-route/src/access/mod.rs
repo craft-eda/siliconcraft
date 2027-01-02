@@ -43,16 +43,16 @@ pub use cluster::{Conflict, NoAccess};
 pub use data::{AccessData, AccessPoint, NO_POINT, NO_VIA, PinFailure, PlacedPoint, UniqueAccess};
 pub use model::{
     AccessCell, AccessInput, AccessInst, AccessLayer, AccessOptions, AccessPin, AccessVia,
-    LayerClass, Piece, Selection,
+    LayerClass, Piece, PinPort, Selection,
 };
 pub use points::Reason;
 pub use rules::{AccessRules, DrcRules, Hit, Item};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
-use sc_kernel::{Job, try_map, try_map_costed};
+use craft_api::diag::Diagnostic;
+use craft_api::live::Live;
+use craft_kernel::{Job, try_map, try_map_costed};
 
 use crate::codes;
 use cluster::{
@@ -372,13 +372,13 @@ impl AccessResult {
         input: &AccessInput,
         inst_name: &dyn Fn(u32) -> String,
     ) -> Vec<Diagnostic> {
-        let pin_name = |inst: u32, pin: u16| -> (&str, &str) {
+        let pin_name = |inst: u32, pin: u16| -> (&str, String) {
             let cell = &input.cells[input.insts[inst as usize].cell as usize];
             (
                 cell.name.as_str(),
                 cell.pins
                     .get(usize::from(pin))
-                    .map_or("?", |p| p.name.as_str()),
+                    .map_or_else(|| "?".to_owned(), AccessPin::label),
             )
         };
         self.conflicts
@@ -417,13 +417,13 @@ impl AccessResult {
                 .get(usize::from(l))
                 .map_or("?", |x| x.name.as_str())
         };
-        let pin_name = |inst: u32, pin: u16| -> (&str, &str) {
+        let pin_name = |inst: u32, pin: u16| -> (&str, String) {
             let cell = &input.cells[input.insts[inst as usize].cell as usize];
             (
                 cell.name.as_str(),
                 cell.pins
                     .get(usize::from(pin))
-                    .map_or("?", |p| p.name.as_str()),
+                    .map_or_else(|| "?".to_owned(), AccessPin::label),
             )
         };
         for a in &self.no_access {
@@ -443,11 +443,19 @@ impl AccessResult {
                     layer_name(layer)
                 ),
                 Reason::Blocked => "every point is blocked by a fixed shape near it".to_owned(),
+                Reason::NoCutInside { layer, tried } => format!(
+                    "it is reached by a via inside it only (VIAINPINONLY), and none of {tried} points on {} has a via with a cut inside the pin and no violation",
+                    layer_name(layer)
+                ),
             };
-            let code = if connected(a.inst, a.pin) {
-                codes::NO_ACCESS
-            } else {
-                codes::NO_ACCESS_UNCONNECTED
+            let port = input.cells[input.insts[a.inst as usize].cell as usize]
+                .pins
+                .get(usize::from(a.pin))
+                .is_some_and(|p| p.port.is_some());
+            let code = match (connected(a.inst, a.pin), port) {
+                (false, _) => codes::NO_ACCESS_UNCONNECTED,
+                (true, false) => codes::NO_ACCESS,
+                (true, true) => codes::PORT_NO_ACCESS,
             };
             out.push(Diagnostic::new(
                 code,
@@ -486,7 +494,7 @@ impl AccessResult {
                     self.off_track.len(),
                     c.pins
                         .get(usize::from(pin))
-                        .map_or("?", |p| p.name.as_str()),
+                        .map_or_else(|| "?".to_owned(), AccessPin::label),
                     c.name
                 ),
             ));
@@ -498,7 +506,7 @@ impl AccessResult {
 #[cfg(test)]
 mod tests {
     use super::Phased;
-    use sc_api::live::Live;
+    use craft_api::live::Live;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
@@ -524,7 +532,7 @@ mod tests {
         };
         let live = Live::none();
         let phases = Phased(&live);
-        let out = sc_kernel::run_at(threads, || {
+        let out = craft_kernel::run_at(threads, || {
             if costed {
                 phases.map_costed("t", &items, |k| u64::from(k >= HEAVY), work)
             } else {

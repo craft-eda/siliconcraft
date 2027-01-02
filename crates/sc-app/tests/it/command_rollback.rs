@@ -1,8 +1,8 @@
 //! Database prerequisite through the existing kernel guard. Session dispatch owns policy/save.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::{Db, RollbackIdentity};
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::{Db, RollbackIdentity};
 
 fn commit(db: &mut Db, name: &str) {
     let mut txn = db.begin();
@@ -22,7 +22,7 @@ fn panic_policy_and_save_rejections_restore_the_same_accepted_state() {
         let accepted = db.capture_view();
         let source = db.source_identity();
         let mut checkpoint = db.begin_command_checkpoint();
-        let result: Result<(), Diagnostic> = sc_kernel::guard(|| {
+        let result: Result<(), Diagnostic> = craft_kernel::guard(|| {
             commit(&mut db, "pre-hook");
             commit(&mut db, "command");
             commit(&mut db, "post-hook");
@@ -45,7 +45,7 @@ fn panic_policy_and_save_rejections_restore_the_same_accepted_state() {
         };
         assert_eq!(error.code().as_str(), code);
         assert_eq!(error.message, text);
-        assert_eq!(db.step_epoch(db.snapshot().epoch), Some(sc_db::Epoch(3)));
+        assert_eq!(db.step_epoch(db.snapshot().epoch), Some(craft_db::Epoch(3)));
         assert_eq!(
             checkpoint.restore(&mut db).unwrap(),
             RollbackIdentity::SameSource

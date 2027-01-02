@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use serde_json::json;
 
 use super::crossing;

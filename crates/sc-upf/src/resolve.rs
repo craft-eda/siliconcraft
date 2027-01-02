@@ -24,10 +24,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_api::diag::{Code, Diagnostic, Severity};
+use craft_core::hier_name::HierPath;
+use craft_format::ReadResult;
 use rayon::prelude::*;
-use sc_api::diag::{Code, Diagnostic, Severity};
-use sc_core::hier_name::HierPath;
-use sc_format::ReadResult;
 
 use crate::cmd::domain::domain_problems;
 use crate::codes::{UPF0120, UPF0121, UPF0122, UPF0152};

@@ -26,7 +26,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use sc_db::library::WaveSource;
+use craft_db::library::WaveSource;
 
 use super::packed::PackedLib;
 
@@ -490,7 +490,7 @@ impl PackedLib {
 mod tests {
     use std::sync::Arc;
 
-    use sc_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveAbsent};
+    use craft_db::library::{DriverWaves, Nldm, Sense, TableVar, WaveAbsent};
 
     use super::*;
     use crate::delay::testlib::*;
@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     /// The error of packing a library built in memory (no `validate`) with `w` as its rising wave.
-    fn pack_error(w: DriverWaves) -> sc_api::diag::Diagnostic {
+    fn pack_error(w: DriverWaves) -> craft_api::diag::Diagnostic {
         let t = table(
             TableVar::InputSlewPs,
             &[10.0, 100.0],
@@ -1016,8 +1016,8 @@ mod tests {
         n.rise_wave = Some(w);
         let lib = set_unchecked(vec![library(
             "lib",
-            sc_db::library::DelayKind::Liberty,
-            sc_db::library::Thresholds::default(),
+            craft_db::library::DelayKind::Liberty,
+            craft_db::library::Thresholds::default(),
             vec![master(
                 "INV",
                 a_y(1.0),

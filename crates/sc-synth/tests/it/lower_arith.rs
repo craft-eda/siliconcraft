@@ -18,19 +18,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
-use sc_check::{CheckOpts, Patterns, Values, check_comb, comb_cut, pair, simulate};
-use sc_core::id::DpRegionId;
-use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::Job;
-use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_sat::{BatSolver, Budget};
-use sc_synth::lower::check::self_check;
-use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
-use sc_word::{
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use craft_core::id::DpRegionId;
+use craft_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use craft_kernel::Job;
+use craft_sat::{BatSolver, Budget};
+use craft_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, VerifyOptions, WModuleId, WordIr, verify,
 };
+use sc_check::{CheckOpts, Patterns, Values, check_comb, comb_cut, pair, simulate};
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_synth::lower::check::self_check;
+use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -44,7 +44,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -190,7 +190,7 @@ fn lowered_plain(ir: &WordIr) -> Lowered {
     assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
     let l = lower(ir, sky130(), match_lib(), &LowerOpts::default())
         .unwrap_or_else(|d| panic!("{d:#?}"));
-    let report = sc_bit::verify(&l.bit, &table);
+    let report = craft_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     l
 }
@@ -265,7 +265,7 @@ fn run(l: &Lowered, ins: &[ValueId], values: &[u64], out: ValueId) -> u64 {
 
 // ---- exhaustive against the evaluator ---------------------------------------------------------
 
-/// Every pair `(a, b)` of `width` bits, every output of `alu`, against `sc_word::Evaluator`.
+/// Every pair `(a, b)` of `width` bits, every output of `alu`, against `craft_word::Evaluator`.
 /// Returns the number of values compared.
 fn exhaustive(width: u32) -> usize {
     let (ir, a, b, outs) = alu(width, Group::All);
@@ -337,7 +337,7 @@ fn depths(bit: &BitIr, m: BModuleId) -> BTreeMap<String, u32> {
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
     for p in bit.ports_of(m) {
         let i = bit.port_info(p);
-        if i.dir == sc_bit::BitPortDir::Out {
+        if i.dir == craft_bit::BitPortDir::Out {
             let d = go(bit, Lit::from_raw(i.driver), &mut memo);
             let e = out.entry(bit.str(i.name).to_owned()).or_insert(0);
             *e = (*e).max(d);
@@ -962,14 +962,14 @@ fn lowered_marked(ir: &WordIr, base: u32) -> (Lowered, DpRegionTable) {
     };
     let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let table = regions(base + l.regions.len() as u32);
-    let report = sc_bit::verify(&l.bit, &table);
+    let report = craft_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let found = self_check(ir, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
     (l, table)
 }
 
-fn roles_of(l: &Lowered, k: usize, base: u32) -> Vec<(sc_db::Role, Lit)> {
+fn roles_of(l: &Lowered, k: usize, base: u32) -> Vec<(craft_db::Role, Lit)> {
     let t = top(&l.bit);
     l.bit
         .arith_ports(t, DpRegionId::new(base + k as u32))
@@ -983,7 +983,7 @@ fn every_adder_call_opens_a_region_with_its_roles() {
     let (l, _) = lowered_marked(&ir, base);
     let t = top(&l.bit);
     let adds: Vec<usize> = (0..l.regions.len())
-        .filter(|&k| l.regions[k].1.kind == sc_db::ArithKind::Add)
+        .filter(|&k| l.regions[k].1.kind == craft_db::ArithKind::Add)
         .collect();
     let carries = l.regions.len() - adds.len();
     // `add`, `sub` and `neg` are one adder each; the ordering compares are carry chains, and a
@@ -994,20 +994,20 @@ fn every_adder_call_opens_a_region_with_its_roles() {
         assert_eq!(rec.width, 4, "{name}");
         assert_eq!(rec.parent, None, "{name}");
         let roles = roles_of(&l, k, base);
-        let of = |f: fn(&sc_db::Role) -> bool| roles.iter().filter(|r| f(&r.0)).count();
-        assert_eq!(of(|r| matches!(r, sc_db::Role::A(_))), 4, "{name}");
-        assert_eq!(of(|r| matches!(r, sc_db::Role::B(_))), 4, "{name}");
-        assert_eq!(of(|r| matches!(r, sc_db::Role::Cin)), 1, "{name}");
+        let of = |f: fn(&craft_db::Role) -> bool| roles.iter().filter(|r| f(&r.0)).count();
+        assert_eq!(of(|r| matches!(r, craft_db::Role::A(_))), 4, "{name}");
+        assert_eq!(of(|r| matches!(r, craft_db::Role::B(_))), 4, "{name}");
+        assert_eq!(of(|r| matches!(r, craft_db::Role::Cin)), 1, "{name}");
         match rec.kind {
-            sc_db::ArithKind::Add => {
-                assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 4, "{name}");
-                assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 0, "{name}");
+            craft_db::ArithKind::Add => {
+                assert_eq!(of(|r| matches!(r, craft_db::Role::Sum(_))), 4, "{name}");
+                assert_eq!(of(|r| matches!(r, craft_db::Role::Cout)), 0, "{name}");
             }
-            sc_db::ArithKind::CarryOut => {
-                assert_eq!(of(|r| matches!(r, sc_db::Role::Sum(_))), 0, "{name}");
-                assert_eq!(of(|r| matches!(r, sc_db::Role::Cout)), 1, "{name}");
+            craft_db::ArithKind::CarryOut => {
+                assert_eq!(of(|r| matches!(r, craft_db::Role::Sum(_))), 0, "{name}");
+                assert_eq!(of(|r| matches!(r, craft_db::Role::Cout)), 1, "{name}");
             }
-            sc_db::ArithKind::ArrayRead | sc_db::ArithKind::Sum => {
+            craft_db::ArithKind::ArrayRead | craft_db::ArithKind::Sum => {
                 panic!("{name}: no array read or sum region in an adder module")
             }
         }
@@ -1040,12 +1040,12 @@ fn sub_records_inverted_b_and_cin_true() {
     let (l, _) = lowered_marked(&ir, 0);
     assert_eq!(l.regions.len(), 1);
     let roles = roles_of(&l, 0, 0);
-    let get = |r: sc_db::Role| roles.iter().find(|x| x.0 == r).unwrap().1;
-    assert_eq!(get(sc_db::Role::Cin), Lit::TRUE);
+    let get = |r: craft_db::Role| roles.iter().find(|x| x.0 == r).unwrap().1;
+    assert_eq!(get(craft_db::Role::Cin), Lit::TRUE);
     let (la, lb) = (l.map.get(a).unwrap(), l.map.get(b).unwrap());
     for i in 0..4u32 {
-        assert_eq!(get(sc_db::Role::A(i)), la[i as usize]);
-        assert_eq!(get(sc_db::Role::B(i)), lb[i as usize].not());
+        assert_eq!(get(craft_db::Role::A(i)), la[i as usize]);
+        assert_eq!(get(craft_db::Role::B(i)), lb[i as usize].not());
     }
 }
 
@@ -1059,10 +1059,18 @@ fn comparator_has_no_sum_roles() {
     output(&mut ir, m, "c", c);
     let (l, _) = lowered_marked(&ir, 0);
     assert_eq!(l.regions.len(), 1);
-    assert_eq!(l.regions[0].1.kind, sc_db::ArithKind::CarryOut);
+    assert_eq!(l.regions[0].1.kind, craft_db::ArithKind::CarryOut);
     let roles = roles_of(&l, 0, 0);
-    assert!(roles.iter().all(|(r, _)| !matches!(r, sc_db::Role::Sum(_))));
-    let cout = roles.iter().find(|x| x.0 == sc_db::Role::Cout).unwrap().1;
+    assert!(
+        roles
+            .iter()
+            .all(|(r, _)| !matches!(r, craft_db::Role::Sum(_)))
+    );
+    let cout = roles
+        .iter()
+        .find(|x| x.0 == craft_db::Role::Cout)
+        .unwrap()
+        .1;
     assert_eq!(cout.not(), l.map.get(c).unwrap()[0]);
 }
 
@@ -1105,8 +1113,8 @@ fn the_sum_region_of_a_product_has_the_region_of_the_op_as_parent_and_holds_its_
     assert_eq!(
         kinds,
         vec![
-            (sc_db::ArithKind::Sum, Some(DpRegionId::new(0))),
-            (sc_db::ArithKind::Add, Some(DpRegionId::new(4))),
+            (craft_db::ArithKind::Sum, Some(DpRegionId::new(0))),
+            (craft_db::ArithKind::Add, Some(DpRegionId::new(4))),
         ]
     );
 }
@@ -1171,7 +1179,7 @@ fn assert_two_unopened(base: u32, already: usize) {
 
 #[test]
 fn a_region_number_past_the_tag_limit_is_noted_with_its_count() {
-    assert_two_unopened(3, sc_bit::hash::MAX_TAG as usize);
+    assert_two_unopened(3, craft_bit::hash::MAX_TAG as usize);
 }
 
 #[test]
@@ -1189,7 +1197,7 @@ fn the_first_region_at_the_tag_limit_opens_and_the_next_does_not() {
     // The tag of a region is its number plus one: number MAX_TAG - 1 is the last that fits, so of
     // two adders the first opens and the second is the one region counted. A `<=` in the fit
     // test lets the second one open (and its tag break the hash key).
-    let (l, notes) = unopened_notes(sc_bit::hash::MAX_TAG - 1, 0);
+    let (l, notes) = unopened_notes(craft_bit::hash::MAX_TAG - 1, 0);
     assert_eq!(l.regions.len(), 1);
     assert_eq!(notes.len(), 1, "{notes:#?}");
     assert!(
@@ -1212,7 +1220,7 @@ fn two_modules_raise_one_note_with_the_summed_count() {
         output(&mut ir, m, "s", s);
         output(&mut ir, m, "t", t);
     }
-    let (l, notes) = unopened_notes_of(&ir, 3, sc_bit::hash::MAX_TAG as usize);
+    let (l, notes) = unopened_notes_of(&ir, 3, craft_bit::hash::MAX_TAG as usize);
     assert_eq!(l.regions.len(), 0);
     assert_eq!(notes.len(), 1, "{notes:#?}");
     assert!(
@@ -1231,7 +1239,7 @@ fn an_adder_that_makes_no_gate_is_not_counted_when_its_region_cannot_open() {
     let y = konst(&mut ir, m, 4, 6);
     let s = nary(&mut ir, m, OpKind::Add, &[x, y]);
     output(&mut ir, m, "s", s);
-    let (_, notes) = unopened_notes_of(&ir, 3, sc_bit::hash::MAX_TAG as usize);
+    let (_, notes) = unopened_notes_of(&ir, 3, craft_bit::hash::MAX_TAG as usize);
     assert!(notes.is_empty(), "{notes:#?}");
 }
 
@@ -1309,7 +1317,7 @@ fn lowered_array(ir: &WordIr, arrays: bool) -> Lowered {
     };
     let l = lower(ir, sky130(), match_lib(), &opts).unwrap_or_else(|d| panic!("{d:#?}"));
     let table = regions(l.regions.len() as u32);
-    let report = sc_bit::verify(&l.bit, &table);
+    let report = craft_bit::verify(&l.bit, &table);
     assert!(report.diags.is_empty(), "{:#?}", report.diags);
     let found = self_check(ir, &l, 8, 7).unwrap();
     assert!(found.is_empty(), "{found:#?}");
@@ -1324,21 +1332,21 @@ fn the_read_of_a_memory_is_one_array_region_with_row_and_data_roles() {
     let rec = l.regions[0].1;
     assert_eq!(
         (rec.kind, rec.width, rec.parent),
-        (sc_db::ArithKind::ArrayRead, 8, None)
+        (craft_db::ArithKind::ArrayRead, 8, None)
     );
     assert_eq!(l.regions[0].0, "top.array0");
     let roles = roles_of(&l, 0, 0);
     let rows: Vec<u32> = roles
         .iter()
         .filter_map(|(r, _)| match r {
-            sc_db::Role::Row(0, i) => Some(*i),
+            craft_db::Role::Row(0, i) => Some(*i),
             _ => None,
         })
         .collect();
     assert_eq!(rows, (0..16).collect::<Vec<_>>());
     let bits = roles
         .iter()
-        .filter(|(r, _)| matches!(r, sc_db::Role::RData(_)))
+        .filter(|(r, _)| matches!(r, craft_db::Role::RData(_)))
         .count();
     assert_eq!(bits, 8);
     // Every gate between the row selects and the data bits has the tag of the region: 16 term
@@ -1360,12 +1368,12 @@ fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
     let sel_of: BTreeMap<u32, u32> = roles
         .iter()
         .filter_map(|(r, lit)| match r {
-            sc_db::Role::Row(0, i) => Some((lit.node().raw(), *i)),
+            craft_db::Role::Row(0, i) => Some((lit.node().raw(), *i)),
             _ => None,
         })
         .collect();
     // The row of a term `sel[i] & d_i[b]`.
-    let term = |n: sc_bit::NodeId| -> Option<u32> {
+    let term = |n: craft_bit::NodeId| -> Option<u32> {
         if l.bit.node_kind(n) != NodeKind::And {
             return None;
         }
@@ -1377,7 +1385,7 @@ fn every_bit_of_an_array_read_groups_the_rows_the_same_way() {
     let pairs = |b: u32| -> BTreeSet<(u32, u32)> {
         let root = roles
             .iter()
-            .find(|(r, _)| *r == sc_db::Role::RData(b))
+            .find(|(r, _)| *r == craft_db::Role::RData(b))
             .unwrap()
             .1
             .node();
@@ -1441,11 +1449,11 @@ fn array_reads_of_17_and_24_rows_and_of_one_bit_are_regions_with_every_role() {
         let roles = roles_of(&l, 0, 0);
         let row_roles = roles
             .iter()
-            .filter(|(r, _)| matches!(r, sc_db::Role::Row(0, _)))
+            .filter(|(r, _)| matches!(r, craft_db::Role::Row(0, _)))
             .count();
         let bit_roles = roles
             .iter()
-            .filter(|(r, _)| matches!(r, sc_db::Role::RData(_)))
+            .filter(|(r, _)| matches!(r, craft_db::Role::RData(_)))
             .count();
         assert_eq!(
             (row_roles as u32, bit_roles as u32),

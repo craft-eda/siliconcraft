@@ -47,6 +47,7 @@ fn layers() -> Vec<LayerRate> {
             r_kohm_per_um: 0.001,
             via_up_kohm: 0.01,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
         LayerRate {
             metal: 3,
@@ -54,6 +55,7 @@ fn layers() -> Vec<LayerRate> {
             r_kohm_per_um: 0.002,
             via_up_kohm: 0.0,
             via_down_kohm: 0.0,
+            via_c: sc_grid::rates::ViaCap::default(),
         },
     ]
 }
@@ -149,7 +151,7 @@ fn the_sum_is_the_same_at_one_and_eight_threads() {
     }
     let rg = gr.route_grid(None).unwrap();
     let run = |threads: usize| {
-        sc_kernel::pool::run_at(threads, || net_rcs(&gr, &rg, &f, &|_, _| {}).unwrap()).unwrap()
+        craft_kernel::pool::run_at(threads, || net_rcs(&gr, &rg, &f, &|_, _| {}).unwrap()).unwrap()
     };
     assert_eq!(run(1), run(8));
 }

@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValue;
-use sc_core::id::{InstId, PortId};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValue;
+use craft_core::id::{InstId, PortId};
+use craft_kernel::Ctx;
 use sc_dft::{Chain, ChainCell, DomainKey, Edge, ScanEnd, ScanRecord, TestPorts};
-use sc_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, stage};
@@ -56,7 +56,7 @@ fn port(c: &Ctx, name: &str) -> PortId {
     )
 }
 
-fn flop(c: &Ctx) -> (InstId, sc_core::id::PinId, sc_core::id::PinId) {
+fn flop(c: &Ctx) -> (InstId, craft_core::id::PinId, craft_core::id::PinId) {
     let snap = c.db.snapshot();
     let d = &snap.design;
     let libs = d.libs.as_deref().unwrap();
@@ -64,7 +64,7 @@ fn flop(c: &Ctx) -> (InstId, sc_core::id::PinId, sc_core::id::PinId) {
         .map(InstId::new)
         .find(|&i| {
             d.insts.is_alive(i)
-                && matches!(*d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(m) if libs.master(m).seq.is_some())
+                && matches!(*d.insts.master.get(i.raw()), craft_db::MasterRef::LibCell(m) if libs.master(m).seq.is_some())
         })
         .unwrap();
     let pin = |n: &str| {

@@ -2,7 +2,7 @@
 //! and the pin indices of `Master::buses`, for an ascending and a descending `type` group.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_db::library::MasterBus;
+use craft_db::library::MasterBus;
 use sc_libbuild::{LibInputs, SourceFile, build};
 
 const TECH: &str = "VERSION 5.7 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nSITE unit\n CLASS CORE ;\n SIZE 0.46 BY 2.72 ;\nEND unit\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.46 ;\n WIDTH 0.14 ;\nEND m1\nEND LIBRARY\n";

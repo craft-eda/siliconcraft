@@ -1,11 +1,11 @@
 //! The rule check on hand netlists.
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::InstId;
+use craft_api::diag::Diagnostic;
+use craft_core::id::InstId;
+use craft_text::glob::Pattern;
 use sc_dft::{
     DomainKey, Edge, GateTally, RuleOpts, RuleReport, TestConstants, UnscannedClass, check,
 };
-use sc_text::glob::Pattern;
 
 use crate::common::{World, record, set_record};
 
@@ -544,16 +544,16 @@ fn a_deleted_port_of_the_record_is_an_error() {
 
 #[test]
 fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
-    use sc_core::id::ModuleId;
-    use sc_db::{MasterRef, PortDir};
+    use craft_core::id::ModuleId;
+    use craft_db::{MasterRef, PortDir};
     let mut w = World::new();
     let sub: ModuleId;
     {
         let mut t = w.db.begin();
         sub = t.add_module("sub");
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", sub).unwrap();
-        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", sub).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", sub).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", sub).unwrap();
+        let dd = t.add_net(craft_db::ROOT_SCOPE, "dd", sub).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", sub).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -576,7 +576,7 @@ fn hierarchy_is_followed_and_a_shared_module_is_an_error() {
         let (clk, d, qn) = (w.net("clk"), w.net("d"), w.net(q));
         let mut t = w.db.begin();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, w.top, MasterRef::Module(sub))
+            .add_inst(craft_db::ROOT_SCOPE, name, w.top, MasterRef::Module(sub))
             .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q", qn)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -620,7 +620,7 @@ fn a_disconnected_scan_pin_cuts_the_link() {
 
 struct ScanRecordPins;
 impl ScanRecordPins {
-    fn so(w: &World, c: InstId) -> sc_core::id::PinId {
+    fn so(w: &World, c: InstId) -> craft_core::id::PinId {
         w.pin(c, "Q")
     }
 }
@@ -665,21 +665,21 @@ fn a_deleted_inserted_cell_a_loose_flop_and_a_repeated_cell_are_errors() {
 }
 
 /// Three levels: the top holds `mid` once, `mid` holds `leaf` twice. The path of the first
-/// instance of the shared module is the path of the occurrence walk of `sc-db`
+/// instance of the shared module is the path of the occurrence walk of `craft-db`
 /// (`u_mid/l0`, the instance order), and the module that is held once gives no diagnostic.
 #[test]
 fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
-    use sc_core::id::ModuleId;
-    use sc_db::{MasterRef, PortDir};
+    use craft_core::id::ModuleId;
+    use craft_db::{MasterRef, PortDir};
     let mut w = World::new();
     let leaf: ModuleId;
     let mid: ModuleId;
     {
         let mut t = w.db.begin();
         leaf = t.add_module("leaf");
-        let c = t.add_net(sc_db::ROOT_SCOPE, "c", leaf).unwrap();
-        let dd = t.add_net(sc_db::ROOT_SCOPE, "dd", leaf).unwrap();
-        let q = t.add_net(sc_db::ROOT_SCOPE, "q", leaf).unwrap();
+        let c = t.add_net(craft_db::ROOT_SCOPE, "c", leaf).unwrap();
+        let dd = t.add_net(craft_db::ROOT_SCOPE, "dd", leaf).unwrap();
+        let q = t.add_net(craft_db::ROOT_SCOPE, "q", leaf).unwrap();
         for (n, net, dir) in [
             ("c", c, PortDir::Input),
             ("dd", dd, PortDir::Input),
@@ -703,14 +703,14 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
             ("q0", PortDir::Output),
             ("q1", PortDir::Output),
         ] {
-            let net = t.add_net(sc_db::ROOT_SCOPE, n, mid).unwrap();
+            let net = t.add_net(craft_db::ROOT_SCOPE, n, mid).unwrap();
             let p = t.add_port(mid, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
             nets.push(net);
         }
         for (name, q) in [("l0", nets[2]), ("l1", nets[3])] {
             let i = t
-                .add_inst(sc_db::ROOT_SCOPE, name, mid, MasterRef::Module(leaf))
+                .add_inst(craft_db::ROOT_SCOPE, name, mid, MasterRef::Module(leaf))
                 .unwrap();
             for (p, n) in [("c", nets[0]), ("dd", nets[1]), ("q", q)] {
                 let pin = t.add_pin(i, p).unwrap();
@@ -724,7 +724,7 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
         let (clk, d, x, y) = (w.net("clk"), w.net("d"), w.net("x"), w.net("y"));
         let mut t = w.db.begin();
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, "u_mid", w.top, MasterRef::Module(mid))
+            .add_inst(craft_db::ROOT_SCOPE, "u_mid", w.top, MasterRef::Module(mid))
             .unwrap();
         for (p, n) in [("c", clk), ("dd", d), ("q0", x), ("q1", y)] {
             let pin = t.add_pin(i, p).unwrap();
@@ -748,8 +748,8 @@ fn scope_paths_follow_the_occurrence_walk_on_three_levels() {
 /// clock.
 #[test]
 fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
-    use sc_core::id::NetId;
-    use sc_db::{MasterRef, PortDir, Txn};
+    use craft_core::id::NetId;
+    use craft_db::{MasterRef, PortDir, Txn};
     let mut w = World::new();
     w.nets(&["x", "y", "nc"]);
     let (clk, d, nx, ny, nc) = (
@@ -764,7 +764,7 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     let ports = |t: &mut Txn<'_>, m, names: [(&str, PortDir); 3]| {
         let mut nets = Vec::new();
         for (n, dir) in names {
-            let net = t.add_net(sc_db::ROOT_SCOPE, n, m).unwrap();
+            let net = t.add_net(craft_db::ROOT_SCOPE, n, m).unwrap();
             let p = t.add_port(m, n, None, dir).unwrap();
             t.connect_port(p, Some(net)).unwrap();
             nets.push(net);
@@ -799,7 +799,12 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     );
     let hold = |t: &mut Txn<'_>, name: &str, parent, master, pins: [(&str, NetId); 3]| {
         let i = t
-            .add_inst(sc_db::ROOT_SCOPE, name, parent, MasterRef::Module(master))
+            .add_inst(
+                craft_db::ROOT_SCOPE,
+                name,
+                parent,
+                MasterRef::Module(master),
+            )
             .unwrap();
         for (p, net) in pins {
             let pin = t.add_pin(i, p).unwrap();
@@ -815,7 +820,7 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     );
     let top = w.top;
     let xi = t
-        .add_inst(sc_db::ROOT_SCOPE, "x", top, MasterRef::Module(xm))
+        .add_inst(craft_db::ROOT_SCOPE, "x", top, MasterRef::Module(xm))
         .unwrap();
     for (p, net) in [("ck", clk), ("dd", d), ("q", nx)] {
         let pin = t.add_pin(xi, p).unwrap();

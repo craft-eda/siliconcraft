@@ -12,15 +12,15 @@
 use std::sync::Arc;
 
 use crate::knobs::OptBufferKnobs;
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Point;
+use craft_db::LibSet;
+use craft_kernel::Env;
 use sc_buffer::BufferCell;
 use sc_buffer::buffered::{
     Branch, BufKnobs, BufferedModel, Characterised, Depth, SlewRule, Variant,
 };
-use sc_core::geom::Point;
-use sc_db::LibSet;
-use sc_kernel::Env;
 use sc_synth::{DontUse, MapKnobs};
 use sc_timing::delay::gain::{gain_model, reference_buffer};
 use sc_timing::delay::{DelayMode, PackedLib};
@@ -75,7 +75,7 @@ fn of_knobs_spacing(
 fn first(ds: &[Diagnostic]) -> Diagnostic {
     let found = ds
         .iter()
-        .find(|d| d.severity() == sc_api::diag::Severity::Error)
+        .find(|d| d.severity() == craft_api::diag::Severity::Error)
         .or_else(|| ds.first())
         .cloned();
     found.unwrap_or_else(|| {
@@ -90,7 +90,7 @@ fn first(ds: &[Diagnostic]) -> Diagnostic {
 fn characterise(
     env: &Env,
     libs: &LibSet,
-    ids: &[sc_core::id::LibCellId],
+    ids: &[craft_core::id::LibCellId],
     tk: &TimingKnobs,
     wk: &WireKnobs,
     bk: &OptBufferKnobs,
@@ -184,7 +184,7 @@ fn variant_of(v: &str) -> Variant {
 #[must_use]
 pub fn buffer_cells(
     libs: &LibSet,
-    ids: &[sc_core::id::LibCellId],
+    ids: &[craft_core::id::LibCellId],
     lib: &PackedLib,
     calc: &StageCalc<'_>,
 ) -> (Vec<BufferCell>, Vec<Diagnostic>) {
@@ -226,6 +226,6 @@ pub fn buffer_cells(
     (out, notes)
 }
 
-fn offset(m: &sc_db::library::Master, pin: u16) -> Point {
+fn offset(m: &craft_db::library::Master, pin: u16) -> Point {
     pin_offset(m, usize::from(pin))
 }

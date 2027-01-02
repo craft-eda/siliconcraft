@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use sc_core::geom::{Orient, Point};
-use sc_core::id::InstId;
-use sc_db::PlaceStatus;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::InstId;
+use craft_db::PlaceStatus;
 use sc_tiles::http::{Conn, Target};
 use serde_json::{Value, json};
 
@@ -36,7 +36,7 @@ pub(crate) fn ready_job(server: &Running, key: &str) {
 
 /// The small design with instance 1 placed on instance 0: their pins overlap, so the check of
 /// every shape finds shorts and spacing violations between their nets.
-fn overlapping(dir: &std::path::Path) -> (sc_app::Registry, sc_kernel::Ctx, Running) {
+fn overlapping(dir: &std::path::Path) -> (sc_app::Registry, craft_kernel::Ctx, Running) {
     let (reg, mut ctx) = session(dir, false);
     let mut t = ctx.db.begin();
     t.place(

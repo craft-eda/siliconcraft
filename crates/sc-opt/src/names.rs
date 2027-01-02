@@ -1,13 +1,13 @@
 //! Names of new instances and nets: `g<k>` and the scalar `sc_hfn<k>`.
 //!
-//! The namer is [`sc_db::Names`] (the scan and the name forms are documented there). This type
+//! The namer is [`craft_db::Names`] (the scan and the name forms are documented there). This type
 //! wraps it to raise `OPT0026` for a module the plan did not announce.
 
 use std::ops::Range;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::ModuleId;
-use sc_db::Design;
+use craft_api::diag::Diagnostic;
+use craft_core::id::ModuleId;
+use craft_db::Design;
 
 use crate::codes::NOT_SCANNED;
 
@@ -15,10 +15,10 @@ use crate::codes::NOT_SCANNED;
 /// finds them; the cost is the design's tables once, not once per module.
 #[derive(Clone, Debug)]
 pub struct Names {
-    names: sc_db::Names,
+    names: craft_db::Names,
 }
 
-fn not_scanned(e: sc_db::NotScanned) -> Diagnostic {
+fn not_scanned(e: craft_db::NotScanned) -> Diagnostic {
     Diagnostic::new(
         NOT_SCANNED,
         format!(
@@ -33,7 +33,7 @@ impl Names {
     #[must_use]
     pub fn none() -> Names {
         Names {
-            names: sc_db::Names::none(),
+            names: craft_db::Names::none(),
         }
     }
 
@@ -41,7 +41,7 @@ impl Names {
     #[must_use]
     pub fn scan(d: &Design, touched: &[ModuleId]) -> Names {
         Names {
-            names: sc_db::Names::scan(d, touched),
+            names: craft_db::Names::scan(d, touched),
         }
     }
 

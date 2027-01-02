@@ -1,6 +1,6 @@
 //! The diagnostic codes of this crate.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The stage `datapath` could not map or time a candidate adder alone.
 pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
@@ -1481,9 +1481,9 @@ mod tests {
             assert!(name.starts_with("OPT") || name.starts_with("APP"), "{name}");
             // The last sentence names the severity of the code itself, and nowhere else.
             let word = match c.severity() {
-                sc_api::diag::Severity::Error => "error",
-                sc_api::diag::Severity::Warning => "warning",
-                sc_api::diag::Severity::Note => "note",
+                craft_api::diag::Severity::Error => "error",
+                craft_api::diag::Severity::Warning => "warning",
+                craft_api::diag::Severity::Note => "note",
             };
             let want = format!("Severity: {word}.");
             assert!(c.explanation.ends_with(&want), "{name}");

@@ -8,16 +8,16 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 
-use sc_api::knob::{KnobValue, KnobValues};
+use craft_api::knob::{KnobValue, KnobValues};
+use craft_bit::{BIT, BitIr, NodeKind};
+use craft_cmd_base::BuildId;
+use craft_db::{Db, LibSet, LoadedLib};
+use craft_kernel::{Ctx, Job};
+use craft_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use sc_app::Registry;
-use sc_bit::{BIT, BitIr, NodeKind};
-use sc_cmd_base::BuildId;
-use sc_db::{Db, LibSet, LoadedLib};
-use sc_kernel::{Ctx, Job};
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -35,7 +35,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -87,7 +87,7 @@ fn word_design(with_add: bool) -> WordIr {
     let dc = ir
         .add_op(m, OpSpec::Undef { width: 2 }, None, None)
         .unwrap();
-    ir.set_op_anchor(dc, Some(sc_word::Anchor::source(0)))
+    ir.set_op_anchor(dc, Some(craft_word::Anchor::source(0)))
         .unwrap();
     let dc = ValueId::new(ir.op_results(dc).start);
     let and = nary(&mut ir, m, OpKind::And, &[a, b]);
@@ -152,7 +152,10 @@ fn ctx(reg: &Registry, libs: bool, word: Option<WordIr>) -> Ctx {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     c.env.knobs = knobs;
     let mut t = c.db.begin();
     if libs {
@@ -178,7 +181,7 @@ pub const SETS: &[(&str, &str)] = &[
 ];
 
 /// Stores the links of `sets` whose two modules are in `word`, as `elaborate` does.
-pub fn link_sets(t: &mut sc_db::Txn, word: &WordIr, sets: &[(&str, &str)]) {
+pub fn link_sets(t: &mut craft_db::Txn, word: &WordIr, sets: &[(&str, &str)]) {
     let names: std::collections::BTreeSet<&str> = word
         .modules()
         .into_iter()
@@ -192,7 +195,7 @@ pub fn link_sets(t: &mut sc_db::Txn, word: &WordIr, sets: &[(&str, &str)]) {
     if !links.is_empty() {
         let rec = t
             .design()
-            .ext::<sc_db::HierRecord>(&sc_db::HIER)
+            .ext::<craft_db::HierRecord>(&craft_db::HIER)
             .cloned()
             .unwrap_or_default()
             .with_parameter_sets(&links);
@@ -251,7 +254,7 @@ fn lower_commits_the_bit_ir() {
     let rows: Vec<String> =
         c.db.snapshot()
             .design
-            .ext::<sc_word::UndefRecords>(&sc_word::UNDEF_RECORDS)
+            .ext::<craft_word::UndefRecords>(&craft_word::UNDEF_RECORDS)
             .unwrap()
             .rows()
             .iter()
@@ -327,10 +330,10 @@ fn self_check_off_is_syn0005() {
         .iter()
         .filter(|d| d.code().as_str() == "SYN0005")
         .collect();
-    // One note for each pass that ran: `retype_array_reg` and `flatten_array_reg` (the design has a register), `refine_undef` (the design has a free value), `lower`,
-    // `port_constants` and `inline`. The second `ff_extract` takes only the registers that
+    // One note for each pass that ran: `retype_array_reg` and `flatten_array_reg` (the design has a register), the second `width_reduce`, `gvn` and `canonicalize`,
+    // `refine_undef` (the design has a free value), `lower`, `port_constants` and `inline`. The second `ff_extract` takes only the registers that
     // `sroa` made, and the design has none.
-    assert_eq!(off.len(), 6, "{notes:?}");
+    assert_eq!(off.len(), 9, "{notes:?}");
     assert!(
         off[0].message.contains("pass retype_array_reg "),
         "{}",
@@ -341,12 +344,19 @@ fn self_check_off_is_syn0005() {
         "{}",
         off[1].message
     );
+    for (at, pass) in [(2, "width_reduce"), (3, "gvn"), (4, "canonicalize")] {
+        assert!(
+            off[at].message.contains(&format!("pass {pass} ")),
+            "{}",
+            off[at].message
+        );
+    }
     assert!(
-        off[2].message.contains("pass refine_undef "),
+        off[5].message.contains("pass refine_undef "),
         "{}",
-        off[2].message
+        off[5].message
     );
-    assert!(off[3].message.contains("pass lower "), "{}", off[3].message);
+    assert!(off[6].message.contains("pass lower "), "{}", off[6].message);
 }
 
 #[test]
@@ -635,13 +645,15 @@ fn a_failed_later_stage_of_synthesize_restores_the_design() {
 
 fn master_pin(
     name: &str,
-    dir: sc_db::library::PinDirection,
-    function: Option<sc_db::library::Function>,
-) -> sc_db::library::MasterPin {
-    sc_db::library::MasterPin {
+    dir: craft_db::library::PinDirection,
+    function: Option<craft_db::library::Function>,
+) -> craft_db::library::MasterPin {
+    craft_db::library::MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: dir,
-        use_: sc_db::library::PinUse::Signal,
+        use_: craft_db::library::PinUse::Signal,
         cap_ff: 1.0,
         rise_cap_ff: None,
         fall_cap_ff: None,
@@ -651,35 +663,39 @@ fn master_pin(
         fanout_load: None,
         function,
         three_state: None,
-        thresholds: sc_db::library::PinThresholds::default(),
+        thresholds: craft_db::library::PinThresholds::default(),
         shapes: Vec::new(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
-fn tt_fn(vars: &[u16], bits: u64) -> sc_db::library::Function {
-    sc_db::library::Function::TruthTable {
+fn tt_fn(vars: &[u16], bits: u64) -> craft_db::library::Function {
+    craft_db::library::Function::TruthTable {
         vars: vars
             .iter()
-            .map(|&v| sc_db::library::FnVar::Pin(v))
+            .map(|&v| craft_db::library::FnVar::Pin(v))
             .collect(),
         bits,
     }
 }
 
-fn timing_arc(from: u16, to: u16, kind: sc_db::library::ArcKind) -> sc_db::library::TimingArc {
-    sc_db::library::TimingArc {
+fn timing_arc(
+    from: u16,
+    to: u16,
+    kind: craft_db::library::ArcKind,
+) -> craft_db::library::TimingArc {
+    craft_db::library::TimingArc {
         from,
         to,
         kind,
-        sense: sc_db::library::Sense::Positive,
+        sense: craft_db::library::Sense::Positive,
         when: None,
         tables: Arc::default(),
         fit: None,
@@ -690,24 +706,26 @@ fn timing_arc(from: u16, to: u16, kind: sc_db::library::ArcKind) -> sc_db::libra
 /// The library `extra` with two masters, each a footprint of its own, on the layers and sites of
 /// `first`.
 fn two_master_library(
-    first: &sc_db::library::Library,
-    masters: Vec<sc_db::library::Master>,
-) -> sc_db::library::Library {
-    use sc_db::library::{DelayKind, Footprint, Library};
+    first: &craft_db::library::Library,
+    masters: Vec<craft_db::library::Master>,
+) -> craft_db::library::Library {
+    use craft_db::library::{DelayKind, Footprint, Library};
 
     Library {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "extra".into(),
         dbu_per_micron: first.dbu_per_micron,
         manufacturing_grid: first.manufacturing_grid,
         delay: DelayKind::Liberty,
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
@@ -719,10 +737,10 @@ fn two_master_library(
         families: Vec::new(),
         footprints: vec![
             Footprint {
-                members: vec![sc_core::id::LibCellId::new(0)],
+                members: vec![craft_core::id::LibCellId::new(0)],
             },
             Footprint {
-                members: vec![sc_core::id::LibCellId::new(1)],
+                members: vec![craft_core::id::LibCellId::new(1)],
             },
         ],
     }
@@ -731,7 +749,7 @@ fn two_master_library(
 /// `sky130` plus `PADBUS` (input bus, constant `1`/`0` ties, `inout PAD`) and `NOARCS` (a
 /// black box with Liberty data but no `function` and no timing arcs).
 fn sky130_with_pad_and_no_arcs() -> LibSet {
-    use sc_db::library::{ArcKind, Master, MasterBus, MasterClass, PinDirection, Symmetry};
+    use craft_db::library::{ArcKind, Master, MasterBus, MasterClass, PinDirection, Symmetry};
 
     let base = sky130();
     let first = &*base.libs[0].library;
@@ -754,7 +772,7 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
         mask_shift: Vec::new(),
         name: "PADBUS".into(),
         class: MasterClass::Block,
-        size: sc_core::geom::Point { x: 1, y: 1 },
+        size: craft_core::geom::Point { x: 1, y: 1 },
         site: None,
         symmetry: Symmetry::default(),
         area_um2: Some(10.0),
@@ -778,12 +796,12 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
             timing_arc(5, 7, ArcKind::ThreeStateEnable),
         ],
         family: None,
-        footprint: sc_core::id::FootprintId::new(1),
+        footprint: craft_core::id::FootprintId::new(1),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
-        low_power: sc_db::library::MasterLowPower::default(),
+        low_power: craft_db::library::MasterLowPower::default(),
     };
     let no_arcs_master = Master {
         name: "NOARCS".into(),
@@ -793,10 +811,10 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
         ],
         buses: Vec::new(),
         arcs: Vec::new(),
-        footprint: sc_core::id::FootprintId::new(0),
+        footprint: craft_core::id::FootprintId::new(0),
         ..pad_master.clone()
     };
-    pad_master.footprint = sc_core::id::FootprintId::new(1);
+    pad_master.footprint = craft_core::id::FootprintId::new(1);
     let extra = two_master_library(first, vec![no_arcs_master, pad_master]);
     let extra_loaded = LoadedLib {
         path: "extra".to_owned(),
@@ -808,27 +826,28 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
 
 fn frontend_word(
     libs: &LibSet,
-    black_boxes: &[sc_frontend::lower::BlackBox],
-    build_fn: impl FnOnce(&mut sc_frontend::exchange::build::ExBuilder) -> u32,
+    black_boxes: &[craft_frontend::lower::BlackBox],
+    build_fn: impl FnOnce(&mut craft_frontend::exchange::build::ExBuilder) -> u32,
 ) -> WordIr {
-    let mut b = sc_frontend::exchange::build::ExBuilder::new();
+    let mut b = craft_frontend::exchange::build::ExBuilder::new();
     let top = build_fn(&mut b);
     let ex = b.finish(&[top]);
-    let opts = sc_frontend::lower::LowerOptions {
+    let opts = craft_frontend::lower::LowerOptions {
         array_warn_bits: 4096,
         unroll_limit: 65536,
     };
-    let l = sc_frontend::lower::lower_black_boxes(&ex, &opts, Some(libs), black_boxes, &|| Ok(()))
-        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let l =
+        craft_frontend::lower::lower_black_boxes(&ex, &opts, Some(libs), black_boxes, &|| Ok(()))
+            .unwrap_or_else(|d| panic!("{d:#?}"));
     l.ir
 }
 
 #[test]
 fn a_pad_cell_with_input_bus_constant_ties_and_bidir_pad_lowers_cleanly() {
-    use sc_frontend::exchange::model::{BinOp, VarKind};
+    use craft_frontend::exchange::model::{BinOp, VarKind};
 
     let libs = sky130_with_pad_and_no_arcs();
-    let bbs = [sc_frontend::lower::BlackBox {
+    let bbs = [craft_frontend::lower::BlackBox {
         module: "PADBUS".to_owned(),
         parameters: Vec::new(),
         ignore: Vec::new(),
@@ -911,7 +930,7 @@ fn a_pad_cell_with_input_bus_constant_ties_and_bidir_pad_lowers_cleanly() {
     assert!(
         diags
             .iter()
-            .all(|d| d.severity() != sc_api::diag::Severity::Error),
+            .all(|d| d.severity() != craft_api::diag::Severity::Error),
         "{diags:?}"
     );
     assert!(
@@ -924,7 +943,7 @@ fn a_pad_cell_with_input_bus_constant_ties_and_bidir_pad_lowers_cleanly() {
 
 #[test]
 fn a_cycle_through_an_un_arced_black_box_emits_bit0128_even_with_self_check_off() {
-    use sc_frontend::exchange::model::{BinOp, VarKind};
+    use craft_frontend::exchange::model::{BinOp, VarKind};
 
     let libs = sky130_with_pad_and_no_arcs();
     let word = frontend_word(&libs, &[], |b| {
@@ -991,10 +1010,10 @@ fn copied_after(names: Option<&[&str]>) -> bool {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(word_design(false)));
     if let Some(names) = names {
-        c.env.pipeline = Some(Arc::new(sc_api::pipeline::PipelinePlan {
+        c.env.pipeline = Some(Arc::new(craft_api::pipeline::PipelinePlan {
             passes: names
                 .iter()
-                .map(|n| sc_api::pipeline::PassPlan {
+                .map(|n| craft_api::pipeline::PassPlan {
                     name: (*n).to_owned(),
                     options: Vec::new(),
                     defaults: Vec::new(),
@@ -1021,4 +1040,41 @@ fn a_pipeline_without_inline_records_no_copy() {
         "port_constants"
     ])));
     assert!(copied_after(Some(&["refine_undef", "lower", "inline"])));
+}
+
+/// A repeatable pass named twice in the pipeline of the stage records its counts under names
+/// with its occurrence (`lower.gvn.merged`, `lower.gvn.1.merged`), so the two entries never
+/// record one name.
+#[test]
+fn a_pass_named_twice_records_its_counts_by_occurrence() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(word_design(false)));
+    c.env.pipeline = Some(Arc::new(craft_api::pipeline::PipelinePlan {
+        passes: ["width_reduce", "gvn", "gvn", "refine_undef", "lower"]
+            .iter()
+            .map(|n| craft_api::pipeline::PassPlan {
+                name: (*n).to_owned(),
+                options: Vec::new(),
+                defaults: Vec::new(),
+            })
+            .collect(),
+    }));
+    call(&reg, &mut c, json!({})).unwrap();
+    let names: Vec<String> = c
+        .env
+        .events
+        .take_sorted()
+        .1
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    for want in [
+        "lower.width_reduce.visited",
+        "lower.gvn.merged",
+        "lower.gvn.1.merged",
+    ] {
+        assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+    }
+    let count = |n: &str| names.iter().filter(|m| m.as_str() == n).count();
+    assert_eq!(count("lower.gvn.merged"), 1, "{names:?}");
 }

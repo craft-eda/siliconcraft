@@ -12,7 +12,7 @@
 //! The inputs of a net are not independent in a real design (reconvergent fan-out); the report
 //! states the assumption.
 
-use sc_db::library::{FnVar, Function};
+use craft_db::library::{FnVar, Function};
 
 /// The most variables of a function the method evaluates (a truth table of `2^12` bits).
 pub const MAX_VARS: usize = 12;

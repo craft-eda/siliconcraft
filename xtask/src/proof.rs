@@ -32,16 +32,16 @@ pub struct Proof {
 /// The proved crates.
 const CRATES: &[Proof] = &[
     Proof {
-        name: "sc-lrat",
+        name: "craft-lrat",
         library: "ScLrat",
         namespace: "proved",
         uses: &[],
     },
     Proof {
-        name: "sc-blast",
+        name: "craft-blast",
         library: "ScBlast",
         namespace: "blast",
-        uses: &["sc-lrat"],
+        uses: &["craft-lrat"],
     },
 ];
 
@@ -481,8 +481,8 @@ mod tests {
     fn an_unknown_crate_is_refused_with_the_known_ones() {
         assert_eq!(select(None).unwrap().len(), CRATES.len());
         assert_eq!(select(Some(C.name)).unwrap(), [C]);
-        let e = select(Some("sc-db")).unwrap_err().to_string();
-        assert!(e.contains("`sc-db`") && e.contains(C.name), "{e}");
+        let e = select(Some("craft-db")).unwrap_err().to_string();
+        assert!(e.contains("`craft-db`") && e.contains(C.name), "{e}");
     }
 
     /// The packages are in one folder, so all crates need the same ones, and the same Lean.

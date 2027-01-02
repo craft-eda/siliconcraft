@@ -10,14 +10,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-sc-api = { path = "../sc-api" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
 libm = { workspace = true }
 
 [dev-dependencies]
 sc-libbuild = { path = "../sc-libbuild" }
-sc-testdata = { path = "../sc-testdata" }
+craft-testdata = { path = "../craft-testdata" }
 
 [[test]]
 name = "it"

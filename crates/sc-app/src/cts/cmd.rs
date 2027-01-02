@@ -7,20 +7,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, NetId, PinId};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::geom::{Orient, Point};
+use craft_core::id::{InstId, NetId, PinId};
+use craft_db::{PlaceStatus, Snapshot, Txn};
+use craft_kernel::Ctx;
 use sc_ctree::{Adopted, ClockSource, ClockTreeRecord, Obj, Role, Tree, TreeMeta, UserData};
 use sc_cts::codes::{
     BUFFER_MOVES, BUFFER_TOO_FAR, CLOCK_CELL_TOO_FAR, CLOCK_CELLS_HELD, INTERNAL, OVER_LIMIT,
     SELF_CHECK, USER_DATA_UNUSED, WINDOW_FELL_BACK,
 };
 use sc_cts::{CtsClusterKnobs, CtsKnobs, NodeKind};
-use sc_db::{PlaceStatus, Snapshot, Txn};
-use sc_kernel::Ctx;
 use sc_opt::NetRef;
 use sc_place::{ObjSrc, PlaceModel, Scope};
 use schemars::JsonSchema;
@@ -156,7 +156,7 @@ impl Command<Ctx> for CheckCmd {
         )
         .with_description(
             "Runs the checks of `cts.build` and changes nothing. Each finding is a coded diagnostic: an empty `cts.cells` (`CTS0001`), a name that is no cell (`CTS0002`), a cell that is no buffer (`CTS0003`) or is `dont_use` (`CTS0004`), no slew limit (`CTS0005`), a cell without a capacitance limit (`CTS0006`) or area (`CTS0007`), register clock pins on no clock tree (warning `CTS0008`), repeaters already on the trees that the build takes out (note `CTS0009`), a generated clock that gets its own tree (note `CTS0015`), a clock without a source (note `CTR0005`) or on an output port (note `CTR0009`), which has no tree, inverters that stay for the clock sense of their sinks (note `CTS0019`), buffers marked keep, which stay as gates (note `CTS0032`), no sink (`CTS0012`), a design with no register and no clock with a sink, which has no tree to build (note `CTS0018`), and the errors of the trace of the trees (`CTR` codes, as `cts.adopt` gives them). The note `CTS0010` gives the slew limit and its source, the clock wire and the straight-line delay and slew of each cell in its load, fitted to the timer's tables at the slew limit.\n\n\
-            The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the signal estimate. The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
+            The slew limit is the tighter of `cts.max_slew_ps` and the Liberty `max_transition` of the output pins of the cells (else the library `default_max_transition`). The clock wire is the unit RC of the timer's knobs: `wire.clock_*`, else the clock row of the kit with the resistance of the layers, else the signal estimate (note `TIM0463`). The cells are characterised on the Liberty tables whatever `timing.delay_calc` says. The metrics are `cts.check.errors`, `cts.check.sinks` and `cts.check.unclocked`.",
         )
         .with_examples(const { &[Example::script("Check a placed netlist before clock tree synthesis", cts_flow!("check", "cts.check"))] })
         .with_see_also(&["cts.build", "cts.adopt"])
@@ -165,7 +165,7 @@ impl Command<Ctx> for CheckCmd {
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018",
             "CTS0019", "CTS0032", "CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006",
-            "CTR0007", "CTR0008", "CTR0009", "CTR0010",
+            "CTR0007", "CTR0008", "CTR0009", "CTR0010", "TIM0463",
         ])
         .with_summary(&["cts.check.errors", "cts.check.sinks"])
         .with_facts(
@@ -212,7 +212,7 @@ fn buffer_moves(model: &PlaceModel, only: &[bool], pos: &[Point]) -> Vec<(Buffer
             let (from, to) = (model.objs.at[i], pos[i]);
             (
                 BufferMove {
-                    dist: sc_core::geom::manhattan(from, to),
+                    dist: craft_core::geom::manhattan(from, to),
                     obj: i,
                     from,
                     to,
@@ -254,7 +254,7 @@ impl Placed {
 /// clock cells go to the nearest free sites with no other cell moving (`Scope::Only`), the cells
 /// of `on_site` (already on their sites and kept) with them. A job error is not caught.
 pub(super) fn place_clock_cells(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     model: &PlaceModel,
     only: &[bool],
     keep: &[bool],
@@ -339,7 +339,7 @@ fn legal_or_why(
     p.logic = Some(
         (0..only.len())
             .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
-            .map(|i| sc_core::geom::manhattan(model.objs.at[i], p.pos[i]))
+            .map(|i| craft_core::geom::manhattan(model.objs.at[i], p.pos[i]))
             .collect(),
     );
     Ok(p)
@@ -348,7 +348,7 @@ fn legal_or_why(
 /// Whether `d` is the cancel or the budget of the job.
 fn is_job_error(d: &Diagnostic) -> bool {
     let c = d.code().as_str();
-    c == sc_kernel::codes::CANCELLED.as_str() || c == sc_kernel::codes::BUDGET.as_str()
+    c == craft_kernel::codes::CANCELLED.as_str() || c == craft_kernel::codes::BUDGET.as_str()
 }
 
 /// The value at rank `q` (0 to 1) of the sorted `v`, nearest rank; 0 for none.
@@ -368,7 +368,7 @@ fn rank(v: &[i64], q: f64) -> i64 {
 /// cells went to the nearest free sites (`CTS0020`, `CTS0021`). A move of at most `snap` (a row
 /// height) is the snap of a point to its site.
 fn check_clock_moves(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     moves: &[(BufferMove, Arc<str>)],
     logic: Option<&[i64]>,
     snap: i64,
@@ -614,7 +614,7 @@ impl Command<Ctx> for BuildCmd {
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
             "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0025",
             "CTS0028", "CTS0029", "CTS0030", "CTS0032", "CTS0033", "CTS0101", "PLC0605", "PLC0608", "CTR0001", "CTR0002", "CTR0003",
-            "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010",
+            "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010", "TIM0463",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -741,7 +741,7 @@ impl Command<Ctx> for BuildCmd {
             let start_planned = super::close::starts(&made, &parent, &planned, &none);
             let start_legal = super::close::starts(&made, &parent, &legal, &none);
             let stems =
-                sc_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], model));
+                craft_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], model));
             for (k, m) in made.iter().enumerate() {
                 let own: Vec<usize> = (0..m.sinks.len()).filter(|&s| !m.sinks[s].direct).collect();
                 let own = if own.is_empty() {
@@ -876,7 +876,7 @@ pub(super) fn root_slews(
     timer: &mut sc_timing::Timer,
     a: &Adopted,
     todo: &mut [super::commit::Job],
-    job: &sc_kernel::Job,
+    job: &craft_kernel::Job,
 ) -> Result<(), Diagnostic> {
     let trees = a.record.trees();
     let none = sc_timing::VertexId(u32::MAX);
@@ -922,7 +922,7 @@ pub(super) struct Edit<'a> {
     /// The model of the build.
     pub(super) model: &'a super::model::Timed<'a>,
     /// The objects `set_dont_touch` marks.
-    pub(super) marks: sc_db::dont_touch::DontTouch,
+    pub(super) marks: craft_db::dont_touch::DontTouch,
 }
 
 /// Where the committed buffers and the sinks landed: per tree of `made`, per built node, the
@@ -965,7 +965,7 @@ fn input_pin(t: &Txn<'_>, inst: InstId, cells: &Cells, cell: usize) -> Option<Pi
 /// move of legalisation.
 #[allow(clippy::too_many_lines, reason = "the steps of the edit in order")]
 fn edit(
-    env: &mut sc_kernel::Env,
+    env: &mut craft_kernel::Env,
     t: &mut Txn<'_>,
     e: &Edit<'_>,
 ) -> Result<(f64, Landed), Diagnostic> {
@@ -1029,7 +1029,7 @@ fn edit(
         &mut names,
         &plans,
         &[],
-        sc_db::InstOrigin::Netlist,
+        craft_db::InstOrigin::Netlist,
         &e.marks,
     )?;
     // Ports, and the buffers with their nets, in plan order.

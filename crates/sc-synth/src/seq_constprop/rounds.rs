@@ -3,7 +3,7 @@
 //! Module input bits and instance output bits start `Unset`; tops and kept modules show `X` at
 //! their ports in both directions. A module input bit is the meet over all instances of what the
 //! parents drive; an instance output is the callee's output bit. Every round, each dirty module
-//! (in parallel, `sc_kernel::try_map`) takes its port events into its kept [`ModState`] and runs
+//! (in parallel, `craft_kernel::try_map`) takes its port events into its kept [`ModState`] and runs
 //! only what they reach; the events of the next round are made after the round, from the states
 //! at its end, in module order (Jacobi: a round sees only the round before). A module is never
 //! run again from scratch. When nothing changes, every port that is still `Unset` becomes `X`
@@ -39,8 +39,8 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BInstId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BInstId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 
 use super::cone::{ModIndex, is_listed};
 use super::facts::Facts;
@@ -56,17 +56,17 @@ pub struct Options<'a> {
     pub measure: bool,
     /// Registers held at `X` (module, node), sorted: no candidates, so no claim rests on them.
     /// The prover runs the rounds again with the registers it dropped.
-    pub forced_regs: &'a [(sc_bit::BModuleId, NodeId)],
+    pub forced_regs: &'a [(craft_bit::BModuleId, NodeId)],
     /// Port bits delivered as `X` (module, output, position), sorted: no hypothesis rests on
     /// them. The prover runs the rounds again with the hypotheses it dropped.
-    pub forced_ports: &'a [(sc_bit::BModuleId, bool, u32)],
+    pub forced_ports: &'a [(craft_bit::BModuleId, bool, u32)],
 }
 
 /// A port bit that ended at a constant.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PortHyp {
     /// The module.
-    pub module: sc_bit::BModuleId,
+    pub module: craft_bit::BModuleId,
     /// An output bit (else an input bit).
     pub output: bool,
     /// The position among the input (or output) bits of the module, in port order.
@@ -120,7 +120,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn build_topo(ir: &BitIr, pos: &[usize], m: sc_bit::BModuleId) -> ModTopo {
+fn build_topo(ir: &BitIr, pos: &[usize], m: craft_bit::BModuleId) -> ModTopo {
     let mut ins = Vec::new();
     let mut outs = Vec::new();
     for p in ir.ports_of(m) {
@@ -177,7 +177,7 @@ fn build_topo(ir: &BitIr, pos: &[usize], m: sc_bit::BModuleId) -> ModTopo {
 }
 
 /// Whether a sync-reset register may need the step-0 cone in `m`.
-fn needs_cone(ir: &BitIr, facts: &Facts, m: sc_bit::BModuleId, idx: &ModIndex) -> bool {
+fn needs_cone(ir: &BitIr, facts: &Facts, m: craft_bit::BModuleId, idx: &ModIndex) -> bool {
     idx.nodes().iter().any(|&n| {
         if ir.node_kind(n) != NodeKind::Dff {
             return false;
@@ -213,7 +213,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
     for (p, m) in mods.iter().enumerate() {
         pos[m.index()] = p;
     }
-    let topo = sc_kernel::try_map(&mods, |_, &m| Ok(build_topo(ir, &pos, m)))?;
+    let topo = craft_kernel::try_map(&mods, |_, &m| Ok(build_topo(ir, &pos, m)))?;
     let mut callers: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     for (p, t) in topo.iter().enumerate() {
         for (ii, i) in t.insts.iter().enumerate() {
@@ -224,9 +224,9 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
     let fports = ForcedPorts::new(&mods, &topo, opts.forced_ports);
     // Phase 1: the indices, kept for the whole run.
     let idxs: Vec<Mutex<Option<ModIndex>>> =
-        sc_kernel::try_map(&mods, |_, &m| Ok(Mutex::new(Some(ModIndex::build(ir, m)))))?;
+        craft_kernel::try_map(&mods, |_, &m| Ok(Mutex::new(Some(ModIndex::build(ir, m)))))?;
     // Phase 2: the step-0 cone at the ports.
-    let needs = sc_kernel::try_map(&mods, |p, &m| {
+    let needs = craft_kernel::try_map(&mods, |p, &m| {
         Ok(lock(&idxs[p])
             .as_ref()
             .is_some_and(|idx| needs_cone(ir, facts, m, idx)))
@@ -270,14 +270,14 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
         }
         _ => Val::X,
     };
-    let forced_of = |m: sc_bit::BModuleId| -> Vec<NodeId> {
+    let forced_of = |m: craft_bit::BModuleId| -> Vec<NodeId> {
         opts.forced_regs
             .iter()
             .filter(|f| f.0 == m)
             .map(|f| f.1)
             .collect()
     };
-    let states: Vec<Mutex<ModState>> = sc_kernel::try_map(&mods, |p, &m| {
+    let states: Vec<Mutex<ModState>> = craft_kernel::try_map(&mods, |p, &m| {
         let idx = lock(&idxs[p])
             .take()
             .ok_or_else(|| Diagnostic::new(SYN0915, "the index of a module was taken twice"))?;
@@ -319,7 +319,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
         tally
             .dirty
             .push(u32::try_from(dirty.len()).unwrap_or(u32::MAX));
-        let ran = sc_kernel::try_map(&dirty, |_, &p| Ok(lock(&states[p]).run(ir)))?;
+        let ran = craft_kernel::try_map(&dirty, |_, &p| Ok(lock(&states[p]).run(ir)))?;
         // The first round delivers every module's outputs, also when nothing changed in it (a
         // constant output).
         let changed: Vec<usize> = dirty
@@ -354,7 +354,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
         .into_iter()
         .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
         .collect();
-    let claims = sc_kernel::try_map(&states, |_, st| Ok(st.summary(ir)))?;
+    let claims = craft_kernel::try_map(&states, |_, st| Ok(st.summary(ir)))?;
     tally.max_changes = states
         .iter()
         .map(|s| s.stats().max_changes)
@@ -398,7 +398,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
     let shared: Vec<usize> = (0..n)
         .filter(|&c| callers[c].len() >= 2 && !kept[c])
         .collect();
-    let counts = sc_kernel::try_map(&shared, |_, &c| {
+    let counts = craft_kernel::try_map(&shared, |_, &c| {
         let st = &states[c];
         let have: BTreeSet<NodeId> = claims[c].claims.iter().map(|x| x.0).collect();
         let bad: OnceCell<Vec<bool>> = OnceCell::new();
@@ -448,7 +448,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Di
 fn cone_ports(
     ir: &BitIr,
     facts: &Facts,
-    mods: &[sc_bit::BModuleId],
+    mods: &[craft_bit::BModuleId],
     topo: &[ModTopo],
     callers: &[Vec<(usize, usize)>],
     kept: &[bool],
@@ -460,7 +460,7 @@ fn cone_ports(
     while !dirty.is_empty() {
         let res = {
             let cone: &Cone = cone;
-            sc_kernel::try_map(&dirty, |_, &p| {
+            craft_kernel::try_map(&dirty, |_, &p| {
                 let g = lock(&idxs[p]);
                 let Some(idx) = g.as_ref() else {
                     return Ok((Vec::new(), Vec::new()));
@@ -519,9 +519,9 @@ struct ForcedPorts(Vec<(Vec<u32>, Vec<u32>)>);
 
 impl ForcedPorts {
     fn new(
-        mods: &[sc_bit::BModuleId],
+        mods: &[craft_bit::BModuleId],
         _topo: &[ModTopo],
-        list: &[(sc_bit::BModuleId, bool, u32)],
+        list: &[(craft_bit::BModuleId, bool, u32)],
     ) -> Self {
         let mut v = vec![(Vec::new(), Vec::new()); mods.len()];
         for &(m, output, k) in list {

@@ -34,11 +34,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_bit::{BModuleId, BitIr, NodeId, NodeKind};
+use craft_api::diag::{Diagnostic, Severity};
+use craft_bit::{BModuleId, BitIr, NodeId, NodeKind};
+use craft_db::DpRegionTable;
+use craft_kernel::Job;
 use sc_check::CheckOpts;
-use sc_db::DpRegionTable;
-use sc_kernel::Job;
 
 use super::apply::{HoudiniIn, houdini, substitute_checked};
 use super::facts::{Facts, HoldInputs};
@@ -93,7 +93,7 @@ pub(crate) fn hold_golden(
     gold: &mut BitIr,
     hint: &[(BModuleId, NodeId)],
     (hc, kept): (&HoldCheck<'_>, &[BModuleId]),
-    (regions, libs): (&DpRegionTable, Option<&sc_db::LibSet>),
+    (regions, libs): (&DpRegionTable, Option<&craft_db::LibSet>),
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<Held, Vec<Diagnostic>> {
@@ -107,7 +107,7 @@ pub(crate) fn hold_golden(
             ..Held::default()
         });
     }
-    let loops: Vec<Diagnostic> = sc_bit::verify_with(gold, regions, libs)
+    let loops: Vec<Diagnostic> = craft_bit::verify_with(gold, regions, libs)
         .diags
         .into_iter()
         .filter(|d| d.severity() == Severity::Error)

@@ -1,6 +1,6 @@
 //! The knobs of the routing estimate.
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `route.estimate`.
     pub struct RouteEstimateKnobs in "route.estimate" {
         /// Whether the rip-up pass tries Z shapes (one extra bend inside the box of a tree
@@ -64,7 +64,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `route.global`: rip-up and reroute by maze under negotiated congestion.
     pub struct RouteGlobalKnobs in "route.global" {
         /// The engine of rip-up and reroute: `maze` reroutes whole nets by 3D maze under negotiated
@@ -188,7 +188,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the maze search of `route.global`.
     pub struct RouteMazeKnobs in "route.maze" {
         /// The most nodes (GCells times layers) of the box of one maze search. A net whose
@@ -198,7 +198,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `route.pin_access`.
     pub struct RoutePinAccessKnobs in "route.pin_access" {
         /// The access points a pin needs before the search for points of lower classes stops.
@@ -221,7 +221,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of `route.detailed`. The prices are in cost units of one smallest track pitch of
     /// wire. Proposed: our own values, on the detailed routing page.
     pub struct RouteDetailedKnobs in "route.detailed" {

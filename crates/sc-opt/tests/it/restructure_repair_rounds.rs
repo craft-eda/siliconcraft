@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::Knobs as _;
+use craft_api::knob::Knobs as _;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::restructure::{RestructureFigures, RestructureOut};
 
@@ -214,11 +214,11 @@ fn the_defaults_of_the_limits_of_the_rounds_are_eight_and_six() {
     };
     assert_eq!(
         default("opt.restructure.rounds"),
-        sc_api::knob::KnobValue::Int(8)
+        craft_api::knob::KnobValue::Int(8)
     );
     assert_eq!(
         default("opt.restructure.repair_rounds"),
-        sc_api::knob::KnobValue::Int(6)
+        craft_api::knob::KnobValue::Int(6)
     );
 }
 
@@ -306,11 +306,11 @@ fn a_kept_block_is_one_group_of_the_journal() {
     assert!(
         last.ops
             .iter()
-            .any(|o| matches!(o, sc_db::Op::DeleteInst { .. }))
+            .any(|o| matches!(o, craft_db::Op::DeleteInst { .. }))
             && last
                 .ops
                 .iter()
-                .any(|o| matches!(o, sc_db::Op::AddInst { .. })),
+                .any(|o| matches!(o, craft_db::Op::AddInst { .. })),
         "{:?}",
         last.ops
     );
@@ -324,5 +324,5 @@ fn a_repair_round_rebuffers_by_default() {
         .into_iter()
         .find(|d| d.name == "opt.restructure.repair_rebuffer")
         .unwrap();
-    assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
+    assert_eq!(def.default, craft_api::knob::KnobValue::Bool(true));
 }

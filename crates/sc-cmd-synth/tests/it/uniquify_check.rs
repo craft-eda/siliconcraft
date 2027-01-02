@@ -3,9 +3,9 @@
 //! returned no mismatch would fail every test here.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use sc_db::MasterRef;
+use craft_db::MasterRef;
+use craft_pass::{Check, Mismatch, Pass};
 use sc_libbuild::netlist_text::NetlistText;
-use sc_pass::{Check, Mismatch, Pass};
 use sc_synth::{Uniquify, UniquifyFault, UniquifyRefinement, with_subject};
 
 const DESIGN: &str = "module leaf (a, y);\n  input a;\n  output y;\n  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));\nendmodule\nmodule top (a, b, x, y);\n  input a, b;\n  output x, y;\n  leaf u0 (.a(a), .y(x));\n  leaf u1 (.a(b), .y(y));\nendmodule\n";
@@ -21,7 +21,7 @@ fn netlist() -> NetlistText {
 
 /// Runs the pass with `fault` (the pass alone, not the runner), lets `edit` change the result,
 /// and gives what the check says.
-fn mismatches(fault: Option<UniquifyFault>, edit: impl FnOnce(&mut sc_db::Db)) -> Vec<Mismatch> {
+fn mismatches(fault: Option<UniquifyFault>, edit: impl FnOnce(&mut craft_db::Db)) -> Vec<Mismatch> {
     let mut net = netlist();
     with_subject(net.db_mut(), |subject| {
         let before = subject.clone();
@@ -46,17 +46,17 @@ fn whats(found: &[Mismatch]) -> Vec<(&str, &str)> {
 }
 
 /// Disconnects the first pin of instance `inst` of module `module`.
-fn cut_pin(db: &mut sc_db::Db, module: &str, inst: &str) {
+fn cut_pin(db: &mut craft_db::Db, module: &str, inst: &str) {
     let d = db.snapshot().design;
     let m = (0..d.modules.len())
-        .find(|&m| sc_core::names::NameLookup::name(&d, *d.modules.name.get(m)) == module)
+        .find(|&m| craft_core::names::NameLookup::name(&d, *d.modules.name.get(m)) == module)
         .unwrap();
     let i = (0..d.insts.len())
         .find(|&i| {
             *d.insts.alive.get(i) && d.insts.parent.get(i).raw() == m && d.inst_name(i) == inst
         })
         .unwrap();
-    let pin = d.pins_of(sc_core::id::InstId::new(i))[0];
+    let pin = d.pins_of(craft_core::id::InstId::new(i))[0];
     let mut t = db.begin();
     t.connect(pin, None).unwrap();
     let _ = t.commit("edit");
@@ -130,7 +130,7 @@ fn a_master_of_a_parent_that_points_elsewhere_is_a_structure_mismatch() {
         // Make `top/u0` an instance of the cell of `leaf/g0`.
         let master = *d.insts.master.get(lib);
         let mut t = db.begin();
-        t.set_master(sc_core::id::InstId::new(other), master)
+        t.set_master(craft_core::id::InstId::new(other), master)
             .unwrap();
         let _ = t.commit("edit");
     });

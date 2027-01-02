@@ -33,8 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use craft_db::Design;
 use rayon::prelude::*;
-use sc_db::Design;
 
 use crate::build::{Ln, Node, groups_of, halve, is_named, keep_overlay, quarter, rasterize, span};
 use crate::geometry::{Leaf, Shapes};

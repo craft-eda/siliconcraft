@@ -4,17 +4,17 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::{Fact, SYNTH_CONTRACTS};
-use sc_api::knob::KnobValues;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::{Fact, SYNTH_CONTRACTS};
+use craft_api::knob::KnobValues;
+use craft_cmd_base::BuildId;
+use craft_core::id::ModuleId;
+use craft_core::names::NameLookup;
+use craft_db::{Db, HIER, HierRecord, MasterRef, blocks};
+use craft_kernel::Ctx;
+use craft_word::WordIr;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
-use sc_core::id::ModuleId;
-use sc_core::names::NameLookup;
-use sc_db::{Db, HIER, HierRecord, MasterRef, blocks};
-use sc_kernel::Ctx;
 use sc_synth::{Tops, applied_in, blocks_in, propagate_port_constants, word_ids_of};
-use sc_word::WordIr;
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -37,7 +37,10 @@ fn knobs(reg: &Registry) -> KnobValues {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     // The tests run the self-checks (`run.self_check` is off by default).
-    knobs.insert("run.self_check".into(), sc_api::knob::KnobValue::Bool(true));
+    knobs.insert(
+        "run.self_check".into(),
+        craft_api::knob::KnobValue::Bool(true),
+    );
     knobs
 }
 
@@ -52,7 +55,7 @@ fn ctx_with(reg: &Registry, word: bool, db_modules: bool, uses: usize) -> Ctx {
         let top = t.add_module("top");
         for k in 0..uses {
             t.add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{k}"),
                 top,
                 MasterRef::Module(leaf),
@@ -86,7 +89,7 @@ fn names(c: &Ctx) -> Vec<String> {
 /// `leaf_x`, `leafy` (other definitions) and `top` that the design has as blocks.
 fn block_modules(c: &Ctx) -> Vec<String> {
     let snap = c.db.snapshot();
-    let mut ir = sc_bit::BitIr::new();
+    let mut ir = craft_bit::BitIr::new();
     ir.add_module("leaf");
     ir.add_module("leaf_1");
     ir.add_module("leaf_x");
@@ -111,10 +114,10 @@ fn leaf_id(c: &Ctx) -> ModuleId {
 }
 
 /// An edit inside `leaf`, which a guard refuses with `DB0021`.
-fn edit_leaf(c: &mut Ctx) -> Result<(), sc_db::DbError> {
+fn edit_leaf(c: &mut Ctx) -> Result<(), craft_db::DbError> {
     let leaf = leaf_id(c);
     let mut t = c.db.begin();
-    t.add_net(sc_db::ROOT_SCOPE, "w", leaf)?;
+    t.add_net(craft_db::ROOT_SCOPE, "w", leaf)?;
     let _ = t.commit("edit");
     Ok(())
 }
@@ -168,7 +171,7 @@ fn block_marks_every_parameter_set() {
     block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
     assert_eq!(block_modules(&c), ["leaf", "leaf_1"]);
     let snap = c.db.snapshot();
-    let mut ir = sc_bit::BitIr::new();
+    let mut ir = craft_bit::BitIr::new();
     ir.add_module("leaf");
     ir.add_module("leaf_1");
     ir.add_module("top");
@@ -187,7 +190,7 @@ fn a_copy_of_a_block_is_a_block() {
     let reg = registry();
     let mut c = ctx_with(&reg, false, true, 2);
     let mut t = c.db.begin();
-    sc_db::uniquify(&mut t).unwrap();
+    craft_db::uniquify(&mut t).unwrap();
     let _ = t.commit("uniquify");
     block(&reg, &mut c, json!({ "module": "leaf" })).unwrap();
     let snap = c.db.snapshot();
@@ -249,7 +252,7 @@ fn a_block_with_two_occurrences_guards_edits() {
     // The module above is not reached.
     let top = c.db.snapshot().design.top.unwrap();
     let mut t = c.db.begin();
-    t.add_net(sc_db::ROOT_SCOPE, "free", top).unwrap();
+    t.add_net(craft_db::ROOT_SCOPE, "free", top).unwrap();
 }
 
 /// After `uniquify` each copy of a block is a module with one occurrence: it is no longer
@@ -262,7 +265,7 @@ fn an_edit_inside_a_copy_after_uniquify_succeeds() {
     let e = edit_named(&mut c, "leaf").unwrap_err();
     assert_eq!(Diagnostic::from(e).code().as_str(), "DB0021");
     let mut t = c.db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    assert_eq!(craft_db::uniquify(&mut t).unwrap(), 1);
     let _ = t.commit("uniquify");
     let snap = c.db.snapshot();
     let h = snap.design.ext::<HierRecord>(&HIER).unwrap();
@@ -288,14 +291,14 @@ fn a_block_with_one_occurrence_can_be_edited() {
 }
 
 /// An edit of the module `name`: `DB0021` when a block with more than one occurrence guards it.
-fn edit_named(c: &mut Ctx, name: &str) -> Result<(), sc_db::DbError> {
+fn edit_named(c: &mut Ctx, name: &str) -> Result<(), craft_db::DbError> {
     let d = c.db.snapshot().design;
     let m = (0..d.modules.len())
         .find(|&m| d.name(*d.modules.name.get(m)) == name)
         .map(ModuleId::new)
         .unwrap();
     let mut t = c.db.begin();
-    t.add_net(sc_db::ROOT_SCOPE, "w", m)?;
+    t.add_net(craft_db::ROOT_SCOPE, "w", m)?;
     let _ = t.commit("edit");
     Ok(())
 }
@@ -310,7 +313,7 @@ fn two_parameter_sets_used_once_each_are_no_block_used_twice() {
     let top = c.db.snapshot().design.top.unwrap();
     let mut t = c.db.begin();
     let set = t.add_module("leaf_1");
-    t.add_inst(sc_db::ROOT_SCOPE, "v0", top, MasterRef::Module(set))
+    t.add_inst(craft_db::ROOT_SCOPE, "v0", top, MasterRef::Module(set))
         .unwrap();
     let rec = t
         .design()
@@ -325,7 +328,7 @@ fn two_parameter_sets_used_once_each_are_no_block_used_twice() {
     edit_named(&mut c, "leaf_1").unwrap();
     // The set used twice is a block used twice: its module is guarded, the other is not.
     let mut t = c.db.begin();
-    t.add_inst(sc_db::ROOT_SCOPE, "v1", top, MasterRef::Module(set))
+    t.add_inst(craft_db::ROOT_SCOPE, "v1", top, MasterRef::Module(set))
         .unwrap();
     let _ = t.commit("a second instance of the set");
     let e = edit_named(&mut c, "leaf_1").unwrap_err();
@@ -343,7 +346,7 @@ fn adding_a_second_instance_guards_the_block() {
     let leaf = leaf_id(&c);
     let mut t = c.db.begin();
     let second = t
-        .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(leaf))
+        .add_inst(craft_db::ROOT_SCOPE, "u1", top, MasterRef::Module(leaf))
         .unwrap();
     let _ = t.commit("second");
     let e = edit_leaf(&mut c).unwrap_err();
@@ -383,7 +386,7 @@ fn a_constant_on_a_block_input_stays_outside_the_block() {
         if marked {
             block(&reg, &mut c, json!({ "module": "child" })).unwrap();
         }
-        let mut ir = sc_bit::BitIr::new();
+        let mut ir = craft_bit::BitIr::new();
         let child = ir.add_module("child");
         let a = ir.add_input(child, "a", 0).unwrap();
         let de = ir.add_input(child, "de", 0).unwrap();
@@ -396,7 +399,7 @@ fn a_constant_on_a_block_input_stays_outside_the_block() {
                     top,
                     child,
                     &format!("u{k}"),
-                    &[sc_bit::Lit::FALSE, sc_bit::Lit::FALSE],
+                    &[craft_bit::Lit::FALSE, craft_bit::Lit::FALSE],
                 )
                 .unwrap();
             ir.add_output(top, &format!("r{k}"), 0, outs[0]).unwrap();
@@ -405,12 +408,12 @@ fn a_constant_on_a_block_input_stays_outside_the_block() {
         assert_eq!(kept.len(), usize::from(marked));
         let got = propagate_port_constants(&mut ir, sc_synth::Fixed::new(&[], &kept)).unwrap();
         assert_eq!(got.ports(), if marked { 0 } else { 2 }, "marked {marked}");
-        let folded = driver(&ir, child, "o1") == sc_bit::Lit::FALSE;
+        let folded = driver(&ir, child, "o1") == craft_bit::Lit::FALSE;
         assert_eq!(folded, !marked, "marked {marked}");
         assert_eq!(
             ir.ports_of(child)
                 .into_iter()
-                .filter(|&p| ir.port_info(p).dir == sc_bit::BitPortDir::In)
+                .filter(|&p| ir.port_info(p).dir == craft_bit::BitPortDir::In)
                 .count(),
             2,
             "marked {marked}"
@@ -418,12 +421,12 @@ fn a_constant_on_a_block_input_stays_outside_the_block() {
     }
 }
 
-fn driver(ir: &sc_bit::BitIr, m: sc_bit::BModuleId, name: &str) -> sc_bit::Lit {
+fn driver(ir: &craft_bit::BitIr, m: craft_bit::BModuleId, name: &str) -> craft_bit::Lit {
     ir.ports_of(m)
         .into_iter()
         .map(|p| ir.port_info(p))
-        .find(|p| p.dir == sc_bit::BitPortDir::Out && ir.str(p.name) == name)
-        .map(|p| sc_bit::Lit::from_raw(p.driver))
+        .find(|p| p.dir == craft_bit::BitPortDir::Out && ir.str(p.name) == name)
+        .map(|p| craft_bit::Lit::from_raw(p.driver))
         .unwrap()
 }
 

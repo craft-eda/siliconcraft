@@ -12,14 +12,14 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::ModuleId;
-use sc_core::names::NameLookup;
-use sc_db::block::BlockCopy;
-use sc_db::constraints::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::ModuleId;
+use craft_core::names::NameLookup;
+use craft_db::block::BlockCopy;
+use craft_db::constraints::{
     ClockSel, Cmd, GroupKind, MinMax, ObjSpec, PathClass, QueryKind, RiseFall, SetupHold, StartEnd,
 };
-use sc_db::{Db, HierRecord, MasterRef, PortDir};
+use craft_db::{Db, HierRecord, MasterRef, PortDir};
 use sc_timing::{BlockConstraints, Seeding, block_constraints};
 
 use crate::block_exchange::{
@@ -476,12 +476,12 @@ fn the_block_copy_has_the_clock_table_of_the_top() {
         &snap,
         &knobs(),
         &sc_timing::WireKnobs::default(),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         (false, Seeding::Ports(Arc::new(first))),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
-    b.update(&sc_kernel::Job::new(None)).unwrap();
+    b.update(&craft_kernel::Job::new(None)).unwrap();
     let v = b.vertex("rb/D").unwrap();
     assert!(b.slack(v, SC, sc_timing::El::Late).unwrap().is_some());
     // The same timer on the unchanged top is refused: its constraints name the top's ports.
@@ -501,9 +501,9 @@ fn seeded_on(copy: &BlockCopy, first: sc_timing::Boundary) -> Result<sc_timing::
         &snap,
         &knobs(),
         &sc_timing::WireKnobs::default(),
-        &sc_db::DesignPlacement::new(&snap),
+        &craft_db::DesignPlacement::new(&snap),
         (false, Seeding::Ports(Arc::new(first))),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )?;
     Ok(t)
 }
@@ -616,7 +616,7 @@ fn inverted_db() -> Db {
     let c = net(&mut t, top, "c");
     top_port(&mut t, top, "c", PortDir::Input, c);
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::Module(blk))
+        .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::Module(blk))
         .unwrap();
     let wires = [("clk", nclk), ("i", c), ("j", c)];
     for (p, n) in wires {
@@ -792,7 +792,7 @@ fn gated_db() -> Db {
         &[("A", clk), ("B", en), ("X", gated)],
     );
     let u = t
-        .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::Module(blk))
+        .add_inst(craft_db::ROOT_SCOPE, "b1", top, MasterRef::Module(blk))
         .unwrap();
     for (p, n) in [("clk", gated), ("i", en), ("j", en)] {
         let pin = t.add_pin(u, p).unwrap();
@@ -851,7 +851,7 @@ fn a_block_from_block_constraints_gives_the_flat_slacks() {
         &[&copy.db().snapshot()],
         (&k, &w),
         (SC, sc_timing::MAX_ROUNDS),
-        &sc_kernel::Job::new(None),
+        &craft_kernel::Job::new(None),
     )
     .unwrap_or_else(|d| panic!("{d:?}"));
     let mut flat = flat_timer(&top);

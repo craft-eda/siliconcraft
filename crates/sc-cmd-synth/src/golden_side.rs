@@ -4,16 +4,16 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs as _;
+use craft_kernel::Ctx;
+use craft_sat::SatKnobs;
+use craft_word::{WORD_GOLDEN, WordIr};
 use sc_check::CheckKnobs;
-use sc_kernel::Ctx;
-use sc_sat::SatKnobs;
 use sc_synth::TreeCounts;
 use sc_synth::codes::{SYN0110, SYN1116};
 use sc_synth::lower::prove::TreeProof;
 use sc_synth::{DontUse, GoldBase, GoldMode, HoldInputs, LowerOpts, MatchLib, golden_bit};
-use sc_word::{WORD_GOLDEN, WordIr};
 
 /// The frozen Word IR lowered with the constants of the instances propagated and every instance
 /// copied into one module (the instances of blocks stay), with the models of its flops for the

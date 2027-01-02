@@ -12,21 +12,21 @@ workspace = true
 # The assignment solver and the neighbour lists of the reorder, as in `sc-pins`, `sc-place` and `sc-cts`.
 pathfinding = "=4.16.0"
 rstar = "=0.13.0"
-sc-api = { path = "../sc-api" }
+craft-api = { path = "../craft-api" }
 sc-netlist-logic = { path = "../sc-netlist-logic" }
-sc-core = { path = "../sc-core" }
-sc-db = { path = "../sc-db" }
-sc-kernel = { path = "../sc-kernel" }
-sc-sat = { path = "../sc-sat" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-kernel = { path = "../craft-kernel" }
+craft-sat = { path = "../craft-sat" }
 sc-stil = { path = "../sc-stil" }
-sc-text = { path = "../sc-text" }
+craft-text = { path = "../craft-text" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
-# The record body encoding, as the clock tree record (exact version pinned in `sc-db` too).
+# The record body encoding, as the clock tree record (exact version pinned in `craft-db` too).
 postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
 
 [dev-dependencies]
-sc-db = { path = "../sc-db", features = ["testing"] }
+craft-db = { path = "../craft-db", features = ["testing"] }
 sc-replay = { path = "../sc-replay" }
 sc-stil = { path = "../sc-stil", features = ["testing"] }
 tempfile = "3.27.0"

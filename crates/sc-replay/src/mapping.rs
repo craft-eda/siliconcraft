@@ -1,7 +1,7 @@
 //! The pairing of the flops and ports of a netlist with the bits of a trace.
 //!
 //! One copy of the rule: the replay (`power.replay`) calls [`map_names`]. Flops are paired by the
-//! register name rule (`sc_core::reg_name`: `<element>_reg[bit]` against the name of the RTL
+//! register name rule (`craft_core::reg_name`: `<element>_reg[bit]` against the name of the RTL
 //! register) and, for an array register that the trace holds as one packed vector, by the layout
 //! of a packed array of IEEE 1800: element `e`, bit `b` of elements of `W` bits is bit
 //! `e * W + b`, the outer range descending (`[E-1:0]`). The netlist alone does not say that the
@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::reg_name::{self, Key};
+use craft_api::diag::Diagnostic;
+use craft_core::reg_name::{self, Key};
 
 use crate::codes::{
     RPL0001, RPL0025, RPL0026, RPL0027, RPL0028, RPL0029, RPL0030, RPL0031, RPL0032, RPL0033,
@@ -139,9 +139,9 @@ fn flop_key(inst: &str) -> Option<Key> {
     if !reg_name::is_flop_path(&inst) {
         return None;
     }
-    reg_name::split(&sc_core::hier_name::respell(
-        sc_core::hier_name::Form::Flat,
-        sc_core::hier_name::Form::Sdc('.'),
+    reg_name::split(&craft_core::hier_name::respell(
+        craft_core::hier_name::Form::Flat,
+        craft_core::hier_name::Form::Sdc('.'),
         &inst,
     ))
 }
@@ -407,7 +407,7 @@ fn match_ports(m: &mut Mapping, ports: &[String], bits: &[TraceBit]) {
 }
 
 /// A diagnostic of a class: the count and the first names, `None` for an empty class.
-fn class_diag(code: sc_api::diag::Code, c: &Class, what: &str) -> Option<Diagnostic> {
+fn class_diag(code: craft_api::diag::Code, c: &Class, what: &str) -> Option<Diagnostic> {
     (c.n > 0).then(|| {
         Diagnostic::new(
             code,

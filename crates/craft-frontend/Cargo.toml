@@ -1,0 +1,62 @@
+[package]
+autotests = false
+name = "craft-frontend"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sc-fake-slang"
+path = "src/bin/sc_fake_slang.rs"
+
+[[bin]]
+name = "sc-fake-ghdl"
+path = "src/bin/sc_fake_ghdl.rs"
+
+[features]
+testing = []
+
+[dependencies]
+craft-api = { path = "../craft-api" }
+craft-core = { path = "../craft-core" }
+craft-db = { path = "../craft-db" }
+craft-ghdl = { path = "../craft-ghdl" }
+craft-slang = { path = "../craft-slang" }
+craft-word = { path = "../craft-word" }
+craft-worker = { path = "../craft-worker" }
+rpds = "1.2.1"
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+blake3 = "1.8.7"
+proptest = "1.12.0"
+craft-alloc-probe = { path = "../craft-alloc-probe" }
+craft-frontend = { path = ".", features = ["testing"] }
+craft-kernel = { path = "../craft-kernel" }
+craft-word = { path = "../craft-word", features = ["testing"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Own process: counting global allocator.
+[[test]]
+name = "scaling_alloc"
+path = "tests/scaling_alloc.rs"
+
+# Own process: counting global allocator.
+[[test]]
+name = "oversized"
+path = "tests/oversized.rs"
+
+# Own process: process-global step counters (ROOT_STEPS, REFOLD_POPS).
+[[test]]
+name = "fold_scaling"
+path = "tests/fold_scaling.rs"

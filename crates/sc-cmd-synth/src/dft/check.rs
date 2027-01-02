@@ -6,16 +6,16 @@
 //! `scan_en` and `test_mode`. It counts every flop that is not scanned by
 //! class, and fails with the broken rules.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_core::id::PortId;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_core::id::PortId;
+use craft_kernel::Ctx;
+use craft_sat::SatKnobs;
+use craft_text::glob::Pattern;
 use sc_dft::codes::NO_TEST_PORT;
 use sc_dft::{RuleOpts, ScanRecord, TestConstants, UnscannedClass};
-use sc_kernel::Ctx;
-use sc_sat::SatKnobs;
 use sc_synth::{NoScanTwin, ScanMap};
-use sc_text::glob::Pattern;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +26,9 @@ use super::DftKnobs;
 const SCAN_ENABLE: &str = sc_dft::insert::DEFAULT_SCAN_ENABLE;
 const TEST_MODE: &str = sc_dft::insert::DEFAULT_TEST_MODE;
 
-use sc_kernel::fail;
+use craft_kernel::fail;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(CheckCmd));
 }
 
@@ -100,7 +100,7 @@ pub(crate) struct Checked {
 struct CheckCmd;
 
 /// The port of the top module called `name`.
-pub(super) fn top_port(d: &sc_db::Design, name: &str) -> Option<PortId> {
+pub(super) fn top_port(d: &craft_db::Design, name: &str) -> Option<PortId> {
     let top = d.top?;
     d.module_ports(top).into_iter().find_map(|p| {
         let (n, bit) = d.port_names(p);

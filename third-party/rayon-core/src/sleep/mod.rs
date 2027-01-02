@@ -321,9 +321,9 @@ impl Sleep {
 #[cfg(test)]
 mod allocation_tests {
     use super::Sleep;
-    use sc_alloc_probe::{
-        process::{self, Phase},
+    use craft_alloc_probe::{
         Counting,
+        process::{self, Phase},
     };
 
     #[global_allocator]

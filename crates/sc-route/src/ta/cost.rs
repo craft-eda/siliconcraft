@@ -13,8 +13,8 @@
 
 use std::collections::BTreeSet;
 
+use craft_kernel::sort_by_key;
 use sc_drc::{Class, Owner, Shape};
-use sc_kernel::sort_by_key;
 
 use crate::detailed::graph::TableGaps;
 
@@ -73,7 +73,7 @@ impl Bx {
     pub fn contains_pt(self, x: i32, y: i32) -> bool {
         self.x0 <= x && x <= self.x1 && self.y0 <= y && y <= self.y1
     }
-    pub fn from_rect(r: sc_core::geom::Rect) -> Bx {
+    pub fn from_rect(r: craft_core::geom::Rect) -> Bx {
         Bx {
             x0: r.lo.x,
             y0: r.lo.y,

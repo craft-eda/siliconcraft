@@ -1,0 +1,50 @@
+sc.word 1
+module "mem_unique" {
+  %0 = input "clk" : i1 loc "mem_unique.sv" 280..283
+  %1 = input "a" : i1 loc "mem_unique.sv" 308..309
+  %2 = input "b" : i1 loc "mem_unique.sv" 334..335
+  %3 = input "d" : i8 loc "mem_unique.sv" 360..361
+  %4 = input "raddr" : i2 loc "mem_unique.sv" 386..391
+  %5 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "mem_unique.sv" 496..505
+  %6 = memory "mem2[0:3][7:0]" : !array<4 x i8> loc "mem_unique.sv" 521..531
+  %7 = zext %4 : i34 loc "mem_unique.sv" 739..749
+  %8 = read_port %5, %7 : i8 loc "mem_unique.sv" 739..749
+  %9 = zext %4 : i34 loc "mem_unique.sv" 769..780
+  %10 = read_port %6, %9 : i8 loc "mem_unique.sv" 769..780
+  %11 = const 0x1 : i1 loc "mem_unique.sv" 584..588
+  %12 = icmp eq %11, %1 : i1 loc "mem_unique.sv" 571..714
+  %13 = icmp eq %11, %2 : i1 loc "mem_unique.sv" 571..714
+  %14 = or %12, %13 : i1 loc "mem_unique.sv" 571..714
+  %15 = not %14 : i1 loc "mem_unique.sv" 571..714
+  %16 = const 0x0 : i32 loc "mem_unique.sv" 605..616
+  %17 = const 0x0 : i32 loc "mem_unique.sv" 618..630
+  %18 = const 0x1 : i32 loc "mem_unique.sv" 659..671
+  %19 = not %3 : i8 loc "mem_unique.sv" 678..680
+  %20 = concat %15, %13, %12 : i3 loc "mem_unique.sv" 571..714
+  %21 = const 0x1 : i1 loc "mem_unique.sv" 571..714
+  %22 = const 0x1 : i1 loc "mem_unique.sv" 571..714
+  %23 = const 0x0 : i1 loc "mem_unique.sv" 571..714
+  %24 = onehot_mux %20, %21, %22, %23 : i1 loc "mem_unique.sv" 571..714
+  %25 = onehot_mux %20, %3, %19, %3 : i8 loc "mem_unique.sv" 571..714
+  %26 = and %13, %12 : i1 loc "mem_unique.sv" 571..714
+  %27 = or %12, %13 : i1 loc "mem_unique.sv" 571..714
+  %28 = and %15, %27 : i1 loc "mem_unique.sv" 571..714
+  %29 = or %26, %28 : i1 loc "mem_unique.sv" 571..714
+  %30 = undef : i8 loc "mem_unique.sv" 571..714
+  %31 = mux %29, %30, %3 : i8 loc "mem_unique.sv" 571..714
+  %32 = undef : i8 loc "mem_unique.sv" 571..714
+  %33 = mux %29, %32, %3 : i8 loc "mem_unique.sv" 571..714
+  %34 = undef : i8 loc "mem_unique.sv" 571..714
+  %35 = mux %29, %34, %3 : i8 loc "mem_unique.sv" 571..714
+  %36 = const 0xff : i8 loc "mem_unique.sv" 536..720
+  write_port %5, %0, %16, %12, %31, %36 prio 0 loc "mem_unique.sv" 536..720
+  %37 = const 0xff : i8 loc "mem_unique.sv" 536..720
+  write_port %6, %0, %17, %12, %33, %37 prio 0 loc "mem_unique.sv" 536..720
+  %38 = const 0xff : i8 loc "mem_unique.sv" 536..720
+  write_port %6, %0, %18, %13, %35, %38 prio 1 loc "mem_unique.sv" 536..720
+  %39 = mux %24, %25, %40 : i8 loc "mem_unique.sv" 536..720
+  %40 = reg "r[7:0]" %0, %39 : i8 loc "mem_unique.sv" 536..720
+  output "rdata" %8 loc "mem_unique.sv" 416..421
+  output "rdata2" %10 loc "mem_unique.sv" 446..452
+  output "r" %40 loc "mem_unique.sv" 477..478
+}

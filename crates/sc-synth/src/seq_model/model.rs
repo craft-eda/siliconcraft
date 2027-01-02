@@ -6,11 +6,11 @@
 //! free sources (their value is any value in every step), so a relation proved over them holds
 //! whatever they do.
 
-use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
+use craft_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
+use craft_kernel::map_range;
+use craft_logic::window::Marks;
+use craft_sat::{Circuit, Lit as SLit};
 use sc_check::LocalIndex;
-use sc_kernel::map_range;
-use sc_logic::window::Marks;
-use sc_sat::{Circuit, Lit as SLit};
 
 /// A literal by local number: `node << 1 | complemented`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -217,7 +217,7 @@ impl Model {
 
     /// Whether node `k` is an item of the evaluation order: a gate, or a flop with an
     /// asynchronous control (its visible output `q` depends on that control in the same step,
-    /// as in the sign-off model, `sc_equiv_model::seq::lower_async`).
+    /// as in the sign-off model, `craft_model::seq::lower_async`).
     pub(crate) fn is_item(&self, k: usize) -> bool {
         match self.kind[k] {
             Kind::And | Kind::Xor => true,
@@ -264,7 +264,8 @@ impl Model {
     )]
     fn topo_once(&mut self) -> Option<Option<usize>> {
         let n = self.kind.len();
-        let walked = sc_bit::post_order(n, |k| self.is_item(k), |g, i| Some(self.item_reads(g)[i]));
+        let walked =
+            craft_bit::post_order(n, |k| self.is_item(k), |g, i| Some(self.item_reads(g)[i]));
         let order = match walked {
             Ok(order) => order,
             Err(l) => {

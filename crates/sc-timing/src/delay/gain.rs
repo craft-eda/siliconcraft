@@ -32,10 +32,10 @@
 //! by the delay alone; in the tree regime the slew is the largest of the stage slew, the slew
 //! of the root and the table slew at the crossover load (`flop_arc`).
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::LibCellId;
-use sc_db::LibSet;
-use sc_db::library::{ArcKind, Master, Repeater};
+use craft_api::diag::Diagnostic;
+use craft_core::id::LibCellId;
+use craft_db::LibSet;
+use craft_db::library::{ArcKind, Master, Repeater};
 
 use super::nldm::{delay_args, lookup_vars, table_arc};
 use super::packed::{ArcRec, PackedLib};
@@ -44,7 +44,7 @@ use crate::codes::{GAIN_BUFFER, GAIN_BUFFER_CHOSEN};
 use crate::types::Rf;
 
 /// The most buffer stages of a tree; a gain above `h^MAX_STAGES` gets this many.
-pub const MAX_STAGES: u32 = sc_db::library::MAX_TREE_STAGES;
+pub const MAX_STAGES: u32 = craft_db::library::MAX_TREE_STAGES;
 
 /// One stage of the reference buffer at the target gain, for one output edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +78,7 @@ impl GainModel {
     /// gives the whole number.
     #[must_use]
     pub fn buffer_stages(&self, h_raw: f64) -> u32 {
-        sc_db::library::ideal_tree_stages(h_raw, self.target)
+        craft_db::library::ideal_tree_stages(h_raw, self.target)
     }
 }
 
@@ -368,7 +368,7 @@ impl Gain {
 
 /// The input slew that the output slew plane of `fit` reads: `in_slew` clipped to the sampled
 /// range of the delay fit, which the transition samples share.
-pub(super) fn slew_input(fit: &sc_db::library::Fit, in_slew: f64) -> f64 {
+pub(super) fn slew_input(fit: &craft_db::library::Fit, in_slew: f64) -> f64 {
     fit.clip_slew(in_slew)
 }
 
@@ -461,7 +461,7 @@ impl DelayCalc for Gain {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
-    use sc_db::library::{FnVar, Function, MasterPin, PinDirection, Sense, TableVar};
+    use craft_db::library::{FnVar, Function, MasterPin, PinDirection, Sense, TableVar};
 
     use super::super::testlib::{a_y, arc, constant, fit, fitted, master, nldm, one, pin, table};
     use super::super::{DelayMode, calc};

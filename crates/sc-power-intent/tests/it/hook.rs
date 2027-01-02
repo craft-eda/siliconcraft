@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use sc_api::diag::Severity;
-use sc_core::hier_name::{Form, HierPath};
-use sc_core::id::InstId;
-use sc_db::Db;
+use craft_api::diag::Severity;
+use craft_core::hier_name::{Form, HierPath};
+use craft_core::id::InstId;
+use craft_db::Db;
 use sc_power_intent::{DesignViewOf, FolderFiles, PowerIntent, read_upf};
 use sc_upf::intent::AttrTarget;
 use sc_upf::{DesignView, Intent, ObjectKind, ReadOpts};
@@ -70,7 +70,7 @@ fn domain_elements_resolve_after_uniquify() {
     let (mut db, _dir, f) = with_record();
     let before = record(&db);
     let mut t = db.begin();
-    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    assert_eq!(craft_db::uniquify(&mut t).unwrap(), 1);
     let notes = t.commit("uniquify").notes;
     // One note: the model attributes went to the copy. No name was lost.
     assert_eq!(notes.len(), 1, "{notes:#?}");
@@ -129,8 +129,8 @@ fn domain_elements_resolve_after_flatten() {
     let before = record(&db);
     let mut t = db.begin();
     // `blk` stays a cell of the flat view: the instance below a kept instance.
-    sc_db::set_block(&mut t, "blk").unwrap();
-    let flat = sc_db::flatten(&mut t).unwrap();
+    craft_db::set_block(&mut t, "blk").unwrap();
+    let flat = craft_db::flatten(&mut t).unwrap();
     assert!(flat.scopes >= 3, "{flat:?}");
     assert_eq!(flat.kept, 1);
     let notes = t.commit("design.flatten").notes;
@@ -143,7 +143,7 @@ fn domain_elements_resolve_after_flatten() {
     // The design is flat now: no module net `a` or `m0/a` is left in the top module, and the
     // instances are named by path.
     let names: Vec<std::borrow::Cow<'_, str>> = (0..d.nets.len())
-        .filter(|&n| d.nets.is_alive(sc_core::id::NetId::new(n)))
+        .filter(|&n| d.nets.is_alive(craft_core::id::NetId::new(n)))
         .map(|n| d.net_name(n))
         .collect();
     assert!(!names.iter().any(|n| n == "m0/a"), "{names:?}");
@@ -198,7 +198,7 @@ fn a_name_flatten_cannot_follow_is_an_error() {
         .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "c0")
         .unwrap();
     t.delete_inst(c0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let notes = t.commit("design.flatten").notes;
     assert_eq!(notes.len(), 1, "{notes:#?}");
     assert_eq!(notes[0].code().as_str(), "PWI0004");
@@ -222,7 +222,7 @@ fn a_scope_that_is_gone_names_the_scope() {
         .find(|&i| d.insts.is_alive(i) && d.inst_name(i) == "l0")
         .unwrap();
     t.delete_inst(l0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let notes = t.commit("design.flatten").notes;
     let msgs: Vec<&str> = notes.iter().map(|n| n.message.as_str()).collect();
     assert!(
@@ -241,12 +241,12 @@ fn a_commit_that_leaves_the_hierarchy_alone_does_nothing() {
     let mut t = db.begin();
     t.add_module("spare");
     let notes = t.commit("other").notes;
-    assert_eq!(notes, [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes, [] as [craft_api::diag::Diagnostic; 0]);
     assert_eq!(record(&db), before);
 }
 
 /// The id of the instance `name` (the first live one).
-fn inst_named(t: &sc_db::Txn<'_>, name: &str) -> InstId {
+fn inst_named(t: &craft_db::Txn<'_>, name: &str) -> InstId {
     let d = t.design();
     (0..d.insts.len())
         .map(InstId::new)
@@ -273,7 +273,7 @@ fn a_pin_path_lost_through_flatten_is_named() {
     let mut t = db.begin();
     let c0 = inst_named(&t, "c0");
     t.delete_inst(c0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let notes = t.commit("design.flatten").notes;
     let msgs: Vec<&str> = notes.iter().map(|n| n.message.as_str()).collect();
     assert_eq!(
@@ -287,10 +287,10 @@ fn a_pin_path_lost_through_flatten_is_named() {
 fn a_pin_path_survives_flatten() {
     let mut db = with_pin_record();
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     assert_eq!(
         t.commit("design.flatten").notes,
-        [] as [sc_api::diag::Diagnostic; 0]
+        [] as [craft_api::diag::Diagnostic; 0]
     );
 }
 
@@ -301,7 +301,7 @@ fn the_check_before_flatten_refuses_a_lost_name() {
     let mut t = db.begin();
     let c0 = inst_named(&t, "c0");
     t.delete_inst(c0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let e = sc_power_intent::check_change(&before.design, t.design()).unwrap_err();
     assert_eq!(e.code().as_str(), "PWI0013");
     assert_eq!(e.severity(), Severity::Error);
@@ -318,7 +318,7 @@ fn the_check_lists_the_first_names_and_the_count() {
     let mut t = db.begin();
     let l0 = inst_named(&t, "l0");
     t.delete_inst(l0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let e = sc_power_intent::check_change(&before.design, t.design()).unwrap_err();
     assert_eq!(e.code().as_str(), "PWI0013");
     assert!(
@@ -333,10 +333,10 @@ fn the_check_before_a_change_that_loses_nothing_passes() {
     let (mut db, _dir, _f) = with_record();
     let before = db.snapshot();
     let mut t = db.begin();
-    sc_db::uniquify(&mut t).unwrap();
+    craft_db::uniquify(&mut t).unwrap();
     sc_power_intent::check_change(&before.design, t.design()).unwrap();
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     sc_power_intent::check_change(&before.design, t.design()).unwrap();
     // A design without a record is not checked.
     let mut plain = world();
@@ -344,14 +344,14 @@ fn the_check_before_a_change_that_loses_nothing_passes() {
     let mut t = plain.begin();
     let c0 = inst_named(&t, "c0");
     t.delete_inst(c0).unwrap();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     sc_power_intent::check_change(&before.design, t.design()).unwrap();
 }
 
 /// The record of the scopes of an inlined body: no port, pin, net or bus, as the stage `map`
 /// writes it for a body with a scope tree (the scopes are rows of the scope table).
-fn scopes_only(rec: &sc_db::HierRecord) -> sc_db::HierRecord {
-    let b = sc_db::hierarchy::TreeBuilder {
+fn scopes_only(rec: &craft_db::HierRecord) -> craft_db::HierRecord {
+    let b = craft_db::hierarchy::TreeBuilder {
         rooted: true,
         ..Default::default()
     };
@@ -366,19 +366,19 @@ fn scopes_only(rec: &sc_db::HierRecord) -> sc_db::HierRecord {
 fn a_record_of_scopes_only_keeps_the_names_under_a_scope() {
     let (mut db, _dir, _f) = with_record();
     let mut t = db.begin();
-    sc_db::flatten(&mut t).unwrap();
+    craft_db::flatten(&mut t).unwrap();
     let _ = t.commit("design.flatten");
     let full = db
         .snapshot()
         .design
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
+        .ext::<craft_db::HierRecord>(&craft_db::HIER)
         .unwrap()
         .clone();
     assert_ne!(full.nets().len(), 0);
     let mut t = db.begin();
     t.set_extension(Arc::new(scopes_only(&full))).unwrap();
     let notes = t.commit("map").notes;
-    assert_eq!(notes, [] as [sc_api::diag::Diagnostic; 0]);
+    assert_eq!(notes, [] as [craft_api::diag::Diagnostic; 0]);
     let snap = db.snapshot();
     let d = &snap.design;
     let libs = d.libs.clone().unwrap();

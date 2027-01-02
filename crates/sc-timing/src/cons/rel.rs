@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_db::constraints::{ObjSpec, Query, SrcSpan};
-use sc_text::glob::Pattern;
+use craft_api::diag::Diagnostic;
+use craft_db::constraints::{ObjSpec, Query, SrcSpan};
+use craft_text::glob::Pattern;
 
 use super::Cx;
 use super::fault::fault;
@@ -15,11 +15,11 @@ use super::query::{HierUse, Obj, Want};
 use super::topo::{self, FilterError, ObjAttrs, direction, holds, parse_filter};
 use crate::codes::{CONNECTIVITY_REQUIRED, FILTER_ATTRIBUTE, FILTER_DEPTH, FILTER_SYNTAX};
 use crate::source::{ObjRef, ObjectIndex};
-use sc_api::diag::Code;
+use craft_api::diag::Code;
 
 /// Objects a filter is judged on at a time in one task: a task is of the order of a millisecond,
 /// and the cut never depends on the thread count.
-const FILTER_CHUNK: usize = sc_kernel::GRAIN;
+const FILTER_CHUNK: usize = craft_kernel::GRAIN;
 
 /// The filters of this process that were judged in chunks, for the tests.
 #[cfg(test)]
@@ -273,7 +273,7 @@ impl Cx<'_> {
         let remaining = std::sync::atomic::AtomicU64::new(self.budget);
         let stop = std::sync::atomic::AtomicBool::new(false);
         let unbounded = fault!(ChunksUnbounded) || fault!(ChunksIgnoreBudget);
-        let parts: Vec<Option<(Vec<Obj>, u64)>> = sc_kernel::map_range(chunks, |c| {
+        let parts: Vec<Option<(Vec<Obj>, u64)>> = craft_kernel::map_range(chunks, |c| {
             use std::sync::atomic::Ordering::Relaxed;
             let mut spent = 0_u64;
             let mut kept = Vec::new();

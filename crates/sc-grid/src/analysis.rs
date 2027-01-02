@@ -1,5 +1,5 @@
 //! A congestion estimator as an analysis of the pass contract: [`CongestionAnalysis`] puts a
-//! provider of `sc-grid` on the typed store of `sc_kernel::Analyses`.
+//! provider of `sc-grid` on the typed store of `craft_kernel::Analyses`.
 //!
 //! The key. The scope is what the host names (the provider id, the grid and layers of the step), the knobs are the knob
 //! values the host reads, the input files are the ones the host declares ([`Host::inputs`]);
@@ -28,12 +28,12 @@
 use std::fmt::Debug;
 use std::path::PathBuf;
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValues;
-use sc_core::id::{Epoch, InstId, NetId};
-use sc_db::Db;
-use sc_db::journal::Dirty;
-use sc_kernel::{Analysis, Env, Job, Refresh, Rollback};
+use craft_api::diag::Diagnostic;
+use craft_api::knob::KnobValues;
+use craft_core::id::{Epoch, InstId, NetId};
+use craft_db::Db;
+use craft_db::journal::Dirty;
+use craft_kernel::{Analysis, Env, Job, Refresh, Rollback};
 
 use crate::congestion::{Changed, CongestionEstimator, DemandView, DirtySet, PlacedView};
 use crate::resource::ResourceModel;
@@ -96,7 +96,7 @@ pub trait SourceFactory: Send + Sync + 'static {
     ///
     /// # Errors
     /// What the reading reports, a spent budget or a cancel.
-    fn open(snap: &sc_db::Snapshot, job: &Job) -> Result<Opened<Self::Extra>, Diagnostic>;
+    fn open(snap: &craft_db::Snapshot, job: &Job) -> Result<Opened<Self::Extra>, Diagnostic>;
 }
 
 /// The registrar of one provider: the crate that knows the database and the kit gives a marker
@@ -339,7 +339,7 @@ impl<H: Host> Analysis for CongestionAnalysis<H> {
         self.at
     }
 
-    fn current(&self, snap: &sc_db::Snapshot) -> bool {
+    fn current(&self, snap: &craft_db::Snapshot) -> bool {
         !self.off && self.at == snap.epoch
     }
 

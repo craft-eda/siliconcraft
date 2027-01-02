@@ -12712,6 +12712,124 @@ unit = ""
 digits = 0
 better = "none"
 
+[[metric]]
+key = "extract.model.coupling_ff"
+stage = "routing"
+label = "extract with a model: coupling to other nets in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.length_um"
+stage = "routing"
+label = "extract with a model: wire length in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.no_cap_um"
+stage = "routing"
+label = "extract with a model: wire without a capacitance in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.no_res_um"
+stage = "routing"
+label = "extract with a model: wire with the resistance of the library in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.too_small_nets"
+stage = "routing"
+label = "extract with a model: nets whose total is too small because something has no value"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.no_cap_ends"
+stage = "routing"
+label = "extract with a model: ends of wires without a capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.no_ahead_ends"
+stage = "routing"
+label = "extract with a model: ends of wires taken as if nothing were ahead of them"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.no_past_ends"
+stage = "routing"
+label = "extract with a model: ends of neighbours that act only as far as they are drawn"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.no_length_ends"
+stage = "routing"
+label = "extract with a model: ends of metal taken as they are drawn"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.no_cap_cuts"
+stage = "routing"
+label = "extract with a model: vias whose cuts have no capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract.model.other_pin_cuts"
+stage = "routing"
+label = "extract with a model: vias whose cuts have the capacitance for a pin of another length"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.nearest_size"
+stage = "routing"
+label = "extract with a model: layers next to metal of a size that the model does not have"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.nearest_size.*.below_um"
+stage = "routing"
+label = "extract with a model: wire above metal of a size that the model does not have in um, by layer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract.model.nearest_size.*.above_um"
+stage = "routing"
+label = "extract with a model: wire below metal of a size that the model does not have in um, by layer"
+unit = ""
+digits = 0
+better = "none"
+
 
 [[metric]]
 key = "antenna.layers.*.violations"
@@ -20222,6 +20340,124 @@ better = "none"
 key = "extract_pre_antenna.ground_ff"
 stage = "routing"
 label = "extract: capacitance to ground in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.coupling_ff"
+stage = "routing"
+label = "extract with a model: coupling to other nets in fF"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.length_um"
+stage = "routing"
+label = "extract with a model: wire length in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.no_cap_um"
+stage = "routing"
+label = "extract with a model: wire without a capacitance in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.no_res_um"
+stage = "routing"
+label = "extract with a model: wire with the resistance of the library in um"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.too_small_nets"
+stage = "routing"
+label = "extract with a model: nets whose total is too small because something has no value"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.no_cap_ends"
+stage = "routing"
+label = "extract with a model: ends of wires without a capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.no_ahead_ends"
+stage = "routing"
+label = "extract with a model: ends of wires taken as if nothing were ahead of them"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.no_past_ends"
+stage = "routing"
+label = "extract with a model: ends of neighbours that act only as far as they are drawn"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.no_length_ends"
+stage = "routing"
+label = "extract with a model: ends of metal taken as they are drawn"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.no_cap_cuts"
+stage = "routing"
+label = "extract with a model: vias whose cuts have no capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "extract_pre_antenna.model.other_pin_cuts"
+stage = "routing"
+label = "extract with a model: vias whose cuts have the capacitance for a pin of another length"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.nearest_size"
+stage = "routing"
+label = "extract with a model: layers next to metal of a size that the model does not have"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.nearest_size.*.below_um"
+stage = "routing"
+label = "extract with a model: wire above metal of a size that the model does not have in um, by layer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.model.nearest_size.*.above_um"
+stage = "routing"
+label = "extract with a model: wire below metal of a size that the model does not have in um, by layer"
 unit = ""
 digits = 0
 better = "none"

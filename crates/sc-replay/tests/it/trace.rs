@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use craft_wave::Wave;
 use sc_replay::{bit_toggles, map_names, read_trace};
-use sc_wave::Wave;
 
 /// A trace of the reset and one register: `q[1]` rises at 5 ns, before the release of the
 /// reset (95 ns), `q[0]` after it, and `r` rises once before it and never after.

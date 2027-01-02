@@ -43,10 +43,10 @@
 
 use std::sync::Arc;
 
+use craft_api::diag::Diagnostic;
+use craft_kernel::for_chunks_mut;
 use rustfft::num_complex::Complex64;
 use rustfft::{Fft, FftDirection, FftPlannerScalar};
-use sc_api::diag::Diagnostic;
-use sc_kernel::for_chunks_mut;
 
 use crate::codes::BAD_BINS;
 
@@ -239,7 +239,7 @@ fn transpose(src: &[f64], dst: &mut [f64], m: usize) {
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)] // small sizes, math names
 mod tests {
     use super::*;
-    use sc_kernel::{Rng, TaskKey, run_at};
+    use craft_kernel::{Rng, TaskKey, run_at};
 
     const PI: f64 = std::f64::consts::PI;
 

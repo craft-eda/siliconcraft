@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 
 use common::{opts, registry_with};
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
-use sc_api::diag::Diagnostic;
+use craft_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::run::{Invocation, execute};
 use sc_app::session::RunReport;
-use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -39,7 +39,7 @@ struct BundleParams {
 
 fn size(path: &str) -> Result<u64, Diagnostic> {
     let bytes = std::fs::read(path)
-        .map_err(|e| Diagnostic::new(sc_format::IO0002, format!("cannot read `{path}`: {e}")))?;
+        .map_err(|e| Diagnostic::new(craft_format::IO0002, format!("cannot read `{path}`: {e}")))?;
     Ok(u64::try_from(bytes.len()).unwrap())
 }
 
@@ -110,7 +110,10 @@ impl Command<Ctx> for Make {
     fn run(&self, _: &mut Ctx, p: MakeParams) -> Result<(), Diagnostic> {
         for d in &p.dumps {
             std::fs::write(&d.path, b"made").map_err(|e| {
-                Diagnostic::new(sc_format::IO0002, format!("cannot write `{}`: {e}", d.path))
+                Diagnostic::new(
+                    craft_format::IO0002,
+                    format!("cannot write `{}`: {e}", d.path),
+                )
             })?;
         }
         Ok(())

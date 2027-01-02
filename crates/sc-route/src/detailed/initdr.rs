@@ -33,10 +33,10 @@
     reason = "the notation of the guide: layers, columns, rows; cell indexes are 16 bits"
 )]
 
+use craft_core::dsu::Dsu;
+use craft_core::geom::{Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
-use sc_core::dsu::Dsu;
-use sc_core::geom::{Point, Rect};
 
 use super::graph::Kit;
 use super::prep::{NetGuide, cell_of};
@@ -101,7 +101,7 @@ impl ClipMap {
 /// The nets of each clip: the nets with a guide cell or a pin in it, by net index, sorted.
 pub(super) fn members(guides: &[NetGuide], map: &ClipMap, clips: usize) -> Vec<Vec<u32>> {
     let chunks = guides.len().div_ceil(GRAIN);
-    let parts: Vec<Vec<(u32, u32)>> = sc_kernel::map_range(chunks, |c| {
+    let parts: Vec<Vec<(u32, u32)>> = craft_kernel::map_range(chunks, |c| {
         let (s, e) = (c * GRAIN, ((c + 1) * GRAIN).min(guides.len()));
         let mut v: Vec<(u32, u32)> = Vec::new();
         for (n, g) in guides[s..e].iter().enumerate() {
@@ -463,8 +463,8 @@ pub(super) fn sub_nets(kit: &Kit<'_>, n: &NetIn<'_>, win: &RWin) -> Vec<SubNet> 
 
 #[cfg(test)]
 mod tests {
-    use sc_core::geom::{Point, Rect};
-    use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
+    use craft_core::geom::{Point, Rect};
+    use craft_db::library::{Direction, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
 
     use super::super::graph::{Kit, LayerInfo, PairVia};

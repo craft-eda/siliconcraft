@@ -15,10 +15,10 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_kernel::{Env, Job};
 use sc_check::CheckOpts;
-use sc_kernel::{Env, Job};
 
 use super::SeqConstprop;
 use super::facts::HoldInputs;
@@ -29,7 +29,7 @@ use crate::dce::BitSubject;
 use crate::specialise::{
     Fixed, PinKeep, Propagated, check_propagation, propagate_port_constants_keeping,
 };
-use sc_pass::{Check, Mismatch};
+use craft_pass::{Check, Mismatch};
 
 /// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
 /// across the modules. Returns the Bit IR after the substitution alone (the reference of the
@@ -189,11 +189,11 @@ pub(crate) fn substitute_checked(
 /// recursion (`BIT0103`, `BIT0111`). It runs whatever `run.self_check` says, as it does for the
 /// golden side of `synth.check`.
 fn loop_filter(subject: &BitSubject) -> Result<(), Diagnostic> {
-    let found = sc_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref())
+    let found = craft_bit::verify_with(&subject.ir, &subject.regions, subject.libs.as_deref())
         .diags
         .into_iter()
         .find(|d| {
-            d.severity() == sc_api::diag::Severity::Error
+            d.severity() == craft_api::diag::Severity::Error
                 && matches!(d.code().as_str(), "BIT0103" | "BIT0111")
         });
     found.map_or(Ok(()), Err)

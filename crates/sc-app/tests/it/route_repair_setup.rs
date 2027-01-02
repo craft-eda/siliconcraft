@@ -8,8 +8,8 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sc_api::knob::KnobValue;
-use sc_kernel::Ctx;
+use craft_api::knob::KnobValue;
+use craft_kernel::Ctx;
 use serde_json::{Value, json};
 
 use crate::synth_check::{call, ctx, emitted, registry};
@@ -98,7 +98,7 @@ fn rules() -> String {
 }
 
 fn repair(reg: &sc_app::Registry, c: &mut Ctx, threads: usize) -> Value {
-    sc_kernel::run_at(threads, || {
+    craft_kernel::run_at(threads, || {
         call(
             reg,
             c,

@@ -1,0 +1,269 @@
+sc.word 1
+module "mem_chain" {
+  %0 = input "clk" : i1 loc "mem_chain.sv" 174..177
+  %1 = input "sel" : i6 loc "mem_chain.sv" 202..205
+  %2 = input "d" : i8 loc "mem_chain.sv" 230..231
+  %3 = input "raddr" : i2 loc "mem_chain.sv" 256..261
+  %4 = memory "mem[0:3][7:0]" : !array<4 x i8> loc "mem_chain.sv" 309..318
+  %5 = zext %3 : i34 loc "mem_chain.sv" 1790..1800
+  %6 = read_port %4, %5 : i8 loc "mem_chain.sv" 1790..1800
+  %7 = const 0x0 : i6 loc "mem_chain.sv" 369..373
+  %8 = icmp eq %1, %7 : i1 loc "mem_chain.sv" 362..373
+  %9 = not %8 : i1 loc "mem_chain.sv" 358..1765
+  %10 = const 0x0 : i32 loc "mem_chain.sv" 375..386
+  %11 = const 0x1 : i6 loc "mem_chain.sv" 412..416
+  %12 = icmp eq %1, %11 : i1 loc "mem_chain.sv" 405..416
+  %13 = and %9, %12 : i1 loc "mem_chain.sv" 401..1765
+  %14 = not %12 : i1 loc "mem_chain.sv" 401..1765
+  %15 = and %9, %14 : i1 loc "mem_chain.sv" 401..1765
+  %16 = const 0x1 : i32 loc "mem_chain.sv" 418..429
+  %17 = const 0x2 : i6 loc "mem_chain.sv" 455..459
+  %18 = icmp eq %1, %17 : i1 loc "mem_chain.sv" 448..459
+  %19 = and %15, %18 : i1 loc "mem_chain.sv" 444..1765
+  %20 = not %18 : i1 loc "mem_chain.sv" 444..1765
+  %21 = and %15, %20 : i1 loc "mem_chain.sv" 444..1765
+  %22 = const 0x2 : i32 loc "mem_chain.sv" 461..472
+  %23 = const 0x3 : i6 loc "mem_chain.sv" 498..502
+  %24 = icmp eq %1, %23 : i1 loc "mem_chain.sv" 491..502
+  %25 = and %21, %24 : i1 loc "mem_chain.sv" 487..1765
+  %26 = not %24 : i1 loc "mem_chain.sv" 487..1765
+  %27 = and %21, %26 : i1 loc "mem_chain.sv" 487..1765
+  %28 = const 0x3 : i32 loc "mem_chain.sv" 504..515
+  %29 = const 0x4 : i6 loc "mem_chain.sv" 541..545
+  %30 = icmp eq %1, %29 : i1 loc "mem_chain.sv" 534..545
+  %31 = and %27, %30 : i1 loc "mem_chain.sv" 530..1765
+  %32 = not %30 : i1 loc "mem_chain.sv" 530..1765
+  %33 = and %27, %32 : i1 loc "mem_chain.sv" 530..1765
+  %34 = const 0x0 : i32 loc "mem_chain.sv" 547..558
+  %35 = const 0x5 : i6 loc "mem_chain.sv" 584..588
+  %36 = icmp eq %1, %35 : i1 loc "mem_chain.sv" 577..588
+  %37 = and %33, %36 : i1 loc "mem_chain.sv" 573..1765
+  %38 = not %36 : i1 loc "mem_chain.sv" 573..1765
+  %39 = and %33, %38 : i1 loc "mem_chain.sv" 573..1765
+  %40 = const 0x1 : i32 loc "mem_chain.sv" 590..601
+  %41 = const 0x6 : i6 loc "mem_chain.sv" 627..631
+  %42 = icmp eq %1, %41 : i1 loc "mem_chain.sv" 620..631
+  %43 = and %39, %42 : i1 loc "mem_chain.sv" 616..1765
+  %44 = not %42 : i1 loc "mem_chain.sv" 616..1765
+  %45 = and %39, %44 : i1 loc "mem_chain.sv" 616..1765
+  %46 = const 0x2 : i32 loc "mem_chain.sv" 633..644
+  %47 = const 0x7 : i6 loc "mem_chain.sv" 670..674
+  %48 = icmp eq %1, %47 : i1 loc "mem_chain.sv" 663..674
+  %49 = and %45, %48 : i1 loc "mem_chain.sv" 659..1765
+  %50 = not %48 : i1 loc "mem_chain.sv" 659..1765
+  %51 = and %45, %50 : i1 loc "mem_chain.sv" 659..1765
+  %52 = const 0x3 : i32 loc "mem_chain.sv" 676..687
+  %53 = const 0x8 : i6 loc "mem_chain.sv" 713..717
+  %54 = icmp eq %1, %53 : i1 loc "mem_chain.sv" 706..717
+  %55 = and %51, %54 : i1 loc "mem_chain.sv" 702..1765
+  %56 = not %54 : i1 loc "mem_chain.sv" 702..1765
+  %57 = and %51, %56 : i1 loc "mem_chain.sv" 702..1765
+  %58 = const 0x0 : i32 loc "mem_chain.sv" 719..730
+  %59 = const 0x9 : i6 loc "mem_chain.sv" 756..760
+  %60 = icmp eq %1, %59 : i1 loc "mem_chain.sv" 749..760
+  %61 = and %57, %60 : i1 loc "mem_chain.sv" 745..1765
+  %62 = not %60 : i1 loc "mem_chain.sv" 745..1765
+  %63 = and %57, %62 : i1 loc "mem_chain.sv" 745..1765
+  %64 = const 0x1 : i32 loc "mem_chain.sv" 762..773
+  %65 = const 0xa : i6 loc "mem_chain.sv" 799..804
+  %66 = icmp eq %1, %65 : i1 loc "mem_chain.sv" 792..804
+  %67 = and %63, %66 : i1 loc "mem_chain.sv" 788..1765
+  %68 = not %66 : i1 loc "mem_chain.sv" 788..1765
+  %69 = and %63, %68 : i1 loc "mem_chain.sv" 788..1765
+  %70 = const 0x2 : i32 loc "mem_chain.sv" 806..817
+  %71 = const 0xb : i6 loc "mem_chain.sv" 843..848
+  %72 = icmp eq %1, %71 : i1 loc "mem_chain.sv" 836..848
+  %73 = and %69, %72 : i1 loc "mem_chain.sv" 832..1765
+  %74 = not %72 : i1 loc "mem_chain.sv" 832..1765
+  %75 = and %69, %74 : i1 loc "mem_chain.sv" 832..1765
+  %76 = const 0x3 : i32 loc "mem_chain.sv" 850..861
+  %77 = const 0xc : i6 loc "mem_chain.sv" 887..892
+  %78 = icmp eq %1, %77 : i1 loc "mem_chain.sv" 880..892
+  %79 = and %75, %78 : i1 loc "mem_chain.sv" 876..1765
+  %80 = not %78 : i1 loc "mem_chain.sv" 876..1765
+  %81 = and %75, %80 : i1 loc "mem_chain.sv" 876..1765
+  %82 = const 0x0 : i32 loc "mem_chain.sv" 894..905
+  %83 = const 0xd : i6 loc "mem_chain.sv" 931..936
+  %84 = icmp eq %1, %83 : i1 loc "mem_chain.sv" 924..936
+  %85 = and %81, %84 : i1 loc "mem_chain.sv" 920..1765
+  %86 = not %84 : i1 loc "mem_chain.sv" 920..1765
+  %87 = and %81, %86 : i1 loc "mem_chain.sv" 920..1765
+  %88 = const 0x1 : i32 loc "mem_chain.sv" 938..949
+  %89 = const 0xe : i6 loc "mem_chain.sv" 975..980
+  %90 = icmp eq %1, %89 : i1 loc "mem_chain.sv" 968..980
+  %91 = and %87, %90 : i1 loc "mem_chain.sv" 964..1765
+  %92 = not %90 : i1 loc "mem_chain.sv" 964..1765
+  %93 = and %87, %92 : i1 loc "mem_chain.sv" 964..1765
+  %94 = const 0x2 : i32 loc "mem_chain.sv" 982..993
+  %95 = const 0xf : i6 loc "mem_chain.sv" 1019..1024
+  %96 = icmp eq %1, %95 : i1 loc "mem_chain.sv" 1012..1024
+  %97 = and %93, %96 : i1 loc "mem_chain.sv" 1008..1765
+  %98 = not %96 : i1 loc "mem_chain.sv" 1008..1765
+  %99 = and %93, %98 : i1 loc "mem_chain.sv" 1008..1765
+  %100 = const 0x3 : i32 loc "mem_chain.sv" 1026..1037
+  %101 = const 0x10 : i6 loc "mem_chain.sv" 1063..1068
+  %102 = icmp eq %1, %101 : i1 loc "mem_chain.sv" 1056..1068
+  %103 = and %99, %102 : i1 loc "mem_chain.sv" 1052..1765
+  %104 = not %102 : i1 loc "mem_chain.sv" 1052..1765
+  %105 = and %99, %104 : i1 loc "mem_chain.sv" 1052..1765
+  %106 = const 0x0 : i32 loc "mem_chain.sv" 1070..1081
+  %107 = const 0x11 : i6 loc "mem_chain.sv" 1107..1112
+  %108 = icmp eq %1, %107 : i1 loc "mem_chain.sv" 1100..1112
+  %109 = and %105, %108 : i1 loc "mem_chain.sv" 1096..1765
+  %110 = not %108 : i1 loc "mem_chain.sv" 1096..1765
+  %111 = and %105, %110 : i1 loc "mem_chain.sv" 1096..1765
+  %112 = const 0x1 : i32 loc "mem_chain.sv" 1114..1125
+  %113 = const 0x12 : i6 loc "mem_chain.sv" 1151..1156
+  %114 = icmp eq %1, %113 : i1 loc "mem_chain.sv" 1144..1156
+  %115 = and %111, %114 : i1 loc "mem_chain.sv" 1140..1765
+  %116 = not %114 : i1 loc "mem_chain.sv" 1140..1765
+  %117 = and %111, %116 : i1 loc "mem_chain.sv" 1140..1765
+  %118 = const 0x2 : i32 loc "mem_chain.sv" 1158..1169
+  %119 = const 0x13 : i6 loc "mem_chain.sv" 1195..1200
+  %120 = icmp eq %1, %119 : i1 loc "mem_chain.sv" 1188..1200
+  %121 = and %117, %120 : i1 loc "mem_chain.sv" 1184..1765
+  %122 = not %120 : i1 loc "mem_chain.sv" 1184..1765
+  %123 = and %117, %122 : i1 loc "mem_chain.sv" 1184..1765
+  %124 = const 0x3 : i32 loc "mem_chain.sv" 1202..1213
+  %125 = const 0x14 : i6 loc "mem_chain.sv" 1239..1244
+  %126 = icmp eq %1, %125 : i1 loc "mem_chain.sv" 1232..1244
+  %127 = and %123, %126 : i1 loc "mem_chain.sv" 1228..1765
+  %128 = not %126 : i1 loc "mem_chain.sv" 1228..1765
+  %129 = and %123, %128 : i1 loc "mem_chain.sv" 1228..1765
+  %130 = const 0x0 : i32 loc "mem_chain.sv" 1246..1257
+  %131 = const 0x15 : i6 loc "mem_chain.sv" 1283..1288
+  %132 = icmp eq %1, %131 : i1 loc "mem_chain.sv" 1276..1288
+  %133 = and %129, %132 : i1 loc "mem_chain.sv" 1272..1765
+  %134 = not %132 : i1 loc "mem_chain.sv" 1272..1765
+  %135 = and %129, %134 : i1 loc "mem_chain.sv" 1272..1765
+  %136 = const 0x1 : i32 loc "mem_chain.sv" 1290..1301
+  %137 = const 0x16 : i6 loc "mem_chain.sv" 1327..1332
+  %138 = icmp eq %1, %137 : i1 loc "mem_chain.sv" 1320..1332
+  %139 = and %135, %138 : i1 loc "mem_chain.sv" 1316..1765
+  %140 = not %138 : i1 loc "mem_chain.sv" 1316..1765
+  %141 = and %135, %140 : i1 loc "mem_chain.sv" 1316..1765
+  %142 = const 0x2 : i32 loc "mem_chain.sv" 1334..1345
+  %143 = const 0x17 : i6 loc "mem_chain.sv" 1371..1376
+  %144 = icmp eq %1, %143 : i1 loc "mem_chain.sv" 1364..1376
+  %145 = and %141, %144 : i1 loc "mem_chain.sv" 1360..1765
+  %146 = not %144 : i1 loc "mem_chain.sv" 1360..1765
+  %147 = and %141, %146 : i1 loc "mem_chain.sv" 1360..1765
+  %148 = const 0x3 : i32 loc "mem_chain.sv" 1378..1389
+  %149 = const 0x18 : i6 loc "mem_chain.sv" 1415..1420
+  %150 = icmp eq %1, %149 : i1 loc "mem_chain.sv" 1408..1420
+  %151 = and %147, %150 : i1 loc "mem_chain.sv" 1404..1765
+  %152 = not %150 : i1 loc "mem_chain.sv" 1404..1765
+  %153 = and %147, %152 : i1 loc "mem_chain.sv" 1404..1765
+  %154 = const 0x0 : i32 loc "mem_chain.sv" 1422..1433
+  %155 = const 0x19 : i6 loc "mem_chain.sv" 1459..1464
+  %156 = icmp eq %1, %155 : i1 loc "mem_chain.sv" 1452..1464
+  %157 = and %153, %156 : i1 loc "mem_chain.sv" 1448..1765
+  %158 = not %156 : i1 loc "mem_chain.sv" 1448..1765
+  %159 = and %153, %158 : i1 loc "mem_chain.sv" 1448..1765
+  %160 = const 0x1 : i32 loc "mem_chain.sv" 1466..1477
+  %161 = const 0x1a : i6 loc "mem_chain.sv" 1503..1508
+  %162 = icmp eq %1, %161 : i1 loc "mem_chain.sv" 1496..1508
+  %163 = and %159, %162 : i1 loc "mem_chain.sv" 1492..1765
+  %164 = not %162 : i1 loc "mem_chain.sv" 1492..1765
+  %165 = and %159, %164 : i1 loc "mem_chain.sv" 1492..1765
+  %166 = const 0x2 : i32 loc "mem_chain.sv" 1510..1521
+  %167 = const 0x1b : i6 loc "mem_chain.sv" 1547..1552
+  %168 = icmp eq %1, %167 : i1 loc "mem_chain.sv" 1540..1552
+  %169 = and %165, %168 : i1 loc "mem_chain.sv" 1536..1765
+  %170 = not %168 : i1 loc "mem_chain.sv" 1536..1765
+  %171 = and %165, %170 : i1 loc "mem_chain.sv" 1536..1765
+  %172 = const 0x3 : i32 loc "mem_chain.sv" 1554..1565
+  %173 = const 0x1c : i6 loc "mem_chain.sv" 1591..1596
+  %174 = icmp eq %1, %173 : i1 loc "mem_chain.sv" 1584..1596
+  %175 = and %171, %174 : i1 loc "mem_chain.sv" 1580..1765
+  %176 = not %174 : i1 loc "mem_chain.sv" 1580..1765
+  %177 = and %171, %176 : i1 loc "mem_chain.sv" 1580..1765
+  %178 = const 0x0 : i32 loc "mem_chain.sv" 1598..1609
+  %179 = const 0x1d : i6 loc "mem_chain.sv" 1635..1640
+  %180 = icmp eq %1, %179 : i1 loc "mem_chain.sv" 1628..1640
+  %181 = and %177, %180 : i1 loc "mem_chain.sv" 1624..1765
+  %182 = not %180 : i1 loc "mem_chain.sv" 1624..1765
+  %183 = and %177, %182 : i1 loc "mem_chain.sv" 1624..1765
+  %184 = const 0x1 : i32 loc "mem_chain.sv" 1642..1653
+  %185 = const 0x1e : i6 loc "mem_chain.sv" 1679..1684
+  %186 = icmp eq %1, %185 : i1 loc "mem_chain.sv" 1672..1684
+  %187 = and %183, %186 : i1 loc "mem_chain.sv" 1668..1765
+  %188 = not %186 : i1 loc "mem_chain.sv" 1668..1765
+  %189 = and %183, %188 : i1 loc "mem_chain.sv" 1668..1765
+  %190 = const 0x2 : i32 loc "mem_chain.sv" 1686..1697
+  %191 = const 0x1f : i6 loc "mem_chain.sv" 1723..1728
+  %192 = icmp eq %1, %191 : i1 loc "mem_chain.sv" 1716..1728
+  %193 = and %189, %192 : i1 loc "mem_chain.sv" 1712..1765
+  %194 = not %192 : i1 loc "mem_chain.sv" 1712..1765
+  %195 = and %189, %194 : i1 loc "mem_chain.sv" 1712..1765
+  %196 = const 0x3 : i32 loc "mem_chain.sv" 1730..1741
+  %197 = not %2 : i8 loc "mem_chain.sv" 1762..1764
+  %198 = const 0x3 : i32 loc "mem_chain.sv" 1752..1764
+  %199 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %10, %8, %2, %199 prio 0 loc "mem_chain.sv" 323..1771
+  %200 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %16, %13, %2, %200 prio 1 loc "mem_chain.sv" 323..1771
+  %201 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %22, %19, %2, %201 prio 2 loc "mem_chain.sv" 323..1771
+  %202 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %28, %25, %2, %202 prio 3 loc "mem_chain.sv" 323..1771
+  %203 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %34, %31, %2, %203 prio 4 loc "mem_chain.sv" 323..1771
+  %204 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %40, %37, %2, %204 prio 5 loc "mem_chain.sv" 323..1771
+  %205 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %46, %43, %2, %205 prio 6 loc "mem_chain.sv" 323..1771
+  %206 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %52, %49, %2, %206 prio 7 loc "mem_chain.sv" 323..1771
+  %207 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %58, %55, %2, %207 prio 8 loc "mem_chain.sv" 323..1771
+  %208 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %64, %61, %2, %208 prio 9 loc "mem_chain.sv" 323..1771
+  %209 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %70, %67, %2, %209 prio 10 loc "mem_chain.sv" 323..1771
+  %210 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %76, %73, %2, %210 prio 11 loc "mem_chain.sv" 323..1771
+  %211 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %82, %79, %2, %211 prio 12 loc "mem_chain.sv" 323..1771
+  %212 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %88, %85, %2, %212 prio 13 loc "mem_chain.sv" 323..1771
+  %213 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %94, %91, %2, %213 prio 14 loc "mem_chain.sv" 323..1771
+  %214 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %100, %97, %2, %214 prio 15 loc "mem_chain.sv" 323..1771
+  %215 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %106, %103, %2, %215 prio 16 loc "mem_chain.sv" 323..1771
+  %216 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %112, %109, %2, %216 prio 17 loc "mem_chain.sv" 323..1771
+  %217 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %118, %115, %2, %217 prio 18 loc "mem_chain.sv" 323..1771
+  %218 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %124, %121, %2, %218 prio 19 loc "mem_chain.sv" 323..1771
+  %219 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %130, %127, %2, %219 prio 20 loc "mem_chain.sv" 323..1771
+  %220 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %136, %133, %2, %220 prio 21 loc "mem_chain.sv" 323..1771
+  %221 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %142, %139, %2, %221 prio 22 loc "mem_chain.sv" 323..1771
+  %222 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %148, %145, %2, %222 prio 23 loc "mem_chain.sv" 323..1771
+  %223 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %154, %151, %2, %223 prio 24 loc "mem_chain.sv" 323..1771
+  %224 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %160, %157, %2, %224 prio 25 loc "mem_chain.sv" 323..1771
+  %225 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %166, %163, %2, %225 prio 26 loc "mem_chain.sv" 323..1771
+  %226 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %172, %169, %2, %226 prio 27 loc "mem_chain.sv" 323..1771
+  %227 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %178, %175, %2, %227 prio 28 loc "mem_chain.sv" 323..1771
+  %228 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %184, %181, %2, %228 prio 29 loc "mem_chain.sv" 323..1771
+  %229 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %190, %187, %2, %229 prio 30 loc "mem_chain.sv" 323..1771
+  %230 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %196, %193, %2, %230 prio 31 loc "mem_chain.sv" 323..1771
+  %231 = const 0xff : i8 loc "mem_chain.sv" 323..1771
+  write_port %4, %0, %198, %195, %197, %231 prio 32 loc "mem_chain.sv" 323..1771
+  output "rdata" %6 loc "mem_chain.sv" 286..291
+}

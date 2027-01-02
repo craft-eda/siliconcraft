@@ -1,9 +1,14 @@
 //! Row 0 of the repair as the first pass: every clip of the first row routes its nets, the clips
 //! of a colour at once, and later rows leave the clips without a marker alone.
 
-use sc_api::live::Live;
-use sc_kernel::Job;
-use sc_route::detailed::{DetailedInput, DetailedOptions, DetailedResult, route};
+use craft_api::live::Live;
+use craft_core::geom::Point;
+use craft_db::library::RightWayOnGridOnly;
+use craft_kernel::Job;
+use sc_drc::shape::rect;
+use sc_route::detailed::{
+    DetailedInput, DetailedOptions, DetailedResult, Terminal, ViaOnlyPin, route,
+};
 
 use crate::detailed::{input, net, options, store_of, tech, term};
 
@@ -27,7 +32,7 @@ fn run(i: &DetailedInput, o: &DetailedOptions, threads: usize) -> DetailedResult
         )
         .unwrap()
     };
-    sc_kernel::run_at(threads, go).unwrap()
+    craft_kernel::run_at(threads, go).unwrap()
 }
 
 /// A net along row `y` of the die from the cell `x0` to the cell `x1` of layer 0, a pin at each
@@ -143,4 +148,85 @@ fn a_net_through_a_clip_without_a_pin_that_runs_before_its_neighbours_keeps_its_
             .any(|w| w.a.x.min(w.b.x) <= x0 && w.a.x.max(w.b.x) >= x1)
     };
     assert!(covers(28000, 42000), "{n:?}");
+}
+
+/// Row 0 over a pin of `m1` that only a via may reach, at or beside the clip edge x = 14000:
+/// `bars` are the pins of one net at the edge (their ports), and one more pin of the net lies
+/// far on the other side, so a wire has to cross. `m2` holds its wires on its tracks
+/// (x = 100 + 200 k, so the edge is on none) and the tracks of `m3` are none of those of `m1`.
+fn across_an_edge(bars: &[(i32, i32, i32)], threads: usize) -> DetailedResult {
+    let access = |x: i32, y: i32| Terminal {
+        at: Point { x, y },
+        layer: 1,
+        via: Some(0),
+    };
+    let pin = |x0: i32, x1: i32, y: i32| ViaOnlyPin {
+        layer: 0,
+        shapes: vec![(0, rect(x0, y - 50, x1, y + 50))],
+        pads: Vec::new(),
+    };
+    // The access point of a bar: the `m2` track in it that is nearest to its west end.
+    let point = |x0: i32, y: i32| access((x0 + 30 + 99) / 200 * 200 + 100, y);
+    let far = (11_500, 11_900, 500);
+    let all: Vec<(i32, i32, i32)> = bars.iter().copied().chain([far]).collect();
+    let mut n = net(3, all.iter().map(|&(x0, _, y)| point(x0, y)).collect());
+    n.via_only = all.iter().map(|&(x0, x1, y)| pin(x0, x1, y)).collect();
+    n.wires = vec![(0, 0, 5, 7)];
+    let mut i = input(21, vec![n]);
+    i.layers[2].tracks = (0..209).map(|k| 200 + k * 200).collect();
+    let t = tech(|r| {
+        r[2].right_way_on_grid_only = Some(RightWayOnGridOnly { check_mask: false });
+    });
+    let e = store_of(t, Vec::new());
+    craft_kernel::run_at(threads, || {
+        route(
+            &i,
+            e.clone(),
+            &row0(2),
+            &Job::default(),
+            &Live::none(),
+            &crate::common::units(3),
+        )
+        .unwrap()
+    })
+    .unwrap()
+}
+
+/// A pin across the edge, two ports of one pin across it, and a pin that begins just past it:
+/// the wire of track assignment crosses the edge on the track of the pin or right before it.
+#[test]
+fn a_pin_reached_by_a_via_only_at_a_clip_edge_leaves_no_net_open() {
+    let cases: [&[(i32, i32, i32)]; 3] = [
+        &[(13_800, 14_200, 500)],
+        &[(13_800, 14_200, 500), (13_800, 14_200, 900)],
+        &[(14_060, 14_400, 500)],
+    ];
+    let mut wrong = Vec::new();
+    for bars in cases {
+        let r = across_an_edge(bars, 1);
+        if !r.opens.is_empty() {
+            wrong.push(format!("open {bars:?} {:?}", r.routes));
+        }
+        // The edge is crossed two layers above the pins, on a track of `m3`.
+        let over = r.routes[0]
+            .wires
+            .iter()
+            .any(|w| w.layer == 2 && w.a.x.min(w.b.x) <= 14_000 && w.a.x.max(w.b.x) >= 14_000);
+        if !over {
+            wrong.push(format!("crossing {bars:?} {:?}", r.routes));
+        }
+        // No wire of `m1` touches a pin of the net: each is reached by its via.
+        for w in r.routes[0].wires.iter().filter(|w| w.layer == 0) {
+            let (x0, x1) = (w.a.x.min(w.b.x) - 50, w.a.x.max(w.b.x) + 50);
+            let (y0, y1) = (w.a.y.min(w.b.y) - 50, w.a.y.max(w.b.y) + 50);
+            if bars
+                .iter()
+                .any(|&(a, b, y)| x0 <= b && a <= x1 && y0 <= y + 50 && y - 50 <= y1)
+            {
+                wrong.push(format!("planar {bars:?} {w:?}"));
+            }
+        }
+        assert_eq!(r.routes, across_an_edge(bars, 8).routes, "{bars:?}");
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }

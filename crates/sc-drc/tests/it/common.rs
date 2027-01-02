@@ -1,7 +1,7 @@
 //! Hand-made technologies and layouts.
 
-use sc_core::geom::{Point, Rect};
-use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
+use craft_core::geom::{Point, Rect};
+use craft_db::library::{Direction, Layer, LayerKind, LayerRules};
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, Measure, Owner, Partition, Rule, Scope, Shape, Tech};
 

@@ -9,10 +9,10 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
-use sc_db::{Db, LibSet, LoadedLib, Snapshot};
+use craft_db::{Db, LibSet, LoadedLib, Snapshot};
+use craft_wave::Wave;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_replay::{NetCount, Netlist, Params, Replay, replay};
-use sc_wave::Wave;
 
 fn file(path: &std::path::Path) -> SourceFile {
     SourceFile {
@@ -25,7 +25,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 pub fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -54,7 +54,7 @@ pub fn design(v: &str) -> Snapshot {
 
 /// The sky130 library set with `edit` applied to its library (a cell with its function removed or
 /// rewritten).
-pub fn edited_lib(edit: impl FnOnce(&mut sc_db::library::Library)) -> LibSet {
+pub fn edited_lib(edit: impl FnOnce(&mut craft_db::library::Library)) -> LibSet {
     let base = sky130();
     let mut lib = (*base.libs[0].library).clone();
     edit(&mut lib);
@@ -68,7 +68,7 @@ pub fn edited_lib(edit: impl FnOnce(&mut sc_db::library::Library)) -> LibSet {
 
 /// A snapshot of the Verilog `v` (top module `top`) on `libs`.
 pub fn design_on(v: &str, libs: &LibSet) -> Snapshot {
-    let (netlist, _) = sc_verilog::read::read(v.as_bytes(), "t.v").unwrap();
+    let (netlist, _) = craft_verilog::read::read(v.as_bytes(), "t.v").unwrap();
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs.clone()).unwrap();
@@ -116,7 +116,7 @@ pub fn run_with(
     snap: &Snapshot,
     vcd: &str,
     set: impl FnOnce(&mut Params<'_>),
-) -> Result<Replay, sc_api::diag::Diagnostic> {
+) -> Result<Replay, craft_api::diag::Diagnostic> {
     let wave = Wave::from_vcd_bytes(vcd.as_bytes()).unwrap();
     let mut p = Params::new("tb/dut", "clk");
     set(&mut p);

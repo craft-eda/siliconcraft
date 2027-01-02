@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::id::{LibCellId, ModuleId, NetId, PinId};
+use craft_core::id::{LibCellId, ModuleId, NetId, PinId};
 
 use super::buftree::{BufferOut, Item};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
@@ -66,9 +66,9 @@ pub enum Left {
 
 /// The note `OPT0156` for `count` nets that stopped at the block modules `modules`.
 #[must_use]
-pub fn block_stop_note(count: usize, modules: &BTreeSet<String>) -> sc_api::diag::Diagnostic {
+pub fn block_stop_note(count: usize, modules: &BTreeSet<String>) -> craft_api::diag::Diagnostic {
     let first: Vec<&str> = modules.iter().take(3).map(String::as_str).collect();
-    sc_api::diag::Diagnostic::new(
+    craft_api::diag::Diagnostic::new(
         crate::codes::BLOCK_STOP,
         format!(
             "{count} nets stopped at a block boundary: a block keeps its ports and gets no \
@@ -82,8 +82,8 @@ pub fn block_stop_note(count: usize, modules: &BTreeSet<String>) -> sc_api::diag
 
 /// The name of module `m`.
 #[must_use]
-pub fn module_name(d: &sc_db::Design, m: ModuleId) -> String {
-    use sc_core::names::NameLookup;
+pub fn module_name(d: &craft_db::Design, m: ModuleId) -> String {
+    use craft_core::names::NameLookup;
     d.name(*d.modules.name.get(m.raw())).to_owned()
 }
 
@@ -154,7 +154,7 @@ impl Build<'_> {
         while let Some(x) = stack.pop() {
             let seg = &self.segs.segs[x as usize];
             let open_out = |p: &crate::segment::PortEdge| {
-                p.link == Link::Open && *d.ports.dir.get(p.port.raw()) == sc_db::PortDir::Output
+                p.link == Link::Open && *d.ports.dir.get(p.port.raw()) == craft_db::PortDir::Output
             };
             if !seg.sinks.iter().all(|p| self.targets[j].contains(p))
                 || seg

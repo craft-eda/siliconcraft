@@ -20,18 +20,18 @@ regex-automata = { version = "0.4.18", default-features = false, features = [
   "dfa-build",
   "dfa-search",
 ] }
-sc-api = { path = "../sc-api" }
-sc-cmd-base = { path = "../sc-cmd-base" }
-sc-core = { path = "../sc-core", features = ["fuzzy"] }
+craft-api = { path = "../craft-api" }
+craft-cmd-base = { path = "../craft-cmd-base" }
+craft-core = { path = "../craft-core", features = ["fuzzy"] }
 sc-ctree = { path = "../sc-ctree" }
-sc-db = { path = "../sc-db" }
+craft-db = { path = "../craft-db" }
 sc-grid = { path = "../sc-grid" }
-sc-kernel = { path = "../sc-kernel" }
-sc-text = { path = "../sc-text" }
+craft-kernel = { path = "../craft-kernel" }
+craft-text = { path = "../craft-text" }
 sc-tiles = { path = "../sc-tiles" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-sc-cmd-base = { path = "../sc-cmd-base", features = ["testing"] }
+craft-cmd-base = { path = "../craft-cmd-base", features = ["testing"] }

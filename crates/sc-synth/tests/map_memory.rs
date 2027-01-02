@@ -19,11 +19,11 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use sc_alloc_probe::Live;
-use sc_bit::{BModuleId, BitIr, DffSpec, Lit, MAX_NODES, SetReset};
+use craft_alloc_probe::Live;
+use craft_bit::{BModuleId, BitIr, DffSpec, Lit, MAX_NODES, SetReset};
+use craft_db::{LibSet, LoadedLib};
+use craft_kernel::run_at;
 use sc_check::comb_cut;
-use sc_db::{LibSet, LoadedLib};
-use sc_kernel::run_at;
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::{Cover, Cut, DontUse, MatchLib, cover_demands, enumerate_priced, map_seq_build};
 
@@ -47,7 +47,7 @@ fn file(path: &std::path::Path) -> SourceFile {
 fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
-        let dir = sc_testdata::sky130_hd();
+        let dir = craft_testdata::sky130_hd();
         let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
             .unwrap()
             .map(|e| e.unwrap().path())

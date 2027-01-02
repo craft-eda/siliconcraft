@@ -17,12 +17,12 @@
 //! [`BitRefinement`](crate::BitRefinement) refuses added nodes, so a pass that adds nodes uses this
 //! check.
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, NodeMap};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, NodeMap};
+use craft_kernel::Env;
+use craft_pass::{Check, Mismatch};
+use craft_sat::Budget;
 use sc_check::{CheckOpts, OutStatus, Pairs, check_simulated, comb_cut, id_key, pair};
-use sc_kernel::Env;
-use sc_pass::{Check, Mismatch};
-use sc_sat::Budget;
 
 use crate::dce::BitSubject;
 

@@ -8,9 +8,9 @@
     reason = "hand values in numeric tests"
 )]
 
-use sc_api::diag::Severity;
-use sc_db::library::{DriverWaves, WaveSource};
-use sc_db::{LibSet, PortDir, Snapshot};
+use craft_api::diag::Severity;
+use craft_db::library::{DriverWaves, WaveSource};
+use craft_db::{LibSet, PortDir, Snapshot};
 
 use crate::knobs::TimingKnobs;
 use crate::timer::tests::{HEAD, SC, at, design_db_in, knobs, libs_edit, timer_with};
@@ -96,7 +96,7 @@ fn wave_loop_in(libs: LibSet) -> Snapshot {
 fn table_rule(
     snap: &Snapshot,
     sdc: &str,
-) -> Result<(crate::timer::Timer, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+) -> Result<(crate::timer::Timer, Vec<craft_api::diag::Diagnostic>), craft_api::diag::Diagnostic> {
     let (mut t, d) = timer_with(snap, sdc, &knobs())?;
     t.wave = false;
     Ok((t, d))
@@ -300,8 +300,8 @@ fn the_build_gives_the_source_notes_in_the_waveform_model_only() {
         let inv = l.masters.iter_mut().find(|m| m.name == "INV").unwrap();
         for a in &mut inv.arcs {
             let t = std::sync::Arc::make_mut(&mut a.tables);
-            t.rise_wave_why = Some(sc_db::library::WaveAbsent::NoCcs);
-            t.fall_wave_why = Some(sc_db::library::WaveAbsent::NoCcs);
+            t.rise_wave_why = Some(craft_db::library::WaveAbsent::NoCcs);
+            t.fall_wave_why = Some(craft_db::library::WaveAbsent::NoCcs);
         }
     });
     let snap = design_db_in(
@@ -344,7 +344,7 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
     use crate::wire::ceff::arc_resistance;
     use crate::wire::shape_cache::arc_shape;
     use crate::wire::sink::{Drive, sink_ceff};
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     let snap = wave_loop(1.0);
     let k = TimingKnobs {
@@ -463,7 +463,7 @@ fn a_stage_calc_in_the_waveform_model_reads_the_shape_at_the_sinks() {
 #[test]
 fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
     use crate::timer::tests::{SC, at};
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = design_db_in(
         wave_libs(1.0),
         &[
@@ -492,7 +492,7 @@ fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
     cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(HEAD).cmds)
         .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let wk = crate::knobs::WireKnobs::default();
     let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
     t.update(&job).unwrap();
@@ -502,7 +502,7 @@ fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == "u_inv1")
             .unwrap()
     };
@@ -511,7 +511,7 @@ fn a_move_with_the_waveform_model_equals_a_fresh_timer() {
         inv1,
         Point { x: 150_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
@@ -577,34 +577,34 @@ fn the_timer_reads_the_shape_at_the_input_slew_of_the_arc() {
 }
 
 /// Moves the instance `name` to `x` database units on the row.
-fn place_inst(db: &mut sc_db::Db, name: &str, x: i32) {
+fn place_inst(db: &mut craft_db::Db, name: &str, x: i32) {
     let inst = {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == name)
             .unwrap()
     };
     let mut t = db.begin();
     t.place(
         inst,
-        sc_core::geom::Point { x, y: 0 },
-        sc_core::geom::Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_core::geom::Point { x, y: 0 },
+        craft_core::geom::Orient::N,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = t.commit("place");
 }
 
 /// Gives the top port `name` an I/O pin at the left edge.
-fn place_pin(db: &mut sc_db::Db, name: &str) {
-    use sc_core::geom::{Orient, Point, Rect};
+fn place_pin(db: &mut craft_db::Db, name: &str) {
+    use craft_core::geom::{Orient, Point, Rect};
     let port = {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.ports.len())
-            .map(sc_core::id::PortId::new)
+            .map(craft_core::id::PortId::new)
             .find(|&p| db.name(*d.ports.name.get(p.raw())) == name)
             .unwrap()
     };
@@ -620,7 +620,7 @@ fn place_pin(db: &mut sc_db::Db, name: &str) {
         pin,
         Point { x: 0, y: 1_000 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("pin");
@@ -678,7 +678,7 @@ fn an_input_slew_that_leaves_the_merged_slew_still_moves_the_shape() {
         .unwrap();
     let _ = cons.commit("sdc");
     place_pin(&mut db, "pb");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let wk = crate::knobs::WireKnobs::default();
     // The sink of the gate is far away, so that its wire is no bypass.
     place_inst(&mut db, "u_ff2", 150_000);
@@ -773,7 +773,7 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
     use crate::Move;
     use crate::para::Estimator;
     use crate::timer::tests::{SC, at};
-    use sc_db::DesignPlacement;
+    use craft_db::DesignPlacement;
     let mut db = design_db_in(
         libs_with_invb(),
         &[
@@ -811,7 +811,7 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
     let _ = cons.commit("sdc");
     place_pin(&mut db, "pb");
     place_inst(&mut db, "u_ff2", 150_000);
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let snap = db.snapshot();
     let mut para = Estimator::new();
     let (mut t, _) = crate::Timer::from_db(
@@ -828,7 +828,7 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
     let before = t.slack(d, SC, El::Late).unwrap().unwrap();
     let big_inv = snap.design.libs.as_ref().unwrap().cell("INVB").unwrap();
     let driver = (0..snap.design.insts.len())
-        .map(sc_core::id::InstId::new)
+        .map(craft_core::id::InstId::new)
         .find(|&i| snap.design.inst_name(i) == "u_driver")
         .unwrap();
     let delta = t
@@ -851,7 +851,7 @@ fn the_cone_moves_the_sinks_behind_a_gate_whose_input_slew_moved_alone() {
         .expect("the cone reached the sink")
         .1;
     let mut x = db.begin();
-    x.set_master(driver, sc_db::MasterRef::LibCell(big_inv))
+    x.set_master(driver, craft_db::MasterRef::LibCell(big_inv))
         .unwrap();
     let _ = x.commit("resize");
     let snap = db.snapshot();
@@ -912,7 +912,7 @@ fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found
     place_pin(&mut db, "pa");
     place_pin(&mut db, "pb");
     place_inst(&mut db, "u_ff2", 150_000);
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
     t.forward_ready(&job).unwrap();
     let (a, y, d) = (
@@ -949,7 +949,7 @@ fn the_untimed_sweep_computes_the_sinks_behind_a_gate_whose_input_slew_was_found
 /// A flop whose clock is propagated through two inverters (the clock pin is deeper than the sinks
 /// of the output) and whose output drives an inverter over a Steiner wire, with the waveform on
 /// the inverters and the flops.
-fn propagated_flop_db() -> sc_db::Db {
+fn propagated_flop_db() -> craft_db::Db {
     design_db_in(
         wave_libs_on(1.0, &[("INV", usize::MAX), ("DFF", usize::MAX)], 0.0),
         &[
@@ -982,7 +982,7 @@ const PROPAGATED: &str = "set_propagated_clock [get_clocks clk]\n";
 #[test]
 fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
     use crate::timer::tests::{SC, at};
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = propagated_flop_db();
     place_pin(&mut db, "clk");
     let k = TimingKnobs {
@@ -998,7 +998,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let wk = crate::knobs::WireKnobs::default();
     let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
     t.update(&job).unwrap();
@@ -1006,7 +1006,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| d.inst_name(i) == "u_inv1")
             .unwrap()
     };
@@ -1017,7 +1017,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
         inv1,
         Point { x: 150_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
@@ -1037,7 +1037,7 @@ fn the_shape_behind_a_flop_reads_the_slew_of_the_propagated_clock() {
 /// data pin has a slew and no arrival.
 fn latch_shape_check(data: bool) {
     use crate::timer::tests::{SC, at};
-    use sc_core::geom::{Orient, Point};
+    use craft_core::geom::{Orient, Point};
     let mut db = design_db_in(
         wave_libs_on(1.0, &[("INV", usize::MAX), ("LAT", usize::MAX)], 0.0),
         &[
@@ -1074,7 +1074,7 @@ fn latch_shape_check(data: bool) {
     cons.add_constraints("t.sdc", "default", crate::timer::tests::parse(&sdc).cmds)
         .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let wk = crate::knobs::WireKnobs::default();
     let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
     t.update(&job).unwrap();
@@ -1087,7 +1087,7 @@ fn latch_shape_check(data: bool) {
         let snap = db.snapshot();
         let dd = &snap.design;
         (0..dd.insts.len())
-            .map(sc_core::id::InstId::new)
+            .map(craft_core::id::InstId::new)
             .find(|&i| dd.inst_name(i) == "u_s")
             .unwrap()
     };
@@ -1096,7 +1096,7 @@ fn latch_shape_check(data: bool) {
         inv,
         Point { x: 150_000, y: 0 },
         Orient::N,
-        sc_db::PlaceStatus::Placed,
+        craft_db::PlaceStatus::Placed,
     )
     .unwrap();
     let _ = x.commit("move");
@@ -1163,7 +1163,7 @@ fn the_shape_behind_a_flop_does_not_depend_on_the_piece_size() {
     )
     .unwrap();
     let _ = cons.commit("sdc");
-    let job = sc_kernel::Job::new(None);
+    let job = craft_kernel::Job::new(None);
     let wk = crate::knobs::WireKnobs::default();
     let (mut t, _) = crate::Timer::from_db_committed(&db, &k, &wk, &job).unwrap();
     t.update(&job).unwrap();

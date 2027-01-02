@@ -61,7 +61,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sc_kernel::map_range;
+use craft_kernel::map_range;
 
 use super::ledger::{Global, Imp, Ledger};
 use super::overlay::{Eval, Overlay};
@@ -471,7 +471,7 @@ mod tests {
     }
 
     fn forced(start: &Global, s: &Scripts, threads: usize, prefix: u64) -> (Global, RoundStats) {
-        sc_kernel::run_at(threads, || {
+        craft_kernel::run_at(threads, || {
             let mut g = start.clone();
             let order: Vec<u32> = (0..s.0.len() as u32).collect();
             let st = run(&mut g, &order, &|_| 1, s, Config::new(prefix));

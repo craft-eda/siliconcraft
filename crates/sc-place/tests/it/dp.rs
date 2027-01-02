@@ -15,11 +15,11 @@
 use crate::common;
 
 use common::{Parts, design, model, nets as nets_text, nodes, obj, pl, scl};
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::{Job, Rng, TaskKey, run_at};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::{Job, Rng, TaskKey, run_at};
 use sc_place::knobs::DpKnobs;
 use sc_place::{
     DpStats, ObjSrc, PlaceModel, Scope, WEIGHT_ONE, check, detailed, detailed_weighted, hpwl,
@@ -584,7 +584,7 @@ fn build(sp: &Spec) -> Db {
     let mut db = design(&parts);
     let mut t = db.begin();
     for (i, &o) in orients.iter().enumerate() {
-        t.delete_row(sc_core::id::RowId::new(u32::try_from(i).unwrap()))
+        t.delete_row(craft_core::id::RowId::new(u32::try_from(i).unwrap()))
             .unwrap();
         t.add_row(
             &format!("r{i}"),

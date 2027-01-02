@@ -7,9 +7,9 @@
     reason = "d is a design, t a timer, x a transaction, s the statistics"
 )]
 
-use sc_core::geom::{Orient, Point};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::Job;
 
 use super::IncrStats;
 use super::edit::tests::{add_sdc_rows, insert_buffer, insert_buffer_in, inst, knobs, pin, timer};
@@ -273,7 +273,7 @@ fn only_site(s: &IncrStats, which: TopoSite) {
 /// has other pins in the chain: neither is counted.)
 #[test]
 fn more_topology_rebuilds_are_counted_by_site() {
-    use sc_db::{MasterRef, PortDir};
+    use craft_db::{MasterRef, PortDir};
     let cell = |n: &str| MasterRef::LibCell(common::sky130().cell(n).unwrap());
     // A register is not a plain cell.
     only_site(
@@ -282,7 +282,7 @@ fn more_topology_rebuilds_are_counted_by_site() {
             let top = t.design().top.unwrap();
             let f = t
                 .add_inst(
-                    sc_db::ROOT_SCOPE,
+                    craft_db::ROOT_SCOPE,
                     "f9",
                     top,
                     cell("sky130_fd_sc_hd__dfxtp_1"),

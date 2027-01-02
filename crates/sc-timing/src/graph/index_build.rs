@@ -4,9 +4,9 @@
 use std::fmt::{self, Write};
 use std::mem::size_of;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_db::accounting::{AccountingError, fresh_vec_layout};
-use sc_kernel::Job;
+use craft_api::diag::{Code, Diagnostic};
+use craft_db::accounting::{AccountingError, fresh_vec_layout};
+use craft_kernel::Job;
 
 use super::NONE;
 use crate::codes::INVARIANT;
@@ -92,21 +92,21 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan, source::input_build::AdmittedInput};
-/// fn escape<'a>(input: &AdmittedInput<'_, ()>, job: &sc_kernel::Job) -> GraphIndexPlan<'a> {
+/// fn escape<'a>(input: &AdmittedInput<'_, ()>, job: &craft_kernel::Job) -> GraphIndexPlan<'a> {
 ///     GraphIndexPlan::inspect(input, job).unwrap()
 /// }
 /// ```
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan, source::{GraphInput,input_build::AdmittedInput}};
-/// fn inject(input: &AdmittedInput<'_, ()>, other: &GraphInput, lib: &sc_timing::delay::PackedLib, job: &sc_kernel::Job) {
+/// fn inject(input: &AdmittedInput<'_, ()>, other: &GraphInput, lib: &sc_timing::delay::PackedLib, job: &craft_kernel::Job) {
 ///     let _ = GraphIndexPlan::inspect(input, other, lib, job);
 /// }
 /// ```
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan, source::input_build::AdmittedInput};
-/// fn release(input: AdmittedInput<'_, ()>, job: &sc_kernel::Job) {
+/// fn release(input: AdmittedInput<'_, ()>, job: &craft_kernel::Job) {
 ///     let plan = GraphIndexPlan::inspect(&input, job).unwrap();
 ///     drop(input);
 ///     let _ = plan.materialize(job, |_| Ok::<_, ()>(()));
@@ -115,7 +115,7 @@ struct Counts {
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan,source::input_build::AdmittedInput};
-/// fn replace<'a>(input: &mut AdmittedInput<'a, ()>, other: AdmittedInput<'a, ()>, job: &sc_kernel::Job) {
+/// fn replace<'a>(input: &mut AdmittedInput<'a, ()>, other: AdmittedInput<'a, ()>, job: &craft_kernel::Job) {
 ///     let plan = GraphIndexPlan::inspect(input, job).unwrap();
 ///     *input = other;
 ///     let _ = plan.materialize(job, |_| Ok::<_, ()>(()));
@@ -239,7 +239,7 @@ impl<'a> GraphIndexPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::{GraphIndexPlan,PreparedGraphIndex}, source::input_build::AdmittedInput};
-/// fn escape<'a>(input: &AdmittedInput<'_, ()>, job: &sc_kernel::Job) -> PreparedGraphIndex<'a, ()> {
+/// fn escape<'a>(input: &AdmittedInput<'_, ()>, job: &craft_kernel::Job) -> PreparedGraphIndex<'a, ()> {
 ///     GraphIndexPlan::inspect(input, job).unwrap().materialize(job, |_| Ok::<_, ()>(())).unwrap()
 /// }
 /// ```
@@ -280,7 +280,7 @@ impl<'a> GraphIndexPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan, source::{build::SourceBuildPlan,input_build::InputBuildPlan}};
-/// fn mutate(snap: &mut sc_db::Snapshot, job: &sc_kernel::Job) {
+/// fn mutate(snap: &mut craft_db::Snapshot, job: &craft_kernel::Job) {
 ///     let source = SourceBuildPlan::inspect(snap,job).unwrap().materialize(job, |_|Ok::<_,()>(())).unwrap();
 ///     let pair = InputBuildPlan::inspect(&source,job).unwrap().materialize(job, |_|Ok::<_,()>(())).unwrap();
 ///     let owner = GraphIndexPlan::inspect(&pair,job).unwrap().materialize(job, |_|Ok::<_,()>(())).unwrap();
@@ -291,7 +291,7 @@ impl<'a> GraphIndexPlan<'a> {
 ///
 /// ```compile_fail
 /// use sc_timing::{graph::index_build::GraphIndexPlan,source::input_build::AdmittedInput};
-/// fn release(input: AdmittedInput<'_, ()>, job: &sc_kernel::Job) {
+/// fn release(input: AdmittedInput<'_, ()>, job: &craft_kernel::Job) {
 ///     let owner = GraphIndexPlan::inspect(&input,job).unwrap().materialize(job, |_|Ok::<_,()>(())).unwrap();
 ///     drop(input);
 ///     let _ = owner.outcome();
@@ -392,7 +392,7 @@ impl Allocation {
         }
     }
     fn cancelled(&self) -> BuildFailure {
-        let Some(code) = sc_kernel::CODES
+        let Some(code) = craft_kernel::CODES
             .iter()
             .find(|c| c.code.as_str() == "KRN0003")
         else {
@@ -547,7 +547,7 @@ pub(super) fn parallel_index(input: &GraphInput, job: &Job) -> Result<GraphIndex
     let pins = &input.pins;
     let n = pins.len();
     if let Some(&i) =
-        sc_kernel::compact(n.saturating_sub(1), |i| pins[i].id >= pins[i + 1].id).first()
+        craft_kernel::compact(n.saturating_sub(1), |i| pins[i].id >= pins[i + 1].id).first()
     {
         let i = i as usize;
         return Err(Diagnostic::new(
@@ -556,17 +556,18 @@ pub(super) fn parallel_index(input: &GraphInput, job: &Job) -> Result<GraphIndex
         ));
     }
     job.check()?;
-    let src = sc_kernel::map_range(n, |i| pins[i].id);
+    let src = craft_kernel::map_range(n, |i| pins[i].id);
     let max_id = src.last().map_or(0, |p| p.0 as usize + 1);
     if u32::try_from(n).is_err() {
         return Err(Diagnostic::new(INVARIANT, PIN_RANGE));
     }
-    let pos_of = sc_kernel::scatter(max_id, NONE, n, |i| {
+    let pos_of = craft_kernel::scatter(max_id, NONE, n, |i| {
         Some((src[i].0, u32::try_from(i).unwrap_or(NONE)))
     });
     job.check()?;
-    let with_cell = sc_kernel::compact(n, |i| pins[i].cell.is_some() && pins[i].lib_pin.is_some());
-    if let Some(&i) = sc_kernel::compact(with_cell.len(), |k| {
+    let with_cell =
+        craft_kernel::compact(n, |i| pins[i].cell.is_some() && pins[i].lib_pin.is_some());
+    if let Some(&i) = craft_kernel::compact(with_cell.len(), |k| {
         let p = &pins[with_cell[k] as usize];
         p.cell.is_some_and(|c| c as usize >= input.cells.len())
     })
@@ -578,7 +579,7 @@ pub(super) fn parallel_index(input: &GraphInput, job: &Job) -> Result<GraphIndex
             CellMessage(p.id, p.cell.unwrap_or(NONE)).to_string(),
         ));
     }
-    let cell_pairs = sc_kernel::map_range(with_cell.len(), |k| {
+    let cell_pairs = craft_kernel::map_range(with_cell.len(), |k| {
         let p = &pins[with_cell[k] as usize];
         (
             p.cell.unwrap_or(NONE),

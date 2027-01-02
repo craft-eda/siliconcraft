@@ -5,11 +5,11 @@
 
 use std::fmt::Write as _;
 
-use sc_api::knob::Knobs as _;
-use sc_core::geom::Orient;
-use sc_db::library::MasterClass;
-use sc_db::{MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::Orient;
+use craft_db::library::MasterClass;
+use craft_db::{MasterRef, PlaceStatus};
+use craft_kernel::Ctx;
 use sc_macro::hier::MacroHierKnobs;
 use sc_macro::re2map::MacroRe2mapKnobs;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use crate::timing_driven::{generated, new_ctx, run, standard};
 /// A library of sky130 hd and the block `tblk`: 40 by 54.4 um, `SYMMETRY X Y`, its one signal
 /// pin `A` on the bottom edge.
 pub(crate) fn sclib_with_block(reg: &sc_app::Registry, dir: &std::path::Path) -> String {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -142,7 +142,7 @@ pub(crate) fn place(
     reg: &sc_app::Registry,
     ctx: &mut Ctx,
     p: Value,
-) -> Result<Value, sc_api::diag::Diagnostic> {
+) -> Result<Value, craft_api::diag::Diagnostic> {
     run(reg, "floorplan.place_macros", ctx, p)
 }
 
@@ -185,7 +185,7 @@ fn macros_are_placed_legally_and_the_same_at_any_thread_count() {
     for threads in [1, 8, 16] {
         let mut ctx = ctx_with_knobs();
         ctx.db = base.db.fork();
-        let out = sc_kernel::run_at(threads, || place(&reg, &mut ctx, params.clone()))
+        let out = craft_kernel::run_at(threads, || place(&reg, &mut ctx, params.clone()))
             .unwrap()
             .unwrap();
         assert_eq!(out["placed"], json!(12), "{out}");

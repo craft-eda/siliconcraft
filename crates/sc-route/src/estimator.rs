@@ -15,15 +15,15 @@
 //! of the demand costs `8 * tiles` bytes when a consumer reads it with
 //! [`DemandView::slice`].
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use std::sync::Arc;
 
+use craft_kernel::Job;
 use sc_grid::congestion::{
     Changed, CongestionEstimator, CostClass, DemandView, DirtySet, ESTIMATE_PHASES, EstimatorMeta,
     LayerDetail, PlacedView, UpdateKind,
 };
 use sc_grid::resource::ResourceModel;
-use sc_kernel::Job;
 
 use crate::codes::{ESTIMATOR_MODEL, ESTIMATOR_NET_COUNT};
 use crate::router::{GlobalRouter, Mode, PatternRouter, RouterParts, State};
@@ -171,7 +171,7 @@ impl CongestionEstimator for PatternEstimator {
                 self.router.seed(view, job, self.mode == Mode::Full)?;
                 if self.mode == Mode::Full {
                     self.router
-                        .negotiate(job, &sc_api::live::Live::none(), &mut |_, _| {})?;
+                        .negotiate(job, &craft_api::live::Live::none(), &mut |_, _| {})?;
                 }
                 (0..u32::try_from(self.router.net_count()).unwrap_or(u32::MAX)).collect()
             }

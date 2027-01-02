@@ -4,8 +4,8 @@
 //! The die is 4 `GCell`s of 2000 DBU with a track every 200 from 100 on every layer (10 per
 //! `GCell`), `m1` and `m3` horizontal, `m2` vertical, width 100; `m1` has a spacing of 250.
 
-use sc_core::geom::Point;
-use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+use craft_core::geom::Point;
+use craft_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
 use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 
@@ -121,6 +121,7 @@ fn net(
         wires,
         vias,
         class: crate::detailed::NetClass::default(),
+        via_only: Vec::new(),
     }
 }
 
@@ -476,8 +477,8 @@ fn a_cell_with_no_track_is_reported_and_the_iroute_stays_unplaced() {
         &store,
         &options(),
         &[],
-        &sc_kernel::Job::default(),
-        &sc_api::live::Live::none(),
+        &craft_kernel::Job::default(),
+        &craft_api::live::Live::none(),
     )
     .unwrap();
     assert_eq!(r.report.no_track, 1);
@@ -522,7 +523,9 @@ fn the_strips_split_each_direction_into_fifty_cells_over_the_layers_of_that_dire
 
 #[test]
 fn a_spacing_table_keeps_wires_and_fixed_shapes_further_across_the_tracks() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    use craft_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
+    };
     let mut rules = vec![LayerRules::default(); 5];
     // Across the tracks of `m1`: 350 between two wires, so two tracks (a gap of 300) are too few.
     rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
@@ -574,7 +577,7 @@ fn a_spacing_table_keeps_wires_and_fixed_shapes_further_across_the_tracks() {
 
 #[test]
 fn a_spacing_along_the_wires_leaves_the_next_track_to_the_assignment() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    use craft_db::library::{RoutingSpacingTable, RoutingTableKind};
     let mut rules = vec![LayerRules::default(); 5];
     // 350 along the tracks of `m1`, nothing across them.
     rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
@@ -614,7 +617,7 @@ fn a_spacing_along_the_wires_leaves_the_next_track_to_the_assignment() {
 
 #[test]
 fn a_fixed_shape_is_blocked_by_each_table_in_its_own_direction() {
-    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    use craft_db::library::{RoutingSpacingTable, RoutingTableKind};
     let mut rules = vec![LayerRules::default(); 5];
     // 150 across the tracks of `m1`, 1200 along them.
     let table = |wrong_direction, spacing| RoutingSpacingTable {
@@ -659,7 +662,7 @@ fn a_fixed_shape_is_blocked_by_each_table_in_its_own_direction() {
 
 #[test]
 fn an_exact_gap_of_a_table_opens_that_track_and_not_the_one_beyond() {
-    use sc_db::library::{
+    use craft_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     };
     let mut rules = vec![LayerRules::default(); 5];
@@ -694,7 +697,7 @@ fn an_exact_gap_of_a_table_opens_that_track_and_not_the_one_beyond() {
 
 #[test]
 fn an_exact_gap_of_a_table_opens_that_track_past_the_end_of_a_wire() {
-    use sc_db::library::{
+    use craft_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     };
     // 600 across the tracks of `m1` from a run length of -500, or exactly `exact`.
@@ -741,7 +744,7 @@ fn an_exact_gap_of_a_table_opens_that_track_past_the_end_of_a_wire() {
 
 #[test]
 fn an_exact_gap_beside_a_fixed_shape_is_read_to_the_unit() {
-    use sc_db::library::{
+    use craft_db::library::{
         RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     };
     // A supply rail from y = 1050: the gap to the wire on track 900 is 100, on track 700 it

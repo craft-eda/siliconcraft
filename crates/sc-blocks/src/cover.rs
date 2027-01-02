@@ -3,7 +3,7 @@
 //! fixed node looks only at the shapes of the cells it touches. Each (block, rectangle) pair is
 //! taken once.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 
 use crate::check::Model;
 
@@ -72,11 +72,11 @@ impl BlockGrid {
 
 /// The intersection of two rectangles, `None` without area.
 pub(crate) fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
-    let lo = sc_core::geom::Point {
+    let lo = craft_core::geom::Point {
         x: a.lo.x.max(b.lo.x),
         y: a.lo.y.max(b.lo.y),
     };
-    let hi = sc_core::geom::Point {
+    let hi = craft_core::geom::Point {
         x: a.hi.x.min(b.hi.x),
         y: a.hi.y.min(b.hi.y),
     };

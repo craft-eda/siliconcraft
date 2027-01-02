@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::library::{
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::library::{
     AdjacentCuts, AdjacentEnclosure, AreaRule, ConvexOnly, CornerKind, CornerSpacing,
     CornerSpacingRow, CutClass, CutClassRef, CutSpacingTable, CutTableEntry, CutTableLayer,
     EolEnclosure, EolEnclosureNeed, EolKeepOut, EolParallelEdge, EolSpacing, KeepOutClauses,
@@ -14,12 +14,12 @@ use sc_db::library::{
     RoutingSpacingTable, RoutingTableKind, Spacing, SpacingRule, SpanLengthRow, SpanLengthTable,
     TwoWidthsRow,
 };
-use sc_db::tracks::{TrackMask, TrackPattern};
+use craft_db::tracks::{TrackMask, TrackPattern};
+use craft_kernel::Job;
 use sc_drc::right_way::Wire;
 use sc_drc::rules::{Axis, SpacingPair};
 use sc_drc::shape::rect;
 use sc_drc::{Class, Engine, OnGrid, Owner, Partition, Rule, Scope, Shape, Store, Tech, Violation};
-use sc_kernel::Job;
 
 use crate::common::{layers, wire};
 
@@ -729,7 +729,7 @@ fn a_checker_of_masks_keeps_a_note_for_the_clauses_it_does_not_judge() {
             clauses: KeepOutClauses::default(),
         });
     });
-    let messages = |t: (Tech, Vec<sc_api::diag::Diagnostic>)| {
+    let messages = |t: (Tech, Vec<craft_api::diag::Diagnostic>)| {
         t.1.into_iter()
             .map(|d| format!("{} {}", d.code().as_str(), d.message))
             .collect::<Vec<_>>()

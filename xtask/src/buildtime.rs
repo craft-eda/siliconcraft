@@ -2,7 +2,7 @@
 //!
 //! For each point (a function in a command body of `sc-app`, or in a domain crate) the tool
 //! inserts `std::hint::black_box(<n>);` as the first statement of the function, builds `siliconcraft`
-//! (`cargo build -p sc-cli --bin siliconcraft`, which includes the `sc-server` and `sc-tcl` tail) and the
+//! (`cargo build -p siliconcraft --bin siliconcraft`, which includes the `sc-server` and `craft-tcl` tail) and the
 //! test binaries of the crate that holds the function (`cargo nextest run -p <crate> --no-run`),
 //! and restores the file. `<n>` is new on every run, so the edit changes the code generation.
 //!
@@ -37,7 +37,7 @@ pub struct Point {
 }
 
 /// The points: one command body per large group of `sc-app`, and one function each in the domain
-/// crates `sc-timing`, `sc-db` and `sc-synth`. Each slice that moves a file rewrites its row.
+/// crates `sc-timing`, `craft-db` and `sc-synth`. Each slice that moves a file rewrites its row.
 pub const POINTS: &[Point] = &[
     Point {
         name: "optimize",
@@ -103,9 +103,9 @@ pub const POINTS: &[Point] = &[
         func: "pub fn level_verts(",
     },
     Point {
-        name: "domain:sc-db",
-        krate: "sc-db",
-        file: "crates/sc-db/src/design.rs",
+        name: "domain:craft-db",
+        krate: "craft-db",
+        file: "crates/craft-db/src/design.rs",
         after: "",
         func: "pub fn content_eq(",
     },
@@ -248,7 +248,14 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     std::fs::create_dir_all(&opts.target_dir)?;
     crate::claim::claim_target(root, &opts.target_dir)?;
     let target = opts.target_dir.as_path();
-    let build = ["build", "-p", "sc-cli", "--bin", "siliconcraft", "--locked"];
+    let build = [
+        "build",
+        "-p",
+        "siliconcraft",
+        "--bin",
+        "siliconcraft",
+        "--locked",
+    ];
     let mut rows = Vec::new();
     cargo(root, target, &build)?;
     let mut counter = u64::from(std::process::id()) * 1000;
@@ -476,7 +483,11 @@ mod tests {
             test_build_s: t,
             runs: vec![],
         };
-        let rows = [row("sc-app", 10.0), row("sc-db", 99.0), row("sc-app", 30.0)];
+        let rows = [
+            row("sc-app", 10.0),
+            row("craft-db", 99.0),
+            row("sc-app", 30.0),
+        ];
         let b = base(&rows, &root, "c").unwrap();
         assert!((b["app_test_build_s"].as_f64().unwrap() - 30.0).abs() < 1e-9);
         assert!(b["lines"]["sc_app_src"].as_u64().unwrap() > 1000);

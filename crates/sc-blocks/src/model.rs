@@ -5,11 +5,11 @@
 //! whole number of database units of the netlist part (`dbu_per_um` of its manifest). A shape is
 //! `size_um` (a rectangle) or `boxes_um` (rectangles relative to the lower-left corner of their
 //! bounding box, which starts at the origin). Orientations are the mirror set `N`, `FN`,
-//! `FS` and `S` of `sc_core::geom::Orient`. Routing is the block routing of the floorplan part
+//! `FS` and `S` of `craft_core::geom::Orient`. Routing is the block routing of the floorplan part
 //! (`sc_bundle::Routing`), written the same way.
 
+use craft_core::geom::Orient;
 use sc_bundle::{BlockKind, Routing};
-use sc_core::geom::Orient;
 use serde::{Deserialize, Serialize};
 
 /// The format name in the `format` key.

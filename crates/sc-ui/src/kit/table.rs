@@ -12,7 +12,7 @@ use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 
 use super::{mono, tokens};
-use sc_craft_adapter::theme as tokens_theme;
+use craft_ui_adapter::theme as tokens_theme;
 
 /// The width of a column.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -444,7 +444,7 @@ pub fn num_cell(ui: &mut Ui, text: &str) {
 /// Splits a hierarchical name at its last `/` into the path (with the slash) and the leaf.
 #[must_use]
 pub fn split_leaf(path: &str) -> (&str, &str) {
-    let leaf = sc_core::hier_name::split_leaf(path).1;
+    let leaf = craft_core::hier_name::split_leaf(path).1;
     path.split_at(path.len() - leaf.len())
 }
 
@@ -456,12 +456,12 @@ pub fn fit_name(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> St
     if measure(path) <= max_width {
         return path.to_owned();
     }
-    let parts: Vec<&str> = sc_core::hier_name::split(path).collect();
+    let parts: Vec<&str> = craft_core::hier_name::split(path).collect();
     let n = parts.len();
-    let tail = |k: usize| sc_core::hier_name::join(parts[n - k..].iter().copied());
+    let tail = |k: usize| craft_core::hier_name::join(parts[n - k..].iter().copied());
     if n > 2 {
         for k in (1..=n - 2).rev() {
-            let text = sc_core::hier_name::join([parts[0], "…", &tail(k)]);
+            let text = craft_core::hier_name::join([parts[0], "…", &tail(k)]);
             if measure(&text) <= max_width {
                 return text;
             }
@@ -469,7 +469,7 @@ pub fn fit_name(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> St
     }
     if n > 1 {
         for k in (1..n).rev() {
-            let text = sc_core::hier_name::object("…", &tail(k));
+            let text = craft_core::hier_name::object("…", &tail(k));
             if measure(&text) <= max_width {
                 return text;
             }
@@ -994,7 +994,7 @@ mod tests {
         ];
         for ppp in [1.0, 2.0] {
             let ctx = egui::Context::default();
-            sc_craft_adapter::theme::install_fonts(&ctx);
+            craft_ui_adapter::theme::install_fonts(&ctx);
             let mut painted = Vec::new();
             for _ in 0..2 {
                 let mut out = ctx.run_ui(

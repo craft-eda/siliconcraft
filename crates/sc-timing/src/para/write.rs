@@ -1,6 +1,6 @@
 //! The trees as the wire model builds them, for a parasitics writer.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_steiner::Tree;
 
 use super::{NetSpec, ParaEnv, RcState, net_tree, wire_of_rc};

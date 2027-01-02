@@ -1,6 +1,6 @@
 //! `set_scope` (6.52) and `set_design_top` (6.42).
 
-use sc_tclcore::{MoltResult, Value};
+use craft_tclcore::{MoltResult, Value};
 
 use crate::cmd::{Spec, parse};
 use crate::codes::{UPF0017, UPF0023};

@@ -10,11 +10,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
 use sc_app::flow::Flow;
 use sc_app::prepare::{RunOptions, prepare};
 use sc_app::session::Session;
-use sc_cmd_base::BuildId;
 use serde_json::json;
 
 use crate::corpus::step_text;
@@ -101,7 +101,7 @@ pub fn write(opts: &Options) -> Result<()> {
         Registry::standard(&build).map_err(|d| anyhow::anyhow!("registry: {}", d.message))?,
     );
     let workers =
-        sc_worker::Workers::from_env().map_err(|d| anyhow::anyhow!("workers: {}", d.message))?;
+        craft_worker::Workers::from_env().map_err(|d| anyhow::anyhow!("workers: {}", d.message))?;
     let parsed = Flow::parse(&flow, "case.toml", &reg)
         .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
     let run_opts = RunOptions {

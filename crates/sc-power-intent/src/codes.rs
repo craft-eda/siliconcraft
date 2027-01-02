@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range `PWI00xx`: the power intent record and the read of
 //! UPF files into it.
 
-use sc_api::diag::{Code, CodeInfo};
+use craft_api::diag::{Code, CodeInfo};
 
 /// The design has a power intent record already.
 pub const RECORD_EXISTS: Code = Code::error("PWI0001");

@@ -31,6 +31,7 @@ mod stage_contracts;
 mod synthesize;
 pub mod tie;
 mod uniquify;
+mod word_counts;
 
 pub use codes::CODES;
 pub use pipelines::PIPELINES;
@@ -41,8 +42,8 @@ pub use synthesize::window_meta;
 /// The stage `datapath`, the stage `map`, the stage `uniquify`, the stage `ties`). The stages are not
 /// commands; their metas carry the contract rows, the phases and the summary metrics.
 #[must_use]
-pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {
-    use sc_api::command::Command as _;
+pub fn stage_meta(id: &str) -> Option<craft_api::command::CommandMeta> {
+    use craft_api::command::Command as _;
     Some(match id {
         "synth.lower" => lower::LowerCmd.meta(),
         "synth.remove_unread" => remove_unread::RemoveUnreadCmd.meta(),
@@ -59,13 +60,13 @@ pub fn stage_meta(id: &str) -> Option<sc_api::command::CommandMeta> {
 /// Adds the commands and the knobs of the crate to `reg`: the synthesis commands, the `uniquify` stage of `synthesize`
 /// and the design for test commands (`dft.*`). The knob sets that `sc-cmd-timing` reads too
 /// (`SynthKnobs`, `MapKnobs`, `CheckKnobs`, `SatKnobs`) stay in the list of `sc-app`.
-pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    use sc_api::knob::Knobs as _;
+pub fn register(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    use craft_api::knob::Knobs as _;
 
-    reg.add_knobs(sc_word::WordKnobs::defs());
-    reg.add_knobs(sc_frontend::FrontendKnobs::defs());
-    reg.add_knobs(sc_frontend::SlangKnobs::defs());
-    reg.add_knobs(sc_frontend::VhdlKnobs::defs());
+    reg.add_knobs(craft_word::WordKnobs::defs());
+    reg.add_knobs(craft_frontend::FrontendKnobs::defs());
+    reg.add_knobs(craft_frontend::SlangKnobs::defs());
+    reg.add_knobs(craft_frontend::VhdlKnobs::defs());
     reg.add_knobs(sc_synth::DatapathKnobs::defs());
     reg.add_knobs(sc_synth::LogicOptKnobs::defs());
     reg.add_knobs(sc_synth::ClockGateKnobs::defs());

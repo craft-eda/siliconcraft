@@ -4,8 +4,8 @@
 //! are fixed or not read), [`function`] builds the output over those literals. A function that
 //! cannot be read is a [`FnCut`]: the caller cuts its encoding and the answer is undecided.
 
-use sc_db::library::{FnVar, Function};
-use sc_sat::{BadNode, Circuit, Lit, SatSolver, Wide};
+use craft_db::library::{FnVar, Function};
+use craft_sat::{BadNode, Circuit, Lit, SatSolver, Wide};
 
 /// Why a function is not encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

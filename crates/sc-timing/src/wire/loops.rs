@@ -23,7 +23,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use sc_core::dsu::Dsu;
+use craft_core::dsu::Dsu;
 
 /// Why a network has no moments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

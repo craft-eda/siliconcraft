@@ -14,8 +14,8 @@
 
 use std::borrow::Cow;
 
-use sc_core::geom::Rect;
-use sc_core::mask::Mask;
+use craft_core::geom::Rect;
+use craft_core::mask::Mask;
 
 use crate::check::{FacingSide, Mr, axis, between, faced, marker_sides, overlaps, owns, pair};
 use crate::engine::Engine;
@@ -24,7 +24,7 @@ use crate::poly::{self, Geom, Piece};
 use crate::rules::{Axis, FacingEdge};
 use crate::shape::{Class, Owner};
 use crate::violation::{Measure, Rule, Violation};
-use sc_db::library::LayerKind;
+use craft_db::library::LayerKind;
 
 /// The metal of one polygon that is of one mask.
 struct Part<'a> {

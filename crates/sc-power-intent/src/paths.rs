@@ -3,9 +3,9 @@
 //! The record is a large tree of types of `sc-upf` that hold paths in many fields. Collecting
 //! them by serializing the value means a new field with a path is covered without a change
 //! here. `HierPath` serializes as a newtype struct of its flat text with the struct name
-//! `HierPath` (`sc_core::hier_name`); every other text is ignored.
+//! `HierPath` (`craft_core::hier_name`); every other text is ignored.
 
-use sc_core::hier_name::{Form, HierPath};
+use craft_core::hier_name::{Form, HierPath};
 use serde::ser::{
     self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,

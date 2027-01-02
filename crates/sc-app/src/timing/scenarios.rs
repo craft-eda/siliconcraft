@@ -2,17 +2,17 @@
 //! checks it covers.
 //!
 //! The command only stores them (`Txn::set_scenarios`); the checks of the names are the ones
-//! of `sc_db::scenarios::check`, so an unknown corner or mode is an error here.
+//! of `craft_db::scenarios::check`, so an unknown corner or mode is an error here.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_db::ScenarioDef;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_db::ScenarioDef;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(ScenariosCmd));
 }
 

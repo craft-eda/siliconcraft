@@ -11,12 +11,12 @@
 //! never panics on file content: counts are read by the postcard reader, which caps what it
 //! reserves, and every index is checked against the input before it is used.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
 use super::{DetailedInput, Terminal};
 use crate::codes::SAVED_ROWS;
-use sc_core::geom::{Point, Rect};
+use craft_core::geom::{Point, Rect};
 
 const MAGIC: &[u8; 4] = b"SCRR";
 const VERSION: u8 = 1;

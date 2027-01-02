@@ -13,7 +13,7 @@ This directory is fst-reader 0.17.1 from the crates.io release archive:
 
 ## Why
 
-`sc-wave` reads files of any origin, and a reader must never panic on file content, never
+`craft-wave` reads files of any origin, and a reader must never panic on file content, never
 allocate by a count read from the file and never print. The upstream read path has `assert!`,
 `todo!`, `unwrap`, unchecked indexing and arithmetic on file content, and allocations sized by
 numbers in the file (`Vec::with_capacity(max_handle)`, `vec![0; uncompressed_length]`). A failed
@@ -81,7 +81,7 @@ Every item is a change to the read path. No format is added.
    of the buffer of all chains and adds unchecked.
 9. **Ports.** A variable of type 18 (port of extended VCD) has the kind `FstVarKind::Port` and
    the length written in the hierarchy; upstream turns that length into `(length - 2) / 3`
-   and reads its values as bits. The reader of `sc-wave` refuses a port.
+   and reads its values as bits. The reader of `craft-wave` refuses a port.
 10. **Other differences in decoding, none for a valid file we know of.**
     - a zlib chain reads `len - skiplen` bytes, upstream `len`;
     - a real is always 8 raw bytes, upstream reads one byte as a two state value when bit 0 of
@@ -126,7 +126,7 @@ Every item is a change to the read path. No format is added.
 The repair is specific to the read rules of this repository, and the delta is a rewrite of the
 read path that upstream would not take as it is. Replace the copy with an upstream release when
 that release has no panic or allocation by a file number on the read path, passes the tests of
-`crates/sc-wave/tests/it/fst_malformed.rs` and `fuzz.rs`, and has the blackouts and the
+`crates/craft-wave/tests/it/fst_malformed.rs` and `fuzz.rs`, and has the blackouts and the
 per-signal chains.
 
-The root workspace excludes this directory and `sc-wave` depends on it by path.
+The root workspace excludes this directory and `craft-wave` depends on it by path.

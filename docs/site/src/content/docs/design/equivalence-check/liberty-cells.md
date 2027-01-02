@@ -3,7 +3,7 @@ title: Liberty cells
 description: How the equivalence check uses a Liberty library for pin directions, library clock gates and cell functions.
 ---
 
-A Liberty library gives the check four facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, what the cell computes, and whether it [cannot change a logic value](/design/equivalence-check/netlist/#cells-that-are-left-out). The library is read with the `sc-liberty` reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
+A Liberty library gives the check four facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, what the cell computes, and whether it [cannot change a logic value](/design/equivalence-check/netlist/#cells-that-are-left-out). The library is read with the `craft-liberty` reader and its parse model; `CellLib` (in `craft-model`) holds the result.
 
 ## Pin directions
 
@@ -58,7 +58,7 @@ An instance of a module that no source defines is an `UninstantiatedDef` in the 
 
 ## Cell functions
 
-`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`sc_liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus next to a function or a statetable only marks the cell, which stays a black box with the reason `EQV0336`. The codes in this section name what the model has no form for; a run reports one only when an instance of the cell has no partner or another cell as its partner.
+`functional_module(lib, cell)` builds one model module for a cell from its Liberty `function`, `three_state` and `ff` data. The checker blasts the expressions itself (`craft_liberty::expr` parses them); the synthesis library build is not used. `from_liberty` parses every expression once; a function that does not parse, a bus next to a function or a statetable only marks the cell, which stays a black box with the reason `EQV0336`. The codes in this section name what the model has no form for; a run reports one only when an instance of the cell has no partner or another cell as its partner.
 
 - `function` [@liberty-rm, p. 248]: `'` and `!` are not, `^` xor, `*`, `&` and a space and, `+` and `|` or, `0` and `1` constants; inversion binds first, then xor, then and, then or. Each operator is the bitwise op of the model on one bit, so x propagates by the operator rules and gold (`Dual`) and impl (`Two`) read the same module. A function that is one input pin, a buffer, is the reduction or of that bit, which is the bit itself (IEEE 1800-2023 11.4.9): an operator and no wiring, because the output of a cell drives whatever drives its input. A name must be an input pin, or in an output function a state variable of the `ff` group; any other name is `EQV0336`.
 - `three_state` [@liberty-rm, p. 280] is the condition that gives high impedance, so the output is `Op::Tristate` with the enable `!condition` and the data `function`.

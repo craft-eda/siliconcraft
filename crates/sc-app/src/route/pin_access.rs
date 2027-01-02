@@ -9,24 +9,26 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::geom::{Point, Rect, turn_rect};
-use sc_core::id::{InstId, LayerId, LibCellId};
-use sc_db::library::{Direction, LayerKind, MasterClass, PinUse, ViaRule, enclosure_choices};
-use sc_db::tracks::{Tracks, tracks_of};
-use sc_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::geom::{Point, Rect, turn_rect};
+use craft_core::id::{InstId, LayerId, LibCellId};
+use craft_db::library::{
+    Direction, LayerKind, Master, MasterClass, PinUse, ViaRule, enclosure_choices,
+};
+use craft_db::tracks::{Tracks, tracks_of};
+use craft_db::{Design, LibSet, MasterRef, PlaceStatus, TrackDir};
+use craft_format::IO0002;
+use craft_kernel::{Ctx, try_map};
 use sc_drc::Tech;
-use sc_format::IO0002;
 use sc_grid::codes::NOT_A_ROUTING_LAYER;
 use sc_grid::layers::{fixed_wiring, routing_layers};
-use sc_kernel::{Ctx, try_map};
 use sc_route::RoutePinAccessKnobs;
 use sc_route::access::{
     AccessCell, AccessInput, AccessInst, AccessLayer, AccessOptions, AccessPin, AccessResult,
-    AccessVia, DrcRules, LayerClass, NO_VIA, Piece, Selection, analyse,
+    AccessVia, DrcRules, LayerClass, NO_VIA, Piece, PinPort, Selection, analyse,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,7 +38,7 @@ use crate::place::maps::die;
 /// The rows per task when reading the instance and pin tables.
 const INST_GRAIN: u32 = 1 << 14;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add_knobs(RoutePinAccessKnobs::defs());
     reg.add(Box::new(RoutePinAccessCmd));
 }
@@ -122,7 +124,7 @@ fn index(l: LayerId) -> Option<u16> {
     u16::try_from(l.index()).ok()
 }
 
-fn pieces(shapes: &[sc_db::library::Shape]) -> Vec<Piece> {
+fn pieces(shapes: &[craft_db::library::Shape]) -> Vec<Piece> {
     shapes
         .iter()
         .filter_map(|s| {
@@ -132,6 +134,37 @@ fn pieces(shapes: &[sc_db::library::Shape]) -> Vec<Piece> {
             })
         })
         .collect()
+}
+
+/// The pins of the cell of master `m`: one per pin of the master, in its order, with the first
+/// port of a signal pin that must be joined; then the other ports of those pins.
+fn access_pins(m: &Master) -> Vec<AccessPin> {
+    let mut out = Vec::with_capacity(m.pins.len());
+    let mut more = Vec::new();
+    for (i, p) in m.pins.iter().enumerate() {
+        let signal = !matches!(p.use_, PinUse::Power | PinUse::Ground);
+        let count = p.must_join_ports.len();
+        let pin = |shapes: &[craft_db::library::Shape], index: usize| AccessPin {
+            name: p.name.clone(),
+            signal,
+            via_only: signal && p.via_in_pin_only,
+            pieces: pieces(shapes),
+            port: (signal && count > 1).then(|| PinPort {
+                of: u16::try_from(i).unwrap_or(u16::MAX),
+                index: u16::try_from(index).unwrap_or(u16::MAX),
+                count: u16::try_from(count).unwrap_or(u16::MAX),
+            }),
+        };
+        if signal && count > 1 {
+            let mut ports = p.ports().enumerate();
+            out.extend(ports.next().map(|(k, s)| pin(s, k)));
+            more.extend(ports.map(|(k, s)| pin(s, k)));
+        } else {
+            out.push(pin(&p.shapes, 0));
+        }
+    }
+    out.extend(more);
+    out
 }
 
 /// The vias of a generate rule: the choice of [`enclosure_choices`] and the suffix of the name.
@@ -157,7 +190,7 @@ fn generated(rule: &ViaRule, (choice, suffix): (usize, &str)) -> Option<AccessVi
         return None;
     };
     let (enc_bottom, enc_top) = enclosure_choices(bottom.enclosure?, top.enclosure?)[choice];
-    let grown = |l: &sc_db::library::ViaRuleLayer, e: Point| {
+    let grown = |l: &craft_db::library::ViaRuleLayer, e: Point| {
         Some(Piece {
             layer: index(l.layer)?,
             rect: Rect {
@@ -271,6 +304,7 @@ pub(crate) fn build(
             class: layer_class(l.kind),
             horizontal: l.direction.map(|x| matches!(x, Direction::Horizontal)),
             width: l.width,
+            min_width: l.width,
             x_tracks: tracks(TrackDir::X),
             y_tracks: tracks(TrackDir::Y),
             on_grid: libs
@@ -287,15 +321,7 @@ pub(crate) fn build(
             AccessCell {
                 name: m.name.clone(),
                 size: m.size,
-                pins: m
-                    .pins
-                    .iter()
-                    .map(|p| AccessPin {
-                        name: p.name.clone(),
-                        signal: !matches!(p.use_, PinUse::Power | PinUse::Ground),
-                        pieces: pieces(&p.shapes),
-                    })
-                    .collect(),
+                pins: access_pins(m),
                 obstructions: pieces(&m.obstructions),
                 block: matches!(
                     m.class,
@@ -349,7 +375,7 @@ pub(crate) fn build(
         if !*io.alive.get(r) || *io.status.get(r) == PlaceStatus::Unplaced {
             continue;
         }
-        let id = sc_core::id::IoPinId::new(r);
+        let id = craft_core::id::IoPinId::new(r);
         let Some(layer) = io.layer_of(id).and_then(index) else {
             continue;
         };
@@ -375,6 +401,8 @@ pub(crate) fn build(
                             hi: size,
                         },
                     }],
+                    port: None,
+                    via_only: false,
                 }],
                 obstructions: Vec::new(),
                 block: true,
@@ -391,7 +419,7 @@ pub(crate) fn build(
         insts.push(AccessInst {
             cell,
             at: shape.lo,
-            orient: sc_core::geom::Orient::N,
+            orient: craft_core::geom::Orient::N,
             in_row: false,
         });
         inst_of.push(None);
@@ -402,13 +430,11 @@ pub(crate) fn build(
     let (fixed, fixed_notes) = fixed_wiring(d, libs, &ids)?;
     notes.extend(fixed_notes);
     let grid = libs.manufacturing_grid().max(1);
-    let (tech, tech_notes) = Tech::ignoring_masks(
-        libs.layers(),
-        libs.layer_rules(),
-        libs.dbu_per_micron(),
-        libs.manufacturing_grid(),
-    );
+    let (tech, tech_notes) = Tech::for_router(libs);
     notes.extend(tech_notes);
+    for (i, l) in layers.iter_mut().enumerate() {
+        l.min_width = tech.min_width(i).unwrap_or(l.width);
+    }
     let rules = DrcRules::new(tech);
     Ok(Built {
         input: AccessInput {
@@ -467,8 +493,14 @@ fn report_text(d: &Design, libs: &LibSet, b: &Built, r: &AccessResult) -> String
                 continue;
             }
             let pin16 = u16::try_from(pin).unwrap_or(u16::MAX);
-            let net = id.is_none_or(|id| has_net(d, libs, id, pin16));
-            let _ = write!(out, "{name}\t{}\t{}\t{}", cell.name, p.name, u8::from(net));
+            let net = id.is_none_or(|id| has_net(d, libs, id, cell.master_pin(pin16)));
+            let _ = write!(
+                out,
+                "{name}\t{}\t{}\t{}",
+                cell.name,
+                p.label(),
+                u8::from(net)
+            );
             if let Some(w) = why.get(&(k32, pin16)) {
                 let _ = writeln!(out, "\t\t\t\t\t\t\t{w}");
             } else if let Some(c) = r.data.chosen(k32, pin16) {
@@ -518,7 +550,7 @@ impl Command<Ctx> for RoutePinAccessCmd {
         .with_description(
             "Finds where the detailed router can end on every signal pin of the placed cells and of the I/O pins, and reads no routing. Instances with the same master, orientation, offsets to the tracks the analysis reads and fixed shapes spanning their window share one analysis (a unique instance). Per pin it tries coordinates in the published order: on-track, half-track, shape centre and enclosure boundary across the preferred direction, on-track, half-track and shape centre along it; a point is valid when a via to a layer of the routing range has an exit (the via and a wire three widths long leaving its pad in at least one of four directions break no rule against the shapes of the cell), or a planar stub on such a layer breaks no rule. It stops once the pin has `route.pin_access.points` points at the end of a coordinate class.\n\n\
             Then it finds the conflicts between points of different pins of a cell and between points of neighbouring cells of a row, once per pair of unique instances and distance, and chooses one point per pin for each instance: by incremental SAT over the points of each pin (`route.pin_access.selection` `sat`), or by the program over `route.pin_access.patterns` access patterns of each cell along the cluster (`dp`). A fixed shape that ends near an instance (a via of a power stack) is checked per instance.\n\n\
-            A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, the pin and the reason. A component of the conflict graph with no choice free of conflicts takes the choice of fewest conflicts. A conflict left is the warning `RTE0014` and a chosen point blocked by a fixed shape the warning `RTE0016`. The rule checks are those of `route.check` (`sc-drc`) without minimum area and minimum enclosed area, which the detailed router meets, and the manufacturing grid, which the points meet when they are made; the rules of the technology it does not check are the note `DRC0101`. The metrics, each under `route.pin_access.`, are `unique_instances`, `access_points`, `patterns`, `conflict_pairs`, `clusters`, `pair_keys`, `pins`, `pins_with_net`, `pins_without_access`, `connected_without_access`, `conflicts`, `blocked`, `cost` and `sat_calls`.",
+            A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, the pin and the reason. A signal pin with `LEF58_MUSTJOINALLPORTS` and several ports is analysed port by port, as one pin each: its ports get their own points, the chosen points of two ports do not conflict, and the counts of pins count each port. A port of such a pin with a net and no access is the warning `RTE0089`. A component of the conflict graph with no choice free of conflicts takes the choice of fewest conflicts. A conflict left is the warning `RTE0014` and a chosen point blocked by a fixed shape the warning `RTE0016`. The rule checks are those of `route.check` (`sc-drc`) without minimum area and minimum enclosed area, which the detailed router meets, and the manufacturing grid, which the points meet when they are made; the rules of the technology it does not check are the note `DRC0101`. The metrics, each under `route.pin_access.`, are `unique_instances`, `access_points`, `patterns`, `conflict_pairs`, `clusters`, `pair_keys`, `pins`, `pins_with_net`, `pins_without_access`, `connected_without_access`, `conflicts`, `blocked`, `cost` and `sat_calls`.",
         )
         .with_examples(const { &[
             Example::script(
@@ -532,7 +564,7 @@ route.pin_access -min_layer met1 -max_layer met5 -label access
         .with_see_also(&["route.global", "io.read_placed_def"])
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
-            "RTE0015", "RTE0016", "RTE0017", "RTE0018", "DRC0101", "PLC0001", "IO0002",
+            "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0089", "DRC0101", "PLC0001", "IO0002",
         ])
         .with_summary(&[
             "route.pin_access.pins_without_access",
@@ -587,7 +619,10 @@ route.pin_access -min_layer met1 -max_layer met5 -label access
                 .get(i as usize)
                 .copied()
                 .flatten()
-                .is_none_or(|id| has_net(d, &libs, id, pin))
+                .is_none_or(|id| {
+                    let cell = &built.input.cells[built.input.insts[i as usize].cell as usize];
+                    has_net(d, &libs, id, cell.master_pin(pin))
+                })
         };
         for x in r.diagnostics(&built.input, &name, &connected) {
             ctx.env.emit(x);

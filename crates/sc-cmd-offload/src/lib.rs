@@ -1,5 +1,5 @@
 //! The offload commands: submit a job to an engine on another host, follow it, fetch its
-//! outputs, cancel it and remove it. The runtime is `sc_worker::offload`.
+//! outputs, cancel it and remove it. The runtime is `craft_worker::offload`.
 
 pub mod config;
 mod view;
@@ -8,12 +8,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_kernel::Ctx;
-use sc_worker::codes;
-use sc_worker::offload::job::printable;
-use sc_worker::offload::{self, Host, InputSpec, JobId, JobState, Limits, Resources, Source};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_kernel::Ctx;
+use craft_worker::codes;
+use craft_worker::offload::job::printable;
+use craft_worker::offload::{self, Host, InputSpec, JobId, JobState, Limits, Resources, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -38,7 +38,7 @@ macro_rules! example_count_job {
 const PROGRESS_RECORDS: u32 = 4096;
 
 /// Adds the offload commands to `reg`.
-pub fn register(reg: &mut dyn sc_api::command::Registry<Ctx>) {
+pub fn register(reg: &mut dyn craft_api::command::Registry<Ctx>) {
     reg.add(Box::new(SubmitCmd));
     reg.add(Box::new(AttachCmd));
     reg.add(Box::new(StatusCmd));

@@ -32,8 +32,8 @@
 
 use std::borrow::Cow;
 
-use sc_api::diag::Diagnostic;
-use sc_kernel::{FixedAccum, Job, for_chunks_mut};
+use craft_api::diag::Diagnostic;
+use craft_kernel::{FixedAccum, Job, for_chunks_mut};
 
 use crate::codes::{RUDY_NOT_UNIFORM, RUDY_OUTSIDE, RUDY_TOO_LARGE};
 use crate::congestion::{
@@ -178,8 +178,9 @@ impl DensityIndex {
             c.iter()
                 .fold(0xcbf2_9ce4_8422_2325, |h, &v| mix(h, v.cast_unsigned()))
         };
-        let body = sc_kernel::tree_reduce(&self.sums, DIGEST_GRAIN, leaf, |a, b| mix(mix(a, b), 1))
-            .unwrap_or(0);
+        let body =
+            craft_kernel::tree_reduce(&self.sums, DIGEST_GRAIN, leaf, |a, b| mix(mix(a, b), 1))
+                .unwrap_or(0);
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         [
             count(self.grid.nx()),

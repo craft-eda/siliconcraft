@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_core::id::LayerId;
+use craft_core::id::LayerId;
 
 use super::*;
 

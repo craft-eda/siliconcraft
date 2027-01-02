@@ -45,6 +45,7 @@ pub use check::{
     CheckReport, Violation, check, check_capped, violating_objects, violating_objects_capped,
 };
 pub use codes::CODES;
+pub use craft_db::row_fit::{RowFit, same_row_fit};
 pub use dp::{DpStats, WEIGHT_MAX, WEIGHT_ONE, detailed, detailed_weighted};
 pub use gp::{
     AfterMacros, Density, FillerPlan, Fixed, GpResult, GpState, Init, Provision, Route, global,
@@ -56,7 +57,6 @@ pub use lg::{
 };
 pub use mixed::{MixedStats, MlgStats};
 pub use model::{ObjSrc, ObjTable, PinOrigin, PinRef, PlaceModel, PortPins, RowModel, Segment};
-pub use sc_db::row_fit::{RowFit, same_row_fit};
 pub use source::{ModelPlacement, ModelSource, SharedView};
 pub use weights::{
     MomentumWeights, NetWeigher, criticality, incident_weight, momentum, rank, slack_threshold,

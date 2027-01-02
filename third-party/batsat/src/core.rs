@@ -22,8 +22,8 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 use {
     crate::callbacks::{Callbacks, ProgressStatus},
     crate::clause::{
-        self, lbool, CRef, ClauseAllocator, ClauseRef, DeletePred, LSet, Lit, OccLists,
-        OccListsData, VMap, Var,
+        self, CRef, ClauseAllocator, ClauseRef, DeletePred, LSet, Lit, OccLists, OccListsData,
+        VMap, Var, lbool,
     },
     crate::interface::SolverInterface,
     crate::intmap::{Comparator, Heap, HeapData},
@@ -933,8 +933,7 @@ impl<Cb: Callbacks> Solver<Cb> {
             let n_th_levels = (dl - level) as usize;
             trace!(
                 "solver.cancel-until {} (pop {} theory levels)",
-                level,
-                n_th_levels
+                level, n_th_levels
             );
             self.v.cancel_until(level);
             th.pop_levels(n_th_levels); // backtrack theory state
@@ -1386,10 +1385,7 @@ impl SolverV {
             };
             trace!(
                 "analyze.resolve-with {:?} ((p: {:?}, path_c: {}, from {:?})",
-                lits,
-                p,
-                path_c,
-                cur_clause
+                lits, p, path_c, cur_clause
             );
 
             for &q in lits {
@@ -1495,9 +1491,11 @@ impl SolverV {
         for &lit in &self.analyze_toclear {
             self.seen[lit.var()] = Seen::UNDEF; // (`seen[]` is now cleared)
         }
-        debug_assert!(out_learnt
-            .iter()
-            .all(|&l| self.value_lit(l) == lbool::FALSE));
+        debug_assert!(
+            out_learnt
+                .iter()
+                .all(|&l| self.value_lit(l) == lbool::FALSE)
+        );
         let (orig_lits, add_orig) = match orig {
             Conflict::ThLemma { lits, add } => {
                 // add original lemma only if it's not the same as the clause

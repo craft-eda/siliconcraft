@@ -5,13 +5,13 @@
 //! (`sc_floorplan::macro_place`) on the result and commits the macros fixed in one
 //! transaction.
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::{KnobValues, Knobs as _};
-use sc_db::PlaceStatus;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::{KnobValues, Knobs as _};
+use craft_db::PlaceStatus;
+use craft_kernel::Ctx;
 use sc_floorplan::macro_place::{MacroAt, place_macros};
-use sc_kernel::Ctx;
 use sc_macro::hier::MacroHierKnobs;
 use sc_macro::re2map::MacroRe2mapKnobs;
 use sc_macro::{Problem, Request, Settings, verify};
@@ -19,9 +19,9 @@ use sc_place::knobs::PlaceGlobalKnobs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
-    sc_api::command::Registry::add_knobs(reg, MacroHierKnobs::defs());
-    sc_api::command::Registry::add_knobs(reg, MacroRe2mapKnobs::defs());
+pub(crate) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
+    craft_api::command::Registry::add_knobs(reg, MacroHierKnobs::defs());
+    craft_api::command::Registry::add_knobs(reg, MacroRe2mapKnobs::defs());
     reg.add(Box::new(PlaceMacrosCmd));
 }
 
@@ -174,7 +174,7 @@ floorplan.place_macros -placer hier -halo_um 2.0 -channel_um {80.0 80.0} -label 
             for &(id, at, o) in &plan.place {
                 t.place(id, at, o, PlaceStatus::Fixed)?;
             }
-            Ok::<(), sc_db::DbError>(())
+            Ok::<(), craft_db::DbError>(())
         })();
         if let Err(e) = applied {
             drop(t);

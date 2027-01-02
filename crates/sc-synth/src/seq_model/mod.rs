@@ -1,4 +1,4 @@
-//! The kernel model of one module: the Bit IR as a `sc_sim::Seq`.
+//! The kernel model of one module: the Bit IR as a `craft_sim::Seq`.
 //!
 //! [`model`] is the dense model of a module (local numbers, gates in topological order, flops
 //! with the literals of their next state). [`seq_in`] and [`seq_of`] turn it into the sequential
@@ -17,8 +17,8 @@
     reason = "short names for the nodes of the formulas; the node count of a design is below 2^32 (`MAX_NODES`), so a local number fits a `u32`"
 )]
 
-use sc_logic::window::Marks;
-use sc_sim::{Edge, Id, Init, Input, Role, Seq, Spec};
+use craft_logic::window::Marks;
+use craft_sim::{Edge, Id, Init, Input, Role, Seq, Spec};
 
 pub(crate) mod model;
 
@@ -352,8 +352,8 @@ pub(crate) fn seq_edges(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
-    use sc_sim::Values;
+    use craft_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+    use craft_sim::Values;
 
     use super::*;
 
@@ -445,7 +445,7 @@ mod tests {
             let mut state = vec![0u64; seq.regs().len()];
             let mut want = [0u64; 3];
             for step in 0..4u64 {
-                let w = |k: u64| sc_sim::mix(step << 8 | k);
+                let w = |k: u64| craft_sim::mix(step << 8 | k);
                 let (wa, wb, wc, wr) = (w(0), w(1), w(2), w(3));
                 seq.step(&mut values, &mut state, |i, row| row[0] = w(i as u64));
                 let (g1, g3) = (wa & wb, ((wa & wb) ^ wc) & wa);

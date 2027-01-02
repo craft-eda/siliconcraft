@@ -13,7 +13,7 @@
 //! as in the timer. A library with one delay for every
 //! arc (`DelayKind::Unit`) gives that delay and no setup time.
 
-use sc_db::library::{
+use craft_db::library::{
     ArcKind, DelayKind, Library, Master, PinDirection, PinUse, TableVar, TimingArc,
 };
 

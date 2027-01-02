@@ -12,15 +12,15 @@
     reason = "tests; values are compared exactly on purpose"
 )]
 
-use sc_core::geom::{Point, Rect};
-use sc_core::id::LayerId;
+use craft_core::geom::{Point, Rect};
+use craft_core::id::LayerId;
+use craft_kernel::determinism_check;
 use sc_grid::TileGrid;
 use sc_grid::capacity::{
     CapacityMap, Demand, LayerInput, MAX_TRACKS, RATIO_ONE, TRACK_FRAC_BITS, TrackLayer,
     TrackPattern, coarsen_sum, layer_free, layer_use, overflow_map, overflow_stats,
     track_positions,
 };
-use sc_kernel::determinism_check;
 
 fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
@@ -712,7 +712,7 @@ fn layer_use_is_the_percentile_and_the_peak_over_the_tiles_with_capacity() {
     let u = layer_use(&c, 0, &demand);
     assert_eq!((u.tiles, u.p95, u.peak), (100, 9.5, 10.0));
     for threads in [1, 8] {
-        let t = sc_kernel::run_at(threads, || layer_use(&c, 0, &demand)).unwrap();
+        let t = craft_kernel::run_at(threads, || layer_use(&c, 0, &demand)).unwrap();
         assert_eq!(t, u);
     }
 }

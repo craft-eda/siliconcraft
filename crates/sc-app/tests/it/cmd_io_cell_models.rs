@@ -1,17 +1,17 @@
 //! The commands of `sc_cmd_io::cell_models`, through the registry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::command::CommandKind;
-use sc_api::diag::{Diagnostic, Severity};
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::command::CommandKind;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -34,7 +34,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
 
 /// [`session`] with or without the netlist read.
 fn session_with(reg: &Registry, dir: &std::path::Path, netlist: bool) -> Ctx {
-    let hd = sc_testdata::sky130_hd();
+    let hd = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -63,7 +63,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, netlist: bool) -> Ctx {
         .unwrap();
     if netlist {
         let path = dir.join("n.v");
-        std::fs::write(&path, sc_testdata::SKY130_SMALL_V).unwrap();
+        std::fs::write(&path, craft_testdata::SKY130_SMALL_V).unwrap();
         reg.command("io.read_verilog")
             .unwrap()
             .run_json(&mut ctx, json!({"files": [path.display().to_string()]}))
@@ -100,7 +100,7 @@ fn the_cells_of_the_netlist_are_written_by_default() {
     assert_eq!(r["bytes"], json!(text.len()));
     assert_eq!(r["logicless"], 0);
     // One module for each distinct cell of the netlist, in name order.
-    let used: std::collections::BTreeSet<String> = sc_testdata::SKY130_SMALL_V
+    let used: std::collections::BTreeSet<String> = craft_testdata::SKY130_SMALL_V
         .split_whitespace()
         .filter(|w| w.starts_with("sky130_fd_sc_hd__"))
         .map(str::to_owned)

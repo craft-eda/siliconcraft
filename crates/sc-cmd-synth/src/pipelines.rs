@@ -3,8 +3,8 @@
 //! The registry checks each one against the command (`Registry::finish`): knobs, codes, phases,
 //! parts written, options, check knob and facts.
 
-use sc_api::command::Command as _;
-use sc_pass::{DefaultValue, HostedPipeline, PassDefault};
+use craft_api::command::Command as _;
+use craft_pass::{DefaultValue, HostedPipeline, PassDefault};
 
 use sc_cmd_timing::{BufferCmd, LogicalTreesCmd, RemapTimingCmd};
 use sc_opt::buffering::{BufferTrial, LogicalTrees};
@@ -61,6 +61,10 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
         Sroa::META,
         SplitHoldRuns::META,
         FfExtract::META,
+        WidthReduce::META,
+        Gvn::META,
+        Canonicalize::META,
+        ResourceShare::META,
         ExpandArrayGet::META,
         ExpandShiftx::META,
         Predecode::META,
@@ -73,7 +77,12 @@ pub(crate) const LOWER: HostedPipeline = HostedPipeline {
         Inline::META,
     ],
     subject: runner_codes,
-    defaults: &[],
+    // The second `canonicalize` keeps the free values of the reads that `sroa` made: the rule
+    // `undef_arm` is the business of `refine_undef`, which writes its records.
+    defaults: &[PassDefault {
+        at: 9,
+        options: &[("undef", DefaultValue::Bool(false))],
+    }],
 };
 
 /// The default pipeline of the stage `dce` of `synthesize`.

@@ -29,7 +29,9 @@ flowchart TD
 4. [Tie cells](/design/formats-and-io/tie-cells/): the step that removes constant nets before DEF or Bookshelf is written.
 5. [SDC reader](/design/formats-and-io/sdc-reader/): the Tcl subset that the constraint reader accepts.
 6. [SPEF reader and writer](/design/formats-and-io/spef/): the parasitics reader and writer.
-7. [SDF writer](/design/formats-and-io/sdf-writer/): the delays and timing checks of the timer for a gate-level simulator.
-8. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
-9. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.
-10. [Waveform reader](/design/formats-and-io/waveform-reader/): the VCD and FST reader for activity and sampling.
+7. [Interconnect model file](/design/formats-and-io/interconnect-model/): all wire data of a technology in one file.
+8. [Reference rule for wires](/design/formats-and-io/interconnect-rule/): from that file to the capacitance and resistance of a piece of wire.
+9. [SDF writer](/design/formats-and-io/sdf-writer/): the delays and timing checks of the timer for a gate-level simulator.
+10. [SAIF reader](/design/formats-and-io/saif/): the switching activity reader.
+11. [GDS stream out](/design/formats-and-io/gds-stream-out/): the layout stream writer and its layer map.
+12. [Waveform reader](/design/formats-and-io/waveform-reader/): the VCD and FST reader for activity and sampling.

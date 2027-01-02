@@ -319,7 +319,7 @@ fn a_scan_out_pin_that_does_not_show_the_state_is_an_error() {
     );
     // A scan out pin that is gone.
     let mut rec = base;
-    rec.chains[0].cells[1].so = sc_core::id::PinId::new(u32::MAX);
+    rec.chains[0].cells[1].so = craft_core::id::PinId::new(u32::MAX);
     let e = protocol(&snap.design, &rec, &PERIOD).unwrap_err();
     assert_eq!(code(&e), "DFT0002");
     assert_eq!(

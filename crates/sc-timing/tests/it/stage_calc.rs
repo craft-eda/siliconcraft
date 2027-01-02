@@ -9,10 +9,10 @@
     reason = "test code"
 )]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::StageModel;
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_timing::delay::{DelayMode, PackedLib};
 use sc_timing::para::WireCtx;
 use sc_timing::stage::{StageCalc, StageDetail, StageEst, StageSink, StageWire};
@@ -266,6 +266,7 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
             sink_c: 0.0,
         },
         clock_unit,
+        clock_note: None,
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
         knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
         c_table: None,
@@ -566,7 +567,7 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
 /// is larger than with the flat rate. The planning rate by length has no place and no term.
 #[test]
 fn the_series_wire_of_an_offset_pin_reads_the_density_over_its_place() {
-    use sc_core::geom::Rect;
+    use craft_core::geom::Rect;
     use sc_timing::para::density::{DensityTerm, WireDensity, net_box};
     let origin = Point { x: 0, y: 0 };
     let moved = Point { x: dbu(-3.0), y: 0 };

@@ -12,10 +12,10 @@
 
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_kernel::Ctx;
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Serving, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ use super::{
     Limits, Mode, NetIndex, ObjectIndex, Page, PinPoint, find, hierarchy, instance_connections,
     net_points, net_shapes, session,
 };
-use sc_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
+use craft_cmd_base::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
 
 use crate::codes::{INSPECT_BUDGET, INSPECT_INDEX};
 
@@ -36,7 +36,7 @@ pub(super) const DEFAULT_PAGE: u32 = 100;
 const DEFAULT_NEAREST: usize = 32;
 
 pub(crate) fn add_all(
-    reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>,
+    reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>,
     markers: Option<Arc<dyn MarkerSource>>,
 ) {
     reg.add(Box::new(FindCmd {
@@ -114,7 +114,7 @@ fn page_size(limit: Option<u32>) -> usize {
 /// Runs `f` with the net index of the view; a session has the net index of its last snapshot.
 /// The shared build runs on the rayon pool and is never waited on from a pool thread: a served
 /// command runs on a thread of its own (the blocking pool).
-fn with_index<R>(ctx: &Ctx, d: &sc_db::Design, f: impl FnOnce(&NetIndex) -> R) -> R {
+fn with_index<R>(ctx: &Ctx, d: &craft_db::Design, f: impl FnOnce(&NetIndex) -> R) -> R {
     let lazy = ctx.env.provided.get::<LazyNetIndex>();
     match lazy {
         Some(l) => f(l.get(d)),
@@ -131,14 +131,14 @@ enum Names {
 }
 
 impl Names {
-    fn of(ctx: &Ctx, snap: &sc_db::Snapshot) -> Names {
+    fn of(ctx: &Ctx, snap: &craft_db::Snapshot) -> Names {
         match ctx.env.provided.get::<ObjectIndex>() {
             Some(l) => Names::Shared(l),
             None => Names::Local(session::names(&ctx.db, snap)),
         }
     }
 
-    fn built(&self, d: &sc_db::Design) -> Result<&super::Built, Error> {
+    fn built(&self, d: &craft_db::Design) -> Result<&super::Built, Error> {
         match self {
             Names::Shared(l) => l.get(d),
             Names::Local(b) => b.as_ref().as_ref().map_err(Clone::clone),
@@ -567,7 +567,7 @@ const MAX_FIELDS: usize = 32;
 
 /// The fields `wanted` of a found object, in the order of the field table.
 fn item_fields(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     f: &super::Found,
     wanted: &[String],
     limits: &Limits,
@@ -593,7 +593,7 @@ fn item_fields(
 
 /// The fields of the node with the name `tree/node`.
 fn node_fields(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     name: &str,
     wanted: &[String],
 ) -> Result<Vec<(&'static str, String)>, Error> {
@@ -610,7 +610,7 @@ fn node_fields(
 fn find_markers(
     markers: Option<&dyn MarkerSource>,
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &FindParams,
     limits: &Limits,
     budget: u64,
@@ -947,7 +947,7 @@ fn marker_owner_out(o: MarkerOwner) -> MarkerOwnerOut {
 fn marker_object(
     markers: Option<&dyn MarkerSource>,
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &ObjectParams,
     asked: &str,
 ) -> Result<ObjectOut, Diagnostic> {
@@ -1001,7 +1001,7 @@ fn marker_object(
 /// request gave it, if it gave one.
 fn target(
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     p: &ObjectParams,
 ) -> Result<(Kind, u32, Option<String>), Diagnostic> {
     let d = &snap.design;
@@ -1046,7 +1046,7 @@ fn target(
 /// The node a `hier:` reference names.
 fn hier_target(
     ctx: &Ctx,
-    snap: &sc_db::Snapshot,
+    snap: &craft_db::Snapshot,
     name: &str,
 ) -> Result<(Kind, u32, Option<String>), Diagnostic> {
     let view = crate::hier::of(ctx);
@@ -1056,7 +1056,10 @@ fn hier_target(
 }
 
 /// The node a `ctree:` reference names: the tree itself is its root.
-fn ctree_target(d: &sc_db::Design, name: &str) -> Result<(Kind, u32, Option<String>), Diagnostic> {
+fn ctree_target(
+    d: &craft_db::Design,
+    name: &str,
+) -> Result<(Kind, u32, Option<String>), Diagnostic> {
     let find = || -> Result<(u32, u32), Error> {
         let (tree, node) = super::ctree::parse(name)?;
         let t = super::ctree::tree_of(super::ctree::record(d)?, tree)?;
@@ -1069,7 +1072,7 @@ fn ctree_target(d: &sc_db::Design, name: &str) -> Result<(Kind, u32, Option<Stri
 }
 
 /// A row of a page of nodes: the node with its fields.
-fn node_entry(d: &sc_db::Design, t: &sc_ctree::Tree, tree: u32, node: u32) -> EntryOut {
+fn node_entry(d: &craft_db::Design, t: &sc_ctree::Tree, tree: u32, node: u32) -> EntryOut {
     let name = super::ctree::name(tree, node);
     EntryOut {
         kind: Kind::CtreeNode.name().to_owned(),
@@ -1091,7 +1094,7 @@ fn node_entry(d: &sc_db::Design, t: &sc_ctree::Tree, tree: u32, node: u32) -> En
 /// `design.object` of a clock tree node: its fields, and with `children` the nodes below it, with
 /// `path` the nodes from the root to it.
 fn ctree_object(
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     p: &ObjectParams,
     node: u32,
     asked: &str,
@@ -1182,7 +1185,7 @@ fn wrong_kind(what: &str, kind: Kind) -> Diagnostic {
 /// The wiring of net `id`: at most `cap` rectangles, the bound of the server without it.
 fn shapes_out(
     ctx: &Ctx,
-    d: &sc_db::Design,
+    d: &craft_db::Design,
     id: u32,
     within: Option<[i32; 4]>,
     cap: Option<u32>,
@@ -1299,7 +1302,7 @@ impl Command<Ctx> for ObjectCmd {
             name: full.clone(),
             has_children: match kind {
                 Kind::Module => !built.children().of(id).is_empty(),
-                Kind::Instance => matches!(*d.insts.master.get(id), sc_db::MasterRef::Module(_)),
+                Kind::Instance => matches!(*d.insts.master.get(id), craft_db::MasterRef::Module(_)),
                 _ => false,
             },
             rect: props.rect,
@@ -1358,7 +1361,7 @@ impl Command<Ctx> for ObjectCmd {
             .map_err(|e| diag(&e))?;
             // The path of the children: that of the module, or the full name of the instance.
             let prefix = match kind {
-                Kind::Instance => sc_core::hier_name::scope_prefix_parts("", &full).concat(),
+                Kind::Instance => craft_core::hier_name::scope_prefix_parts("", &full).concat(),
                 _ => built.path_of(id).unwrap_or_default().to_owned(),
             };
             out.children = Some(page_out(&page, |e| entry_out(e, &prefix)));

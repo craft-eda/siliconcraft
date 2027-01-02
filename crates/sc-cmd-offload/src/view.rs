@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_worker::offload::{Fetched, JobState};
+use craft_worker::offload::{Fetched, JobState};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;

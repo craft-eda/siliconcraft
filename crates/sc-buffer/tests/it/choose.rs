@@ -1,14 +1,14 @@
 //! The choice of a buffer for a cluster: the smallest that meets the limits of its stage.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::choose::{
     Stage, by_area, fast_buffers, fast_buffers_with, largest, pick, pick_timed,
 };
 use sc_buffer::cluster::Cx;
 use sc_buffer::{BufferCell, BuildKnobs, StageDetail, StageModel, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
 
 /// A lumped stage: the load is the sum of the pin capacitances; the slew is `slew_per_ff[cell]`

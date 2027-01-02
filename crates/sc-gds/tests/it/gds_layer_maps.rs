@@ -6,10 +6,10 @@
 
 use sc_gds::{Purpose, read_layer_map};
 
-fn read(name: &str) -> (sc_gds::LayerMap, Vec<sc_api::diag::Diagnostic>) {
+fn read(name: &str) -> (sc_gds::LayerMap, Vec<craft_api::diag::Diagnostic>) {
     let text = match name {
-        "sky130hd.lyt" => sc_testdata::SKY130HD_LYT,
-        "asap7.lyt" => sc_testdata::ASAP7_LYT,
+        "sky130hd.lyt" => craft_testdata::SKY130HD_LYT,
+        "asap7.lyt" => craft_testdata::ASAP7_LYT,
         other => panic!("no technology file {other}"),
     };
     read_layer_map(text, name).unwrap()

@@ -12,13 +12,13 @@
 //! stages run on them as units: the stage makes no copy, no transaction, and the epoch stays.
 //! The stage keeps the power intent, as its meta says (`with_keeps_power_intent`).
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
-use sc_core::names::NameLookup as _;
-use sc_kernel::Ctx;
-use sc_pass::run_pass;
+use craft_api::command::{Command, CommandKind, CommandMeta, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::names::NameLookup as _;
+use craft_kernel::Ctx;
+use craft_pass::run_pass;
 use sc_synth::{Uniquify, UniquifyRefinement, needs_copies, with_subject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -124,7 +124,7 @@ impl Command<Ctx> for UniquifyCmd {
 enum Decision {
     /// The blocks stay shared: the definitions of the units and the port bits that are timed
     /// as free inputs.
-    Units(Vec<sc_core::id::ModuleId>, usize),
+    Units(Vec<craft_core::id::ModuleId>, usize),
     /// The stage makes the copies, for this reason.
     Copies(String),
 }
@@ -148,7 +148,7 @@ fn decide(ctx: &Ctx, cx: UniquifyContext) -> Result<Decision, Diagnostic> {
     let timing = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?;
     let setup = sc_opt::OptBufferKnobs::from_values(&ctx.env.knobs)?.setup;
     let forced = forced_reason(cx, &topology, setup, timing.buffered == "on");
-    let scenarios = sc_db::scenarios::effective(
+    let scenarios = craft_db::scenarios::effective(
         &snap.design.scenarios,
         &snap.design.corners,
         &snap.design.constraints,
@@ -222,7 +222,7 @@ pub(crate) fn run_with(ctx: &mut Ctx, cx: UniquifyContext) -> Result<DesignUniqu
     // Copies are made under the top, so a design without one is refused before anything else,
     // as the copy itself would refuse it.
     if ctx.db.snapshot().design.top.is_none() {
-        return Err(sc_db::DbError::NoTop.into());
+        return Err(craft_db::DbError::NoTop.into());
     }
     // The pipeline of the step may leave the pass out, and a design where every module has one
     // instance has nothing to copy: no clone, no transaction.
@@ -306,7 +306,7 @@ pub(crate) fn run_with(ctx: &mut Ctx, cx: UniquifyContext) -> Result<DesignUniqu
 #[cfg(test)]
 mod tests {
     use super::{DesignUniquified, KeptUnit, UniquifyContext, design_forced, forced_reason};
-    use sc_db::Db;
+    use craft_db::Db;
 
     /// Without a library there are no statistics, and the output of a step leaves the object out.
     #[test]

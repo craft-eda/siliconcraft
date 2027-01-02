@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::hier_name::{HierPath, seg};
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::{HierPath, seg};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::domain::require_domain;
 use crate::cmd::strategy::{choice, names, need};

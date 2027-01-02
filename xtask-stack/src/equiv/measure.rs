@@ -3,7 +3,7 @@
 //!
 //! Per design it prints the size of the sources and headers in the bundle, the size of the JSON
 //! that the worker's `--ast-json` mode writes, the wall time and peak resident set of the worker,
-//! and the time and peak resident set of the reader of `sc-equiv-rtl`, with the load average
+//! and the time and peak resident set of the reader of `fc-rtl`, with the load average
 //! before and after. The worker and the reader each run in a fresh process (the hidden
 //! `measure-worker` and `measure-reader` actions), because `ru_maxrss` of a process counts every
 //! child it ever waited for.
@@ -122,7 +122,7 @@ pub fn measure_worker(dir: &Path) -> Result<()> {
 pub fn measure_reader(file: &Path) -> Result<()> {
     let json = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
     let start = Instant::now();
-    let result = sc_equiv_rtl::json::read(&json);
+    let result = fc_rtl::json::read(&json);
     let read_s = start.elapsed().as_secs_f64();
     let (size_nodes, size_refused) = match &result {
         Ok((ast, found)) => (ast.nodes().len() as u64, found.len() as u64),

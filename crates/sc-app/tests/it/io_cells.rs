@@ -10,17 +10,17 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::{Value, json};
 
 use crate::manifest_dir;
 
 fn standard() -> sc_app::Registry {
-    sc_app::Registry::standard(&sc_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
+    sc_app::Registry::standard(&craft_cmd_base::BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
 fn ctx() -> Ctx {
@@ -74,8 +74,8 @@ fn loaded(liberty: &[String], tech: &Path, lefs: &[String]) -> (Ctx, sc_app::Reg
 }
 
 pub(crate) fn sky130() -> (Ctx, sc_app::Registry) {
-    let io = sc_testdata::sky130_io();
-    let hd = sc_testdata::sky130_hd();
+    let io = craft_testdata::sky130_io();
+    let hd = craft_testdata::sky130_hd();
     loaded(
         &files(&io, "sky130_ef_io__", ".lib"),
         &hd.join("sky130_fd_sc_hd__nom.tlef"),
@@ -84,7 +84,7 @@ pub(crate) fn sky130() -> (Ctx, sc_app::Registry) {
 }
 
 fn ihp() -> (Ctx, sc_app::Registry) {
-    let io = sc_testdata::ihp_io();
+    let io = craft_testdata::ihp_io();
     loaded(
         &[io.join("sg13g2_io_typ_1p2V_3p3V_25C.lib")
             .display()

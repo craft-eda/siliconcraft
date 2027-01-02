@@ -249,7 +249,7 @@ fn flop_bits(have: &BTreeMap<String, WireShape>) -> (Vec<(String, Vec<i64>, Stri
     let mut bits = Vec::new();
     let mut unpaired = 0;
     for q in have.keys().filter(|n| last_part(n) == "Q") {
-        let Some((stem, idx)) = sc_core::reg_name::indices(&q[..q.len() - 2]) else {
+        let Some((stem, idx)) = craft_core::reg_name::indices(&q[..q.len() - 2]) else {
             if q.contains("_reg") {
                 unpaired += 1;
             }

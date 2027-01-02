@@ -1,6 +1,6 @@
 //! The checkpoint sections of the extensions this build reads.
 
-use sc_db::SectionRegistry;
+use craft_db::SectionRegistry;
 
 /// The registry of every checkpoint section this build reads: the core sections and the
 /// extensions `rtl`, `bit`, `ctree`, `scan`, `groute`, `hier`, `def_use`, `pdn`, `pin_rules`, `power_intent`, `saif`, `tap`, `word`,
@@ -19,9 +19,9 @@ use sc_db::SectionRegistry;
 pub fn section_registry() -> SectionRegistry {
     let mut reg = SectionRegistry::core();
     for def in [
-        &sc_bit::BIT,
+        &craft_bit::BIT,
         &sc_ctree::CTREE,
-        &sc_db::HIER,
+        &craft_db::HIER,
         &sc_dft::SCAN,
         &sc_floorplan::PDN,
         &sc_io::def::DEF_USE,
@@ -30,10 +30,10 @@ pub fn section_registry() -> SectionRegistry {
         &sc_pins::PIN_RULES,
         &sc_power_intent::POWER_INTENT,
         &sc_power::ACTIVITY,
-        &sc_frontend::elab_bundle::ELAB_BUNDLE,
-        &sc_frontend::rtl::RTL,
-        &sc_word::WORD,
-        &sc_word::WORD_GOLDEN,
+        &craft_frontend::elab_bundle::ELAB_BUNDLE,
+        &craft_frontend::rtl::RTL,
+        &craft_word::WORD,
+        &craft_word::WORD_GOLDEN,
         &sc_synth::CLOCK_GATING,
         &sc_synth::EQUIV_RECORD,
         &sc_synth::LIT_NETS,
@@ -42,7 +42,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_synth::TOPS,
         &sc_synth::TREE_ARRIVAL,
         &sc_timing::LATENCY_ANNOTATIONS,
-        &sc_word::UNDEF_RECORDS,
+        &craft_word::UNDEF_RECORDS,
     ] {
         reg.register(def)
             .expect("the extension definitions of this build are valid");
@@ -54,10 +54,10 @@ pub fn section_registry() -> SectionRegistry {
 mod tests {
     use std::sync::Arc;
 
-    use sc_bit::BitIr;
-    use sc_db::Db;
-    use sc_db::tables::MasterRef;
-    use sc_word::{OpSpec, WordIr};
+    use craft_bit::BitIr;
+    use craft_db::Db;
+    use craft_db::tables::MasterRef;
+    use craft_word::{OpSpec, WordIr};
 
     use super::*;
 
@@ -102,10 +102,10 @@ mod tests {
         let mut t = db.begin();
         let top = t.add_module("top");
         let u0 = t
-            .add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
+            .add_inst(craft_db::ROOT_SCOPE, "u0", top, MasterRef::Module(top))
             .unwrap();
         let u1 = t
-            .add_inst(sc_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
+            .add_inst(craft_db::ROOT_SCOPE, "u1", top, MasterRef::Module(top))
             .unwrap();
         let r0 = t.add_dp_region("r0");
         t.set_inst_dp_region(u0, Some(r0)).unwrap();
@@ -143,17 +143,17 @@ mod tests {
         assert_eq!(d.insts.dp_region_of(u0), None);
         assert_eq!(d.insts.dp_region_of(u1), None);
         assert_eq!(
-            d.ext::<WordIr>(&sc_word::WORD).unwrap().op_dp_region(op),
+            d.ext::<WordIr>(&craft_word::WORD).unwrap().op_dp_region(op),
             None
         );
         assert_eq!(
-            d.ext::<WordIr>(&sc_word::WORD_GOLDEN)
+            d.ext::<WordIr>(&craft_word::WORD_GOLDEN)
                 .unwrap()
                 .op_dp_region(op),
             Some(r0)
         );
         assert_eq!(
-            d.ext::<BitIr>(&sc_bit::BIT)
+            d.ext::<BitIr>(&craft_bit::BIT)
                 .unwrap()
                 .node_dp_region(and.node()),
             None
@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(back.design.insts.dp_region_of(u0), Some(r0));
         assert_eq!(
             back.design
-                .ext::<BitIr>(&sc_bit::BIT)
+                .ext::<BitIr>(&craft_bit::BIT)
                 .unwrap()
                 .node_dp_region(and.node()),
             Some(r0)

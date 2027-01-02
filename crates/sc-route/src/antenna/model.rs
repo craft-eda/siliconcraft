@@ -1,9 +1,9 @@
 //! The geometry of one net for the repair: wires with the data to write them back, the shapes
 //! of its vias, its pins, and the cut of a wire by a hop.
 
-use sc_core::geom::{Dbu, Point, Rect};
-use sc_core::id::{LayerId, NetId};
-use sc_db::{RouteKind, RouteShape, RouteStatus, Seg, SegForm, seg_rect};
+use craft_core::geom::{Dbu, Point, Rect};
+use craft_core::id::{LayerId, NetId};
+use craft_db::{RouteKind, RouteShape, RouteStatus, Seg, SegForm, seg_rect};
 use sc_drc::antenna::net::PinRef;
 
 /// A wire of the net: a path segment with a centre line along one axis.
@@ -32,7 +32,7 @@ pub struct Wire {
 }
 
 /// The metal of a path: the centre line widened by half the width and lengthened by the
-/// extensions, the form of the design (`sc_db::seg_rect`).
+/// extensions, the form of the design (`craft_db::seg_rect`).
 #[must_use]
 pub fn path_rect(a: Point, b: Point, width: Dbu, ext: (Dbu, Dbu)) -> Option<Rect> {
     seg_rect(&Seg {

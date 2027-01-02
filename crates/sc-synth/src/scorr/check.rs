@@ -64,10 +64,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_api::diag::Diagnostic;
+use craft_bit::{BModuleId, BitIr, Lit, NodeId};
+use craft_kernel::{Job, try_map_costed};
 use sc_check::CheckOpts;
-use sc_kernel::{Job, try_map_costed};
 
 use super::base::{GoldBase, Miss, Status, Want};
 use super::induct::{self, Rel, Why};
@@ -87,7 +87,7 @@ pub type Occurrences = BTreeMap<String, Vec<String>>;
 /// builds the flat names (`FlatPlan::path`): the check expands a recorded row of a module over
 /// them.
 #[must_use]
-pub fn occurrences_of(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr) -> Occurrences {
+pub fn occurrences_of(plan: &craft_bit::flat::FlatPlan<'_>, ir: &BitIr) -> Occurrences {
     let mut occ = Occurrences::new();
     for o in 0..u32::try_from(plan.occurrences()).unwrap_or(u32::MAX) {
         let name = ir.module_name(plan.module(o)).to_owned();
@@ -105,7 +105,7 @@ pub type Copies = BTreeMap<String, Vec<(BModuleId, String)>>;
 /// Adds to `out` the occurrences that `plan` (the plan of one parent of the shared copy) puts into
 /// its parent, by the rule that builds the names of the copy (`FlatPlan::path`); the parent
 /// itself is not one of them.
-pub fn add_copies(plan: &sc_bit::flat::FlatPlan<'_>, ir: &BitIr, out: &mut Copies) {
+pub fn add_copies(plan: &craft_bit::flat::FlatPlan<'_>, ir: &BitIr, out: &mut Copies) {
     for o in 1..u32::try_from(plan.occurrences()).unwrap_or(u32::MAX) {
         let name = ir.module_name(plan.module(o)).to_owned();
         out.entry(name)
@@ -711,9 +711,9 @@ fn prove_module(
 
 #[cfg(test)]
 mod tests {
-    use sc_bit::{DffSpec, Lit};
+    use craft_bit::{DffSpec, Lit};
+    use craft_sat::Budget;
     use sc_check::CheckOpts;
-    use sc_sat::Budget;
 
     use super::*;
     use crate::inline::{build_flat, plan_flat};

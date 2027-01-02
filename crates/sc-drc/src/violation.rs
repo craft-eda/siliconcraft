@@ -1,7 +1,7 @@
 //! A violation: the rule kind, the layer, the rectangle and the owners.
 
-use sc_api::diag::Code;
-use sc_core::geom::Rect;
+use craft_api::diag::Code;
+use craft_core::geom::Rect;
 
 use crate::codes;
 use crate::shape::Owner;
@@ -61,11 +61,16 @@ pub enum Rule {
     NoMask,
     /// A wire of another mask than its track (`CHECKMASK`).
     TrackMask,
+    /// A port of a pin that must be joined (`MUSTJOINALLPORTS`) with no connection by routed
+    /// metal to the rest of its net.
+    OpenPort,
+    /// A pin with `VIAINPINONLY` with a planar connection or a via outside it.
+    ViaInPin,
 }
 
 impl Rule {
     /// Every rule kind, in code order.
-    pub const ALL: [Rule; 26] = [
+    pub const ALL: [Rule; 28] = [
         Rule::Short,
         Rule::CutShort,
         Rule::MinWidth,
@@ -92,6 +97,8 @@ impl Rule {
         Rule::AdjacentCutSpacing,
         Rule::NoMask,
         Rule::TrackMask,
+        Rule::OpenPort,
+        Rule::ViaInPin,
     ];
 
     /// The diagnostic code.
@@ -124,6 +131,8 @@ impl Rule {
             Rule::AdjacentCutSpacing => codes::ADJACENT_CUT_SPACING,
             Rule::NoMask => codes::NO_MASK,
             Rule::TrackMask => codes::TRACK_MASK,
+            Rule::OpenPort => codes::OPEN_PORT,
+            Rule::ViaInPin => codes::VIA_IN_PIN,
         }
     }
 
@@ -157,6 +166,8 @@ impl Rule {
             Rule::AdjacentCutSpacing => "AdjacentCutSpacing",
             Rule::NoMask => "NoMask",
             Rule::TrackMask => "TrackMask",
+            Rule::OpenPort => "OpenPort",
+            Rule::ViaInPin => "ViaInPin",
         }
     }
 
@@ -190,6 +201,8 @@ impl Rule {
             Rule::AdjacentCutSpacing => "adjacent_cut_spacing",
             Rule::NoMask => "no_mask",
             Rule::TrackMask => "track_mask",
+            Rule::OpenPort => "open_port",
+            Rule::ViaInPin => "via_in_pin",
         }
     }
 }
@@ -268,7 +281,7 @@ pub struct Violation {
 /// Sorts `v` and keeps one violation per (layer, rectangle, rule, owners): the one with the
 /// largest requirement.
 pub fn canonical(v: &mut Vec<Violation>) {
-    sc_kernel::sort_by_key(v, |x| *x);
+    craft_kernel::sort_by_key(v, |x| *x);
     v.dedup_by(|later, kept| {
         let same = (later.layer, later.rect, later.rule, later.owners)
             == (kept.layer, kept.rect, kept.rule, kept.owners);

@@ -2,13 +2,13 @@
 
 use std::num::NonZeroU8;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::LayerId;
-use sc_db::TrackDir;
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::LayerId;
+use craft_db::TrackDir;
+use craft_db::library::{
     MasterClass, MasterPin, PinDirection, PinThresholds, PinUse, Shape, SiteClass,
 };
-use sc_db::tracks::{TrackMask, TrackPattern};
+use craft_db::tracks::{TrackMask, TrackPattern};
 
 use super::{Masked, SiteRow, assign, assign_or_leave_out};
 use crate::init::tests::{
@@ -23,6 +23,8 @@ fn p(x: i32, y: i32) -> Point {
 /// A pin with one shape on `met2` (layer 1), or on `met1` (layer 0) with `layer` 0.
 fn pin(name: &str, layer: u32, rect: (i32, i32, i32, i32), mask: u32) -> MasterPin {
     MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: name.into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,
@@ -42,13 +44,13 @@ fn pin(name: &str, layer: u32, rect: (i32, i32, i32, i32), mask: u32) -> MasterP
         }],
         thresholds: PinThresholds::default(),
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
-        related: sc_db::library::RelatedPins::default(),
+        related: craft_db::library::RelatedPins::default(),
         power_down: None,
-        low_power: sc_db::library::PinLowPower::default(),
-        pulse: sc_db::library::PinPulse::default(),
+        low_power: craft_db::library::PinLowPower::default(),
+        pulse: craft_db::library::PinPulse::default(),
     }
 }
 
@@ -59,7 +61,7 @@ fn libs(
     site_width: i32,
     height: i32,
     cells: &[(&str, Vec<MasterPin>)],
-) -> sc_db::LibSet {
+) -> craft_db::LibSet {
     let extra = cells
         .iter()
         .map(|(name, pins)| {
@@ -109,7 +111,7 @@ fn tracks(dir: TrackDir, start: i32) -> Vec<PlannedTracks> {
 
 /// The first mask chosen, or the code of the failure.
 fn choose(
-    libs: &sc_db::LibSet,
+    libs: &craft_db::LibSet,
     rows: &[SiteRow<'_>],
     dir: TrackDir,
     start: i32,

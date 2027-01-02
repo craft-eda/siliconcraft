@@ -24,8 +24,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::id::LibCellId;
-use sc_db::library::{FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse};
+use craft_core::id::LibCellId;
+use craft_db::library::{FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse};
 
 use super::delay::{self, ArcDelay};
 use super::dont_use::{DontUse, Reason, unusable_reason};
@@ -354,7 +354,7 @@ impl MultiIndex {
     /// of `cells` can stand for (`sc_buffer::sizes::compatible`, the rule of the sizing
     /// families), so no step after the cover can size it. Serial: the pairs of the usable
     /// cells with several outputs of a library, a few tens of cells.
-    pub(super) fn marking_one_drive(mut self, libs: &sc_db::LibSet) -> MultiIndex {
+    pub(super) fn marking_one_drive(mut self, libs: &craft_db::LibSet) -> MultiIndex {
         let ids: Vec<LibCellId> = self.cells.iter().map(|c| c.cell).collect();
         self.one_drive = ids
             .iter()

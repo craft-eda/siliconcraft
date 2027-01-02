@@ -4,11 +4,11 @@
 //! The model is patched by its writer (`add`, `remove`, `refresh`, `place`), so it never syncs
 //! from the log: a value that comes back is built again at the next request.
 
-use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point, manhattan};
-use sc_core::id::{Epoch, InstId};
-use sc_db::{Db, PlaceStatus};
-use sc_kernel::{Analysis, Env, Refresh, Rollback, map_range};
+use craft_api::diag::Diagnostic;
+use craft_core::geom::{Orient, Point, manhattan};
+use craft_core::id::{Epoch, InstId};
+use craft_db::{Db, PlaceStatus};
+use craft_kernel::{Analysis, Env, Refresh, Rollback, map_range};
 use sc_place::{ObjSrc, PlaceModel, Scope, Window, check, hpwl, legalize};
 
 use crate::codes::{PASS_PLACEMENT_ILLEGAL, PASS_START_ILLEGAL, WINDOW_RESULT_ILLEGAL};
@@ -52,7 +52,7 @@ impl Moved {
 #[must_use]
 pub fn is_job_error(d: &Diagnostic) -> bool {
     let c = d.code().as_str();
-    c == sc_kernel::codes::CANCELLED.as_str() || c == sc_kernel::codes::BUDGET.as_str()
+    c == craft_kernel::codes::CANCELLED.as_str() || c == craft_kernel::codes::BUDGET.as_str()
 }
 
 /// The placement of the cells of each pass of the phase `setup` of `optimize`: one model of the design for
@@ -198,7 +198,7 @@ impl PassPlacer {
         }
         // The build of the model has walked the same hierarchy and refuses a shared module
         // first, with the same code.
-        let prefix = sc_db::hier::module_prefixes_or_diagnostic(&snap.design)?;
+        let prefix = craft_db::hier::module_prefixes_or_diagnostic(&snap.design)?;
         let ports = model.port_pins();
         Ok(Self {
             model,
@@ -567,7 +567,7 @@ impl Analysis for PassPlacer {
     }
 
     /// The value serves one command, never a second one at the same epoch.
-    fn current(&self, _: &sc_db::Snapshot) -> bool {
+    fn current(&self, _: &craft_db::Snapshot) -> bool {
         false
     }
 

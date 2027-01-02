@@ -6,9 +6,9 @@
 use crate::common;
 
 use common::{Parts, codes, design, model, nets as nets_text, nodes, obj, pl, scl};
-use sc_core::geom::{Orient, Point, Rect};
-use sc_db::{Db, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, PortDir};
-use sc_kernel::Job;
+use craft_core::geom::{Orient, Point, Rect};
+use craft_db::{Db, OverlayPin, OverlayRow, PlaceStatus, PlacementOverlay, PortDir};
+use craft_kernel::Job;
 use sc_place::codes::NO_ROWS;
 use sc_place::{ObjSrc, PlaceModel};
 
@@ -38,11 +38,11 @@ fn shape() -> Rect {
 }
 
 /// A top port `clk` on net 0 with a placed I/O pin, or without one.
-fn add_port(db: &mut Db, with_pin: bool) -> sc_core::id::PortId {
+fn add_port(db: &mut Db, with_pin: bool) -> craft_core::id::PortId {
     let mut t = db.begin();
     let top = t.design().top.unwrap();
     let port = t.add_port(top, "clk", None, PortDir::Input).unwrap();
-    t.connect_port(port, Some(sc_core::id::NetId::new(0)))
+    t.connect_port(port, Some(craft_core::id::NetId::new(0)))
         .unwrap();
     if with_pin {
         let pin = t.add_io_pin(port).unwrap();
@@ -76,7 +76,7 @@ fn overlay(rows: Vec<OverlayRow>, io: Vec<OverlayPin>) -> PlacementOverlay {
 fn build(
     db: &Db,
     ov: &PlacementOverlay,
-) -> Result<(PlaceModel, Vec<sc_api::diag::Diagnostic>), sc_api::diag::Diagnostic> {
+) -> Result<(PlaceModel, Vec<craft_api::diag::Diagnostic>), craft_api::diag::Diagnostic> {
     PlaceModel::build_overlay(&db.snapshot(), ov, &Job::new(None))
 }
 
@@ -111,7 +111,7 @@ fn an_overlay_of_the_committed_floorplan_gives_the_same_model() {
             layer: None,
         }],
     );
-    ov.place(sc_core::id::InstId::new(0), pt(1, 1), Orient::N);
+    ov.place(craft_core::id::InstId::new(0), pt(1, 1), Orient::N);
     let (a, na) = model(&db);
     let (b, nb) = build(&db, &ov).unwrap();
     assert_eq!(codes(&na), codes(&nb));
@@ -174,7 +174,7 @@ fn a_design_without_rows_builds_on_an_overlay_and_is_not_changed() {
     for (k, p) in ov.inst_places().iter().enumerate() {
         if let Some(p) = p {
             ov2.place(
-                sc_core::id::InstId::new(u32::try_from(k).unwrap()),
+                craft_core::id::InstId::new(u32::try_from(k).unwrap()),
                 p.at,
                 p.orient,
             );
@@ -286,7 +286,7 @@ fn committed_fixed_status_and_blockages_do_not_reach_an_overlay_model() {
     let mut t = db.begin();
     t.place(a, pt(0, 0), Orient::N, PlaceStatus::Fixed).unwrap();
     t.add_blockage(
-        sc_db::BlockageKind::Placement,
+        craft_db::BlockageKind::Placement,
         Rect {
             lo: pt(0, 0),
             hi: pt(40, 8),
@@ -335,7 +335,7 @@ fn the_blockages_of_an_overlay_cut_its_rows() {
         lo: pt(10, 0),
         hi: pt(12, 4),
     }]);
-    assert_eq!(sc_db::PlacementView::version(&ov), 0);
+    assert_eq!(craft_db::PlacementView::version(&ov), 0);
     let (m, notes) = build(&db, &ov).unwrap();
     assert!(notes.is_empty(), "{notes:?}");
     let s: Vec<(i32, i32)> = m.rows.segments.iter().map(|g| (g.x_lo, g.x_hi)).collect();
@@ -360,9 +360,14 @@ fn a_block_instance_spans_rows_by_the_height_of_its_footprint() {
         let mut t = db.begin();
         let top = t.design().top.unwrap();
         let blk = t.add_module("blk");
-        t.add_inst(sc_db::ROOT_SCOPE, "u0", top, sc_db::MasterRef::Module(blk))
-            .unwrap();
-        sc_db::set_block(&mut t, "blk").unwrap();
+        t.add_inst(
+            craft_db::ROOT_SCOPE,
+            "u0",
+            top,
+            craft_db::MasterRef::Module(blk),
+        )
+        .unwrap();
+        craft_db::set_block(&mut t, "blk").unwrap();
         let _ = t.commit("block");
         blk
     };
@@ -375,10 +380,10 @@ fn a_block_instance_spans_rows_by_the_height_of_its_footprint() {
     );
     let job = Job::new(None);
     let multi_row = |height: i32| {
-        let mut frames = sc_db::BlockFrames::new();
+        let mut frames = craft_db::BlockFrames::new();
         frames.insert(
             blk,
-            sc_db::BlockFrame {
+            craft_db::BlockFrame {
                 footprint: pt(6, height),
                 pins: Vec::new(),
             },

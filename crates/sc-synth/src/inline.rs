@@ -1,24 +1,24 @@
 //! The inline of flat synthesis: the design as one body.
 //!
-//! [`plan_flat`] and [`build_flat`] are `sc_bit::flat::FlatPlan` behind the refusals of the step:
+//! [`plan_flat`] and [`build_flat`] are `craft_bit::flat::FlatPlan` behind the refusals of the step:
 //! each case that the copy refuses, with a code of its own ([`FlatRefusal`]). The copy runs on
 //! the pool of the kernel ([`KernelPar`]); its result does not depend on the number of threads.
 //! The stage `lower` and `synth.check` (which inlines the golden Bit IR) use the same copy, so
 //! both sides of the check are the same function.
 //!
 //! The copy is parallel by block of rows, and carries the origin (the occurrence) and, when the
-//! caller gives the first id of the regions it created, the region tags; see `sc_bit::flat`
+//! caller gives the first id of the regions it created, the region tags; see `craft_bit::flat`
 //! for the layout, the memory bound and the parts that are not parallel.
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::{Code, Diagnostic};
-use sc_bit::flat::{FlatError, FlatPlan, FlatRefusal, Par, PinBuffer, PinMatches, PinPick};
-use sc_bit::{BModuleId, BitIr};
-use sc_db::LibSet;
+use craft_api::diag::{Code, Diagnostic};
+use craft_bit::flat::{FlatError, FlatPlan, FlatRefusal, Par, PinBuffer, PinMatches, PinPick};
+use craft_bit::{BModuleId, BitIr};
+use craft_db::LibSet;
 
 /// The parallel map of the flat copy: the one of the kernel, on the pool the caller runs in.
-pub use sc_logic::KernelPar;
+pub use craft_logic::KernelPar;
 
 use crate::codes::{
     SYN1002, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009, SYN1011, SYN1012, SYN1013,
@@ -208,7 +208,7 @@ fn copy_parents(
     with: &[(BModuleId, PinHold<'_>)],
     mut regions: impl FnMut(&FlatPlan<'_>) -> Result<(Option<u32>, u32), Diagnostic>,
 ) -> Result<(BitIr, Vec<Copied>), Diagnostic> {
-    let wave = sc_kernel::threads().max(1);
+    let wave = craft_kernel::threads().max(1);
     let mut out = ir.clone();
     let mut done = Vec::new();
     for chunk in parents.chunks(wave) {
@@ -277,7 +277,7 @@ fn copy_parents(
 /// the reasons. It looks at the tree, not at a plan, so a refused plan has its notes too.
 #[must_use]
 pub fn arc_notes(ir: &BitIr, top: BModuleId, libs: Option<&LibSet>) -> Vec<Diagnostic> {
-    sc_bit::flat::cells_without_arcs(ir, top, libs)
+    craft_bit::flat::cells_without_arcs(ir, top, libs)
         .into_iter()
         .map(|(id, n, whys)| {
             let what = match libs {
@@ -311,7 +311,7 @@ pub const PIN_MATCH_STEPS: u64 = 1 << 30;
 
 /// The patterns of the pin queries as one index: the patterns by their literal prefix.
 struct PinIndex {
-    pats: Vec<sc_text::glob::Pattern>,
+    pats: Vec<craft_text::glob::Pattern>,
     /// The patterns by the text they start with, up to the first wildcard.
     by_lit: std::collections::BTreeMap<String, Vec<usize>>,
     /// The distinct lengths (in bytes) of those prefixes.
@@ -338,13 +338,13 @@ impl PinIndex {
         for (i, t) in patterns.iter().enumerate() {
             if let Some(last) = t.strip_prefix("*/")
                 && !last.is_empty()
-                && !(last.contains(['*', '?', '\\']) || sc_core::hier_name::has_sep(last))
+                && !(last.contains(['*', '?', '\\']) || craft_core::hier_name::has_sep(last))
             {
                 ix.last_levels.insert(last.to_owned());
-                ix.pats.push(sc_text::glob::Pattern::parse(t));
+                ix.pats.push(craft_text::glob::Pattern::parse(t));
                 continue;
             }
-            let p = sc_text::glob::Pattern::parse(t);
+            let p = craft_text::glob::Pattern::parse(t);
             let lit = p.literal_prefix();
             ix.lens.insert(lit.len());
             ix.by_lit.entry(lit).or_default().push(i);
@@ -360,7 +360,7 @@ impl PinIndex {
         if !self.last_levels.is_empty() {
             return true;
         }
-        let dir = sc_core::hier_name::prefix_of(path);
+        let dir = craft_core::hier_name::prefix_of(path);
         if self
             .by_lit
             .range(dir.clone()..)
@@ -383,7 +383,7 @@ impl PinIndex {
         if self.over() {
             return false;
         }
-        let mut found = sc_core::hier_name::split_pin(pin)
+        let mut found = craft_core::hier_name::split_pin(pin)
             .is_some_and(|(_, last)| self.last_levels.contains(last));
         for &l in &self.lens {
             if l > pin.len() || !pin.is_char_boundary(l) {
@@ -444,7 +444,7 @@ fn find_pins_under(
             if q.is_empty() {
                 test(p)
             } else {
-                test(&sc_core::hier_name::object(q, p))
+                test(&craft_core::hier_name::object(q, p))
             }
         })
     };
@@ -504,7 +504,7 @@ fn walk_kept(
     ix: &PinIndex,
     paths: bool,
 ) -> Result<(crate::specialise::PinKeep, KeptPaths), Diagnostic> {
-    use sc_core::hier_name::{self, HierPath};
+    use craft_core::hier_name::{self, HierPath};
     let mut keep = crate::specialise::PinKeep::new();
     let mut found = KeptPaths::new();
     let kept: BTreeSet<BModuleId> = kept.iter().copied().collect();
@@ -631,7 +631,7 @@ pub fn find_shared_pins(
     } else {
         KeptPaths::new()
     };
-    let counts = sc_db::occurrence::occurrence_counts(&ir.hier(top));
+    let counts = craft_db::occurrence::occurrence_counts(&ir.hier(top));
     for parent in shared_parents(ir, top, stop) {
         let prefixes: Vec<String> = if parent == top {
             vec![String::new()]
@@ -649,7 +649,7 @@ pub fn find_shared_pins(
         let found = find_pins_under(&plan, &ix, &prefixes)?;
         // The pin as a pattern named it: under the first instance where one of them matches.
         out.inouts.extend(inout_warnings(&plan, &found, &|label| {
-            let under = |q: &String| sc_core::hier_name::object(q, label);
+            let under = |q: &String| craft_core::hier_name::object(q, label);
             let at = prefixes
                 .iter()
                 .find(|q| ix.pin_ok(&under(q)))
@@ -704,7 +704,7 @@ fn modules_reaching(ir: &BitIr, top: BModuleId, kept: &BTreeSet<BModuleId>) -> B
 /// `port[bit]` otherwise, as `FlatPlan::pin_matches` writes them): the local name, whether the
 /// bit is an output and its place among the inputs or the outputs of the module.
 fn port_locals(ir: &BitIr, m: BModuleId) -> Vec<(String, bool, usize)> {
-    use sc_bit::BitPortDir;
+    use craft_bit::BitPortDir;
     let ports: Vec<_> = ir
         .ports_of(m)
         .into_iter()
@@ -727,7 +727,7 @@ fn port_locals(ir: &BitIr, m: BModuleId) -> Vec<(String, bool, usize)> {
             let local = if g.0 == 1 && g.1 == 0 && !g.2 {
                 name.to_owned()
             } else {
-                sc_core::names::bus_bit_name(name, p.bit)
+                craft_core::names::bus_bit_name(name, p.bit)
             };
             match p.dir {
                 BitPortDir::In => {
@@ -887,7 +887,7 @@ pub fn build_flat(plan: &FlatPlan<'_>, region_base: Option<u32>) -> Result<BitIr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_api::diag::Severity;
+    use craft_api::diag::Severity;
 
     #[test]
     fn each_refusal_has_its_own_error_code() {
@@ -914,7 +914,7 @@ mod tests {
         let mut ir = BitIr::new();
         let top = ir.add_module("top");
         let a = ir.add_input(top, "a", 0).unwrap();
-        let cell = sc_core::id::LibCellId::new(7);
+        let cell = craft_core::id::LibCellId::new(7);
         let (_, q) = ir
             .fixed_cell(top, cell, "f", &[(0, a)], &[1], None)
             .unwrap();
@@ -933,7 +933,7 @@ mod tests {
     fn flop(ir: &mut BitIr, m: BModuleId, name: &str) {
         let clk = ir.add_input(m, "clk", 0).unwrap();
         let d = ir.add_input(m, "d", 0).unwrap();
-        let spec = sc_bit::DffSpec {
+        let spec = craft_bit::DffSpec {
             clk,
             d,
             en: None,
@@ -949,8 +949,8 @@ mod tests {
         let ins: Vec<_> = ir
             .ports_of(m)
             .into_iter()
-            .filter(|&p| ir.port_info(p).dir == sc_bit::BitPortDir::In)
-            .map(|p| sc_bit::Lit::from_raw(ir.port_info(p).driver))
+            .filter(|&p| ir.port_info(p).dir == craft_bit::BitPortDir::In)
+            .map(|p| craft_bit::Lit::from_raw(ir.port_info(p).driver))
             .collect();
         let (_, outs) = ir.inst(m, callee, name, &ins[..2]).unwrap();
         ir.add_output(m, &format!("o_{name}"), 0, outs[0]).unwrap();
@@ -978,7 +978,7 @@ mod tests {
         place(&mut ir, top, p1, "a");
         place(&mut ir, top, p2, "b");
         let run = |threads: usize| {
-            sc_kernel::run_at(threads, || {
+            craft_kernel::run_at(threads, || {
                 let e = copy_shared(&ir, top, &[p1, p2], None, &[], |_| Ok((None, 0))).unwrap_err();
                 (e.code().as_str().to_owned(), e.message)
             })

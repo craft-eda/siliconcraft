@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use sc_api::fact::FactSet;
-use sc_db::checkpoint::{CheckpointHash, read_owned, write};
-use sc_db::{Extension, SectionRegistry};
+use craft_api::fact::FactSet;
+use craft_db::checkpoint::{CheckpointHash, read_owned, write};
+use craft_db::{Extension, SectionRegistry};
 use sc_power_intent::{FORMAT, POWER_INTENT, PowerIntent, read_upf};
 
 use crate::common::{upf, world};
@@ -29,7 +29,7 @@ fn record() -> PowerIntent {
 fn registry() -> SectionRegistry {
     let mut r = SectionRegistry::core();
     r.register(&POWER_INTENT).unwrap();
-    r.register(&sc_db::HIER).unwrap();
+    r.register(&craft_db::HIER).unwrap();
     r
 }
 
@@ -39,7 +39,7 @@ fn the_record_survives_a_checkpoint_round_trip() {
     assert_eq!(rec.intent.domains.len(), 2);
     // A design without a library: the record names objects by path and the checkpoint does not
     // look at the design.
-    let mut db = sc_db::Db::new();
+    let mut db = craft_db::Db::new();
     let mut t = db.begin();
     t.set_extension(Arc::new(rec.clone())).unwrap();
     let _ = t.commit("x");
@@ -122,20 +122,21 @@ fn changed_bytes_never_panic() {
 struct Bad(Vec<u8>);
 
 impl Extension for Bad {
-    fn def(&self) -> &'static sc_db::ExtensionDef {
+    fn def(&self) -> &'static craft_db::ExtensionDef {
         &POWER_INTENT
     }
     fn sections(
         &self,
-    ) -> Result<Vec<sc_db::checkpoint::RawSection<'_>>, sc_db::checkpoint::CheckpointError> {
-        let mut col: sc_db::Column<u8> = sc_db::Column::new();
+    ) -> Result<Vec<craft_db::checkpoint::RawSection<'_>>, craft_db::checkpoint::CheckpointError>
+    {
+        let mut col: craft_db::Column<u8> = craft_db::Column::new();
         for b in &self.0 {
             col.push(*b);
         }
-        Ok(vec![sc_db::checkpoint::RawSection {
+        Ok(vec![craft_db::checkpoint::RawSection {
             stored: None,
             name: "power_intent.record",
-            kind: sc_db::checkpoint::ElemKind::U8,
+            kind: craft_db::checkpoint::ElemKind::U8,
             rows: u64::from(col.len()),
             chunk: Box::new(move |i| col.chunk(i).to_vec()),
         }])
@@ -145,12 +146,12 @@ impl Extension for Bad {
     }
     fn retag(
         &self,
-        _: sc_core::id::DpRegionId,
-        _: Option<sc_core::id::DpRegionId>,
+        _: craft_core::id::DpRegionId,
+        _: Option<craft_core::id::DpRegionId>,
     ) -> Option<Arc<dyn Extension>> {
         None
     }
-    fn dp_region_modules(&self, _: sc_core::id::DpRegionId) -> Vec<u32> {
+    fn dp_region_modules(&self, _: craft_core::id::DpRegionId) -> Vec<u32> {
         Vec::new()
     }
     fn dp_region_tag_end(&self) -> u32 {
@@ -163,7 +164,7 @@ fn a_malformed_section_is_db0106_naming_it() {
     let mut good = record().to_bytes().unwrap();
     good.push(7);
     for bytes in [vec![9, 1, 2], good] {
-        let mut db = sc_db::Db::new();
+        let mut db = craft_db::Db::new();
         let mut t = db.begin();
         t.set_extension(Arc::new(Bad(bytes))).unwrap();
         let _ = t.commit("x");
@@ -176,7 +177,7 @@ fn a_malformed_section_is_db0106_naming_it() {
             &dir.path().join("a.sccp"),
         )
         .unwrap();
-        let d = sc_api::diag::Diagnostic::from(read_owned(&wr.file, &registry()).unwrap_err());
+        let d = craft_api::diag::Diagnostic::from(read_owned(&wr.file, &registry()).unwrap_err());
         assert_eq!(d.code().as_str(), "DB0106");
         assert!(d.message.contains("power_intent.record"), "{}", d.message);
     }

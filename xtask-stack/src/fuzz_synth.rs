@@ -751,7 +751,7 @@ pub fn run(root: &Path, seconds: u32, seed: u64, flow: Flow) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::coverage::Support;
+    use craft_api::coverage::Support;
 
     use super::*;
 
@@ -915,7 +915,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for seed in 0..300 {
             for (context, name) in constructs_of(&generate(seed).render()) {
-                let row = sc_frontend::CONSTRUCTS
+                let row = craft_frontend::CONSTRUCTS
                     .iter()
                     .find(|c| c.context == context && c.name == name)
                     .unwrap_or_else(|| panic!("({context}, {name}) is not in the table"));

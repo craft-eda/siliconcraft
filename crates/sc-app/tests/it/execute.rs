@@ -13,17 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::{flow_of, main_flow, opts, registry};
-use sc_api::diag::Diagnostic;
-use sc_api::event::StepStatus;
-use sc_api::fact::FactSet;
+use craft_api::diag::Diagnostic;
+use craft_api::event::StepStatus;
+use craft_api::fact::FactSet;
+use craft_cmd_base::BuildId;
+use craft_db::Db;
+use craft_db::checkpoint::{self, Reader};
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, execute, execute_with};
 use sc_app::session::RunReport;
 use sc_app::sink::Sink;
-use sc_cmd_base::BuildId;
-use sc_db::Db;
-use sc_db::checkpoint::{self, Reader};
 
 const STEPS: [&str; 5] = ["grow", "shuffle", "side", "off", "tail"];
 
@@ -122,9 +122,9 @@ impl Case {
 struct Text(Arc<Mutex<String>>);
 
 impl Sink for Text {
-    fn events(&mut self, events: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+    fn events(&mut self, events: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
         for e in events {
-            if let sc_api::event::EventBody::Diagnostic { diagnostic, .. } = &e.body {
+            if let craft_api::event::EventBody::Diagnostic { diagnostic, .. } = &e.body {
                 let mut t = self.0.lock().unwrap();
                 t.push_str(diagnostic.code().as_str());
                 t.push_str(": ");
@@ -374,13 +374,13 @@ fn session_step_round_trips_word_and_bit() {
     let (word, bit) = common::sample_irs();
     assert!(
         design
-            .ext::<sc_word::WordIr>(&sc_word::WORD)
+            .ext::<craft_word::WordIr>(&craft_word::WORD)
             .unwrap()
             .content_eq(&word)
     );
     assert!(
         design
-            .ext::<sc_bit::BitIr>(&sc_bit::BIT)
+            .ext::<craft_bit::BitIr>(&craft_bit::BIT)
             .unwrap()
             .content_eq(&bit)
     );
@@ -480,14 +480,14 @@ fn run_dir_contents() {
 }
 
 /// A worker set with one pinned worker `sat` of the given version.
-fn pins(dir: &Path, version: &str) -> sc_worker::Workers {
+fn pins(dir: &Path, version: &str) -> craft_worker::Workers {
     let manifest = dir.join(format!("workers-{version}.json"));
     let text = serde_json::json!({
         "format": 1,
         "workers": {"sat": {"path": "/opt/sat", "version": version, "blake3": "12".repeat(32)}}
     });
     std::fs::write(&manifest, text.to_string()).unwrap();
-    sc_worker::Workers::from_manifest(&manifest).unwrap()
+    craft_worker::Workers::from_manifest(&manifest).unwrap()
 }
 
 #[test]
@@ -600,8 +600,8 @@ fn failed_resumed_step_restores_its_input() {
 struct Failing;
 
 impl Sink for Failing {
-    fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
-        Err(Diagnostic::new(sc_format::IO0002, "disk full"))
+    fn events(&mut self, _: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(craft_format::IO0002, "disk full"))
     }
 }
 
@@ -610,7 +610,7 @@ impl Sink for Failing {
 struct Count(Arc<Mutex<usize>>);
 
 impl Sink for Count {
-    fn events(&mut self, events: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
+    fn events(&mut self, events: &[craft_api::event::Event]) -> Result<(), Diagnostic> {
         *self.0.lock().unwrap() += events.len();
         Ok(())
     }

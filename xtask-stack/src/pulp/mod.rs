@@ -14,8 +14,10 @@ pub(crate) mod explain;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
+pub(crate) mod groups;
 pub(crate) mod host;
 pub(crate) mod identity;
+pub(crate) mod identity_equiv;
 pub(crate) mod kit;
 pub(crate) mod kit_table;
 pub(crate) mod kit_wire;
@@ -410,10 +412,40 @@ pub enum Action {
         /// Do not run `help-examples` (it must change nothing).
         #[arg(long)]
         skip_help_examples: bool,
+        /// Check the equivalence check instead of the flow: runs the synthesis of each
+        /// `--variant` (`ibex.minimal` by default, or `ibex.full`), then `equiv.netlist`,
+        /// `equiv.frontend` and the negative control (the netlist with a swapped gate, which must
+        /// be `different`), and digests every file they write. `--out` stores the digests (the
+        /// files go to `FILE.files/`), `--against` compares them with a record of another build
+        /// and names every file, and its first line or byte, that differs. `--threads` may be 1.
+        #[arg(long)]
+        equiv: bool,
+        /// With `--equiv`: the record of another build. The checks of this build run on the
+        /// netlist, the register record and the faulty netlist that build wrote (`FILE.files/`),
+        /// and must write what it wrote for them.
+        #[arg(long, value_name = "FILE", requires = "equiv")]
+        cross: Option<PathBuf>,
         /// Keep the compared texts of every run (events and metrics, per step) in this folder,
         /// to read a difference; default a temporary folder.
         #[arg(long, value_name = "DIR")]
         details: Option<PathBuf>,
+        /// Also run `ibex.full` (slow): its netlist, checkpoints, events and metrics are compared
+        /// too. Not with `--equiv`, which takes `--variant ibex.full`.
+        #[arg(long)]
+        with_ibex_full: bool,
+        /// With `--equiv`: let a tree with changes to tracked files be a side of `--against` or
+        /// `--cross` (the record says `.dirty`, so the build cannot be found again).
+        #[arg(long, requires = "equiv")]
+        allow_dirty: bool,
+        /// With `--equiv`: let `--against` or `--cross` be the same commit or the same binary
+        /// (a check of the run to run and the thread count, not of two builds).
+        #[arg(long, requires = "equiv")]
+        allow_same_build: bool,
+        /// With `--equiv`: a TOML file of `[[replace]]` rows (`old`, `new`, `reason`); the record
+        /// of `--against` or `--cross` is compared again after each `old` is replaced by `new`,
+        /// and the uses of each row are printed. Nothing is replaced without the file.
+        #[arg(long, value_name = "FILE", requires = "equiv")]
+        replace: Option<PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -460,6 +492,48 @@ pub enum Action {
         #[arg(long)]
         lef: Vec<PathBuf>,
     },
+    /// Reports the worst setup slack of each endpoint group of a synthesised variant after
+    /// sizing with no wires: the corpus flow up to the placed pins (step `pins`), then
+    /// `optimize` with the phases `design_rules`, `rebuffer` and `setup` only (no
+    /// restructuring, no timing remap, no area recovery) with `timing.wire = "none"`, then the
+    /// slack of every endpoint, grouped by the hierarchy name of its register or port without
+    /// the bit index. One worst slack shows the slowest cone only; the groups show a change in
+    /// one cone while another one is slower. Prints the first `--top` groups and writes
+    /// `groups.tsv` and `groups.json` to `<run-dir>/<variant>/groups/`. A measurement: nothing
+    /// is recorded. Needs `nix develop .#synth`.
+    Groups {
+        /// A variant (`design.variant`); repeatable, at least one.
+        #[arg(long = "variant", value_name = "ID", required = true)]
+        variants: Vec<String>,
+        /// The technology kit, a kit of `bench/reference/synth.toml`.
+        #[arg(long, default_value = "sky130")]
+        kit: kit::Kit,
+        /// `run.threads` of every run. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// A knob for the steps of the flow and the sizing run, `NAME=VALUE` (a TOML value).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// The clock period in ps of every variant, instead of the one of the manifest;
+        /// repeatable. With several periods each runs in the folder `p<ps>` of the run folder
+        /// and the command also prints, for each group, the median over the runs of the period
+        /// less its worst slack, with the range: a change is judged by that median, because
+        /// the slack of a group moves from one period to the next.
+        #[arg(long = "period-ps", value_name = "PS")]
+        periods: Vec<u64>,
+        /// The CPU time limit of the flow run of a variant, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 14000)]
+        cpu_limit: u64,
+        /// The number of groups printed, the worst first.
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        top: usize,
+        /// The folder of the run, empty or new: the flow folders and the group files go there.
+        #[arg(long, value_name = "DIR")]
+        run_dir: std::path::PathBuf,
+        /// The `sc` binary of every run, instead of the one the workspace builds.
+        #[arg(long, value_name = "FILE")]
+        sc: Option<std::path::PathBuf>,
+    },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `siliconcraft`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
     /// 0.14.1 tools (`SC_TRACY_TOOLS`, `nix develop .#synth`). Writes `<step>.tracy`, the CSV
@@ -477,7 +551,7 @@ pub enum Action {
         /// The CPU time limit of the run, in seconds.
         #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
         cpu_limit: u64,
-        /// Also record every allocation (the Tracy memory profile, `sc-cli` feature
+        /// Also record every allocation (the Tracy memory profile, `siliconcraft` feature
         /// `tracy-alloc`). Costly; off by default.
         #[arg(long)]
         alloc: bool,
@@ -691,7 +765,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             against,
             cost_out,
             skip_help_examples,
+            equiv,
+            cross,
             details,
+            with_ibex_full,
+            allow_dirty,
+            allow_same_build,
+            replace,
         } => identity::run(
             root,
             &identity::Args {
@@ -702,7 +782,15 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 against: against.clone(),
                 cost_out: cost_out.clone(),
                 help_examples: !*skip_help_examples,
+                equiv: *equiv,
+                cross: cross.clone(),
                 details: details.clone(),
+                with_ibex_full: *with_ibex_full,
+                same_build: identity::SameBuild {
+                    dirty: *allow_dirty,
+                    same: *allow_same_build,
+                },
+                replace: replace.clone(),
             },
         ),
         Action::PnrDeterminism {
@@ -758,6 +846,69 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::OrfsNightly { targets, dry } => orfs_nightly::run(root, targets, *dry),
         Action::Stale { force, main } => stale::run(root, main, *force),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
+        Action::Groups {
+            variants,
+            kit,
+            threads,
+            set,
+            periods,
+            cpu_limit,
+            top,
+            run_dir,
+            sc,
+        } => {
+            let run_dir = std::path::absolute(run_dir)?;
+            let options = pnr::Options {
+                variants: variants.clone(),
+                to: std::collections::BTreeMap::new(),
+                after_row: None,
+                after_design: None,
+                snapshots: None,
+                resume: false,
+                max_cells: rtl_bench::parse_cells("5M")?,
+                max_size: "5M".to_owned(),
+                cpu_limit_s: Some(*cpu_limit),
+                mem_cap_mib: None,
+                jobs: 1,
+                dry: true,
+                record: false,
+                kit: *kit,
+                threads: threads.map_or_else(host::physical_cores, |t| t.max(1)),
+                compare: false,
+                extra_sets: set.clone(),
+                stop_after: Some(groups::LAST_STEP.to_owned()),
+                from: None,
+                from_dir: None,
+                orfs_no_repair: false,
+                front: pnr::FrontMode::Off,
+                front_at: Vec::new(),
+                arm: pnr::Arm {
+                    sc: sc.clone(),
+                    targets: Vec::new(),
+                },
+                margin: pnr::Margin::Meet,
+                flow: pnr::Flow::Ours,
+                keep_steps: Vec::new(),
+                logs: Some(run_dir.clone()),
+                period_ps: None,
+                macro_def: None,
+                macro_placer: None,
+                timing_steps: Vec::new(),
+                buffer_order: pnr::resolve_order(None, pnr::Flow::Ours, *kit, false),
+                buffer_order_given: false,
+                equiv: None,
+                summary: None,
+            };
+            groups::run(
+                root,
+                &options,
+                &groups::Args {
+                    run_dir,
+                    top: *top,
+                    periods: periods.clone(),
+                },
+            )
+        }
         Action::Profile {
             variant,
             to,

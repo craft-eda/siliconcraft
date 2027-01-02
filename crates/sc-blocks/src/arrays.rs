@@ -21,8 +21,8 @@
     reason = "the columns of a node: width, height, position, orientation, block"
 )]
 
+use craft_core::geom::{Orient, Point, compose};
 use sc_bundle::{Netlist, NodeNames, kind, orient_of_code};
-use sc_core::geom::{Orient, Point, compose};
 
 use crate::check::{MBlock, Model};
 use crate::dbu::{Island, MacroArray};
@@ -50,7 +50,7 @@ pub struct Placed {
 
 /// True when array `a` takes a macro of `w` by `h` in the cluster at `path`.
 fn takes(a: &MacroArray, path: &str, w: i32, h: i32) -> bool {
-    sc_core::hier_name::below(crate::check::norm(&a.path), crate::check::norm(path)).is_some()
+    craft_core::hier_name::below(crate::check::norm(&a.path), crate::check::norm(path)).is_some()
         && a.size.is_none_or(|s| s == [w, h])
 }
 
@@ -103,7 +103,7 @@ fn taken(net: &Netlist, names: Option<&NodeNames>, model: &Model) -> Vec<Vec<u32
         net.node_cluster(),
     );
     let clusters = net.clusters();
-    let found: Vec<Vec<(u32, u32)>> = sc_kernel::try_map_costed(
+    let found: Vec<Vec<(u32, u32)>> = craft_kernel::try_map_costed(
         &ranges,
         |&(lo, hi)| (hi - lo) as u64,
         |_, &(lo, hi)| {
@@ -457,7 +457,7 @@ fn place_of(
                 x: i32::try_from(block.bbox.width()).map_err(|_| outside())?,
                 y: i32::try_from(block.bbox.height()).map_err(|_| outside())?,
             };
-            let r = sc_core::geom::place_rect(local, size, block.orient, block.bbox.lo)
+            let r = craft_core::geom::place_rect(local, size, block.orient, block.bbox.lo)
                 .ok_or_else(outside)?;
             (r, compose(o, block.orient))
         }

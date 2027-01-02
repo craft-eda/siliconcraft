@@ -1,6 +1,6 @@
 //! Name check: no library or tool code joins or splits an instance path with a literal `/`.
 //!
-//! Instance paths are built and split only through `sc_core::hier_name` (`HierPath`, `split`,
+//! Instance paths are built and split only through `craft_core::hier_name` (`HierPath`, `split`,
 //! `split_leaf`, `join`, `push_join`, `is_sep`, `has_sep`, `object`, ...), so a producer and a
 //! consumer cannot disagree about the separator. The scan reads the non-test Rust sources of
 //! `crates/*/src` on the syntax tree and reports every site where a literal `/` (a character,
@@ -27,7 +27,7 @@ use syn::visit::Visit;
 /// The allow list.
 const ALLOW: &str = "xtask/data/names-allow.toml";
 /// The one module that may spell the separator.
-const HOME: &str = "crates/sc-core/src/hier_name.rs";
+const HOME: &str = "crates/craft-core/src/hier_name.rs";
 
 #[derive(Debug, Deserialize)]
 struct Allow {
@@ -298,7 +298,7 @@ fn findings(root: &Path, files: &[String], allow: &[Allow]) -> Result<Vec<String
             if sites.len() != *n {
                 let lines: Vec<String> = sites.iter().map(|s| s.line.to_string()).collect();
                 out.push(format!(
-                    "{rel}: {} site(s) at line(s) {}, {ALLOW} allows {n}; move the new ones to sc_core::hier_name or set the count",
+                    "{rel}: {} site(s) at line(s) {}, {ALLOW} allows {n}; move the new ones to craft_core::hier_name or set the count",
                     sites.len(),
                     lines.join(", ")
                 ));
@@ -307,7 +307,7 @@ fn findings(root: &Path, files: &[String], allow: &[Allow]) -> Result<Vec<String
         }
         for s in sites {
             out.push(format!(
-                "{rel}:{}: {}; build and split instance paths with sc_core::hier_name, or list the file in {ALLOW} when it is no instance path",
+                "{rel}:{}: {}; build and split instance paths with craft_core::hier_name, or list the file in {ALLOW} when it is no instance path",
                 s.line, s.what
             ));
         }

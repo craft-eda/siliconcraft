@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId};
-use sc_db::Snapshot;
-use sc_db::library::{
+use craft_api::diag::Diagnostic;
+use craft_core::id::{InstId, NetId};
+use craft_db::Snapshot;
+use craft_db::library::{
     FnVar, Function, InternalPowerArc, LeakageState, Library, PinDirection, Table, TableVar,
 };
-use sc_kernel::{Job, run_at};
+use craft_kernel::{Job, run_at};
 use sc_power::codes::{
     CONDITION_TOO_LARGE, NO_LEAKAGE, NO_LIBERTY, NO_RELATED_PIN, NO_SLEW, NO_VOLTAGE,
     STATE_VARIABLE, UNCONNECTED_PIN,
@@ -37,15 +37,15 @@ fn close(a: f64, b: f64) {
 }
 
 /// The compiled sky130 library, changed by `edit`.
-fn lib_with(edit: &dyn Fn(&mut Library)) -> sc_db::LibSet {
+fn lib_with(edit: &dyn Fn(&mut Library)) -> craft_db::LibSet {
     let mut lib = (*common::sky130().libs[0].library).clone();
     edit(&mut lib);
-    let loaded = sc_db::LoadedLib {
+    let loaded = craft_db::LoadedLib {
         path: "sky130".to_owned(),
         digest: [0; 32],
         library: std::sync::Arc::new(lib),
     };
-    sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
+    craft_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
 }
 
 fn pin_ix(lib: &Library, cell: &str, pin: &str) -> u16 {
@@ -53,7 +53,7 @@ fn pin_ix(lib: &Library, cell: &str, pin: &str) -> u16 {
     u16::try_from(m.pins.iter().position(|p| p.name == pin).unwrap()).unwrap()
 }
 
-fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut sc_db::library::Master {
+fn master<'a>(lib: &'a mut Library, cell: &str) -> &'a mut craft_db::library::Master {
     lib.masters.iter_mut().find(|m| m.name == cell).unwrap()
 }
 
@@ -152,7 +152,7 @@ const INV: &str = "module top(input clk, input a, output y);\n\
     sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y));\nendmodule\n";
 
 /// The inverter with the planar tables of the tests (and its leakage and input power cleared).
-fn inv_lib(arcs: impl Fn(u16) -> Vec<InternalPowerArc>) -> sc_db::LibSet {
+fn inv_lib(arcs: impl Fn(u16) -> Vec<InternalPowerArc>) -> craft_db::LibSet {
     lib_with(&|lib| {
         let a = pin_ix(lib, "sky130_fd_sc_hd__inv_1", "A");
         let y = pin_ix(lib, "sky130_fd_sc_hd__inv_1", "Y");
@@ -548,7 +548,7 @@ fn an_input_group_is_weighted_by_its_condition() {
 
 /// A function that reads the pins `vars` as an Aig whose output is the first of them.
 fn first_var(vars: Vec<FnVar>) -> Function {
-    Function::Aig(sc_db::library::Aig {
+    Function::Aig(craft_db::library::Aig {
         vars,
         ands: vec![],
         output: 2,
@@ -983,14 +983,14 @@ fn a_supply_pin_adds_no_power() {
         let vp = pin_ix(&l, cell, "VPWR");
         master(&mut l, cell).pins[usize::from(vp)].internal =
             vec![arc(vec![], Some(constant(100.0)), Some(constant(100.0)))];
-        let loaded = sc_db::LoadedLib {
+        let loaded = craft_db::LoadedLib {
             path: "sky130".to_owned(),
             digest: [0; 32],
             library: std::sync::Arc::new(l),
         };
-        sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
+        craft_db::LibSet::from_libraries("tt", vec![loaded]).unwrap()
     };
-    let run = |libs: &sc_db::LibSet, v: &str, user: &[(&str, f64, f64)]| {
+    let run = |libs: &craft_db::LibSet, v: &str, user: &[(&str, f64, f64)]| {
         let snap = design_on(libs, v, SDC_INV);
         let (rep, _, _) = run_power(&snap, user).unwrap();
         of(&rep, inst(&snap, "u"))
@@ -1334,11 +1334,11 @@ fn a_plain_gate_on_the_clock_with_its_output_left_out_is_combinational() {
 /// input probabilities of a row, the `Function::eval` of that row.
 #[test]
 fn every_probability_table_is_the_eval_of_the_library_function() {
-    use sc_db::library::{FnVar, PinDirection};
+    use craft_db::library::{FnVar, PinDirection};
     let set = crate::common::sky130();
     let mut tables = 0;
     for i in 0..set.cell_count() {
-        let master = set.master(sc_core::id::LibCellId::new(i));
+        let master = set.master(craft_core::id::LibCellId::new(i));
         for f in master
             .pins
             .iter()

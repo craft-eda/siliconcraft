@@ -1,11 +1,11 @@
 //! The providers `pattern` and `global` of the congestion estimator interface: an update equals
 //! a fresh estimate, at any thread count, and the provider refuses what it cannot route.
 
+use craft_kernel::{Job, run_at};
 use sc_grid::ResourceModel;
 use sc_grid::congestion::{
     Basis, CongestionEstimator, CostClass, DemandView, DirtySet, LayerDetail, UpdateKind,
 };
-use sc_kernel::{Job, run_at};
 use sc_route::PatternEstimator;
 use sc_route::grid::RouteGrid;
 

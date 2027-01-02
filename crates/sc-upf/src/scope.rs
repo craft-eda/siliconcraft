@@ -4,7 +4,7 @@
 //! `set_scope` is reader state, not a Tcl frame. Paths are from the top of the design (the
 //! netlist top); a name with a leading `/` is relative to the design top instance.
 
-use sc_core::hier_name::{Form, HierPath};
+use craft_core::hier_name::{Form, HierPath};
 
 use crate::view::DesignView;
 
@@ -50,7 +50,7 @@ impl Scope {
     /// instance, `/a/b` below it.
     #[must_use]
     pub fn name_of(&self, path: &HierPath) -> String {
-        sc_core::hier_name::rooted(&self.relative_text(path))
+        craft_core::hier_name::rooted(&self.relative_text(path))
     }
 
     /// The name of `path` below the design top instance, without the leading `/`: empty for the
@@ -58,7 +58,7 @@ impl Scope {
     #[must_use]
     pub fn relative_text(&self, path: &HierPath) -> String {
         let skip = self.top_instance.segments().count();
-        sc_core::hier_name::join(path.segments().skip(skip))
+        craft_core::hier_name::join(path.segments().skip(skip))
     }
 
     /// The path, from the top of the design, of the name `text`: a leading `/` makes it
@@ -68,8 +68,8 @@ impl Scope {
     /// # Errors
     /// [`NameError`] if the name is not a hierarchical name.
     pub fn resolve(&self, text: &str) -> Result<HierPath, NameError> {
-        let (base, rest) = if sc_core::hier_name::starts_with_sep(text) {
-            let rest = sc_core::hier_name::join(sc_core::hier_name::split(text).skip(1));
+        let (base, rest) = if craft_core::hier_name::starts_with_sep(text) {
+            let rest = craft_core::hier_name::join(craft_core::hier_name::split(text).skip(1));
             (&self.top_instance, rest)
         } else {
             (&self.current, text.to_owned())
@@ -119,7 +119,7 @@ fn parse_relative(text: &str) -> Result<HierPath, NameError> {
     }
     HierPath::parse(
         Form::Flat,
-        &sc_core::hier_name::join(parts.iter().map(String::as_str)),
+        &craft_core::hier_name::join(parts.iter().map(String::as_str)),
     )
     .map_err(|_| NameError::EmptyPart)
 }

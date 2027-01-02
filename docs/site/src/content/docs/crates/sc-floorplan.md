@@ -11,6 +11,6 @@ Layer 3. It may use any crate of a lower layer.
 - the placement of the I/O pins on the slots of [sc-pins](/crates/sc-pins/),
 - the codes (prefix `FLP`).
 
-It depends on `sc-api`, `sc-core`, `sc-db` and `sc-pins`. The command `floorplan.init` in `sc-app` applies the plan.
+It depends on `craft-api`, `craft-core`, `craft-db` and `sc-pins`. The command `floorplan.init` in `sc-app` applies the plan.
 
 Design page: [Floorplan init](/design/floorplan/floorplan-init/).

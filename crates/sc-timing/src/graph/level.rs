@@ -1,15 +1,15 @@
 //! Levels by counting in-degrees (A. B. Kahn, "Topological sorting of large networks", CACM
 //! 5(11):558-562, 1962, doi 10.1145/368996.369025), a wave at a time in parallel
-//! (`sc_kernel::levels`).
+//! (`craft_kernel::levels`).
 //!
 //! The level of a vertex is the length of the longest path of counting arcs that ends at it. A
 //! vertex without a counting arc in has level 0. An arc counts unless it is a check, is cut
 //! (clock to output of a register, data to output of a latch) or is disabled (a broken loop),
 //! so the counting arcs form a DAG once loops are broken.
 
-use sc_api::diag::Diagnostic;
-use sc_db::Csr;
-use sc_kernel::{Job, Levels, compact, csr_from_pairs, map_range};
+use craft_api::diag::Diagnostic;
+use craft_db::Csr;
+use craft_kernel::{Job, Levels, compact, csr_from_pairs, map_range};
 
 use super::{ArcKind, ArcTable};
 use crate::build::checkpoint;
@@ -42,7 +42,7 @@ pub(super) fn level_waves(
     out: &Csr<u32>,
     job: &Job,
 ) -> Result<Levels, Diagnostic> {
-    sc_kernel::levels(n, &targets(arcs, out), || {
+    craft_kernel::levels(n, &targets(arcs, out), || {
         checkpoint(Some(job), "graph.level.wave")
     })
 }
@@ -68,6 +68,6 @@ pub(super) fn reaches_cycle(
         (arcs.to[a], arcs.from[a])
     });
     let pred = csr_from_pairs(n, &pairs)?;
-    let back = sc_kernel::levels(n, &pred, || checkpoint(Some(job), "graph.level.back"))?;
+    let back = craft_kernel::levels(n, &pred, || checkpoint(Some(job), "graph.level.back"))?;
     Ok(map_range(n, |v| back.level[v] == u32::MAX))
 }

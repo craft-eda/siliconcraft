@@ -16,10 +16,10 @@
 
 use std::rc::Rc;
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
+use craft_core::geom::Point;
+use craft_core::id::LibCellId;
 use sc_buffer::{BufferCell, StageSink};
-use sc_core::geom::Point;
-use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs};
 use sc_timing::stage::StageCalc;
 use sc_timing::types::{El, Rf, VertexId};
@@ -499,9 +499,9 @@ fn insert(
 /// plan that needs a new port when `across` allows none.
 pub fn plan(
     across: Option<&Across<'_>>,
-    design: &sc_db::Design,
-    net: sc_core::id::NetId,
-    sink_pins: &[Option<sc_core::id::PinId>],
+    design: &craft_db::Design,
+    net: craft_core::id::NetId,
+    sink_pins: &[Option<craft_core::id::PinId>],
     bufs: &[super::buftree::BufferOut],
     cells: &[LibCellId],
 ) -> Result<BufferPlan, Left> {
@@ -539,9 +539,9 @@ pub fn plan(
 
 /// The plan of buffers whose loads are all pins of the module of the net.
 fn flat_plan(
-    design: &sc_db::Design,
-    net: sc_core::id::NetId,
-    sink_pins: &[Option<sc_core::id::PinId>],
+    design: &craft_db::Design,
+    net: craft_core::id::NetId,
+    sink_pins: &[Option<craft_core::id::PinId>],
     bufs: &[super::buftree::BufferOut],
     cells: &[LibCellId],
 ) -> Option<BufferPlan> {
@@ -602,7 +602,7 @@ pub struct PortLoad {
     /// Its index among the loads.
     pub sink: usize,
     /// The driver pin of the net.
-    pub driver: sc_core::id::PinId,
+    pub driver: craft_core::id::PinId,
 }
 
 /// The plan of buffers one of which drives the output port `port` of the net. A port keeps its
@@ -617,9 +617,9 @@ pub struct PortLoad {
 /// the port or another load has no pin.
 pub fn plan_with_port(
     across: &Across<'_>,
-    design: &sc_db::Design,
-    net: sc_core::id::NetId,
-    sink_pins: &[Option<sc_core::id::PinId>],
+    design: &craft_db::Design,
+    net: craft_core::id::NetId,
+    sink_pins: &[Option<craft_core::id::PinId>],
     bufs: &[super::buftree::BufferOut],
     cells: &[LibCellId],
     port: PortLoad,

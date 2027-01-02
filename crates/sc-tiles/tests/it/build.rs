@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LayerId, LibCellId};
-use sc_db::library::{
+use craft_core::geom::{Orient, Point, Rect};
+use craft_core::id::{FootprintId, LayerId, LibCellId};
+use craft_db::library::{
     DelayKind, Footprint, Library, Master, MasterClass, MasterPin, PinDirection, PinThresholds,
     PinUse, Shape, Site, SiteClass, Symmetry,
 };
-use sc_db::{BlockageKind, Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
+use craft_db::{BlockageKind, Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
 use sc_tiles::{Archive, BuildOptions, Kind, Layer, Limits, TileId, build, decode, kind};
 
 const CELL: Point = Point { x: 100, y: 200 };
@@ -18,6 +18,8 @@ pub(crate) fn libset_for_tests() -> LibSet {
 
 fn libset() -> LibSet {
     let pin = MasterPin {
+        must_join_ports: Vec::new(),
+        via_in_pin_only: false,
         name: "A".into(),
         direction: PinDirection::Input,
         use_: PinUse::Signal,
@@ -37,7 +39,7 @@ fn libset() -> LibSet {
         max_fanout: None,
         fanout_load: None,
         pad: None,
-        antenna: sc_db::library::PinAntenna::default(),
+        antenna: craft_db::library::PinAntenna::default(),
         internal: Vec::new(),
         supply: None,
         related: Default::default(),
@@ -68,7 +70,7 @@ fn libset() -> LibSet {
         family: None,
         footprint: FootprintId::new(0),
         io: None,
-        frame: sc_db::library::MasterFrame::default(),
+        frame: craft_db::library::MasterFrame::default(),
         leakage_nw: None,
         leakage_states: Vec::new(),
         low_power: Default::default(),
@@ -88,25 +90,27 @@ fn libset() -> LibSet {
         fixed_mask: false,
         mask_shift: Vec::new(),
         rcx_rules: None,
-        route: sc_db::library::RouteRules::default(),
+        rc_model: None,
+        extra: craft_db::library::LibraryExtra::default(),
+        route: craft_db::library::RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
+        thresholds: craft_db::library::Thresholds::default(),
+        design_rules: craft_db::library::DesignRules::default(),
+        wire_loads: craft_db::library::WireLoads::default(),
         nom_voltage_v: None,
         operating_conditions: Vec::new(),
         default_operating_conditions: None,
         source_units: None,
         inputs: Vec::new(),
-        layers: vec![sc_db::library::Layer {
+        layers: vec![craft_db::library::Layer {
             masks: None,
             name: "met1".into(),
-            kind: sc_db::library::LayerKind::Routing,
-            direction: Some(sc_db::library::Direction::Horizontal),
+            kind: craft_db::library::LayerKind::Routing,
+            direction: Some(craft_db::library::Direction::Horizontal),
             pitch: Point { x: 340, y: 340 },
             offset: Point { x: 170, y: 170 },
             width: 140,
@@ -143,7 +147,7 @@ pub(crate) struct Placed {
 }
 
 /// A design with a die of 100000 DBU and `at` instances.
-pub(crate) fn design(die: Option<i32>, placed: &[Placed], unplaced: usize) -> sc_db::Design {
+pub(crate) fn design(die: Option<i32>, placed: &[Placed], unplaced: usize) -> craft_db::Design {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
@@ -152,13 +156,13 @@ pub(crate) fn design(die: Option<i32>, placed: &[Placed], unplaced: usize) -> sc
     let master = MasterRef::LibCell(LibCellId::new(0));
     for (i, p) in placed.iter().enumerate() {
         let inst = t
-            .add_inst(sc_db::ROOT_SCOPE, &format!("u{i}"), top, master)
+            .add_inst(craft_db::ROOT_SCOPE, &format!("u{i}"), top, master)
             .unwrap();
         t.add_pin(inst, "A").unwrap();
         t.place(inst, p.at, p.orient, PlaceStatus::Placed).unwrap();
     }
     for i in 0..unplaced {
-        t.add_inst(sc_db::ROOT_SCOPE, &format!("x{i}"), top, master)
+        t.add_inst(craft_db::ROOT_SCOPE, &format!("x{i}"), top, master)
             .unwrap();
     }
     if let Some(d) = die {
@@ -223,7 +227,7 @@ pub(crate) fn merged(a: &Archive, id: TileId) -> Option<sc_tiles::Tile> {
     any.then_some(tile)
 }
 
-fn make(d: &sc_db::Design) -> (Archive, sc_tiles::BuildReport) {
+fn make(d: &craft_db::Design) -> (Archive, sc_tiles::BuildReport) {
     let mut out = Vec::new();
     let report = build(d, &mut out, &BuildOptions::default()).unwrap();
     (Archive::from_bytes(out).unwrap(), report)
@@ -419,7 +423,7 @@ fn neighbouring_tiles_of_a_level_share_one_representation() {
     for (i, (x, y, m)) in at.iter().enumerate() {
         let inst = t
             .add_inst(
-                sc_db::ROOT_SCOPE,
+                craft_db::ROOT_SCOPE,
                 &format!("u{i}"),
                 top,
                 MasterRef::LibCell(LibCellId::new(*m)),
@@ -558,7 +562,7 @@ fn tiny_pin_is_an_exact_vector_at_zmax() {
     t.set_top(Some(top)).unwrap();
     let inst = t
         .add_inst(
-            sc_db::ROOT_SCOPE,
+            craft_db::ROOT_SCOPE,
             "u",
             top,
             MasterRef::LibCell(LibCellId::new(2)),

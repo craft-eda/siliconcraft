@@ -19,10 +19,10 @@ pub struct PortName {
 
 impl PortName {
     /// The names of a port bit: `bit` is `None` for a scalar port. The rule is
-    /// `sc_core::names::port_bit_names`, the one the timer uses.
+    /// `craft_core::names::port_bit_names`, the one the timer uses.
     #[must_use]
     pub fn new(name: &str, bit: Option<i32>) -> PortName {
-        let (bit, vector) = sc_core::names::port_bit_names(name, bit);
+        let (bit, vector) = craft_core::names::port_bit_names(name, bit);
         PortName { bit, vector }
     }
 }
@@ -43,7 +43,7 @@ pub struct Budget;
 impl PortNames {
     /// The distinct bits that one of the patterns matches by the name of the bit or by the
     /// name of its vector, as `get_ports` names them: the timer resolves a port query by the
-    /// same names with the same matcher (`sc_text::glob`), so a count here is the number of
+    /// same names with the same matcher (`craft_text::glob`), so a count here is the number of
     /// ports the query gets there.
     ///
     /// # Errors

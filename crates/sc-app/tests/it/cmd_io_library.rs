@@ -1,16 +1,16 @@
 //! The commands of `sc_cmd_io::library`, through the registry.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::diag::Diagnostic;
-use sc_api::knob::Knobs;
-use sc_db::Db;
-use sc_db::MasterRef;
-use sc_kernel::Ctx;
+use craft_api::diag::Diagnostic;
+use craft_api::knob::Knobs;
+use craft_db::Db;
+use craft_db::MasterRef;
+use craft_kernel::Ctx;
 use sc_libbuild::LibFitKnobs;
 use serde_json::json;
 
+use craft_cmd_base::BuildId;
 use sc_app::Registry;
-use sc_cmd_base::BuildId;
 
 fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
@@ -35,7 +35,7 @@ fn run(
 
 /// Builds sky130 into `out` and returns the digest of the library.
 fn build_sky130(reg: &Registry, ctx: &mut Ctx, out: &str) -> String {
-    let dir = sc_testdata::sky130_hd();
+    let dir = craft_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(dir.join("cells"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -59,10 +59,10 @@ fn lib_load_contract() {
     let m = reg.command("lib.load").unwrap().meta();
     assert_eq!(m.inputs, ["sclib", "corners[].sclib"]);
     assert!(m.outputs.is_empty() && m.knobs.is_empty());
-    assert_eq!(m.provides, [sc_api::fact::Fact::Library]);
+    assert_eq!(m.provides, [craft_api::fact::Fact::Library]);
     assert!(m.requires.is_empty() && m.invalidates.is_empty());
     assert!(m.undoable);
-    assert_eq!(m.kind, sc_api::command::CommandKind::Mutation);
+    assert_eq!(m.kind, craft_api::command::CommandKind::Mutation);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn lib_load_sky130() {
     drop(snap);
     let mut t = ctx.db.begin();
     let top = t.add_module("top");
-    t.add_inst(sc_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(cell))
+    t.add_inst(craft_db::ROOT_SCOPE, "u0", top, MasterRef::LibCell(cell))
         .unwrap();
     let _ = t.commit("inst");
 }

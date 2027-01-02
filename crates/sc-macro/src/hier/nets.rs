@@ -7,7 +7,7 @@
 //! The pass over the nets is parallel over fixed chunks of nets; the sets are sorted and
 //! merged serially, which costs the nets that cross nodes, a share of the design.
 
-use sc_api::diag::Diagnostic;
+use craft_api::diag::Diagnostic;
 use sc_place::ObjSrc;
 
 use super::cluster::Clusters;
@@ -94,7 +94,7 @@ pub fn bundle(
         })
         .collect();
     let blocks: Vec<usize> = (0..objs.len().div_ceil(CHUNK)).collect();
-    let obj_node: Vec<u32> = sc_kernel::try_map(&blocks, |_, &b| {
+    let obj_node: Vec<u32> = craft_kernel::try_map(&blocks, |_, &b| {
         Ok((b * CHUNK..((b + 1) * CHUNK).min(objs.len()))
             .map(|o| {
                 if macro_of[o] != NONE {
@@ -115,7 +115,7 @@ pub fn bundle(
     .concat();
     let n = p.model.net_count();
     let chunks: Vec<usize> = (0..n.div_ceil(CHUNK)).collect();
-    let per = sc_kernel::try_map(&chunks, |_, &c| {
+    let per = craft_kernel::try_map(&chunks, |_, &c| {
         let mut sets: Vec<Vec<u32>> = Vec::new();
         let mut touch: Vec<(u32, u32)> = Vec::new();
         for net in c * CHUNK..((c + 1) * CHUNK).min(n) {

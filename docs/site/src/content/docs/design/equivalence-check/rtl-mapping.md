@@ -11,13 +11,13 @@ The inventory lists every enumerated value of the pinned slang (version 12.1, bu
 - The enum `KnownSystemName` of `include/slang/parsing/KnownSystemName.h`, which lists the system subroutines that slang knows.
 - The system subroutine names (`SystemSubroutine`, written `$name`). The headers do not list them: slang generates its table from `scripts/systemnames.txt` of its source. They are read from that file of the pinned source, the first word of each line. A method such as `randomize` has no `$` and is listed only by its `KnownSystemName` value.
 
-`cargo xtask equiv kinds` (needs `nix develop .#synth`) writes `crates/sc-equiv-rtl/data/slang-kinds.tsv` with the columns `enum`, `value` and `header`. The first line of the file records the slang commit, and a test requires it to equal the commit pinned in `nix/slang.json`. `cargo xtask equiv kinds --check` fails if the file differs from what the pinned slang gives; the nightly job runs it. The file is checked in, so CI needs no slang.
+`cargo xtask equiv kinds` (needs `nix develop .#synth`) writes `crates/fc-rtl/data/slang-kinds.tsv` with the columns `enum`, `value` and `header`. The first line of the file records the slang commit, and a test requires it to equal the commit pinned in `nix/slang.json`. `cargo xtask equiv kinds --check` fails if the file differs from what the pinned slang gives; the nightly job runs it. The file is checked in, so CI needs no slang.
 
 A test of `xtask` checks that every kind in the emitter list of the slang worker (`workers/slang/kinds.tsv`) is in the inventory. The attribute names of that list are not slang enums and are skipped by name.
 
 ## The construct table
 
-Every kind of the inventory has one row. `sc_equiv_rtl::constructs()` returns the rows as `sc_api::coverage::Construct` values: the context is the enum, the name is the value, and the support is `Supported`, `Ignored` or `Error` (refused).
+Every kind of the inventory has one row. `fc_rtl::constructs()` returns the rows as `craft_api::coverage::Construct` values: the context is the enum, the name is the value, and the support is `Supported`, `Ignored` or `Error` (refused).
 
 The table is the union of the `SUPPORTED` lists that the reader and the mapping modules export: `json` for the structural kinds the reader needs, and `map::expr`, `hier`, `proc_comb`, `proc_ff`, `proc_loop`, `subprog`, `iface`, `stream`, `array`, `init`, `tristate` and `cells`. A module lists only the kinds it maps, as `Supported` rows, or as `Ignored` rows for a kind that is read and dropped. The rules of the union:
 
@@ -25,11 +25,11 @@ The table is the union of the `SUPPORTED` lists that the reader and the mapping 
 - A kind that is not in the inventory is `EQV0102`: the input comes from another slang, or the inventory is out of date.
 - An entry of a list that is not in the inventory, that is neither `Supported` nor `Ignored`, or that is in two lists fails a test.
 
-`sc_equiv_rtl::support(enum, value)` gives the support of the kind, `Some(Error)` for a refused kind, or `None` for a kind not in the inventory, and `check(enum, value)` gives the diagnostic.
+`fc_rtl::support(enum, value)` gives the support of the kind, `Some(Error)` for a refused kind, or `None` for a kind not in the inventory, and `check(enum, value)` gives the diagnostic.
 
 ## The reader
 
-`sc_equiv_rtl::json::read` reads the file that the `--ast-json` mode of the slang worker writes (see `slang-settings`): slang's own serializer output with source information and detailed types, object addresses renumbered. It never reads the exchange of the synthesis frontend. The result is an arena of nodes (`ast::Ast`) in the order of first appearance, and the notes of the refusals.
+`fc_rtl::json::read` reads the file that the `--ast-json` mode of the slang worker writes (see `slang-settings`): slang's own serializer output with source information and detailed types, object addresses renumbered. It never reads the exchange of the synthesis frontend. The result is an arena of nodes (`ast::Ast`) in the order of first appearance, and the notes of the refusals.
 
 - A node is an object with a `kind`. A node with an `addr` is a symbol (`SymbolKind`); another node is read in the first of `StatementKind`, `ExpressionKind`, `TimingControlKind`, `PatternKind`, `ConstraintKind`, `AssertionExprKind`, `BinsSelectExprKind`, `ProdKind` and `SymbolKind` that has the value. A value that two enums have (`Conditional`, `Case`) is read as the first one; a mapping rule walks the children of a parent it supports only, so the context of a node under a refused parent is never used. A symbol or type that slang writes again (a type is written in full at each use) is one node.
 - A refusal raised while a symbol's type, an expression or a statement is mapped names the file, line and column of a node. A type has no position, so a refusal raised while a type is read takes the position of the innermost symbol, expression or statement it passes through on the way out (`ast::place_unplaced`).
@@ -43,7 +43,7 @@ Cost, for a file of `n` bytes: a linear pre-scan of the raw bytes counts the nes
 
 ### Fixtures and controls
 
-The cases are `crates/sc-equiv-rtl/tests/rtl/read_*.sv`, written from the IEEE text, and `tests/ast/*.json` is what the worker wrote for them. `cargo xtask equiv record` writes the files, and `cargo xtask equiv check` runs the worker again and compares the canonical dump of the fresh run with the dump of each stored file (not the bytes). `cargo xtask equiv control` runs the plain slang driver with the flags of `slang-settings` and the worker on the cases of the frontend and of the reader, reads both outputs with this reader and requires equal dumps. `cargo xtask equiv measure` measures the worker and the reader. All four need `nix develop .#synth`.
+The cases are `crates/fc-rtl/tests/rtl/read_*.sv`, written from the IEEE text, and `tests/ast/*.json` is what the worker wrote for them. `cargo xtask equiv record` writes the files, and `cargo xtask equiv check` runs the worker again and compares the canonical dump of the fresh run with the dump of each stored file (not the bytes). `cargo xtask equiv control` runs the plain slang driver with the flags of `slang-settings` and the worker on the cases of the frontend and of the reader, reads both outputs with this reader and requires equal dumps. `cargo xtask equiv measure` measures the worker and the reader. All four need `nix develop .#synth`.
 
 ### Size and speed
 
@@ -152,7 +152,7 @@ Cost: a body is mapped once for all its instances ($O(\mathrm{its\ nodes})$), an
 
 ## Facts for the search
 
-`map::map_proposing` returns the model and the facts the source states about its registers (`sc_equiv_model::facts`, module `map::facts`). A fact says that some register bits take one of a set of cubes (a cube bit that is x takes either value). Nothing in the model reads a fact: it is a proposal for the check, which turns it into a claim about flops of the netlist and uses it only when it proves it ([Facts about flops](/design/equivalence-check/cones/#facts-about-flops)). The rules:
+`map::map_proposing` returns the model and the facts the source states about its registers (`craft_model::facts`, module `map::facts`). A fact says that some register bits take one of a set of cubes (a cube bit that is x takes either value). Nothing in the model reads a fact: it is a proposal for the check, which turns it into a claim about flops of the netlist and uses it only when it proves it ([Facts about flops](/design/equivalence-check/cones/#facts-about-flops)). The rules:
 
 | Kind | Construct | Fact |
 |---|---|---|

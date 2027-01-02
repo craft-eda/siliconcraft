@@ -11,8 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_core::hier_name::{HierPath, seg};
-use sc_tclcore::{Exception, MoltResult, Value};
+use craft_core::hier_name::{HierPath, seg};
+use craft_tclcore::{Exception, MoltResult, Value};
 
 use crate::cmd::domain::{is_domain, subdomains_of};
 use crate::cmd::supply::{

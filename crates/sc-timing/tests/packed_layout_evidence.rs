@@ -3,11 +3,11 @@ use std::alloc::Layout;
 use std::collections::HashMap;
 use std::mem::{align_of, size_of};
 
-use sc_db::library::{FittedDelay, Nldm};
+use craft_db::library::{FittedDelay, Nldm};
 use sc_timing::delay::{ArcRec, CellRec, PinRec, TableRef};
 
 #[global_allocator]
-static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
+static ALLOC: craft_alloc_probe::Counting = craft_alloc_probe::Counting::new();
 
 fn predicted<T>(entries: usize, group: usize) -> usize {
     if entries == 0 {
@@ -31,7 +31,7 @@ fn predicted<T>(entries: usize, group: usize) -> usize {
 
 fn map<K: Eq + std::hash::Hash, V: Default>(entries: usize, key: impl Fn(usize) -> K) -> usize {
     let mut after_reserve = 0;
-    let ((), observed) = sc_alloc_probe::measure_peak(|| {
+    let ((), observed) = craft_alloc_probe::measure_peak(|| {
         let mut map: HashMap<K, V> = HashMap::new();
         map.try_reserve(entries)
             .unwrap_or_else(|e| panic!("fixture reserve: {e}"));
@@ -58,7 +58,7 @@ fn map<K: Eq + std::hash::Hash, V: Default>(entries: usize, key: impl Fn(usize) 
         observed.peak_bytes == eight || observed.peak_bytes == sixteen,
         "layout at {entries}: {observed:?}, group8={eight}, group16={sixteen}"
     );
-    let bound = sc_db::accounting::fresh_hash_map_layout::<K, V>(entries)
+    let bound = craft_db::accounting::fresh_hash_map_layout::<K, V>(entries)
         .unwrap_or_else(|e| panic!("fixture bound: {e}"));
     assert!(
         observed.peak_bytes <= bound.size(),
@@ -70,9 +70,9 @@ fn map<K: Eq + std::hash::Hash, V: Default>(entries: usize, key: impl Fn(usize) 
 }
 
 fn vector<T>(capacity: usize) {
-    let layout = sc_db::accounting::fresh_vec_layout::<T>(capacity)
+    let layout = craft_db::accounting::fresh_vec_layout::<T>(capacity)
         .unwrap_or_else(|e| panic!("fixture vector layout: {e}"));
-    let ((), observed) = sc_alloc_probe::measure_peak(|| {
+    let ((), observed) = craft_alloc_probe::measure_peak(|| {
         let mut vector = Vec::<T>::new();
         vector
             .try_reserve_exact(capacity)
@@ -87,7 +87,7 @@ fn vector<T>(capacity: usize) {
 }
 
 fn text(capacity: usize) {
-    let ((), observed) = sc_alloc_probe::measure_peak(|| {
+    let ((), observed) = craft_alloc_probe::measure_peak(|| {
         let mut text = String::new();
         text.try_reserve_exact(capacity)
             .unwrap_or_else(|e| panic!("fixture string reserve: {e}"));
@@ -110,7 +110,7 @@ fn main() {
         return;
     }
     // This is the first RandomState construction on the main thread of this binary.
-    let ((), cold) = sc_alloc_probe::measure_peak(|| drop(HashMap::<usize, usize>::new()));
+    let ((), cold) = craft_alloc_probe::measure_peak(|| drop(HashMap::<usize, usize>::new()));
     assert!(cold.valid, "cold RandomState window: {cold:?}");
     assert_eq!(
         cold.peak_bytes, 0,

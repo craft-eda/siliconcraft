@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-pub use sc_kernel::{RunSelfCheck, self_check_on};
+pub use craft_kernel::{RunSelfCheck, self_check_on};
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs shared by every synthesis pass.
     pub struct SynthKnobs in "synth" {
         /// The number of random patterns of the self-check. The first two are all zeros and
@@ -40,7 +40,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The ports of the top that equivalence checking and the stage `dce` read.
     pub struct EquivPortKnobs in "equiv" {
         /// The clocks of the run: `["none"]` for a design without a register, or a port of the
@@ -62,7 +62,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the datapath lowering.
     pub struct DatapathKnobs in "datapath" {
         /// Whether lowering opens a region for each `onehot_mux` that is marked as the
@@ -146,7 +146,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the trial placement behind the wire model `trial` and the command
     /// `place.trial`. Registered by the first command that reads them. The other knobs of the
     /// placement are those of `place.global` and `place.mlg`.
@@ -198,7 +198,7 @@ sc_api::knobs! {
 /// The registered value of `map.critical_range`.
 pub const CRITICAL_RANGE_DEFAULT: f64 = 0.03;
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the technology mapper.
     pub struct MapKnobs in "map" {
         /// The most inputs of a cut.
@@ -299,7 +299,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the technology-independent optimisation. The passes of the stage `logic_opt` are
     /// the entries of its pipeline (`expand_xor`, `balance`, `rewrite`, ...); the options `zeros`,
     /// `k`, `n` and `conflicts` of those entries set the knobs below for that entry.
@@ -382,7 +382,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// The switches of the Word IR passes of `elaborate`.
     pub struct WordPassKnobs in "synth.word" {
         /// Run the pass `gvn`: equal values of a module become one value. Off, the
@@ -434,7 +434,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the pass `expand_array_get`.
     pub struct ExpandArrayGetKnobs in "synth.word.expand_array_get" {
         /// The decoded form of an array read where it has fewer AND nodes than the tree of
@@ -443,7 +443,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the pass `expand_shiftx`.
     pub struct ExpandShiftxKnobs in "synth.word.expand_shiftx" {
         /// The tree of selects over the bits below an affine start where it has fewer selects
@@ -452,7 +452,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the pass `csa_merge`.
     pub struct CsaMergeKnobs in "synth.word.csa_merge" {
         /// The pattern set `trees`: every sum of three terms or more, or with a
@@ -467,7 +467,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the pass `legalize_booth`.
     pub struct LegalizeBoothKnobs in "synth.word.legalize_booth" {
         /// Write a product of two factors that are no constants as the rows of its radix-4
@@ -488,7 +488,7 @@ sc_api::knobs! {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the clock gate insertion.
     pub struct ClockGateKnobs in "synth.clock_gating" {
         /// Insert clock gates in front of registers that share a clock and an enable. On, the
@@ -567,8 +567,8 @@ sc_api::knobs! {
 /// with (`run.self_check` is off by default).
 #[doc(hidden)]
 #[must_use]
-pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
-    use sc_api::knob::{KnobValue, Knobs as _};
+pub fn dev_knob_defs() -> Vec<craft_api::knob::KnobDef> {
+    use craft_api::knob::{KnobValue, Knobs as _};
     let mut v = SynthKnobs::defs();
     v.extend(ExpandArrayGetKnobs::defs());
     v.extend(ExpandShiftxKnobs::defs());
@@ -583,7 +583,7 @@ pub fn dev_knob_defs() -> Vec<sc_api::knob::KnobDef> {
 
 #[cfg(test)]
 mod tests {
-    use sc_api::knob::{KnobClass, KnobDef, KnobType, KnobValue, Knobs, Provenance};
+    use craft_api::knob::{KnobClass, KnobDef, KnobType, KnobValue, Knobs, Provenance};
 
     use super::*;
 
@@ -706,7 +706,7 @@ mod tests {
     }
 }
 
-sc_api::knobs! {
+craft_api::knobs! {
     /// Knobs of the design for test steps.
     pub struct DftKnobs in "dft" {
         /// Instance name patterns of flops that stay plain flops and are not mapped to scan cells. `*` stands for any run of characters and `?` for one. A pattern is matched

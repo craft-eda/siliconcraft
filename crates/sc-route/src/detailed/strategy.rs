@@ -13,7 +13,7 @@
 //! Row 0 is the first pass of `route.detailed`: the repair runs it from nothing (`initdr.rs`).
 //! Iteration `k` of the repair reads row `k`.
 
-use sc_core::geom::Rect;
+use craft_core::geom::Rect;
 
 /// Which nets of a clip the iteration rips up first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,11 +227,11 @@ pub fn clips(row: &Row, nx: usize, ny: usize) -> Vec<((usize, usize), (usize, us
 #[must_use]
 pub fn near(clip: Rect, marker: Rect) -> bool {
     let c = Rect {
-        lo: sc_core::geom::Point {
+        lo: craft_core::geom::Point {
             x: clip.lo.x - DRC_SAFE_DIST,
             y: clip.lo.y - DRC_SAFE_DIST,
         },
-        hi: sc_core::geom::Point {
+        hi: craft_core::geom::Point {
             x: clip.hi.x + DRC_SAFE_DIST,
             y: clip.hi.y + DRC_SAFE_DIST,
         },
@@ -253,7 +253,7 @@ pub fn written_back(row: &Row, after: usize, init: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::geom::Point;
+    use craft_core::geom::Point;
 
     #[test]
     fn the_table_has_a_row_per_iteration_and_none_after() {

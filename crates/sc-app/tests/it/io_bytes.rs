@@ -7,7 +7,7 @@
 //! test never writes them; a missing key fails and prints the line to paste.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use sc_api::fact::FactSet;
+use craft_api::fact::FactSet;
 use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
@@ -55,8 +55,8 @@ fn hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-fn state_hash(ctx: &sc_kernel::Ctx) -> String {
-    sc_db::checkpoint::state_seed(&ctx.db, FactSet::default())
+fn state_hash(ctx: &craft_kernel::Ctx) -> String {
+    craft_db::checkpoint::state_seed(&ctx.db, FactSet::default())
         .unwrap()
         .to_string()
 }
@@ -67,12 +67,12 @@ fn schema_hash<T: schemars::JsonSchema>() -> String {
         .as_bytes())
 }
 
-fn loaded() -> (sc_app::Registry, sc_kernel::Ctx) {
+fn loaded() -> (sc_app::Registry, craft_kernel::Ctx) {
     let reg = standard();
     let mut ctx = new_ctx();
     // The path of a library is part of the state, and the `.sclib` is built in a temporary
     // folder, so the set is loaded with a fixed path.
-    let mut set = sc_db::LibSet::load("tt", &[sclib(&reg).to_owned()]).unwrap();
+    let mut set = craft_db::LibSet::load("tt", &[sclib(&reg).to_owned()]).unwrap();
     for lib in &mut set.libs {
         "hd.sclib".clone_into(&mut lib.path);
     }
@@ -96,15 +96,15 @@ fn io_bytes_are_pinned() {
 
     // The library digest of the sky130 `.sclib`.
     let bytes = std::fs::read(sclib(&reg)).unwrap();
-    let (lib, _, _) = sc_db::library::format::decode(&bytes).unwrap();
+    let (lib, _, _) = craft_db::library::format::decode(&bytes).unwrap();
     pins.check("sclib.sky130_digest", &hex(&lib.digest().unwrap()));
 
     // The DEF fixtures: the hash after the read and the bytes of every write form.
     let routed = include_str!("../../../../bench/reference/routed-def/routed.def");
     let defs: [(&str, &str); 4] = [
-        ("orfs_pins", sc_testdata::ORFS_PINS_DEF),
-        ("sky130_60", sc_testdata::SKY130_60_DEF),
-        ("sky130_flat", sc_testdata::SKY130_FLAT_DEF),
+        ("orfs_pins", craft_testdata::ORFS_PINS_DEF),
+        ("sky130_60", craft_testdata::SKY130_60_DEF),
+        ("sky130_flat", craft_testdata::SKY130_FLAT_DEF),
         ("routed", routed),
     ];
     for (name, text) in defs {
@@ -132,7 +132,7 @@ fn io_bytes_are_pinned() {
 
     // The Verilog writer, then the SDC reader, on the flat sky130 netlist.
     let (reg, mut ctx) = loaded();
-    let v = write("flat.v", sc_testdata::SKY130_FLAT_V);
+    let v = write("flat.v", craft_testdata::SKY130_FLAT_V);
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
     let verilog_hash = state_hash(&ctx);
     let out = dir.path().join("flat-out.v");
@@ -152,22 +152,22 @@ fn io_bytes_are_pinned() {
     pins.check("sdc.example.hash", &state_hash(&ctx));
 
     // The schemas of the types that move.
-    pins.check("schema.Cmd", &schema_hash::<sc_db::constraints::Cmd>());
+    pins.check("schema.Cmd", &schema_hash::<craft_db::constraints::Cmd>());
     pins.check(
         "schema.Constraint",
-        &schema_hash::<sc_db::constraints::Constraint>(),
+        &schema_hash::<craft_db::constraints::Constraint>(),
     );
     pins.check(
         "schema.LayerRules",
-        &schema_hash::<sc_db::library::LayerRules>(),
+        &schema_hash::<craft_db::library::LayerRules>(),
     );
     pins.check(
         "schema.PinAntenna",
-        &schema_hash::<sc_db::library::PinAntenna>(),
+        &schema_hash::<craft_db::library::PinAntenna>(),
     );
     pins.check(
         "schema.NonDefaultRule",
-        &schema_hash::<sc_db::library::NonDefaultRule>(),
+        &schema_hash::<craft_db::library::NonDefaultRule>(),
     );
 
     pins.finish();

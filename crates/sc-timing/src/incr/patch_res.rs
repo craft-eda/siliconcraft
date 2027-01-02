@@ -27,9 +27,9 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::{Diagnostic, Severity};
-use sc_db::Snapshot;
-use sc_kernel::Job;
+use craft_api::diag::{Diagnostic, Severity};
+use craft_db::Snapshot;
+use craft_kernel::Job;
 
 use super::Again;
 use super::why::{HitDiff, List, ListDiff, count_hit, list_diffs, same_shape};
@@ -168,7 +168,7 @@ impl Timer {
             latch_d,
             mut flags,
         } = self.marks_of(&again, &diffs);
-        if fault!(PatchMarksLostAtManyThreads) && sc_kernel::threads() > 1 {
+        if fault!(PatchMarksLostAtManyThreads) && craft_kernel::threads() > 1 {
             fwd.clear();
         }
         flags.sort_unstable();
@@ -327,7 +327,7 @@ impl Timer {
     /// endpoints: the one function of the build gives its text, and the note goes where the
     /// build puts it (`notes_loose`).
     pub(crate) fn refresh_loose_note(&mut self) {
-        let loose = sc_kernel::compact(self.endpoints.len(), |i| {
+        let loose = craft_kernel::compact(self.endpoints.len(), |i| {
             !self.constrained[i] && !self.tied.contains(self.endpoints[i].vertex)
         });
         if self.loose_noted {

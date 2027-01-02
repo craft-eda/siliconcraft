@@ -13,10 +13,10 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use sc_bit::hash::{Key, tag_of};
-use sc_bit::{BModuleId, Lit};
-use sc_core::id::DpRegionId;
-use sc_word::{OpId, OpKind};
+use craft_bit::hash::{Key, tag_of};
+use craft_bit::{BModuleId, Lit};
+use craft_core::id::DpRegionId;
+use craft_word::{OpId, OpKind};
 
 use super::{Lowerer, ModState, R};
 
@@ -52,7 +52,7 @@ impl Lowerer<'_> {
             match self.arith_new.get((r.raw() - base) as usize) {
                 // The gates of an array read hash within their region: each one is made in it
                 // and carries its tag, and none is shared with logic outside it.
-                Some((_, rec)) if rec.kind == sc_db::ArithKind::ArrayRead => return at,
+                Some((_, rec)) if rec.kind == craft_db::ArithKind::ArrayRead => return at,
                 Some((_, rec)) => at = rec.parent,
                 None => return None,
             }
@@ -177,7 +177,7 @@ impl Lowerer<'_> {
         md: &mut ModState,
         op: OpId,
         kind: OpKind,
-    ) -> R<Vec<sc_bit::Lit>> {
+    ) -> R<Vec<craft_bit::Lit>> {
         let dp = self.word.op_dp_region(op);
         let args = self.word.op_args(op);
         let mut ops = Vec::with_capacity(args.len());

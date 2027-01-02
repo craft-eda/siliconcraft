@@ -64,14 +64,14 @@
 
 use std::collections::BTreeSet;
 
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs as _;
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs as _;
+use craft_core::id::{InstId, NetId};
+use craft_db::{DesignPlacement, LibSet, MasterRef, Snapshot};
+use craft_kernel::{Analyses, Cx, Env, Rollback, map_range};
+use craft_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_buffer::Sizes;
-use sc_core::id::{InstId, NetId};
-use sc_db::{DesignPlacement, LibSet, MasterRef, Snapshot};
-use sc_kernel::{Analyses, Cx, Env, Rollback, map_range};
-use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
 use sc_timing::path::TNS_SCALE;
 use sc_timing::types::{El, Scenario, VertexId};
@@ -252,7 +252,7 @@ impl Pass<NetlistSubject> for RecoverBuffers {
 
     fn run(&mut self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.out = RecoverBuffersOut::default();
-        let mut an = sc_kernel::take(env);
+        let mut an = craft_kernel::take(env);
         // The commits of the kept parts, to take back when the pass fails.
         let start = an.mark(subject.db_mut(), &mut []);
         let mut cx = Cx {
@@ -272,7 +272,7 @@ impl Pass<NetlistSubject> for RecoverBuffers {
                 Err(e)
             }
         };
-        self.out = sc_kernel::put_back(cx.env, an, r)?;
+        self.out = craft_kernel::put_back(cx.env, an, r)?;
         Ok(())
     }
 }
@@ -547,7 +547,8 @@ fn pick(
         let Some((a, z)) = remove::member_pins(d, setup.libs, open[k]) else {
             return Seen::Untimed;
         };
-        let flat = |p: sc_core::id::PinId| (*d.pins.net.get(p.raw())).and_then(|n| t.graph_net(n));
+        let flat =
+            |p: craft_core::id::PinId| (*d.pins.net.get(p.raw())).and_then(|n| t.graph_net(n));
         let (Some(vz), Some(front), Some(behind)) = (t.pin_vertex(z), flat(a), flat(z)) else {
             return Seen::Untimed;
         };

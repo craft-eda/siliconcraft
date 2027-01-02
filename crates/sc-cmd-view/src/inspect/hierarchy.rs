@@ -1,4 +1,4 @@
-use sc_db::{Design, MasterRef};
+use craft_db::{Design, MasterRef};
 
 use super::names::Children;
 use super::{

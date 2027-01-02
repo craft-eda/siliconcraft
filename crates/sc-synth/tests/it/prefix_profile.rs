@@ -113,7 +113,7 @@ fn adds(g: &PrefixGraph, m: usize, name: &str) {
     let ports = AdderPorts {
         a: &a,
         b: &b,
-        c: sc_bit::Lit::FALSE,
+        c: craft_bit::Lit::FALSE,
         outs: &outs,
     };
     let n = check_adder(&ir, module, &ports, name, 1).must();
@@ -442,7 +442,7 @@ fn the_delays_of_a_library_are_those_of_the_cells_of_the_functions() {
     };
     // The load of a net is a function of the cell that drives it: the identity of the cell is in
     // the number.
-    let load = |c: sc_core::id::LibCellId, n: usize| u64::from(c.raw()) * 1000 + n as u64;
+    let load = |c: craft_core::id::LibCellId, n: usize| u64::from(c.raw()) * 1000 + n as u64;
     let d = GateDelays::from_lib(lib, &pin, &load).must();
     assert!(d.leaf_p > d.leaf_g, "an xor is slower than an and: {d:?}");
     // The cell of the generate computes `g | p & g'` up to the NPN class, not a multiplexer.
@@ -546,12 +546,12 @@ fn a_graph_with_the_wrong_number_of_positions_is_an_error_not_a_panic() {
         "a graph of 5 positions cannot add operands of 4 positions"
     );
     // Through the builder: positions of the graph against the live positions of the operands.
-    let mut ir = sc_bit::BitIr::new();
+    let mut ir = craft_bit::BitIr::new();
     let m = ir.add_module("m");
-    let a: Vec<sc_bit::Lit> = (0..4).map(|i| ir.add_input(m, "a", i).must()).collect();
-    let b: Vec<sc_bit::Lit> = (0..4).map(|i| ir.add_input(m, "b", i).must()).collect();
+    let a: Vec<craft_bit::Lit> = (0..4).map(|i| ir.add_input(m, "a", i).must()).collect();
+    let b: Vec<craft_bit::Lit> = (0..4).map(|i| ir.add_input(m, "b", i).must()).collect();
     let mut s = sc_synth::adders::BitSink::new(&mut ir, m, None);
-    let r = build_adder_with(&mut s, &g, &a, &b, sc_bit::Lit::FALSE, true);
+    let r = build_adder_with(&mut s, &g, &a, &b, craft_bit::Lit::FALSE, true);
     assert!(matches!(
         r,
         Err(BuildError::Positions { graph: 5, live: 4 })
@@ -632,8 +632,8 @@ fn the_graphs_are_the_same_at_one_and_eight_threads() {
         }
         out
     };
-    let one = sc_kernel::run_at(1, run).must();
-    let eight = sc_kernel::run_at(8, run).must();
+    let one = craft_kernel::run_at(1, run).must();
+    let eight = craft_kernel::run_at(8, run).must();
     assert_eq!(one, eight);
     assert_eq!(one, run());
 }

@@ -17,12 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
-use sc_api::diag::Diagnostic;
-use sc_api::fact::Fact;
-use sc_api::knob::Knobs;
-use sc_core::id::NetId;
-use sc_kernel::{Backend, Ctx, try_map_costed};
+use craft_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
+use craft_api::diag::Diagnostic;
+use craft_api::fact::Fact;
+use craft_api::knob::Knobs;
+use craft_core::id::NetId;
+use craft_kernel::{Backend, Ctx, try_map_costed};
 use sc_spef::{SpefCap, SpefConn, SpefDir, SpefHeader, SpefNet, SpefNode, write_spef_string};
 use sc_timing::codes::INVARIANT;
 use sc_timing::para::RcState;
@@ -32,10 +32,10 @@ use sc_timing::{Timer, TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::codes::SPEF_WRITE_UNUSABLE;
+use crate::codes::{SPEF_WRITE_NO_COUPLING, SPEF_WRITE_UNUSABLE};
 use sc_timing::ctx::KNOBS_NO_MODEL;
 
-pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
+pub(super) fn add(reg: &mut dyn craft_api::command::Registry<craft_kernel::Ctx>) {
     reg.add(Box::new(WriteSpefCmd));
 }
 
@@ -89,8 +89,8 @@ pub(crate) struct SpefWritten {
 }
 
 /// The instance and pin of a flat pin name: the pin is the part after the last `/`.
-fn split_pin(name: &str) -> Result<(sc_core::hier_name::HierPath, &str), Diagnostic> {
-    sc_core::hier_name::HierPath::split_pin(name).ok_or_else(|| {
+fn split_pin(name: &str) -> Result<(craft_core::hier_name::HierPath, &str), Diagnostic> {
+    craft_core::hier_name::HierPath::split_pin(name).ok_or_else(|| {
         Diagnostic::new(
             INVARIANT,
             format!("the cell pin `{name}` has no instance part"),
@@ -150,8 +150,8 @@ struct Records {
 /// `routed`, which are in net order, one task per net.
 fn records(
     t: &Timer,
-    at: &dyn sc_db::PlacementView,
-    routed: &[(u32, Arc<sc_db::RcNet>)],
+    at: &dyn craft_db::PlacementView,
+    routed: &[(u32, Arc<craft_db::RcNet>)],
 ) -> Result<Records, Diagnostic> {
     let p = t.net_parasitics(at)?.ok_or_else(|| {
         Diagnostic::new(INVARIANT, "the timer of `io.write_spef` has no wire model")
@@ -194,7 +194,7 @@ fn records(
 /// The record of net `n` from its Steiner tree.
 fn estimate(
     t: &Timer,
-    at: &dyn sc_db::PlacementView,
+    at: &dyn craft_db::PlacementView,
     um: &dyn Fn(i32) -> f64,
     n: &NetParasitics,
 ) -> Result<Estimated, Diagnostic> {
@@ -307,7 +307,7 @@ io.write_spef -path out/help/flat.spef -label spef
             ),
         ]})
         .with_see_also(&["timing.report", "place.legalize"])
-        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "TIM0805", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "APP1437", "IO0002"])
+        .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "TIM0805", "SPF0001", "SPF0002", "SPF0003", "SPF0004", "SPF0005", "SPF0006", "APP1437", "APP1495", "IO0002"])
         .with_outputs(&["path"])
         .with_summary(&["io.spef.nets", "io.spef.capacitors"])
         .with_facts(
@@ -350,7 +350,7 @@ io.write_spef -path out/help/flat.spef -label spef
             .first()
             .and_then(|c| d.parasitics.iter().find(|p| p.rc_corner == c.rc))
             .map(|p| &**p);
-        let at = sc_db::DesignPlacement::new(&snap);
+        let at = craft_db::DesignPlacement::new(&snap);
         let routed = t.route_networks(&at)?;
         let rec = records(&t, &at, &routed)?;
         let mut ports: BTreeMap<String, SpefDir> = BTreeMap::new();
@@ -365,7 +365,7 @@ io.write_spef -path out/help/flat.spef -label spef
         }
         // The stored networks the timer uses (and those it does not time), and the networks of the
         // global route.
-        let mut used: Vec<(NetId, &sc_db::RcNet)> = stored
+        let mut used: Vec<(NetId, &craft_db::RcNet)> = stored
             .into_iter()
             .flat_map(|s| s.iter().map(|(n, rc)| (n, &**rc)))
             .collect();
@@ -374,25 +374,7 @@ io.write_spef -path out/help/flat.spef -label spef
         used.sort_by_key(|(n, _)| *n);
         let mut ports_without_node = 0_u64;
         if !used.is_empty() {
-            // Ports and pins of each net from the design, one task per net.
-            let pins = d.net_pins();
-            let mut port_nets: BTreeMap<u32, Vec<sc_core::id::PortId>> = BTreeMap::new();
-            if let Some(top) = d.top {
-                for q in d.module_ports(top) {
-                    let id = sc_core::id::PortId::new(q);
-                    if let Some(n) = d.ports.net_of(id) {
-                        port_nets.entry(n.raw()).or_default().push(id);
-                    }
-                }
-            }
-            let made = try_map_costed(
-                &used,
-                |(_, rc)| (rc.nodes.len() + rc.res.len()) as u64,
-                |_, &(net, rc)| {
-                    let on_net = port_nets.get(&net.raw()).map_or(&[][..], Vec::as_slice);
-                    Ok(crate::spef_net(d, net, rc, on_net, pins.row(net.index())))
-                },
-            )?;
+            let made = crate::spef_nets(d, &used)?;
             for (&(net, _), w) in used.iter().zip(made) {
                 ports.extend(w.ports);
                 ports_without_node += w.ports_without_node;
@@ -409,6 +391,14 @@ io.write_spef -path out/help/flat.spef -label spef
                 format!(
                     "{unusable} nets have a stored network that the timer cannot use (TIM0423); \
                      the file has their stored network and the timer times them with the estimate"
+                ),
+            ));
+        }
+        if stored_nets > 0 {
+            ctx.env.emit(Diagnostic::new(
+                SPEF_WRITE_NO_COUPLING,
+                format!(
+                    "the file has no coupling capacitors: the {stored_nets} stored networks have their coupling in the capacitance to ground; `route.extract` with `model` and `spef` writes them"
                 ),
             ));
         }
@@ -435,7 +425,10 @@ io.write_spef -path out/help/flat.spef -label spef
             &nets,
         )?;
         std::fs::write(&p.path, text).map_err(|e| {
-            Diagnostic::new(sc_format::IO0002, format!("cannot write {}: {e}", p.path))
+            Diagnostic::new(
+                craft_format::IO0002,
+                format!("cannot write {}: {e}", p.path),
+            )
         })?;
         #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
         for (name, v) in [

@@ -80,7 +80,7 @@ pub(crate) fn chain_count(groups: &[Group], chains: usize, max_length: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sc_core::id::PortId;
+    use craft_core::id::PortId;
 
     fn key(c: u32, edge: Edge) -> DomainKey {
         DomainKey {

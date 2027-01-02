@@ -1,0 +1,16 @@
+[package]
+name = "fc-search"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-model-aig = { path = "../craft-model-aig" }
+craft-core = { path = "../craft-core" }
+craft-kernel = { path = "../craft-kernel" }
+craft-sat = { path = "../craft-sat" }
+craft-sim = { path = "../craft-sim" }

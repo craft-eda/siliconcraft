@@ -6,8 +6,8 @@
 //! reference checker (`TritonRoute`)). The class decides the scope of a check (see
 //! [`Scope`]).
 
-use sc_core::geom::{Dbu, Rect};
-use sc_core::mask::Mask;
+use craft_core::geom::{Dbu, Rect};
+use craft_core::mask::Mask;
 
 /// Who a shape belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,7 +110,7 @@ pub fn number_bit(n: u32) -> Masks {
 
 /// Takes the masks off `shapes`, in parallel: for a caller that does not read masks.
 pub fn clear_masks(shapes: &mut [Shape]) {
-    sc_kernel::for_chunks_mut(shapes, 1 << 16, |_, chunk| {
+    craft_kernel::for_chunks_mut(shapes, 1 << 16, |_, chunk| {
         for s in chunk {
             s.mask = None;
         }
@@ -121,7 +121,7 @@ pub fn clear_masks(shapes: &mut [Shape]) {
 #[must_use]
 pub fn rect(x0: Dbu, y0: Dbu, x1: Dbu, y1: Dbu) -> Rect {
     Rect::new(
-        sc_core::geom::Point { x: x0, y: y0 },
-        sc_core::geom::Point { x: x1, y: y1 },
+        craft_core::geom::Point { x: x0, y: y0 },
+        craft_core::geom::Point { x: x1, y: y1 },
     )
 }
