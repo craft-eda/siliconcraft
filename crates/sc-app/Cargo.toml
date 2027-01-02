@@ -142,6 +142,11 @@ path = "tests/it/main.rs"
 name = "trace"
 path = "tests/trace.rs"
 
+# Own process: the global allocator counts the bytes of all threads.
+[[test]]
+name = "spef_memory"
+path = "tests/spef_memory.rs"
+
 # Own process: the global tracing subscriber, which the pool threads of the run must see.
 [[test]]
 name = "step_entry"

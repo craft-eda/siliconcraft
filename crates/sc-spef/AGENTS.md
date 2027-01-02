@@ -14,7 +14,7 @@ Layer 1, see `xtask/layers.toml`. The SPEF model (`model.rs`: header, nets, conn
 ## Invariants
 
 - The output is deterministic: no clock, no hash order, floats written exactly, `-0.0` written as `0`.
-- Nothing is written when a name or value cannot be written.
+- Nothing is written when a name or value cannot be written. `NetWriter` checks a net when it gives its text, so its user writes to a temporary file (`sc_cmd_io::write_spef_nets`). Its text is that of `write_spef_string`, by the same functions; keep it so.
 - The reader never panics on file content and never allocates by a number read from the file.
 - The `*D_NET` total is the sum of all capacitors of the net (ground and coupling), in order.
 

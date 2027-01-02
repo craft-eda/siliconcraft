@@ -1285,13 +1285,8 @@ impl sc_extract::WireModel for Flat {
     }
 }
 
-/// The networks of a wire model with their coupling capacitors go through the SPEF writer: the
-/// file has each capacitor in both nets, with the value and the node of the other net.
-#[test]
-fn coupled_networks_are_written_as_spef() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = routed(dir.path());
-    let snap = ctx.db.snapshot();
+/// The extraction with [`Flat`], with the couplings by node.
+fn flat(snap: &craft_db::Snapshot) -> sc_extract::Extraction {
     let layers = snap.design.libs.as_ref().unwrap().layers();
     let metal_of = |l: craft_core::id::LayerId| {
         let routing = |l: &craft_db::library::model::Layer| {
@@ -1301,15 +1296,25 @@ fn coupled_networks_are_written_as_spef() {
         routing(&layers[l.index()]).then(|| u8::try_from(below + 1).unwrap())
     };
     let job = craft_kernel::Job::new(None);
-    let e = sc_extract::extract_model(
-        &snap,
+    sc_extract::extract_model(
+        snap,
         &sc_extract::ModelOf::new(&Flat, 25.0),
         &metal_of,
         &|_| None,
         sc_extract::Keep::Nodes,
         &job,
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The networks of a wire model with their coupling capacitors go through the SPEF writer: the
+/// file has each capacitor in both nets, with the value and the node of the other net.
+#[test]
+fn coupled_networks_are_written_as_spef() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = routed(dir.path());
+    let snap = ctx.db.snapshot();
+    let e = flat(&snap);
     assert!(
         e.coverage.iter().all(|c| c.no_cap_um == 0.0),
         "{:?}",
@@ -1367,6 +1372,75 @@ fn coupled_networks_are_written_as_spef() {
         e.message.contains("a node that is not in the networks"),
         "{}",
         e.message
+    );
+}
+
+/// Net by net the file has the bytes of all networks at once, at any number of threads and whatever the nets count, and an
+/// error in the middle names its net and leaves no file.
+#[test]
+fn a_spef_file_is_written_net_by_net() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = routed(dir.path());
+    let snap = ctx.db.snapshot();
+    let (d, e) = (&snap.design, flat(&snap));
+    let all = e.coupled().unwrap();
+    let refs: Vec<_> = all.iter().map(|(n, rc)| (*n, rc)).collect();
+    let written = sc_cmd_io::spef_nets(d, &refs).unwrap();
+    let ports: BTreeMap<_, _> = written.iter().flat_map(|w| w.ports.clone()).collect();
+    let header = sc_spef::SpefHeader {
+        design: "top".to_owned(),
+        name_map: false,
+        ports: ports.into_iter().collect(),
+    };
+    let written: Vec<sc_spef::SpefNet> = written.into_iter().map(|w| w.net).collect();
+    let want = sc_spef::write_spef_string(&header, &written).unwrap();
+    assert!(!header.ports.is_empty() && written.len() > 10);
+
+    let coupled = e.coupled_nets().unwrap();
+    let nodes: Vec<_> = e.nets.iter().map(|n| (n.net, &n.rc.nodes[..])).collect();
+    let names = sc_cmd_io::SpefNets::new(d, &nodes).unwrap();
+    let job = craft_kernel::Job::new(None);
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("a.spef");
+    let to = path.to_str().unwrap();
+    for threads in [1, 3, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        // All nets in one batch, a few in each, and each by itself with its capacitors in parts.
+        for cost in [1, 1 << 16, u64::MAX / 2] {
+            let rc = |i| coupled.net(i);
+            pool.install(|| sc_cmd_io::write_spef_nets(to, "top", &names, |_| cost, rc, &job))
+                .unwrap();
+            let got = std::fs::read_to_string(&path).unwrap();
+            assert!(got == want, "{threads} threads, cost {cost}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+
+    // A number that is none, in the middle: with each net by itself the file has a part by then.
+    let bad = written.len() / 2;
+    let rc = |i| {
+        let mut rc = coupled.net(i);
+        if i == bad {
+            rc.gnd[0] = f64::NAN;
+        }
+        rc
+    };
+    let d = sc_cmd_io::write_spef_nets(to, "top", &names, |_| u64::MAX / 2, rc, &job).unwrap_err();
+    assert_eq!(d.code().as_str(), "SPF0002");
+    let name = &written[bad].name;
+    assert!(d.message.contains(&format!("net {name:?}")), "{d:?}");
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+
+    // A disk without space.
+    let rc = |i| coupled.net(i);
+    let d = sc_cmd_io::write_spef_nets("/dev/full", "top", &names, |_| 1, rc, &job).unwrap_err();
+    assert_eq!(d.code().as_str(), "IO0002");
+    assert!(
+        d.message.starts_with("cannot write /dev/full at net "),
+        "{d:?}"
     );
 }
 

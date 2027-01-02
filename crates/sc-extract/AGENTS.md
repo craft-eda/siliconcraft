@@ -29,7 +29,8 @@ Layer 3, see `xtask/layers.toml`. Builds the RC networks of routed nets from the
 - `Couplings` holds them by node or as sums (`Keep`). A reader that needs the nodes calls `by_node` and passes its error on; it never takes sums for an empty list.
 - A question without an answer is an issue with its length (`EXT0118` to `EXT0120`) and is counted in `Coverage`; the reasons are fixed texts, because they are the fold key.
 - The metal around a piece comes from `around::window`, the one place for wires and cells.
-- `Extraction` keeps the view of each net; only `pairs` and `coupled` make one value of two views.
+- `Extraction` keeps the view of each net; only `pairs` and `coupled_nets` (and `coupled`, which is all of it at once) make one value of two views. `CoupledNets` makes a net when asked; a writer never holds all of them.
+- `Couplings::ByNode` is sorted by other net, then node: `CoupledNets` finds a pair by a search in it.
 
 ## Recurring mistakes
 
