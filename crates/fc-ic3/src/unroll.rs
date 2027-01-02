@@ -375,6 +375,7 @@ impl Unroll {
                 .push((copy, self.lit_next(a, 1), self.lit_next(b, 1)));
         }
         ctx.index_regs();
+        ctx.forget_gip();
         ctx
     }
 

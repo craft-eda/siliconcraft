@@ -14,7 +14,7 @@ use crate::litvec::LitOrdVec;
 use crate::mic::{DropVarParameter, MicType};
 use crate::predprop::BadState;
 use crate::proofoblig::{InputBits, PoId, ProofObligation};
-use crate::solver::{Base, FrameSolver, R};
+use crate::solver::{Base, R};
 
 pub(crate) enum BlockResult {
     Success,
@@ -43,7 +43,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// inputs of the cycle. The target of the lift is what the call assumed and the
     /// assumptions of the system.
     pub(crate) fn get_pred(&mut self, frame: usize, strengthen: bool) -> R<(Vec<Lit>, Vec<Lit>)> {
-        let solver = &self.solvers[frame - 1];
+        let ignore_assumptions = self.fault(Fault::LiftIgnoresAssumptions);
+        let solver = &mut self.solvers[frame - 1];
         // With a local abstraction only the refined part of the transition relation and of the
         // assumptions is in the target.
         let mut assump = solver.get_assump().to_vec();
@@ -53,13 +54,13 @@ impl<S: SatSolver + 'static> Ic3<S> {
             assumptions.retain(|l| la.refine_has(l.var()));
         }
         let mut target = assump.clone();
-        if !self.fault(Fault::LiftIgnoresAssumptions) {
+        if !ignore_assumptions {
             target.extend_from_slice(&assumptions);
         }
         let ctx = &self.ctx;
         let activity = &self.activity;
         let rng = &mut self.rng;
-        let order = |mut i: usize, cube: &mut [Lit]| -> bool {
+        let mut order = |mut i: usize, cube: &mut [Lit]| -> bool {
             if !ctx.level.is_empty() {
                 // Internal signals: the highest gates first, then by activity.
                 if i == 0 {
@@ -84,11 +85,18 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
             true
         };
-        let (state, input) = self.lift.lift(solver.model(), &target, order)?;
+        let (state, input) = self.lift.lift(&mut **solver, &target, &mut order)?;
         if self.cfg.self_check {
+            let solver = &self.solvers[frame - 1];
             assert!(
                 state.iter().chain(&input).all(|l| solver.reads(l.var())),
-                "a lifted state has a variable that the query did not decide on"
+                "a lifted state has a variable that the query did not decide on: {state:?} {input:?}, assumptions {:?}, outside {:?}",
+                solver.get_assump(),
+                state
+                    .iter()
+                    .chain(&input)
+                    .filter(|l| !solver.reads(l.var()))
+                    .collect::<Vec<_>>()
             );
             self.check_lift(&state, &input, &assump, &assumptions)?;
         }
@@ -151,12 +159,15 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
         }
         let base = if last == 0 { Base::Init } else { Base::Plain };
-        let mut s = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, false)?;
+        let mut s = self.sh.frame_solver(&self.ctx, base, clauses, false)?;
         if !s.solve(&[bad])? {
             return Ok(None);
         }
-        self.solvers[last].swap_model_from(&s);
-        Ok(Some(self.get_pred(last + 1, true)?))
+        // The lift reads the model and the assumptions of the last solver of the frames.
+        let kept = std::mem::replace(&mut self.solvers[last], s);
+        let pred = self.get_pred(last + 1, true);
+        self.solvers[last] = kept;
+        Ok(Some(pred?))
     }
 
     /// The first frame above `frame` where `cube` is not inductive (or the level plus one),

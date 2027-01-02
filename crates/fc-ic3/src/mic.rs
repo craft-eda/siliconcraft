@@ -2,9 +2,9 @@
 //! counterexamples to generalisation (`ctg_down`).
 //!
 //! Source: `src/ic3/mic.rs` of rIC3 (BSD-3-Clause, see `LICENSE-RIC3`). Differences: the
-//! literals of a counterexample state are all those of the cube that are true in the model, since
-//! `flip_to_none` is not available; the test for the initial states is a call of
-//! `intersects_init`.
+//! test for the initial states is a call of `intersects_init`. With a solver that cannot free a
+//! variable of its model (`ModelSource::flips`) the literals of a counterexample state are all
+//! those of the cube that are true in the model.
 
 use std::collections::BTreeSet;
 
@@ -104,18 +104,21 @@ impl<S: SatSolver + 'static> Ic3<S> {
             if self.blocked(qf, &cube, true, constraint.to_vec())? {
                 return Ok(Some(self.solvers[qf - 1].inductive_core()));
             }
-            let solver = &self.solvers[qf - 1];
+            let ctx = &self.ctx;
+            let solver = &mut self.solvers[qf - 1];
+            let flips = solver.flips();
             let mut ret = false;
             let mut cube_new = Vec::new();
             for &lit in &cube {
+                let is_true = solver.sat_value(lit) == Some(true);
                 if keep.contains(&lit) {
-                    if solver.sat_value(lit) {
+                    if is_true {
                         cube_new.push(lit);
                     } else {
                         ret = true;
                         break;
                     }
-                } else if solver.sat_value(lit) {
+                } else if is_true && !solver.flip_to_none(lit.var()) {
                     cube_new.push(lit);
                 }
             }
@@ -123,9 +126,28 @@ impl<S: SatSolver + 'static> Ic3<S> {
             let mut s = Vec::new();
             let mut t = Vec::new();
             for &l in full {
-                s.push(if solver.sat_value(l) { l } else { !l });
-                let n = self.ctx.next(l);
-                t.push(if solver.sat_value(n) { l } else { !l });
+                if flips {
+                    // A literal of the counterexample state is one that the model can free.
+                    if let Some(v) = solver.sat_value(l)
+                        && solver.flip_to_none(l.var())
+                    {
+                        s.push(if v { l } else { !l });
+                    }
+                    if let Some(v) = solver.sat_value(ctx.next(l)) {
+                        t.push(if v { l } else { !l });
+                    }
+                } else {
+                    s.push(if solver.sat_value(l) == Some(true) {
+                        l
+                    } else {
+                        !l
+                    });
+                    t.push(if solver.sat_value(ctx.next(l)) == Some(true) {
+                        l
+                    } else {
+                        !l
+                    });
+                }
             }
             cex.push((LitOrdVec::new(s), LitOrdVec::new(t)));
             if ret {
@@ -158,7 +180,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 return Ok(Some(self.solvers[qf - 1].inductive_core()));
             }
             for lit in &cube {
-                if keep.contains(lit) && !self.solvers[qf - 1].sat_value(*lit) {
+                if keep.contains(lit) && self.solvers[qf - 1].sat_value(*lit) != Some(true) {
                     return Ok(None);
                 }
             }

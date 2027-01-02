@@ -5,11 +5,15 @@
 //! built from `fc_ts::Ts`. A solver variable is a node of the system (node 0 is the constant
 //! false). The literal of a node is positive when it is true.
 
+use std::cell::OnceCell;
+use std::rc::Rc;
+
 use fc_ts::{Cone, Init, NodeKind, Roots, Ts, TsBuilder};
 use sc_sat::gates::Clauses;
 use sc_sat::{Lit, SatSolver, Var, gates};
 
 use crate::domain::Gates;
+use crate::gipsat::GipModel;
 
 /// The solver literal of a literal of the system.
 pub(crate) fn sat_lit(l: fc_ts::Lit) -> Lit {
@@ -109,6 +113,10 @@ pub(crate) struct Ctx {
     /// Whether an initial value is a literal or the state has internal signals: the cube test
     /// for the initial states is then not a syntactic one.
     pub(crate) has_lit_init: bool,
+    /// The circuit in the numbers and the form of GipSAT, made when a solver of it asks.
+    gip: OnceCell<Rc<GipModel>>,
+    /// The planted mistake `Fault::NodesShareVariable` for the solver of GipSAT.
+    gip_shares_variables: bool,
 }
 
 impl Ctx {
@@ -164,6 +172,8 @@ impl Ctx {
             assumptions,
             bad,
             has_lit_init,
+            gip: OnceCell::new(),
+            gip_shares_variables: false,
         };
         ctx.num_vars = ctx.num_vars.max(ctx.bad.var().0 + 1).max(
             ctx.assumptions
@@ -188,8 +198,30 @@ impl Ctx {
         }
     }
 
+    /// The circuit for GipSAT.
+    pub(crate) fn gip(&self) -> &Rc<GipModel> {
+        self.gip.get_or_init(|| Rc::new(GipModel::of(self)))
+    }
+
+    /// A planted mistake: two nodes have one variable in the solvers of GipSAT.
+    pub(crate) fn share_gip_variables(&mut self) {
+        self.gip_shares_variables = true;
+        self.forget_gip();
+    }
+
+    /// Whether the planted mistake `share_gip_variables` is on.
+    pub(crate) fn gip_shares_variables(&self) -> bool {
+        self.gip_shares_variables
+    }
+
+    /// The gates or the nodes of the cone changed: the circuit for GipSAT is made again.
+    pub(crate) fn forget_gip(&mut self) {
+        self.gip = OnceCell::new();
+    }
+
     /// A planted mistake: every third gate reads the complement of its second operand.
     pub(crate) fn spoil_gates(&mut self) {
+        self.forget_gip();
         for (_, _, b) in self.gates.iter_mut().step_by(3) {
             *b = !*b;
         }

@@ -23,7 +23,7 @@
 //! zeroed). The top bit of an entry says that the node is a gate whose clauses are in the solver.
 
 use sc_sat::gates::Clauses;
-use sc_sat::{Lit, Model, SatResult, SatSolver, Var};
+use sc_sat::{Lit, SatResult, SatSolver, Var};
 
 use crate::solver::{R, Shared, Stop};
 
@@ -57,18 +57,6 @@ impl NodeValues {
         self.set.clear();
     }
 
-    /// Takes the values of `other`, in proportion to the nodes that are true.
-    pub(crate) fn assign(&mut self, other: &Self) {
-        self.clear();
-        if self.bits.len() < other.bits.len() {
-            self.bits.resize(other.bits.len(), 0);
-        }
-        for &n in &other.set {
-            self.bits[n as usize / 64] |= 1 << (n % 64);
-            self.set.push(n);
-        }
-    }
-
     /// The value of the node `v`.
     pub(crate) fn value(&self, v: Var) -> bool {
         self.bits
@@ -79,23 +67,6 @@ impl NodeValues {
     /// The value of the literal `l` over a node.
     pub(crate) fn lit_value(&self, l: Lit) -> bool {
         self.value(l.var()) != l.is_neg()
-    }
-}
-
-/// What the lift reads of a model: the value of a variable of the system.
-pub(crate) trait Values {
-    fn value(&self, v: Var) -> bool;
-}
-
-impl Values for Model {
-    fn value(&self, v: Var) -> bool {
-        Model::value(self, v)
-    }
-}
-
-impl Values for NodeValues {
-    fn value(&self, v: Var) -> bool {
-        NodeValues::value(self, v)
     }
 }
 
@@ -302,14 +273,14 @@ impl<S: SatSolver> Dense<S> {
         &self.values
     }
 
-    /// Takes the values of the last satisfiable call of `other`.
-    pub(crate) fn assign_values(&mut self, other: &Self) {
-        self.values.assign(&other.values);
-    }
-
     /// The variables of the solver.
     pub(crate) fn num_vars(&self) -> u32 {
         self.sat.num_vars()
+    }
+
+    /// The work of the solver so far.
+    pub(crate) fn stats(&self) -> sc_sat::SatStats {
+        self.sat.stats()
     }
 
     /// The variables that the search may decide on.

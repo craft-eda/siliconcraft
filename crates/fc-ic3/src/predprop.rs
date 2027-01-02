@@ -12,17 +12,26 @@
 
 use std::rc::Rc;
 
-use sc_sat::{Lit, SatResult, SatSolver};
+use sc_sat::{Lit, SatResult, SatSolver, Var};
 
 use crate::config::Fault;
 use crate::ctx::Ctx;
 use crate::domain::Domain;
 use crate::ic3::Ic3;
-use crate::lift::Lifter;
+use crate::lift::{Lifting, lifting, lifting_with_unroll};
 use crate::litvec::LitOrdVec;
 use crate::proofoblig::{InputBits, PoId, ProofObligation};
-use crate::solver::{Base, FrameSolver, R, Shared};
+use crate::solver::{Base, ModelSource, R, Shared};
 use crate::unroll::Unroll;
+
+/// The model of a `SatSolver` call, as the lift reads it: it has a value for every variable.
+struct RawModel(sc_sat::Model);
+
+impl ModelSource for RawModel {
+    fn sat_value(&self, l: Lit) -> Option<bool> {
+        Some(self.0.lit_value(l))
+    }
+}
 
 /// A bad state (a cube) and the inputs of each cycle that it takes to the bad literal.
 pub(crate) type BadState = (Vec<Lit>, Vec<Vec<Lit>>);
@@ -35,20 +44,20 @@ pub(crate) struct PredProp<S: SatSolver> {
     /// The cone of the bad literal of the second cycle and, as the fixed part, those of the
     /// assumptions of both cycles, of the bad literal of the first and of the lemmas.
     domain: Domain,
-    lift: Lifter<S>,
+    lift: Box<dyn Lifting>,
     sh: Rc<Shared<S>>,
     /// The second cycle has no assumption: only a planted mistake.
     free_second_cycle: bool,
 }
 
-impl<S: SatSolver> PredProp<S> {
+impl<S: SatSolver + 'static> PredProp<S> {
     pub(crate) fn new(ctx: &Rc<Ctx>, sh: &Rc<Shared<S>>, fault: Option<Fault>) -> R<Self> {
         let mut unroll = Unroll::new(ctx);
         unroll.unroll();
         let free_second_cycle = fault == Some(Fault::PredPropSecondCycleFree);
         let mut s = Self {
             ctx: ctx.clone(),
-            lift: Lifter::with_unroll(ctx, sh, unroll.clone())?,
+            lift: lifting_with_unroll(ctx, sh, unroll.clone())?,
             domain: Domain::new(unroll.max_var + 1),
             unroll,
             sat: sh.solver()?,
@@ -119,16 +128,18 @@ impl<S: SatSolver + 'static> Ic3<S> {
     pub(crate) fn prep_prop_base(&mut self) -> R<Option<PoId>> {
         assert!(self.solvers.is_empty());
         if !self.fault(Fault::PredPropNoBase) {
-            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Init, Vec::new())?;
+            let mut slv = self
+                .sh
+                .frame_solver(&self.ctx, Base::Init, Vec::new(), true)?;
             if slv.solve(&[self.ctx.bad])? {
                 // The state is a cube: the registers that the query does not need are not in it.
-                let model = slv.model();
+                let value = |v: Var| slv.sat_value(Lit::pos(v));
                 let state = self
                     .ctx
                     .regs
                     .iter()
                     .filter(|&&v| slv.reads(v))
-                    .map(|&v| Lit::new(v, model.value(v)))
+                    .filter_map(|&v| value(v).map(|x| Lit::new(v, x)))
                     .collect();
                 let input = InputBits::from_lits(
                     &self.ctx.inputs,
@@ -136,7 +147,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
                         .ctx
                         .inputs
                         .iter()
-                        .map(|&v| Lit::new(v, model.value(v)))
+                        .map(|&v| Lit::new(v, value(v).unwrap_or(false)))
                         .collect::<Vec<_>>(),
                 );
                 let po = ProofObligation::new(0, LitOrdVec::new(state), input, 0, None);
@@ -147,9 +158,10 @@ impl<S: SatSolver + 'static> Ic3<S> {
         ctx.assume(!ctx.bad);
         self.ctx = Rc::new(ctx);
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
-        self.inf_solver =
-            FrameSolver::with_assumptions(&self.ctx, &self.sh, Base::Plain, Vec::new(), assume)?;
-        self.lift = Lifter::new(&self.ctx, &self.sh)?;
+        self.inf_solver = self
+            .sh
+            .frame_solver(&self.ctx, Base::Plain, Vec::new(), assume)?;
+        self.lift = lifting(&self.ctx, &self.sh)?;
         Ok(None)
     }
 
@@ -179,7 +191,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let ctx = &self.ctx;
         let activity = &self.activity;
         let rng = &mut self.rng;
-        let order = |i: usize, cube: &mut [Lit]| -> bool {
+        let mut order = |i: usize, cube: &mut [Lit]| -> bool {
             match i {
                 0 => activity.sort_by_activity(ctx, cube, false),
                 1 => cube.reverse(),
@@ -187,7 +199,8 @@ impl<S: SatSolver + 'static> Ic3<S> {
             }
             true
         };
-        let (state, inputs) = pp.lift.lift_cycles(&model, &target, order)?;
+        let mut from = RawModel(model);
+        let (state, inputs) = pp.lift.lift_cycles(&mut from, &target, &mut order)?;
         self.statistic.pred_bad += 1;
         if self.cfg.self_check {
             pp.check_lift(&state, &inputs, &target)?;

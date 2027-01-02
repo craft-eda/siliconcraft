@@ -50,9 +50,25 @@ pub struct Config {
     /// model, is allowed and goes into the target. It panics on a lift that is wrong. Off in
     /// production runs, on in the tests.
     pub self_check: bool,
+    /// Which SAT solver the frames of the engine have.
+    pub solver: SolverKind,
     /// A planted mistake, for the tests that show the tests can fail.
     #[doc(hidden)]
     pub fault: Option<Fault>,
+}
+
+/// The SAT solver under the queries of the engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SolverKind {
+    /// The solver that the caller gives (`sc_sat::SatSolver`), with temporary clauses by an
+    /// activation literal, a domain by `restrict_decisions` and a lift by a second call.
+    #[default]
+    Bat,
+    /// GipSAT, the solver of rIC3 (`gipsat`): one solver for each frame that is never built
+    /// again, temporary clauses without an activation literal, the domain by dependencies,
+    /// partial models (`flip_to_none`) and the lift of rIC3. The check of an invariant still
+    /// runs on the solver that the caller gives.
+    Gip,
 }
 
 /// A mistake of the engine that a test can switch on. Each one changes one rule of the
@@ -139,6 +155,7 @@ impl Default for Config {
             property: 0,
             limits: Limits::default(),
             self_check: false,
+            solver: SolverKind::Bat,
             fault: None,
         }
     }

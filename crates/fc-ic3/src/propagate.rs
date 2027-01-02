@@ -10,7 +10,7 @@ use crate::ic3::Ic3;
 use crate::litvec::{LitOrdVec, negated};
 use crate::mic::{DropVarParameter, MicType};
 use crate::proofoblig::PoId;
-use crate::solver::{Base, FrameSolver, R};
+use crate::solver::{Base, R};
 
 impl<S: SatSolver + 'static> Ic3<S> {
     /// Pushes the lemmas of each frame from `from` (by default the lowest frame with a lemma
@@ -123,7 +123,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
         target.extend_from_slice(&self.ctx.assumptions);
         let (ctp, _) = self
             .lift
-            .lift(self.inf_solver.model(), &target, |i, _| i == 0)?;
+            .lift(&mut *self.inf_solver, &target, &mut |i, _| i == 0)?;
         Ok(ctp)
     }
 
@@ -183,7 +183,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
                 .map(|i| negated(i.lemma.as_lits()))
                 .collect();
             clauses.extend(cand.iter().map(|c| negated(c)));
-            let mut slv = FrameSolver::new(&self.ctx, &self.sh, Base::Plain, clauses)?;
+            let mut slv = self
+                .sh
+                .frame_solver(&self.ctx, Base::Plain, clauses, true)?;
             let mut new_cand = Vec::new();
             for c in &cand {
                 if slv.inductive(c, false)? {

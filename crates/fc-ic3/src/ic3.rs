@@ -18,11 +18,11 @@ use crate::certify::{InvariantError, check_invariant, check_trace, clauses_of_cu
 use crate::config::{Config, Fault};
 use crate::ctx::{Ctx, ts_lit, without_bad_gate};
 use crate::frame::Frames;
-use crate::lift::Lifter;
+use crate::lift::{Lifting, lifting};
 use crate::localabs::LocalAbs;
 use crate::predprop::PredProp;
 use crate::proofoblig::{InputBits, PoArena, PoId, PoStats, ProofObligation, ProofObligationQueue};
-use crate::solver::{Base, FrameSolver, R, Shared, Stop};
+use crate::solver::{Base, R, Shared, Slv, Stop};
 use crate::unroll::Unroll;
 use crate::utils::{Rng, Statistic};
 
@@ -82,11 +82,11 @@ pub struct Ic3<S: SatSolver> {
     truth: Option<Ts>,
     pub(crate) ctx: Rc<Ctx>,
     pub(crate) sh: Rc<Shared<S>>,
-    pub(crate) solvers: Vec<FrameSolver<S>>,
-    pub(crate) inf_solver: FrameSolver<S>,
+    pub(crate) solvers: Vec<Slv>,
+    pub(crate) inf_solver: Slv,
     pub(crate) inf_clauses: Vec<Vec<Lit>>,
-    pub(crate) init_check: FrameSolver<S>,
-    pub(crate) lift: Lifter<S>,
+    pub(crate) init_check: Slv,
+    pub(crate) lift: Box<dyn Lifting>,
     pub(crate) predprop: Option<PredProp<S>>,
     pub(crate) localabs: Option<LocalAbs<S>>,
     pub(crate) frame: Frames,
@@ -148,6 +148,9 @@ impl<S: SatSolver + 'static> Ic3<S> {
         if cfg.fault == Some(Fault::WrongGate) {
             ctx.spoil_gates();
         }
+        if cfg.fault == Some(Fault::NodesShareVariable) {
+            ctx.share_gip_variables();
+        }
         if cfg.inn {
             let mut u = Unroll::new(&Rc::new(ctx));
             u.unroll();
@@ -157,10 +160,13 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let make: Rc<dyn Fn() -> S> = Rc::new(make);
         let sh = Rc::new(Shared::new(make.clone(), job.clone(), cfg).map_err(set_up)?);
         let assume = cfg.fault != Some(Fault::TransitionWithoutAssumptions);
-        let inf_solver = FrameSolver::with_assumptions(&ctx, &sh, Base::Plain, Vec::new(), assume)
+        let inf_solver = sh
+            .frame_solver(&ctx, Base::Plain, Vec::new(), assume)
             .map_err(set_up)?;
-        let init_check = FrameSolver::new(&ctx, &sh, Base::InitOnly, Vec::new()).map_err(set_up)?;
-        let lift = Lifter::new(&ctx, &sh).map_err(set_up)?;
+        let init_check = sh
+            .frame_solver(&ctx, Base::InitOnly, Vec::new(), true)
+            .map_err(set_up)?;
+        let lift = lifting(&ctx, &sh).map_err(set_up)?;
         let predprop = if cfg.pred_prop {
             Some(PredProp::new(&ctx, &sh, cfg.fault).map_err(set_up)?)
         } else {
@@ -210,6 +216,26 @@ impl<S: SatSolver + 'static> Ic3<S> {
         }
     }
 
+    /// The work of the SAT solvers of the run: the frames, the infinite frame, the test for the
+    /// initial states and the lift. The counts of the final check are not in it.
+    #[must_use]
+    pub fn solver_stats(&self) -> sc_sat::SatStats {
+        let mut t = sc_sat::SatStats::default();
+        let parts = self
+            .solvers
+            .iter()
+            .chain([&self.inf_solver, &self.init_check])
+            .map(|s| s.stats())
+            .chain([self.lift.stats()]);
+        for s in parts {
+            t.calls += s.calls;
+            t.conflicts += s.conflicts;
+            t.propagations += s.propagations;
+            t.decisions += s.decisions;
+        }
+        t
+    }
+
     /// What the proof obligations of the run hold.
     #[must_use]
     pub fn po_stats(&self) -> PoStats {
@@ -220,7 +246,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
     /// would have with the whole cone loaded in each.
     #[must_use]
     pub fn frame_gates(&self) -> (usize, usize) {
-        let loaded = self.solvers.iter().map(FrameSolver::gates_loaded).sum();
+        let loaded = self.solvers.iter().map(|s| s.gates_loaded()).sum();
         (loaded, self.solvers.len() * self.ctx.gates.len())
     }
 
@@ -287,7 +313,16 @@ impl<S: SatSolver + 'static> Ic3<S> {
         let base = if nl == 0 { Base::Init } else { Base::Plain };
         let clauses = self.inf_clauses.clone();
         let assume = !self.fault(Fault::TransitionWithoutAssumptions);
-        let solver = FrameSolver::with_assumptions(&self.ctx, &self.sh, base, clauses, assume)?;
+        // The solver of rIC3 is a copy of the solver of the infinite frame, with what it learnt.
+        let copy = if nl > 0 {
+            self.inf_solver.next_frame()
+        } else {
+            None
+        };
+        let solver = match copy {
+            Some(s) => s,
+            None => self.sh.frame_solver(&self.ctx, base, clauses, assume)?,
+        };
         self.solvers.push(solver);
         self.frame.extend();
         if let Some(pp) = self.predprop.as_mut() {
@@ -471,7 +506,7 @@ impl<S: SatSolver + 'static> Ic3<S> {
             );
             for &r in &self.ctx.regs {
                 if let Some(i) = self.ctx.system_reg(r) {
-                    init[i as usize] = self.init_check.sat_value(Lit::pos(r));
+                    init[i as usize] = self.init_check.sat_value(Lit::pos(r)).unwrap_or(false);
                 }
             }
         } else {
